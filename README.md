@@ -1,6 +1,13 @@
-# `metalpuffer` — Native Apple Silicon Metal RL Engine
+<p align="center">
+  <img src="assets/logo.png" width="220" alt="metalpuffer logo" />
+</p>
 
-A zero-dependency, high-throughput reinforcement learning engine written in **C11 + Objective-C++ + Metal Shading Language (`.metal`)**, built for Apple Silicon Unified Memory Architecture (UMA) and inspired by [PufferLib](https://github.com/PufferAI/PufferLib).
+<h1 align="center">metalpuffer</h1>
+
+<p align="center">
+  <strong>Native Apple Silicon Metal RL Engine</strong><br/>
+  Zero-dependency C11 + Objective-C++ + MSL engine for Apple Silicon UMA, inspired by <a href="https://github.com/PufferAI/PufferLib">PufferLib</a>.
+</p>
 
 - **Up to 2.21M End-to-End PPO + MinGRU SPS** (and **1.73M SPS** on runtime-compiled continuous `.metal` plugins) on a base **Apple M4 (10-core GPU, 16 GB RAM)** via FP16 mixed-precision Metal kernels, fused simdgroup rollout heads, and 1-deep CPU/GPU command pipelining.
 - **Drop-in Environment Plugins (Zero Engine Edits):**
