@@ -358,6 +358,13 @@ struct EngineConfig {
     std::string eval_opp_path;
     std::string record_demos_path;
     std::string record_eval_path;
+    // Multi-Mac Distributed Metal Engine (Zero-dependency POSIX TCP / Thunderbolt Bridge)
+    std::string dist_master;             // host:port (empty = single-node)
+    uint32_t    dist_rank          = 0;
+    uint32_t    dist_world         = 1;
+    uint32_t    dist_sync_every    = 4;  // iterations between AllReduce / PBT checks
+    std::string dist_mode          = "sync"; // "sync" (Local-SGD/DiLoCo) or "pbt" (async)
+    float       dist_momentum      = 0.0f;   // DiLoCo outer momentum beta (0.0 = exact FedAvg)
 };
 
 struct RuntimeMetrics {
@@ -401,6 +408,14 @@ struct RuntimeMetrics {
     float    difficulty        = 0.0f;
     uint32_t num_policies      = 1;
     bool     has_critic_obs    = false;
+
+    bool     dist_active       = false;
+    bool     dist_is_pbt       = false;
+    uint32_t dist_rank         = 0;
+    uint32_t dist_world        = 1;
+    double   cluster_sps       = 0.0;
+    double   dist_sync_ms      = 0.0;
+    uint64_t dist_exploits     = 0;
 
     std::string device_name;
     std::string env_name;
@@ -644,6 +659,9 @@ struct MetalCtx {
             "bias_silu_fwd", "bias_silu_bwd",
             "bias_silu_fwd_f16", "bias_silu_bwd_f16",
             "sgm_64x64_bias_silu_f16",
+            "sgm_64x64_linear_f16", "sgm_64x64_linear_f32out_f16",
+            "sgm_64x64_dx_f16", "sgm_splitk_dw_db_f16", "sgm_64x64_dw_db_f16", "sgm_splitk_dw_reduce",
+            "heads_train_fwd_f16", "heads_train_dx_f16",
             "entity_unpack_obs", "entity_unpack_obs_f16",
             "entity_mha_fwd", "entity_mha_fwd_f16",
             "entity_mha_bwd", "entity_mha_bwd_f16",
@@ -656,6 +674,7 @@ struct MetalCtx {
             "policy_rng_init",
             "heads_sample_rollout_f16", "critic_boot_rollout_f16",
             "heads_sample_rollout_f32", "critic_boot_rollout_f32",
+            "sgm_mlp_fused_rollout_h64_f16", "sgm_mlp_fused_rollout_h128_f16",
             "gae_compute",
             "gather_minibatch_obs", "gather_minibatch_obs_f16", "gather_minibatch_obs_f32_to_f16",
             "gather_minibatch_scalars", "gather_minibatch_h0", "gather_minibatch_h0_f16",
@@ -1229,6 +1248,8 @@ struct PufferNet {
     Tensor t_d_blk_proj;
     Tensor t_db_seq;
     Tensor t_db_partials;
+    Tensor t_dw_partials;                 // [2097152] FP32 Split-K dW partials (FP16 training only)
+    Tensor t_db_sk_partials;              // [128, max_db_M] FP32 Split-K db partials (FP16 training only)
     Tensor t_d_h0_all;
     Tensor t_d_enc_u;
     Tensor t_d_enc_in;                    // [train_N, enc_in_pad] (conv only)
@@ -1394,6 +1415,14 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_bias_silu_fwd      = nil;
     id<MTLComputePipelineState> pso_bias_silu_bwd      = nil;
     id<MTLComputePipelineState> pso_sgm_bias_silu      = nil;
+    id<MTLComputePipelineState> pso_sgm_linear         = nil;
+    id<MTLComputePipelineState> pso_sgm_linear_f32     = nil;
+    id<MTLComputePipelineState> pso_sgm_dx             = nil;
+    id<MTLComputePipelineState> pso_sgm_dw_db          = nil;
+    id<MTLComputePipelineState> pso_sgm_dw_db64        = nil;
+    id<MTLComputePipelineState> pso_sgm_dw_red         = nil;
+    id<MTLComputePipelineState> pso_heads_train_fwd    = nil;
+    id<MTLComputePipelineState> pso_heads_train_dx     = nil;
     id<MTLComputePipelineState> pso_ent_unpack         = nil;
     id<MTLComputePipelineState> pso_ent_mha_fwd        = nil;
     id<MTLComputePipelineState> pso_ent_mha_bwd        = nil;
@@ -1407,6 +1436,8 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_blk_scan_bwd       = nil;
     id<MTLComputePipelineState> pso_heads_sample       = nil;
     id<MTLComputePipelineState> pso_critic_boot        = nil;
+    id<MTLComputePipelineState> pso_mlp_fused_h64      = nil;
+    id<MTLComputePipelineState> pso_mlp_fused_h128     = nil;
 
     void init(
         const MetalCtx& ctx,
@@ -1457,6 +1488,32 @@ struct PufferNet {
     const Tensor* encode_rollout_mlp_in_enc(
         id<MTLComputeCommandEncoder> enc,
         id<MTLBuffer> obs_buf, size_t obs_offset
+    ) const;
+
+    // SRAM-Pinned "Zero-DRAM Mega-Kernel" MLP Rollout (H=64 or H=128): inline obs_rms + Enc + L*MLP + Heads + Sample/Boot in ONE kernel!
+    bool can_fused_mlp_rollout() const {
+        return use_fp16 && is_mlp() && !conv.enabled() && !entity.enabled() &&
+               (hidden_size == 64u || hidden_size == 128u) && num_layers <= MAX_LAYERS;
+    }
+
+    void encode_rollout_mlp_fused_sample(
+        id<MTLComputeCommandEncoder> enc,
+        id<MTLBuffer> obs_buf,  size_t obs_offset,
+        id<MTLBuffer> rng_buf,  size_t rng_offset,
+        id<MTLBuffer> act_buf,  size_t act_offset,
+        id<MTLBuffer> lp_buf,   size_t lp_offset,
+        id<MTLBuffer> val_buf,  size_t val_offset,
+        id<MTLBuffer> mask_buf, size_t mask_offset,
+        bool apply_obs_rms = false,
+        bool use_action_mask = false,
+        bool deterministic = false
+    ) const;
+
+    void encode_rollout_mlp_fused_boot(
+        id<MTLComputeCommandEncoder> enc,
+        id<MTLBuffer> obs_buf,     size_t obs_offset,
+        id<MTLBuffer> out_val_buf, size_t out_val_offset,
+        bool apply_obs_rms = false
     ) const;
 
     void encode_rollout_heads_sample(

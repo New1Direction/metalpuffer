@@ -1000,6 +1000,243 @@ static bool verify_sgm_multitile(const MetalCtx& ctx) {
     return ok;
 }
 
+static bool verify_sgm_bwd_multitile(const MetalCtx& ctx) {
+    // 1. sgm_64x64_dx_f16 mode=3 (accum + fused SiLU bwd) at M=137, N=128, K=76 (multi-tile, non-mult-of-64)
+    // 2. sgm_splitk_dw_db_f16 (32x32, split_k=8) at M=5, N=64, K=257, dy_stride=8
+    // 3. sgm_64x64_dw_db_f16  (64x64, split_k=4) at M=128, N=128, K=257, dy_stride=128
+    Pcg32 rng;
+    pcg32_seed(&rng, 0x12345678ULL, 999ULL);
+    auto rf = [&]() { return (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.2f; };
+    bool all_ok = true;
+
+    // Test 1: sgm_64x64_dx_f16 mode 3
+    {
+        const uint32_t M = 137u, N = 128u, K = 76u;
+        Arena a;
+        Tensor dY32, W32, Acc32, Pre32, bias, dY16, W16, Acc16, Pre16, Out16;
+        a.reg(dY32, {M, K}); a.reg(W32, {K, N}); a.reg(Acc32, {M, N}); a.reg(Pre32, {M, N}); a.reg(bias, {N});
+        a.reg(dY16, {M, K}, 2); a.reg(W16, {K, N}, 2); a.reg(Acc16, {M, N}, 2); a.reg(Pre16, {M, N}, 2); a.reg(Out16, {M, N}, 2);
+        a.finalize(ctx.device, "sgm_dx_verify");
+        for (size_t i = 0; i < dY32.numel; ++i) dY32.host_ptr[i] = rf();
+        for (size_t i = 0; i < W32.numel;  ++i) W32.host_ptr[i]  = rf();
+        for (size_t i = 0; i < Acc32.numel;++i) Acc32.host_ptr[i]= rf();
+        for (size_t i = 0; i < Pre32.numel;++i) Pre32.host_ptr[i]= rf();
+        for (size_t i = 0; i < bias.numel; ++i) bias.host_ptr[i] = rf();
+
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            auto cast = [&](const Tensor& s, const Tensor& d) {
+                uint32_t c = static_cast<uint32_t>(s.numel);
+                [enc setBuffer:s.buf offset:s.offset_bytes atIndex:0];
+                [enc setBuffer:d.buf offset:d.offset_bytes atIndex:1];
+                [enc setBytes:&c length:sizeof(c) atIndex:2];
+                dispatch_1d(enc, ctx.pso("cast_f32_to_f16"), c);
+            };
+            cast(dY32, dY16); cast(W32, W16); cast(Acc32, Acc16); cast(Pre32, Pre16);
+            SgmDxParams p{M, N, K, K, 3u, 0u};
+            [enc setBuffer:dY16.buf  offset:dY16.offset_bytes  atIndex:0];
+            [enc setBuffer:W16.buf   offset:W16.offset_bytes   atIndex:1];
+            [enc setBuffer:Acc16.buf offset:Acc16.offset_bytes atIndex:2];
+            [enc setBuffer:Pre16.buf offset:Pre16.offset_bytes atIndex:3];
+            [enc setBuffer:bias.buf  offset:bias.offset_bytes  atIndex:4];
+            [enc setBuffer:Out16.buf offset:Out16.offset_bytes atIndex:5];
+            [enc setBytes:&p length:sizeof(p) atIndex:6];
+            dispatch_groups_2d(enc, ctx.pso("sgm_64x64_dx_f16"), (N + 63u) / 64u, (M + 63u) / 64u, 256u, 1u);
+            [enc endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
+        }
+        const uint16_t* o16 = reinterpret_cast<const uint16_t*>(Out16.raw_ptr);
+        double max_err = 0.0;
+        for (uint32_t m = 0; m < M; ++m) {
+            for (uint32_t n = 0; n < N; ++n) {
+                double acc = static_cast<double>(Acc32.host_ptr[m * N + n]);
+                for (uint32_t k = 0; k < K; ++k)
+                    acc += static_cast<double>(dY32.host_ptr[m * K + k]) * static_cast<double>(W32.host_ptr[k * N + n]);
+                double u = static_cast<double>(Pre32.host_ptr[m * N + n]) + static_cast<double>(bias.host_ptr[n]);
+                double s = sigmoid_d(u);
+                double ref = acc * s * (1.0 + u * (1.0 - s));
+                max_err = std::max(max_err, std::fabs(static_cast<double>(test_f16_to_f32(o16[m * N + n])) - ref));
+            }
+        }
+        bool ok = (max_err < 3e-3);
+        all_ok &= ok;
+        std::printf("  SGM BWD DX PARITY [mode=3 M=%u,N=%u,K=%u]: max_err=%.3e | %s\n", M, N, K, max_err, ok ? "PASS" : "FAIL");
+    }
+
+    // Test 2 (32x32 Split-K, non-mult-4 M=5, dy_stride=8) & Test 3 (64x64 Split-K, M=128, N=128)
+    for (int t = 0; t < 2; ++t) {
+        const bool use64 = (t == 1);
+        const uint32_t M = use64 ? 128u : 5u;
+        const uint32_t N = use64 ? 128u : 64u;
+        const uint32_t K = 257u;
+        const uint32_t dy_s = use64 ? 128u : 8u;
+        const uint32_t sk = use64 ? 4u : 8u;
+        const float sc = 1.0f / static_cast<float>(K);
+
+        Arena a;
+        Tensor dY32, X32, dY16, X16, dW_part, db_part, dW, db;
+        a.reg(dY32, {K, dy_s}); a.reg(X32, {K, N});
+        a.reg(dY16, {K, dy_s}, 2); a.reg(X16, {K, N}, 2);
+        a.reg(dW_part, {sk, M * N}); a.reg(db_part, {sk, M});
+        a.reg(dW, {M, N}); a.reg(db, {M});
+        a.finalize(ctx.device, "sgm_dw_verify");
+        for (size_t i = 0; i < dY32.numel; ++i) dY32.host_ptr[i] = rf();
+        for (size_t i = 0; i < X32.numel;  ++i) X32.host_ptr[i]  = rf();
+
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            uint32_t c1 = static_cast<uint32_t>(dY32.numel), c2 = static_cast<uint32_t>(X32.numel);
+            [enc setBuffer:dY32.buf offset:dY32.offset_bytes atIndex:0];
+            [enc setBuffer:dY16.buf offset:dY16.offset_bytes atIndex:1];
+            [enc setBytes:&c1 length:sizeof(c1) atIndex:2];
+            dispatch_1d(enc, ctx.pso("cast_f32_to_f16"), c1);
+            [enc setBuffer:X32.buf offset:X32.offset_bytes atIndex:0];
+            [enc setBuffer:X16.buf offset:X16.offset_bytes atIndex:1];
+            [enc setBytes:&c2 length:sizeof(c2) atIndex:2];
+            dispatch_1d(enc, ctx.pso("cast_f32_to_f16"), c2);
+
+            SgmDwParams p{M, N, K, dy_s, sk, 1u, sc, 0u};
+            uint32_t tile = use64 ? 64u : 32u;
+            [enc setBuffer:dY16.buf    offset:dY16.offset_bytes    atIndex:0];
+            [enc setBuffer:X16.buf     offset:X16.offset_bytes     atIndex:1];
+            [enc setBuffer:dW_part.buf offset:dW_part.offset_bytes atIndex:2];
+            [enc setBuffer:db_part.buf offset:db_part.offset_bytes atIndex:3];
+            [enc setBytes:&p length:sizeof(p) atIndex:4];
+            dispatch_groups_3d(enc, ctx.pso(use64 ? "sgm_64x64_dw_db_f16" : "sgm_splitk_dw_db_f16"),
+                               (N + tile - 1u) / tile, (M + tile - 1u) / tile, sk, use64 ? 256u : 128u);
+
+            [enc setBuffer:dW_part.buf offset:dW_part.offset_bytes atIndex:0];
+            [enc setBuffer:db_part.buf offset:db_part.offset_bytes atIndex:1];
+            [enc setBuffer:dW.buf      offset:dW.offset_bytes      atIndex:2];
+            [enc setBuffer:db.buf      offset:db.offset_bytes      atIndex:3];
+            [enc setBytes:&p length:sizeof(p) atIndex:4];
+            dispatch_1d(enc, ctx.pso("sgm_splitk_dw_reduce"), M * N + M, 256u);
+            [enc endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
+        }
+        double max_dw = 0.0, max_db = 0.0;
+        for (uint32_t m = 0; m < M; ++m) {
+            double bsum = 0.0;
+            for (uint32_t k = 0; k < K; ++k) bsum += static_cast<double>(dY32.host_ptr[k * dy_s + m]);
+            max_db = std::max(max_db, std::fabs(static_cast<double>(db.host_ptr[m]) - bsum * sc));
+            for (uint32_t n = 0; n < N; ++n) {
+                double wsum = 0.0;
+                for (uint32_t k = 0; k < K; ++k)
+                    wsum += static_cast<double>(dY32.host_ptr[k * dy_s + m]) * static_cast<double>(X32.host_ptr[k * N + n]);
+                max_dw = std::max(max_dw, std::fabs(static_cast<double>(dW.host_ptr[m * N + n]) - wsum * sc));
+            }
+        }
+        bool ok = (max_dw < 1e-3 && max_db < 1e-3);
+        all_ok &= ok;
+        std::printf("  SGM SPLIT-K dW+db [%s M=%u,N=%u,K=%u,sk=%u]: max_dW=%.3e | max_db=%.3e | %s\n",
+                    use64 ? "64x64" : "32x32", M, N, K, sk, max_dw, max_db, ok ? "PASS" : "FAIL");
+    }
+    return all_ok;
+}
+
+static bool verify_fused_mlp_rollout(const MetalCtx& ctx) {
+    // Verify SRAM-Pinned Zero-DRAM Fused Rollout (H=64 & H=128, L=2, obs_rms=ON, symlog=ON, discrete & cont_tanh, + boot)
+    // directly against unfused norm_obs + encode_rollout_mlp_in_enc + encode_rollout_heads_sample / boot!
+    bool all_ok = true;
+    for (int cfg_i = 0; cfg_i < 2; ++cfg_i) {
+        const uint32_t H       = (cfg_i == 0) ? 64u : 128u;
+        const uint32_t B       = (cfg_i == 0) ? 131u : 73u; // deliberately non-multiple of tile size!
+        const uint32_t obs_dim = (cfg_i == 0) ? 37u : 45u;
+        const ActionSpec as    = (cfg_i == 0) ? ActionSpec::discrete(5u) : ActionSpec::continuous_tanh(3u);
+        const uint32_t act_str = as.action_stride();
+
+        PufferNet net;
+        net.init(ctx, obs_dim, H, 2u, as, B, 0u, 0u, 7777ULL + cfg_i, true, false, ConvSpec{}, true, 0u, ARCH_MLP, false);
+        net.has_obs_rms = true;
+
+        Pcg32 rng;
+        pcg32_seed(&rng, 55555ULL + cfg_i, 1111ULL);
+        for (uint32_t d = 0; d < obs_dim; ++d) {
+            net.rms_mean.host_ptr[d]    = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.5f;
+            net.rms_inv_std.host_ptr[d] = 0.5f + pcg32_uniform(&rng);
+        }
+
+        Arena aux;
+        Tensor obs32, obs16, masks, rng_ref, rng_fus, act_ref, act_fus, lp_ref, lp_fus, val_ref, val_fus, boot_ref, boot_fus;
+        aux.reg(obs32,    {B, net.obs_dim_pad});
+        aux.reg(obs16,    {B, net.obs_dim_pad}, sizeof(uint16_t));
+        aux.reg(masks,    {B, net.actor_out_dim}, sizeof(uint8_t));
+        aux.reg(rng_ref,  {B}, sizeof(Pcg32));
+        aux.reg(rng_fus,  {B}, sizeof(Pcg32));
+        aux.reg(act_ref,  {B, act_str}, sizeof(uint32_t));
+        aux.reg(act_fus,  {B, act_str}, sizeof(uint32_t));
+        aux.reg(lp_ref,   {B}); aux.reg(lp_fus,   {B});
+        aux.reg(val_ref,  {B}); aux.reg(val_fus,  {B});
+        aux.reg(boot_ref, {B}); aux.reg(boot_fus, {B});
+        aux.finalize(ctx.device, "fused_rollout_verify");
+
+        for (uint32_t b = 0; b < B; ++b) {
+            for (uint32_t d = 0; d < obs_dim; ++d)
+                obs32.host_ptr[b * net.obs_dim_pad + d] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 2.0f;
+            for (uint32_t d = obs_dim; d < net.obs_dim_pad; ++d)
+                obs32.host_ptr[b * net.obs_dim_pad + d] = 999.0f; // verify obs_rms zeros padding!
+            Pcg32 er;
+            pcg32_seed(&er, 98765ULL + b * 17ULL, b + 3u);
+            rng_ref.ptr<Pcg32>()[b] = er;
+            rng_fus.ptr<Pcg32>()[b] = er;
+        }
+        std::memset(masks.raw_ptr, 1, masks.byte_size());
+
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            uint32_t cnt = B * net.obs_dim_pad;
+            [enc setBuffer:obs32.buf offset:obs32.offset_bytes atIndex:0];
+            [enc setBuffer:obs16.buf offset:obs16.offset_bytes atIndex:1];
+            [enc setBytes:&cnt length:sizeof(cnt) atIndex:2];
+            dispatch_1d(enc, ctx.pso("cast_f32_to_f16"), cnt);
+
+            // Reference unfused rollout (norm_obs -> encode_rollout_mlp_in_enc -> heads_sample & boot)
+            BiasActParams bp{B, obs_dim, net.obs_dim_pad, 1.0f};
+            [enc setBuffer:obs16.buf           offset:obs16.offset_bytes           atIndex:0];
+            [enc setBuffer:net.r_obs_work.buf  offset:net.r_obs_work.offset_bytes  atIndex:1];
+            [enc setBuffer:net.rms_mean.buf    offset:net.rms_mean.offset_bytes    atIndex:2];
+            [enc setBuffer:net.rms_inv_std.buf offset:net.rms_inv_std.offset_bytes atIndex:3];
+            [enc setBytes:&bp length:sizeof(bp) atIndex:4];
+            dispatch_2d(enc, net.pso_norm_obs_f16, net.obs_dim_pad, B, 32u, 8u);
+
+            const Tensor* xf = net.encode_rollout_mlp_in_enc(enc, net.r_obs_work.buf, net.r_obs_work.offset_bytes);
+            net.encode_rollout_heads_sample(enc, xf, rng_ref.buf, rng_ref.offset_bytes,
+                                            act_ref.buf, act_ref.offset_bytes, lp_ref.buf, lp_ref.offset_bytes,
+                                            val_ref.buf, val_ref.offset_bytes, masks.buf, masks.offset_bytes, false, false);
+            net.encode_rollout_critic_boot(enc, xf, boot_ref.buf, boot_ref.offset_bytes);
+
+            // SRAM-Pinned Zero-DRAM Fused Mega-Kernel rollout + boot
+            net.encode_rollout_mlp_fused_sample(enc, obs16.buf, obs16.offset_bytes, rng_fus.buf, rng_fus.offset_bytes,
+                                                act_fus.buf, act_fus.offset_bytes, lp_fus.buf, lp_fus.offset_bytes,
+                                                val_fus.buf, val_fus.offset_bytes, masks.buf, masks.offset_bytes, true, false, false);
+            net.encode_rollout_mlp_fused_boot(enc, obs16.buf, obs16.offset_bytes, boot_fus.buf, boot_fus.offset_bytes, true);
+            [enc endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
+        }
+
+        double max_val = 0.0, max_boot = 0.0, max_lp = 0.0, max_act = 0.0;
+        uint32_t mismatches = 0u;
+        for (uint32_t b = 0; b < B; ++b) {
+            max_val  = std::max(max_val,  std::fabs(static_cast<double>(val_ref.host_ptr[b])  - static_cast<double>(val_fus.host_ptr[b])));
+            max_boot = std::max(max_boot, std::fabs(static_cast<double>(boot_ref.host_ptr[b]) - static_cast<double>(boot_fus.host_ptr[b])));
+            max_lp   = std::max(max_lp,   std::fabs(static_cast<double>(lp_ref.host_ptr[b])   - static_cast<double>(lp_fus.host_ptr[b])));
+            if (mp_is_continuous(as.action_type)) {
+                for (uint32_t d = 0; d < act_str; ++d) {
+                    max_act = std::max(max_act, std::fabs(static_cast<double>(act_ref.host_ptr[b * act_str + d]) -
+                                                          static_cast<double>(act_fus.host_ptr[b * act_str + d])));
+                }
+            } else {
+                if (act_ref.i32_ptr()[b] != act_fus.i32_ptr()[b]) mismatches++;
+            }
+        }
+        bool ok = (max_val < 2e-3 && max_boot < 2e-3 && max_lp < 3e-3 && max_act < 2e-3 && mismatches == 0u);
+        all_ok &= ok;
+        std::printf("  SRAM FUSED ROLLOUT [H=%u L=2 B=%u %s+rms+symlog]: val=%.2e | boot=%.2e | lp=%.2e | act=%.2e | mis=%u | %s\n",
+                    H, B, as.describe().c_str(), max_val, max_boot, max_lp, max_act, mismatches, ok ? "PASS" : "FAIL");
+    }
+    return all_ok;
+}
+
 static bool verify_entity_invariance(const MetalCtx& ctx) {
     // Verify 100% permutation invariance over entity slots AND exact zero leakage from masked slots (FP32 & FP16)
     const uint32_t ego = 8u, K = 8u, ed = 8u, obs_dim = ego + K * ed;
@@ -1109,6 +1346,8 @@ int run_grad_tests(const MetalCtx& ctx) {
 
     bool ok = true;
     ok &= verify_sgm_multitile(ctx);
+    ok &= verify_sgm_bwd_multitile(ctx);
+    ok &= verify_fused_mlp_rollout(ctx);
     ok &= verify_entity_invariance(ctx);
     ok &= run_single_gradcheck(ctx, "discrete(4)",               ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3);
     ok &= run_single_gradcheck(ctx, "discrete(4)",               ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3);
@@ -1135,7 +1374,7 @@ int run_grad_tests(const MetalCtx& ctx) {
     ok &= run_single_gradcheck(ctx, "entity_attn(4,4x4,d8,h2)",  ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP, tiny_ent);
     ok &= run_single_gradcheck(ctx, "entity_attn(4,4x4,d8,h2)",  ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, tiny_ent);
 
-    std::printf("\n=== ALL GRADCHECKS (24/24 + SGM MULTI-TILE + ENTITY INVARIANCE): %s ===\n\n", ok ? "PASS" : "FAIL");
+    std::printf("\n=== ALL GRADCHECKS (24/24 + SGM FWD/BWD/SPLIT-K + SRAM ROLLOUT + ENTITY INVARIANCE): %s ===\n\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }
 

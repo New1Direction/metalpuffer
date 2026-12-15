@@ -1,4 +1,5 @@
 #include "metal_ctx.hpp"
+#include "dist.hpp"
 #include "replay_inspector.hpp"
 #include "../envs/squared.h"
 #include "../envs/snake.h"
@@ -644,7 +645,9 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     uint64_t ev_gpu_seq = 0ULL;
     uint64_t ev_cpu_seq = 0ULL;
 
-    // 3. Startup initialization
+    // 3. Startup initialization (diversify env & RNG seeds per distributed rank!)
+    const uint64_t rank_seed = cfg.seed + ((!cfg.dist_master.empty() && cfg.dist_world > 1u)
+        ? (static_cast<uint64_t>(cfg.dist_rank) * 1000003ULL) : 0ULL);
     {
         @autoreleasepool {
             id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
@@ -653,16 +656,16 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
 
             SampleParams sp{};
             sp.B = B; sp.H = H; sp.actor_out_dim = O;
-            sp.step_seed_lo = static_cast<uint32_t>(cfg.seed & 0xFFFFFFFFu);
-            sp.step_seed_hi = static_cast<uint32_t>(cfg.seed >> 32);
+            sp.step_seed_lo = static_cast<uint32_t>(rank_seed & 0xFFFFFFFFu);
+            sp.step_seed_hi = static_cast<uint32_t>(rank_seed >> 32);
             [enc setBuffer:policy_rngs.buf offset:policy_rngs.offset_bytes atIndex:0];
             [enc setBytes:&sp length:sizeof(sp) atIndex:1];
             dispatch_1d(enc, pso_rng_init, B);
 
             if (cfg.backend == BackendType::GPU) {
                 EnvKernelParams ep{B, obs_dim, obs_dim_pad,
-                                   static_cast<uint32_t>(cfg.seed & 0xFFFFFFFFu),
-                                   static_cast<uint32_t>(cfg.seed >> 32),
+                                   static_cast<uint32_t>(rank_seed & 0xFFFFFFFFu),
+                                   static_cast<uint32_t>(rank_seed >> 32),
                                    act_stride, O, cur_difficulty, c_obs_dim, c_obs_pad, 0u, 0u};
                 [enc setBuffer:env_states.buf          offset:env_states.offset_bytes          atIndex:0];
                 [enc setBuffer:slots[0].obs.buf        offset:slots[0].obs.offset_bytes        atIndex:1];
@@ -702,7 +705,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             init_cpu_envs(lenv, env_states.raw_ptr, slots[0].obs.host_ptr,
                           has_cobs ? slots[0].critic_obs.host_ptr : nullptr,
                           has_mask ? slots[0].masks.u8_ptr() : nullptr,
-                          B, cfg.seed, cur_difficulty);
+                          B, rank_seed, cur_difficulty);
             for (uint32_t b = 0; b < B; ++b) slots[0].dones.host_ptr[b] = 1.0f;
             if (use_rms) {
                 @autoreleasepool {
@@ -865,29 +868,41 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     const uint32_t rows = (nslices > 1u) ? rollout_batch : B;
                     const size_t elem_off = static_cast<size_t>(sl_i) * rollout_batch;
                     const size_t raw_off  = sl.obs.offset_bytes + t * step_obs_bytes + ((nslices > 1u) ? (static_cast<size_t>(sl_i) * slice_obs_bytes) : 0u);
-                    id<MTLBuffer> obuf = sl.obs.buf;
-                    size_t        ooff = raw_off;
-                    if (pnet.has_obs_rms) {
-                        BiasActParams bp{rows, obs_dim, obs_dim_pad, 1.0f};
-                        [enc setBuffer:sl.obs.buf           offset:raw_off                      atIndex:0];
-                        [enc setBuffer:pnet.r_obs_work.buf  offset:pnet.r_obs_work.offset_bytes atIndex:1];
-                        [enc setBuffer:pnet.rms_mean.buf    offset:pnet.rms_mean.offset_bytes   atIndex:2];
-                        [enc setBuffer:pnet.rms_inv_std.buf offset:pnet.rms_inv_std.offset_bytes atIndex:3];
-                        [enc setBytes:&bp length:sizeof(bp) atIndex:4];
-                        dispatch_2d(enc, pnet.pso_norm_obs_f16, obs_dim_pad, rows, 32u, 8u);
-                        obuf = pnet.r_obs_work.buf;
-                        ooff = pnet.r_obs_work.offset_bytes;
+                    if (pnet.can_fused_mlp_rollout()) {
+                        pnet.encode_rollout_mlp_fused_sample(
+                            enc, sl.obs.buf, raw_off,
+                            policy_rngs.buf, policy_rngs.offset_bytes + elem_off * sizeof(Pcg32),
+                            sl.actions.buf,  sl.actions.offset_bytes  + tb_act_off + elem_off * act_stride * sizeof(uint32_t),
+                            sl.logprobs.buf, sl.logprobs.offset_bytes + tb_f32_off + elem_off * sizeof(float),
+                            sl.values.buf,   sl.values.offset_bytes   + tb_f32_off + elem_off * sizeof(float),
+                            sl.masks.buf,    sl.masks.offset_bytes    + tb_mask_off + elem_off * mask_cols,
+                            pnet.has_obs_rms, has_mask, false
+                        );
+                    } else {
+                        id<MTLBuffer> obuf = sl.obs.buf;
+                        size_t        ooff = raw_off;
+                        if (pnet.has_obs_rms) {
+                            BiasActParams bp{rows, obs_dim, obs_dim_pad, 1.0f};
+                            [enc setBuffer:sl.obs.buf           offset:raw_off                      atIndex:0];
+                            [enc setBuffer:pnet.r_obs_work.buf  offset:pnet.r_obs_work.offset_bytes atIndex:1];
+                            [enc setBuffer:pnet.rms_mean.buf    offset:pnet.rms_mean.offset_bytes   atIndex:2];
+                            [enc setBuffer:pnet.rms_inv_std.buf offset:pnet.rms_inv_std.offset_bytes atIndex:3];
+                            [enc setBytes:&bp length:sizeof(bp) atIndex:4];
+                            dispatch_2d(enc, pnet.pso_norm_obs_f16, obs_dim_pad, rows, 32u, 8u);
+                            obuf = pnet.r_obs_work.buf;
+                            ooff = pnet.r_obs_work.offset_bytes;
+                        }
+                        const Tensor* xf = pnet.encode_rollout_mlp_in_enc(enc, obuf, ooff);
+                        pnet.encode_rollout_heads_sample(
+                            enc, xf,
+                            policy_rngs.buf, policy_rngs.offset_bytes + elem_off * sizeof(Pcg32),
+                            sl.actions.buf,  sl.actions.offset_bytes  + tb_act_off + elem_off * act_stride * sizeof(uint32_t),
+                            sl.logprobs.buf, sl.logprobs.offset_bytes + tb_f32_off + elem_off * sizeof(float),
+                            sl.values.buf,   sl.values.offset_bytes   + tb_f32_off + elem_off * sizeof(float),
+                            sl.masks.buf,    sl.masks.offset_bytes    + tb_mask_off + elem_off * mask_cols,
+                            has_mask, false
+                        );
                     }
-                    const Tensor* xf = pnet.encode_rollout_mlp_in_enc(enc, obuf, ooff);
-                    pnet.encode_rollout_heads_sample(
-                        enc, xf,
-                        policy_rngs.buf, policy_rngs.offset_bytes + elem_off * sizeof(Pcg32),
-                        sl.actions.buf,  sl.actions.offset_bytes  + tb_act_off + elem_off * act_stride * sizeof(uint32_t),
-                        sl.logprobs.buf, sl.logprobs.offset_bytes + tb_f32_off + elem_off * sizeof(float),
-                        sl.values.buf,   sl.values.offset_bytes   + tb_f32_off + elem_off * sizeof(float),
-                        sl.masks.buf,    sl.masks.offset_bytes    + tb_mask_off + elem_off * mask_cols,
-                        has_mask, false
-                    );
                 }
                 [enc setBuffer:env_states.buf    offset:env_states.offset_bytes                             atIndex:0];
                 [enc setBuffer:sl.actions.buf    offset:sl.actions.offset_bytes + tb_act_off                atIndex:1];
@@ -907,22 +922,30 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 const uint32_t rows = (nslices > 1u) ? rollout_batch : B;
                 const size_t elem_off = static_cast<size_t>(pol) * rollout_batch;
                 const size_t raw_off  = sl.obs.offset_bytes + T * step_obs_bytes + ((nslices > 1u) ? (static_cast<size_t>(pol) * slice_obs_bytes) : 0u);
-                id<MTLBuffer> obuf = sl.obs.buf;
-                size_t        ooff = raw_off;
-                if (pnet.has_obs_rms) {
-                    BiasActParams bp{rows, obs_dim, obs_dim_pad, 1.0f};
-                    [enc setBuffer:sl.obs.buf           offset:raw_off                      atIndex:0];
-                    [enc setBuffer:pnet.r_obs_work.buf  offset:pnet.r_obs_work.offset_bytes atIndex:1];
-                    [enc setBuffer:pnet.rms_mean.buf    offset:pnet.rms_mean.offset_bytes   atIndex:2];
-                    [enc setBuffer:pnet.rms_inv_std.buf offset:pnet.rms_inv_std.offset_bytes atIndex:3];
-                    [enc setBytes:&bp length:sizeof(bp) atIndex:4];
-                    dispatch_2d(enc, pnet.pso_norm_obs_f16, obs_dim_pad, rows, 32u, 8u);
-                    obuf = pnet.r_obs_work.buf;
-                    ooff = pnet.r_obs_work.offset_bytes;
+                if (pnet.can_fused_mlp_rollout()) {
+                    pnet.encode_rollout_mlp_fused_boot(
+                        enc, sl.obs.buf, raw_off,
+                        sl.last_value.buf, sl.last_value.offset_bytes + elem_off * sizeof(float),
+                        pnet.has_obs_rms
+                    );
+                } else {
+                    id<MTLBuffer> obuf = sl.obs.buf;
+                    size_t        ooff = raw_off;
+                    if (pnet.has_obs_rms) {
+                        BiasActParams bp{rows, obs_dim, obs_dim_pad, 1.0f};
+                        [enc setBuffer:sl.obs.buf           offset:raw_off                      atIndex:0];
+                        [enc setBuffer:pnet.r_obs_work.buf  offset:pnet.r_obs_work.offset_bytes atIndex:1];
+                        [enc setBuffer:pnet.rms_mean.buf    offset:pnet.rms_mean.offset_bytes   atIndex:2];
+                        [enc setBuffer:pnet.rms_inv_std.buf offset:pnet.rms_inv_std.offset_bytes atIndex:3];
+                        [enc setBytes:&bp length:sizeof(bp) atIndex:4];
+                        dispatch_2d(enc, pnet.pso_norm_obs_f16, obs_dim_pad, rows, 32u, 8u);
+                        obuf = pnet.r_obs_work.buf;
+                        ooff = pnet.r_obs_work.offset_bytes;
+                    }
+                    const Tensor* x_boot = pnet.encode_rollout_mlp_in_enc(enc, obuf, ooff);
+                    pnet.encode_rollout_critic_boot(enc, x_boot, sl.last_value.buf,
+                                                    sl.last_value.offset_bytes + elem_off * sizeof(float));
                 }
-                const Tensor* x_boot = pnet.encode_rollout_mlp_in_enc(enc, obuf, ooff);
-                pnet.encode_rollout_critic_boot(enc, x_boot, sl.last_value.buf,
-                                                sl.last_value.offset_bytes + elem_off * sizeof(float));
             }
             [enc endEncoding];
             return;
@@ -1302,6 +1325,18 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                                (gpu_obs_f16 || (!use_fp16 && obs_dim == obs_dim_pad)) &&
                                (!has_cobs || gpu_obs_f16 || (!use_fp16 && c_obs_dim == c_obs_pad));
 
+    float cur_ent_coef  = cfg.ent_coef;
+    float cur_clip_coef = cfg.clip_coef;
+    float cur_lr_base   = cfg.lr;
+
+    DistCtx dist;
+    if (!dist.init(cfg, nets, num_pols, ctx)) {
+        return result;
+    }
+    if (dist.enabled && dist.is_pbt) {
+        dist.pbt_init_hyperparams(cur_lr_base, cur_ent_coef, cur_clip_coef, cfg.seed);
+    }
+
     uint64_t adam_steps[MAX_POLICIES] = {};
     auto encode_ppo_train = [&](id<MTLCommandBuffer> cmd, uint32_t slot_idx, uint32_t buf_idx, float cur_lr) {
         RolloutSlot& sl = slots[slot_idx];
@@ -1323,9 +1358,9 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             pp.action_branches = act_spec.action_branches;
             pp.use_action_mask = has_mask ? 1u : 0u;
             pp.use_symlog      = pnet.use_symlog ? 1u : 0u;
-            pp.clip_coef       = cfg.clip_coef;
+            pp.clip_coef       = cur_clip_coef;
             pp.vf_coef         = cfg.vf_coef;
-            pp.ent_coef        = cfg.ent_coef;
+            pp.ent_coef        = cur_ent_coef;
             pp.grad_scale      = ppo_grad_scale;
             pp.kl_coef         = apply_kl ? cfg.kl_coef : 0.0f;
             for (uint32_t i = 0; i < MAX_ACT_BRANCHES; ++i) pp.branch_sizes[i] = act_spec.branch_sizes[i];
@@ -1617,6 +1652,13 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     m.difficulty         = cur_difficulty;
     m.num_policies       = num_pols;
     m.has_critic_obs     = has_cobs;
+    m.dist_active        = dist.enabled;
+    m.dist_is_pbt        = dist.is_pbt;
+    m.dist_rank          = dist.rank;
+    m.dist_world         = dist.world;
+    m.cluster_sps        = 0.0;
+    m.dist_sync_ms       = 0.0;
+    m.dist_exploits      = 0;
 
     Env0Snapshot env0{};
     const double t_global_start = now_sec();
@@ -1642,7 +1684,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
 
     double ema_rollout_ms = 0.0, ema_gae_ms = 0.0, ema_train_ms = 0.0, ema_sync_ms = 0.0;
     bool ema_init = false;
-    float adapt_lr = cfg.lr;
+    float adapt_lr = cur_lr_base;
     float best_score = -1e30f;
     uint32_t best_save_cd = 0u;
     uint32_t best_save_count = 0u;
@@ -1655,9 +1697,43 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     }
 
     auto compute_iter_lr = [&](uint32_t it) -> float {
-        if (cfg.target_kl > 0.0f) return adapt_lr;
+        if (cfg.target_kl > 0.0f || (dist.enabled && dist.is_pbt)) return adapt_lr;
         const float frac = 1.0f - static_cast<float>(it) / static_cast<float>(std::max(1u, total_iters));
-        return cfg.anneal_lr ? std::max(cfg.lr * frac, cfg.lr * 0.02f) : cfg.lr;
+        return cfg.anneal_lr ? std::max(cur_lr_base * frac, cur_lr_base * 0.02f) : cur_lr_base;
+    };
+
+    auto run_dist_sync = [&](uint32_t completed_it, bool is_last) {
+        if (!dist.enabled) return;
+        const bool due = (((completed_it + 1u) % dist.sync_every) == 0u) || is_last;
+        if (!due) return;
+        float local_sps_now = static_cast<float>(m.total_sps);
+        float score_now = (use_curr && curr_metric_idx >= 0) ? m.custom_metric_vals[curr_metric_idx] : m.ep_return;
+        DistSyncResult dr{};
+        if (dist.is_pbt) {
+            dr = dist.pbt_step(nets, ctx, completed_it + 1u, score_now, local_sps_now, adapt_lr, cur_ent_coef, cur_clip_coef);
+            if (!dr.ok) {
+                if (!cfg.quiet) std::printf("[metalpuffer-dist] rank %u: coordinator finished, continuing locally\n", dist.rank);
+                dist.close();
+                return;
+            }
+            if (dr.exploited) {
+                adapt_lr      = dr.new_lr;
+                cur_lr_base   = dr.new_lr;
+                cur_ent_coef  = dr.new_ent;
+                cur_clip_coef = dr.new_clip;
+            }
+        } else {
+            dr = dist.sync_step(nets, ctx, completed_it + 1u, local_sps_now, m.ep_return);
+            if (!dr.ok) {
+                std::fprintf(stderr, "[metalpuffer-dist] ERROR: rank %u lost peer during sync at iter %u\n",
+                             dist.rank, completed_it + 1u);
+                dist.close();
+                return;
+            }
+        }
+        m.cluster_sps   = dr.cluster_sps;
+        m.dist_sync_ms  = dr.sync_ms;
+        m.dist_exploits = dist.exploit_count;
     };
 
     auto finish_iter_metrics = [&](uint32_t finished_it, uint32_t buf_idx, float lr_used, int32_t opp_id_used,
@@ -1785,6 +1861,11 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             if (self_play && pos > 0 && static_cast<size_t>(pos) < sizeof(jbuf) - 64u) {
                 pos += std::snprintf(jbuf + pos, sizeof(jbuf) - static_cast<size_t>(pos), ",\"elo\":%.1f", m.elo);
             }
+            if (dist.enabled && pos > 0 && static_cast<size_t>(pos) < sizeof(jbuf) - 96u) {
+                pos += std::snprintf(jbuf + pos, sizeof(jbuf) - static_cast<size_t>(pos),
+                                     ",\"rank\":%u,\"cluster_sps\":%.1f,\"dist_sync_ms\":%.3f",
+                                     m.dist_rank, m.cluster_sps, m.dist_sync_ms);
+            }
             for (uint32_t c = 0; c < num_cm && pos > 0 && static_cast<size_t>(pos) < sizeof(jbuf) - 64u; ++c) {
                 pos += std::snprintf(jbuf + pos, sizeof(jbuf) - static_cast<size_t>(pos),
                                      ",\"%s\":%.5f", m.custom_metric_names[c].c_str(), m.custom_metric_vals[c]);
@@ -1877,6 +1958,15 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             prevRoll = curRoll; prevGae = curGae; prevTrain = curTrain;
             prev_split = measure_split;
             prev_it = it; prev_buf = buf_idx; prev_lr = cur_lr;
+
+            const bool is_last_it = (it + 1u == total_iters);
+            const bool dist_due   = dist.enabled && ((((it + 1u) % dist.sync_every) == 0u) || is_last_it);
+            if (dist_due) {
+                finish_prev_gpu(is_last_it, nil);
+                prevRoll = nil; prevGae = nil; prevTrain = nil;
+                run_dist_sync(it, is_last_it);
+                prev_end_wall = now_sec();
+            }
 
             if (m.had_nan) {
                 std::fprintf(stderr, "\n[metalpuffer] ERROR: NaN detected at iteration %u!\n", it);
@@ -1980,6 +2070,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     }
                 }
                 finish_iter_metrics(it, buf_idx, cur_lr, opp_id, iter_rollout_ms, iter_gae_ms, iter_train_ms, iter_sync_ms, (it + 1u == total_iters), nil);
+                run_dist_sync(it, (it + 1u == total_iters));
                 if (m.had_nan) {
                     std::fprintf(stderr, "\n[metalpuffer] ERROR: NaN detected at iteration %u!\n", it + 1u);
                     break;
@@ -1987,6 +2078,8 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             }
         }
     }
+
+    dist.close();
 
     if (log_fp) {
         std::fclose(log_fp);
@@ -2602,29 +2695,41 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 if (!h2h && use_fp16 && net.is_mlp() && !has_frontend && !has_cobs) {
                     id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
                     for (uint32_t st = 0; st < chunk_steps; ++st) {
-                        id<MTLBuffer> obuf = obs_buf.buf;
-                        size_t ooff = obs_buf.offset_bytes;
-                        if (net.has_obs_rms) {
-                            BiasActParams bp{B, obs_dim, obs_dim_pad, 1.0f};
-                            [enc setBuffer:obs_buf.buf         offset:obs_buf.offset_bytes         atIndex:0];
-                            [enc setBuffer:net.r_obs_work.buf  offset:net.r_obs_work.offset_bytes  atIndex:1];
-                            [enc setBuffer:net.rms_mean.buf    offset:net.rms_mean.offset_bytes    atIndex:2];
-                            [enc setBuffer:net.rms_inv_std.buf offset:net.rms_inv_std.offset_bytes atIndex:3];
-                            [enc setBytes:&bp length:sizeof(bp) atIndex:4];
-                            dispatch_2d(enc, net.pso_norm_obs_f16, obs_dim_pad, B, 32u, 8u);
-                            obuf = net.r_obs_work.buf;
-                            ooff = net.r_obs_work.offset_bytes;
+                        if (net.can_fused_mlp_rollout()) {
+                            net.encode_rollout_mlp_fused_sample(
+                                enc, obs_buf.buf, obs_buf.offset_bytes,
+                                rng_buf.buf,  rng_buf.offset_bytes,
+                                act_buf.buf,  act_buf.offset_bytes,
+                                lp_buf.buf,   lp_buf.offset_bytes,
+                                val_buf.buf,  val_buf.offset_bytes,
+                                mask_buf.buf, mask_buf.offset_bytes,
+                                net.has_obs_rms, has_mask, cfg.eval_deterministic
+                            );
+                        } else {
+                            id<MTLBuffer> obuf = obs_buf.buf;
+                            size_t ooff = obs_buf.offset_bytes;
+                            if (net.has_obs_rms) {
+                                BiasActParams bp{B, obs_dim, obs_dim_pad, 1.0f};
+                                [enc setBuffer:obs_buf.buf         offset:obs_buf.offset_bytes         atIndex:0];
+                                [enc setBuffer:net.r_obs_work.buf  offset:net.r_obs_work.offset_bytes  atIndex:1];
+                                [enc setBuffer:net.rms_mean.buf    offset:net.rms_mean.offset_bytes    atIndex:2];
+                                [enc setBuffer:net.rms_inv_std.buf offset:net.rms_inv_std.offset_bytes atIndex:3];
+                                [enc setBytes:&bp length:sizeof(bp) atIndex:4];
+                                dispatch_2d(enc, net.pso_norm_obs_f16, obs_dim_pad, B, 32u, 8u);
+                                obuf = net.r_obs_work.buf;
+                                ooff = net.r_obs_work.offset_bytes;
+                            }
+                            const Tensor* xf = net.encode_rollout_mlp_in_enc(enc, obuf, ooff);
+                            net.encode_rollout_heads_sample(
+                                enc, xf,
+                                rng_buf.buf,  rng_buf.offset_bytes,
+                                act_buf.buf,  act_buf.offset_bytes,
+                                lp_buf.buf,   lp_buf.offset_bytes,
+                                val_buf.buf,  val_buf.offset_bytes,
+                                mask_buf.buf, mask_buf.offset_bytes,
+                                has_mask, cfg.eval_deterministic
+                            );
                         }
-                        const Tensor* xf = net.encode_rollout_mlp_in_enc(enc, obuf, ooff);
-                        net.encode_rollout_heads_sample(
-                            enc, xf,
-                            rng_buf.buf,  rng_buf.offset_bytes,
-                            act_buf.buf,  act_buf.offset_bytes,
-                            lp_buf.buf,   lp_buf.offset_bytes,
-                            val_buf.buf,  val_buf.offset_bytes,
-                            mask_buf.buf, mask_buf.offset_bytes,
-                            has_mask, cfg.eval_deterministic
-                        );
                         [enc setBuffer:env_states.buf   offset:env_states.offset_bytes   atIndex:0];
                         [enc setBuffer:act_buf.buf      offset:act_buf.offset_bytes      atIndex:1];
                         [enc setBuffer:obs_buf.buf      offset:obs_buf.offset_bytes      atIndex:2];

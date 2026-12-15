@@ -341,7 +341,14 @@ static void print_usage() {
         "  --deterministic         Greedy argmax / Gaussian mean in --eval mode (default)\n"
         "  --stochastic            Sample stochastically in --eval mode\n"
         "  --web <port>            Launch zero-dependency HTTP/SSE Canvas dashboard\n"
-        "  --no-tui                Force plain scrolling logs instead of ANSI TUI\n"
+        "  --no-tui                Force plain scrolling logs instead of ANSI TUI\n\n"
+        "Multi-Mac Distributed Metal Cluster (Zero-Dependency POSIX TCP / Thunderbolt Bridge):\n"
+        "  --dist-master <h:port>  Master node address (e.g. 169.254.1.1:29500 or 127.0.0.1:29500)\n"
+        "  --dist-rank <r>         Rank of this Mac (0 = master coordinator + worker, 1..W-1 = workers)\n"
+        "  --dist-world <W>        Total Macs/ranks in cluster (W >= 2)\n"
+        "  --dist-mode <m>         sync (Local-SGD / DiLoCo-PPO) | pbt (async heterogeneous PBT)\n"
+        "  --sync-every <K>        Iterations between AllReduce / PBT updates (default: 4)\n"
+        "  --dist-momentum <beta>  DiLoCo outer momentum in sync mode (0.0 = exact FedAvg; e.g. 0.5)\n"
         "  --help                  Show this message\n"
     );
 }
@@ -573,6 +580,22 @@ int main(int argc, char** argv) {
             cfg.web_port = static_cast<uint32_t>(std::strtoul(need_val("--web"), nullptr, 10));
         } else if (a == "--no-tui") {
             cfg.no_tui = true;
+        } else if (a == "--dist-master") {
+            cfg.dist_master = need_val("--dist-master");
+        } else if (a == "--dist-rank") {
+            cfg.dist_rank = static_cast<uint32_t>(std::strtoul(need_val("--dist-rank"), nullptr, 10));
+        } else if (a == "--dist-world") {
+            cfg.dist_world = static_cast<uint32_t>(std::strtoul(need_val("--dist-world"), nullptr, 10));
+        } else if (a == "--dist-mode") {
+            cfg.dist_mode = need_val("--dist-mode");
+            if (cfg.dist_mode != "sync" && cfg.dist_mode != "pbt") {
+                std::fprintf(stderr, "Unknown --dist-mode '%s' (expected: sync, pbt)\n", cfg.dist_mode.c_str());
+                return 1;
+            }
+        } else if (a == "--sync-every") {
+            cfg.dist_sync_every = static_cast<uint32_t>(std::strtoul(need_val("--sync-every"), nullptr, 10));
+        } else if (a == "--dist-momentum") {
+            cfg.dist_momentum = std::strtof(need_val("--dist-momentum"), nullptr);
         } else {
             std::fprintf(stderr, "Unknown option: %s (try --help)\n", a.c_str());
             return 1;
@@ -649,6 +672,12 @@ int main(int argc, char** argv) {
     }
     if (m.num_policies > 1u) {
         std::printf(" | pols=%u", m.num_policies);
+    }
+    if (m.dist_active) {
+        std::printf(" | dist=%s(r%u/%u, cluster_sps=%.0f, sync=%.2fms",
+                    m.dist_is_pbt ? "pbt" : "sync", m.dist_rank, m.dist_world, m.cluster_sps, m.dist_sync_ms);
+        if (m.dist_is_pbt) std::printf(", exploits=%llu", static_cast<unsigned long long>(m.dist_exploits));
+        std::printf(")");
     }
     for (uint32_t c = 0; c < m.num_custom_metrics; ++c) {
         std::printf(" | %s=%.3f", m.custom_metric_names[c].c_str(), m.custom_metric_vals[c]);

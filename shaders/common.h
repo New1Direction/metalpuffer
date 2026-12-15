@@ -186,6 +186,61 @@ typedef struct {
 } SgmGemmParams;
 
 typedef struct {
+    uint32_t M;
+    uint32_t N;
+    uint32_t K;
+    uint32_t add_bias;
+} SgmLinearParams;
+
+typedef struct {
+    uint32_t M;
+    uint32_t N;
+    uint32_t K;
+    uint32_t dy_stride;
+    uint32_t mode; // 0=overwrite, 1=accum(+=), 2=fused SiLU bwd, 3=accum + fused SiLU bwd
+    uint32_t pad0;
+} SgmDxParams;
+
+typedef struct {
+    uint32_t M;
+    uint32_t N;
+    uint32_t K;
+    uint32_t dy_stride;
+    uint32_t split_k;
+    uint32_t write_db;
+    float    scale;
+    uint32_t pad0;
+} SgmDwParams;
+
+typedef struct {
+    uint32_t N;
+    uint32_t H;
+    uint32_t O;
+    uint32_t dy_stride;
+    uint32_t has_critic;
+    uint32_t do_silu;
+} TrainHeadsParams;
+
+typedef struct {
+    uint32_t B;
+    uint32_t obs_dim;
+    uint32_t obs_dim_pad;
+    uint32_t num_layers;
+    uint32_t use_obs_rms;
+    uint32_t boot_only;      // 0 = full actor+critic+sample, 1 = critic bootstrap only
+    uint32_t w_enc_off;      // element offset (offset_bytes >> 2)
+    uint32_t b_enc_off;
+    uint32_t w_blk_off[8];
+    uint32_t b_blk_off[8];
+    uint32_t w_act_off;
+    uint32_t b_act_off;
+    uint32_t w_crt_off;
+    uint32_t b_crt_off;
+    uint32_t log_std_off;
+    uint32_t pad0;
+} FusedRolloutParams;
+
+typedef struct {
     uint32_t N;
     uint32_t C_in;
     uint32_t H_in;

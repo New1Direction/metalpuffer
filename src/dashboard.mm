@@ -523,6 +523,10 @@ static void render_log_line(const RuntimeMetrics& m) {
     if (m.has_critic_obs) {
         std::printf(" | CTDE");
     }
+    if (m.dist_active) {
+        std::printf(" | r%u/%u csps=%.0f(%.2fms)", m.dist_rank, m.dist_world, m.cluster_sps, m.dist_sync_ms);
+        if (m.dist_is_pbt) std::printf(" exp=%llu", static_cast<unsigned long long>(m.dist_exploits));
+    }
     for (uint32_t c = 0; c < m.num_custom_metrics; ++c) {
         std::printf(" | %s=%.3f", m.custom_metric_names[c].c_str(), m.custom_metric_vals[c]);
     }
