@@ -1,0 +1,12 @@
+# Build artifacts
+metalpuffer
+*.o
+*.air
+default.metallib
+
+# Checkpoints & sweep outputs
+*.ckpt
+sweeps/
+
+# macOS
+.DS_Store

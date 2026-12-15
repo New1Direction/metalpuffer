@@ -1,0 +1,228 @@
+#ifndef METALPUFFER_COMMON_H
+#define METALPUFFER_COMMON_H
+
+#ifdef __METAL_VERSION__
+#include <metal_stdlib>
+using namespace metal;
+#define MP_THREAD thread
+#define MP_DEVICE device
+#define MP_CONST  constant
+#define MP_INLINE inline
+#else
+#include <stdint.h>
+#include <stddef.h>
+#include <math.h>
+#define MP_THREAD
+#define MP_DEVICE
+#define MP_CONST  const
+#define MP_INLINE static inline
+#endif
+
+// ============================================================================
+// Environment Constants
+// ============================================================================
+#define ENV_SQUARED  0u
+#define ENV_SNAKE    1u
+#define ENV_BREAKOUT 2u
+
+#define SQUARED_GRID     11
+#define SQUARED_OBS_DIM  16u
+#define SQUARED_ACTIONS  4u
+#define SQUARED_MAX_STEP 64u
+
+#define SNAKE_GRID       12
+#define SNAKE_CELLS      144
+#define SNAKE_OBS_DIM    448u
+#define SNAKE_ACTIONS    4u
+#define SNAKE_STARVE     120u
+
+#define BREAKOUT_ROWS    4
+#define BREAKOUT_COLS    8
+#define BREAKOUT_BRICKS  32
+#define BREAKOUT_OBS_DIM 37u
+#define BREAKOUT_ACTIONS 3u
+#define BREAKOUT_MAX_STEP 1000u
+
+#define STATS_RING_SIZE  16384u
+#define STATS_RING_MASK  (STATS_RING_SIZE - 1u)
+
+// ============================================================================
+// PCG32 Inline RNG (Bit-Exact Across C11 CPU & Metal GPU)
+// ============================================================================
+typedef struct {
+    uint64_t state;
+    uint64_t inc;
+} Pcg32;
+
+MP_INLINE uint32_t pcg32_next(MP_THREAD Pcg32* rng) {
+    uint64_t oldstate = rng->state;
+    rng->state = oldstate * 6364136223846793005ULL + (rng->inc | 1ULL);
+    uint32_t xorshifted = (uint32_t)(((oldstate >> 18u) ^ oldstate) >> 27u);
+    uint32_t rot = (uint32_t)(oldstate >> 59u);
+    return (xorshifted >> rot) | (xorshifted << ((32u - rot) & 31u));
+}
+
+MP_INLINE void pcg32_seed(MP_THREAD Pcg32* rng, uint64_t initstate, uint64_t initseq) {
+    rng->state = 0ULL;
+    rng->inc = (initseq << 1u) | 1ULL;
+    (void)pcg32_next(rng);
+    rng->state += initstate;
+    (void)pcg32_next(rng);
+}
+
+MP_INLINE float pcg32_uniform(MP_THREAD Pcg32* rng) {
+    return (float)(pcg32_next(rng) >> 8u) * (1.0f / 16777216.0f);
+}
+
+MP_INLINE uint32_t pcg32_bounded(MP_THREAD Pcg32* rng, uint32_t bound) {
+    uint32_t threshold = (0u - bound) % bound;
+    for (;;) {
+        uint32_t r = pcg32_next(rng);
+        if (r >= threshold) {
+            return r % bound;
+        }
+    }
+}
+
+// ============================================================================
+// Environment State Structs (Identical Layout on CPU & GPU)
+// ============================================================================
+typedef struct {
+    Pcg32    rng;
+    int32_t  ax;
+    int32_t  ay;
+    int32_t  tx;
+    int32_t  ty;
+    uint32_t step;
+    float    ep_return;
+} SquaredState;
+
+typedef struct {
+    Pcg32    rng;
+    uint8_t  body_x[SNAKE_CELLS];
+    uint8_t  body_y[SNAKE_CELLS];
+    uint8_t  grid[SNAKE_CELLS];
+    uint16_t head_idx;
+    uint16_t length;
+    uint16_t steps_since_food;
+    uint16_t ep_len;
+    uint8_t  dir;
+    uint8_t  food_x;
+    uint8_t  food_y;
+    uint8_t  pad0;
+    float    ep_return;
+} SnakeState;
+
+typedef struct {
+    Pcg32    rng;
+    float    paddle_x;
+    float    ball_x;
+    float    ball_y;
+    float    ball_vx;
+    float    ball_vy;
+    uint8_t  bricks[BREAKOUT_BRICKS];
+    uint16_t bricks_left;
+    uint16_t step;
+    uint16_t steps_since_hit;
+    uint16_t pad0;
+    float    ep_return;
+} BreakoutState;
+
+// ============================================================================
+// Episode Stats Ring Buffer (Shared UMA)
+// ============================================================================
+typedef struct {
+#ifdef __METAL_VERSION__
+    atomic_uint write_idx;
+#else
+    uint32_t write_idx;
+#endif
+    uint32_t pad[3];
+    float    returns[STATS_RING_SIZE];
+    float    lengths[STATS_RING_SIZE];
+} EpisodeStatsBuf;
+
+// ============================================================================
+// Kernel Uniform Parameter Structs
+// ============================================================================
+typedef struct {
+    uint32_t N;
+    uint32_t D;
+} BiasActParams;
+
+typedef struct {
+    uint32_t T;
+    uint32_t B;
+    uint32_t H;
+} MinGRUParams;
+
+typedef struct {
+    uint32_t N;
+    uint32_t H;
+} HighwayParams;
+
+typedef struct {
+    uint32_t B;
+    uint32_t A;
+    uint32_t step_seed_lo;
+    uint32_t step_seed_hi;
+} SampleParams;
+
+typedef struct {
+    uint32_t num_envs;
+    uint32_t obs_dim;
+    uint32_t seed_lo;
+    uint32_t seed_hi;
+} EnvKernelParams;
+
+typedef struct {
+    uint32_t T;
+    uint32_t B;
+    float    gamma;
+    float    gae_lambda;
+} GaeParams;
+
+typedef struct {
+    uint32_t T;
+    uint32_t B_total;
+    uint32_t MB;
+    uint32_t obs_dim;
+    uint32_t H;
+    uint32_t L;
+    uint32_t mb_offset;
+} GatherParams;
+
+typedef struct {
+    uint32_t N;
+    uint32_t A;
+    float    clip_coef;
+    float    vf_coef;
+    float    ent_coef;
+    uint32_t normalize_adv;
+} PpoLossParams;
+
+typedef struct {
+    uint32_t total_params;
+    uint32_t num_groups;
+    float    lr;
+    float    beta1;
+    float    beta2;
+    float    eps;
+    float    weight_decay;
+    float    max_grad_norm;
+    float    bc1_inv; // 1 / (1 - beta1^step)
+    float    bc2_inv; // 1 / (1 - beta2^step)
+} AdamWParams;
+
+typedef struct {
+    float pg_loss;
+    float vf_loss;
+    float ent_loss;
+    float approx_kl;
+    float clipfrac;
+    float grad_norm;
+    float adv_mean;
+    float adv_inv_std;
+} PpoMetricsBuf;
+
+#endif // METALPUFFER_COMMON_H
