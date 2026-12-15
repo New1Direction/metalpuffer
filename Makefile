@@ -4,7 +4,7 @@ CXXFLAGS := -O3 -std=c++20 -fobjc-arc -Wall -Wextra -fno-exceptions
 LDFLAGS  := -framework Metal -framework MetalPerformanceShaders -framework Foundation -framework Accelerate
 
 SRCS     := src/main.mm src/network.mm src/ppo.mm src/protein.mm src/dashboard.mm src/tests.mm
-HDRS     := src/arena.hpp src/metal_ctx.hpp shaders/common.h envs/puffer_env.h envs/plugin_abi.h envs/squared.h envs/snake.h envs/breakout.h
+HDRS     := src/arena.hpp src/metal_ctx.hpp src/replay_inspector.hpp shaders/common.h envs/puffer_env.h envs/plugin_abi.h envs/squared.h envs/snake.h envs/breakout.h
 SHADERS  := shaders/puffernet.metal shaders/ppo.metal shaders/envs.metal
 OBJS     := $(SRCS:.mm=.o)
 

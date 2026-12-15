@@ -311,6 +311,8 @@ static inline void ppo_sample_eval(
     device const float*     returns,
     device const float*     log_std_buf,
     device const uint8_t*   mb_masks,
+    device const float*     ref_logits,
+    device const float*     ref_log_std,
     float                   adv_mean,
     float                   adv_inv_std,
     uint                    i,
@@ -327,12 +329,14 @@ static inline void ppo_sample_eval(
     uint O = p.actor_out_dim;
     uint base = i * O;
     float clip_c = p.clip_coef;
-    float vf_c = p.vf_coef;
-    float ent_c = p.ent_coef;
-    float adv = (advantages[i] - adv_mean) * adv_inv_std;
+    float vf_c   = p.vf_coef;
+    float ent_c  = p.ent_coef;
+    float kl_c   = p.kl_coef;
+    float adv    = (advantages[i] - adv_mean) * adv_inv_std;
 
-    if (p.action_type == ACT_CONTINUOUS) {
+    if (mp_is_continuous(p.action_type)) {
         uint D = p.action_branches;
+        bool squashed = (p.action_type == ACT_CONTINUOUS_TANH);
         device const float* act_f = (device const float*)actions_raw + i * D;
         const float half_log_2pi = 0.9189385332f;
         float new_lp = 0.0f;
@@ -344,10 +348,18 @@ static inline void ppo_sample_eval(
             float mu = logits[base + d];
             float ls = clamp(log_std_buf[d], -4.0f, 1.5f);
             float inv_s = exp(-ls);
-            float u = (act_f[d] - mu) * inv_s;
+            float raw_a = act_f[d];
+            float log_det = 0.0f;
+            if (squashed) {
+                float ac = clamp(raw_a, -0.99991f, 0.99991f);
+                raw_a = 0.5f * log((1.0f + ac) / (1.0f - ac));
+                float ax = fabs(raw_a);
+                log_det = 2.0f * (0.69314718056f - ax - log(1.0f + exp(-2.0f * ax)));
+            }
+            float u = (raw_a - mu) * inv_s;
             u_arr[d] = u;
             inv_std_arr[d] = inv_s;
-            new_lp += -0.5f * u * u - ls - half_log_2pi;
+            new_lp += -0.5f * u * u - ls - half_log_2pi - log_det;
             ent    += ls + 0.5f + half_log_2pi;
         }
 
@@ -362,22 +374,42 @@ static inline void ppo_sample_eval(
         float pg_loss = (pg_is_clipped && pg2 > pg1) ? pg2 : pg1;
         float g_logp  = (pg_is_clipped && pg2 > pg1) ? 0.0f : (-adv * ratio);
 
+        float ref_kl_pen = 0.0f;
         for (uint d = 0u; d < D; ++d) {
-            d_out_f32[d] = g_logp * u_arr[d] * inv_std_arr[d];
+            float dm = g_logp * u_arr[d] * inv_std_arr[d];
             float raw_ls = log_std_buf[d];
             bool in_bounds = (raw_ls > -4.0f && raw_ls < 1.5f);
-            acc_dls[d] += in_bounds ? (g_logp * (u_arr[d] * u_arr[d] - 1.0f) - ent_c) : 0.0f;
+            float dls = in_bounds ? (g_logp * (u_arr[d] * u_arr[d] - 1.0f) - ent_c) : 0.0f;
+
+            if (kl_c > 0.0f) {
+                float mu   = logits[base + d];
+                float mu_r = ref_logits[base + d];
+                float ls   = clamp(raw_ls, -4.0f, 1.5f);
+                float ls_r = clamp(ref_log_std[d], -4.0f, 1.5f);
+                float var   = exp(2.0f * ls);
+                float inv_vr = exp(-2.0f * ls_r);
+                float diff = mu - mu_r;
+                ref_kl_pen += (ls_r - ls + 0.5f * (var + diff * diff) * inv_vr - 0.5f);
+                dm += kl_c * diff * inv_vr;
+                if (in_bounds) dls += kl_c * (var * inv_vr - 1.0f);
+            }
+            d_out_f32[d] = dm;
+            acc_dls[d]  += dls;
         }
-        *out_pg = pg_loss; *out_ent = ent; *out_kl = approx_kl; *out_cf = clipfrac;
+        *out_pg = pg_loss + kl_c * ref_kl_pen;
+        *out_ent = ent; *out_kl = approx_kl; *out_cf = clipfrac;
     } else {
         uint K = p.action_branches;
         device const int32_t* act_i = (device const int32_t*)actions_raw + i * K;
         float probs[MAX_ACT_HEAD_DIM];
         float logps[MAX_ACT_HEAD_DIM];
+        float ref_logps[MAX_ACT_HEAD_DIM];
         uint8_t legal_arr[MAX_ACT_HEAD_DIM];
         float br_ent[MAX_ACT_BRANCHES];
+        float br_ref_kl[MAX_ACT_BRANCHES];
         float new_lp = 0.0f;
         float ent = 0.0f;
+        float total_ref_kl = 0.0f;
 
         uint off = 0u;
         for (uint br = 0u; br < K; ++br) {
@@ -421,6 +453,30 @@ static inline void ppo_sample_eval(
             br_ent[br] = eb;
             ent += eb;
             new_lp += logps[off + (uint)act_i[br]];
+
+            float kl_b = 0.0f;
+            if (kl_c > 0.0f) {
+                float rmax = -1e30f;
+                for (uint a = 0u; a < bs; ++a) {
+                    if (legal_arr[off + a] != 0u) rmax = max(rmax, ref_logits[base + off + a]);
+                }
+                float rsum = 0.0f;
+                for (uint a = 0u; a < bs; ++a) {
+                    if (legal_arr[off + a] != 0u) rsum += exp(ref_logits[base + off + a] - rmax);
+                }
+                float rlse = rmax + log(rsum);
+                for (uint a = 0u; a < bs; ++a) {
+                    if (legal_arr[off + a] != 0u) {
+                        float rlp = ref_logits[base + off + a] - rlse;
+                        ref_logps[off + a] = rlp;
+                        kl_b += probs[off + a] * (logps[off + a] - rlp);
+                    } else {
+                        ref_logps[off + a] = 0.0f;
+                    }
+                }
+                total_ref_kl += kl_b;
+            }
+            br_ref_kl[br] = kl_b;
             off += bs;
         }
 
@@ -440,17 +496,23 @@ static inline void ppo_sample_eval(
             uint bs = p.branch_sizes[br];
             uint chosen = (uint)act_i[br];
             float eb = br_ent[br];
+            float kl_b = br_ref_kl[br];
             for (uint a = 0u; a < bs; ++a) {
                 if (legal_arr[off + a] != 0u) {
                     float ind = (a == chosen) ? 1.0f : 0.0f;
-                    d_out_f32[off + a] = g_logp * (ind - probs[off + a]) + ent_c * probs[off + a] * (logps[off + a] + eb);
+                    float dl = g_logp * (ind - probs[off + a]) + ent_c * probs[off + a] * (logps[off + a] + eb);
+                    if (kl_c > 0.0f) {
+                        dl += kl_c * probs[off + a] * ((logps[off + a] - ref_logps[off + a]) - kl_b);
+                    }
+                    d_out_f32[off + a] = dl;
                 } else {
                     d_out_f32[off + a] = 0.0f;
                 }
             }
             off += bs;
         }
-        *out_pg = pg_loss; *out_ent = ent; *out_kl = approx_kl; *out_cf = clipfrac;
+        *out_pg = pg_loss + kl_c * total_ref_kl;
+        *out_ent = ent; *out_kl = approx_kl; *out_cf = clipfrac;
     }
 
     // Clipped Value Loss (Raw or Symlog Space)
@@ -483,6 +545,8 @@ kernel void ppo_loss_grad_p1(
     device const float*         log_std      [[buffer(11)]],
     constant PpoLossParams&     p            [[buffer(12)]],
     device const uint8_t*       mb_masks     [[buffer(13)]],
+    device const float*         ref_logits   [[buffer(14)]],
+    device const float*         ref_log_std  [[buffer(15)]],
     uint gid [[threadgroup_position_in_grid]],
     uint lid [[thread_position_in_threadgroup]],
     uint num_groups [[threadgroups_per_grid]],
@@ -505,7 +569,8 @@ kernel void ppo_loss_grad_p1(
         float d_head[MAX_ACT_HEAD_DIM];
         float dv, pg, vf, ent, kl, cf;
         ppo_sample_eval(logits, values, actions, old_logprobs, old_values, advantages, returns, log_std, mb_masks,
-                        adv_mean, adv_inv_std, i, p, d_head, &dv, acc_dls, &pg, &vf, &ent, &kl, &cf);
+                        ref_logits, ref_log_std, adv_mean, adv_inv_std, i, p,
+                        d_head, &dv, acc_dls, &pg, &vf, &ent, &kl, &cf);
         for (uint o = 0u; o < O; ++o) d_logits[i * O + o] = d_head[o] * gscale;
         d_values[i] = dv * gscale;
         acc_pg += pg; acc_vf += vf; acc_ent += ent; acc_kl += kl; acc_cf += cf;
@@ -523,7 +588,7 @@ kernel void ppo_loss_grad_p1(
         for (uint k = 0u; k < 5u; ++k) partial_m[gid * 21u + k] = s_m[k][0];
     }
 
-    if (p.action_type == ACT_CONTINUOUS) {
+    if (mp_is_continuous(p.action_type)) {
         uint D = p.action_branches;
         for (uint d = 0u; d < D; ++d) {
             s_dls[lid] = acc_dls[d];
@@ -553,6 +618,8 @@ kernel void ppo_loss_grad_p1_f16(
     device const float*         log_std      [[buffer(11)]],
     constant PpoLossParams&     p            [[buffer(12)]],
     device const uint8_t*       mb_masks     [[buffer(13)]],
+    device const float*         ref_logits   [[buffer(14)]],
+    device const float*         ref_log_std  [[buffer(15)]],
     uint gid [[threadgroup_position_in_grid]],
     uint lid [[thread_position_in_threadgroup]],
     uint num_groups [[threadgroups_per_grid]],
@@ -575,7 +642,8 @@ kernel void ppo_loss_grad_p1_f16(
         float d_head[MAX_ACT_HEAD_DIM];
         float dv, pg, vf, ent, kl, cf;
         ppo_sample_eval(logits, values, actions, old_logprobs, old_values, advantages, returns, log_std, mb_masks,
-                        adv_mean, adv_inv_std, i, p, d_head, &dv, acc_dls, &pg, &vf, &ent, &kl, &cf);
+                        ref_logits, ref_log_std, adv_mean, adv_inv_std, i, p,
+                        d_head, &dv, acc_dls, &pg, &vf, &ent, &kl, &cf);
         uint out_base = i * O_pad;
         for (uint o = 0u; o < O; ++o)     d_logits_f16[out_base + o] = half(d_head[o] * gscale);
         for (uint o = O; o < O_pad; ++o)  d_logits_f16[out_base + o] = half(0.0h);
@@ -596,7 +664,223 @@ kernel void ppo_loss_grad_p1_f16(
         for (uint k = 0u; k < 5u; ++k) partial_m[gid * 21u + k] = s_m[k][0];
     }
 
-    if (p.action_type == ACT_CONTINUOUS) {
+    if (mp_is_continuous(p.action_type)) {
+        uint D = p.action_branches;
+        for (uint d = 0u; d < D; ++d) {
+            s_dls[lid] = acc_dls[d];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for (uint s = tg_size >> 1u; s > 0u; s >>= 1u) {
+                if (lid < s) s_dls[lid] += s_dls[lid + s];
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+            if (lid == 0u) partial_m[gid * 21u + 5u + d] = s_dls[0];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+    }
+}
+
+// ============================================================================
+// Behavior Cloning Loss + Exact Analytical Gradients (FP32 & FP16)
+// ============================================================================
+static inline void bc_sample_eval(
+    device const float*     logits,
+    device const void*      actions_raw,
+    device const float*     log_std_buf,
+    device const uint8_t*   mb_masks,
+    uint                    i,
+    constant PpoLossParams& p,
+    thread float*           d_out_f32,
+    thread float*           acc_dls,
+    thread float*           out_nll,
+    thread float*           out_ent,
+    thread float*           out_acc
+) {
+    uint O = p.actor_out_dim;
+    uint base = i * O;
+    float ent_c = p.ent_coef;
+
+    if (mp_is_continuous(p.action_type)) {
+        uint D = p.action_branches;
+        bool squashed = (p.action_type == ACT_CONTINUOUS_TANH);
+        device const float* act_f = (device const float*)actions_raw + i * D;
+        const float half_log_2pi = 0.9189385332f;
+        float nll = 0.0f, ent = 0.0f, mse = 0.0f;
+        for (uint d = 0u; d < D; ++d) {
+            float mu = logits[base + d];
+            float raw_ls = log_std_buf[d];
+            float ls = clamp(raw_ls, -4.0f, 1.5f);
+            float inv_s = exp(-ls);
+            float raw_a = act_f[d];
+            float log_det = 0.0f;
+            if (squashed) {
+                float ac = clamp(raw_a, -0.99991f, 0.99991f);
+                raw_a = 0.5f * log((1.0f + ac) / (1.0f - ac));
+                float ax = fabs(raw_a);
+                log_det = 2.0f * (0.69314718056f - ax - log(1.0f + exp(-2.0f * ax)));
+            }
+            float u = (raw_a - mu) * inv_s;
+            nll += 0.5f * u * u + ls + half_log_2pi + log_det;
+            ent += ls + 0.5f + half_log_2pi;
+            float pred_a = squashed ? tanh(mu) : mu;
+            float diff_a = pred_a - act_f[d];
+            mse += diff_a * diff_a;
+            d_out_f32[d] = -u * inv_s;
+            bool in_bounds = (raw_ls > -4.0f && raw_ls < 1.5f);
+            acc_dls[d] += in_bounds ? (1.0f - u * u - ent_c) : 0.0f;
+        }
+        *out_nll = nll; *out_ent = ent; *out_acc = mse / (float)D;
+    } else {
+        uint K = p.action_branches;
+        device const int32_t* act_i = (device const int32_t*)actions_raw + i * K;
+        float nll = 0.0f, ent = 0.0f, match_cnt = 0.0f;
+        uint off = 0u;
+        for (uint br = 0u; br < K; ++br) {
+            uint bs = p.branch_sizes[br];
+            bool any_legal = false;
+            if (p.use_action_mask != 0u) {
+                for (uint a = 0u; a < bs; ++a) if (mb_masks[base + off + a] != 0u) { any_legal = true; break; }
+            }
+            bool apply_mask = (p.use_action_mask != 0u) && any_legal;
+
+            float max_l = -1e30f;
+            uint argmax = 0u;
+            uint8_t lg_arr[MAX_ACT_HEAD_DIM];
+            for (uint a = 0u; a < bs; ++a) {
+                uint8_t lg = (!apply_mask || mb_masks[base + off + a] != 0u) ? 1u : 0u;
+                lg_arr[a] = lg;
+                if (lg != 0u) {
+                    float v = logits[base + off + a];
+                    if (v > max_l) { max_l = v; argmax = a; }
+                }
+            }
+            float sum_e = 0.0f;
+            for (uint a = 0u; a < bs; ++a) if (lg_arr[a] != 0u) sum_e += exp(logits[base + off + a] - max_l);
+            float lse = max_l + log(sum_e);
+
+            float eb = 0.0f;
+            float prs[MAX_ACT_HEAD_DIM], lps[MAX_ACT_HEAD_DIM];
+            for (uint a = 0u; a < bs; ++a) {
+                if (lg_arr[a] != 0u) {
+                    float lp = logits[base + off + a] - lse;
+                    float pr = exp(lp);
+                    lps[a] = lp; prs[a] = pr; eb -= pr * lp;
+                } else {
+                    lps[a] = 0.0f; prs[a] = 0.0f;
+                }
+            }
+            uint chosen = (uint)act_i[br];
+            nll -= lps[chosen];
+            ent += eb;
+            if (argmax == chosen) match_cnt += 1.0f;
+            for (uint a = 0u; a < bs; ++a) {
+                if (lg_arr[a] != 0u) {
+                    float ind = (a == chosen) ? 1.0f : 0.0f;
+                    d_out_f32[off + a] = (prs[a] - ind) + ent_c * prs[a] * (lps[a] + eb);
+                } else {
+                    d_out_f32[off + a] = 0.0f;
+                }
+            }
+            off += bs;
+        }
+        *out_nll = nll; *out_ent = ent; *out_acc = match_cnt / (float)K;
+    }
+}
+
+kernel void bc_loss_grad_p1(
+    device const float*     logits    [[buffer(0)]],
+    device const void*      actions   [[buffer(1)]],
+    device float*           d_logits  [[buffer(2)]],
+    device float*           d_values  [[buffer(3)]],
+    device float*           partial_m [[buffer(4)]], // [128 * 21]
+    device const float*     log_std   [[buffer(5)]],
+    constant PpoLossParams& p         [[buffer(6)]],
+    device const uint8_t*   mb_masks  [[buffer(7)]],
+    uint gid [[threadgroup_position_in_grid]],
+    uint lid [[thread_position_in_threadgroup]],
+    uint num_groups [[threadgroups_per_grid]],
+    uint tg_size [[threads_per_threadgroup]]
+) {
+    threadgroup float s_m[5][256];
+    threadgroup float s_dls[256];
+    float acc_nll = 0.0f, acc_ent = 0.0f, acc_acc = 0.0f;
+    float acc_dls[MAX_CONT_DIM];
+    for (uint d = 0u; d < MAX_CONT_DIM; ++d) acc_dls[d] = 0.0f;
+
+    uint N = p.N, O = p.actor_out_dim;
+    float gscale = p.grad_scale;
+    uint stride = num_groups * tg_size;
+    for (uint i = gid * tg_size + lid; i < N; i += stride) {
+        float d_head[MAX_ACT_HEAD_DIM];
+        float nll, ent, acc;
+        bc_sample_eval(logits, actions, log_std, mb_masks, i, p, d_head, acc_dls, &nll, &ent, &acc);
+        for (uint o = 0u; o < O; ++o) d_logits[i * O + o] = d_head[o] * gscale;
+        d_values[i] = 0.0f;
+        acc_nll += nll; acc_ent += ent; acc_acc += acc;
+    }
+    s_m[0][lid] = acc_nll; s_m[1][lid] = 0.0f; s_m[2][lid] = acc_ent; s_m[3][lid] = 0.0f; s_m[4][lid] = acc_acc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = tg_size >> 1u; s > 0u; s >>= 1u) {
+        if (lid < s) for (uint k = 0u; k < 5u; ++k) s_m[k][lid] += s_m[k][lid + s];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lid == 0u) for (uint k = 0u; k < 5u; ++k) partial_m[gid * 21u + k] = s_m[k][0];
+    if (mp_is_continuous(p.action_type)) {
+        uint D = p.action_branches;
+        for (uint d = 0u; d < D; ++d) {
+            s_dls[lid] = acc_dls[d];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for (uint s = tg_size >> 1u; s > 0u; s >>= 1u) {
+                if (lid < s) s_dls[lid] += s_dls[lid + s];
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+            if (lid == 0u) partial_m[gid * 21u + 5u + d] = s_dls[0];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+    }
+}
+
+kernel void bc_loss_grad_p1_f16(
+    device const float*     logits       [[buffer(0)]],
+    device const void*      actions      [[buffer(1)]],
+    device half*            d_logits_f16 [[buffer(2)]],
+    device half*            d_values_f16 [[buffer(3)]],
+    device float*           partial_m    [[buffer(4)]], // [128 * 21]
+    device const float*     log_std      [[buffer(5)]],
+    constant PpoLossParams& p            [[buffer(6)]],
+    device const uint8_t*   mb_masks     [[buffer(7)]],
+    uint gid [[threadgroup_position_in_grid]],
+    uint lid [[thread_position_in_threadgroup]],
+    uint num_groups [[threadgroups_per_grid]],
+    uint tg_size [[threads_per_threadgroup]]
+) {
+    threadgroup float s_m[5][256];
+    threadgroup float s_dls[256];
+    float acc_nll = 0.0f, acc_ent = 0.0f, acc_acc = 0.0f;
+    float acc_dls[MAX_CONT_DIM];
+    for (uint d = 0u; d < MAX_CONT_DIM; ++d) acc_dls[d] = 0.0f;
+
+    uint N = p.N, O = p.actor_out_dim, O_pad = p.actor_out_pad;
+    float gscale = p.grad_scale;
+    uint stride = num_groups * tg_size;
+    for (uint i = gid * tg_size + lid; i < N; i += stride) {
+        float d_head[MAX_ACT_HEAD_DIM];
+        float nll, ent, acc;
+        bc_sample_eval(logits, actions, log_std, mb_masks, i, p, d_head, acc_dls, &nll, &ent, &acc);
+        uint out_base = i * O_pad;
+        for (uint o = 0u; o < O; ++o)    d_logits_f16[out_base + o] = half(d_head[o] * gscale);
+        for (uint o = O; o < O_pad; ++o) d_logits_f16[out_base + o] = half(0.0h);
+        d_values_f16[i * 2u]      = half(0.0h);
+        d_values_f16[i * 2u + 1u] = half(0.0h);
+        acc_nll += nll; acc_ent += ent; acc_acc += acc;
+    }
+    s_m[0][lid] = acc_nll; s_m[1][lid] = 0.0f; s_m[2][lid] = acc_ent; s_m[3][lid] = 0.0f; s_m[4][lid] = acc_acc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = tg_size >> 1u; s > 0u; s >>= 1u) {
+        if (lid < s) for (uint k = 0u; k < 5u; ++k) s_m[k][lid] += s_m[k][lid + s];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lid == 0u) for (uint k = 0u; k < 5u; ++k) partial_m[gid * 21u + k] = s_m[k][0];
+    if (mp_is_continuous(p.action_type)) {
         uint D = p.action_branches;
         for (uint d = 0u; d < D; ++d) {
             s_dls[lid] = acc_dls[d];
@@ -638,7 +922,7 @@ kernel void ppo_loss_metrics_finalize(
         metrics->clipfrac  = s_m[4][0] * inv_N;
     }
 
-    if (p.action_type == ACT_CONTINUOUS && d_log_std) {
+    if (mp_is_continuous(p.action_type) && d_log_std) {
         uint D = p.action_branches;
         for (uint d = 0u; d < D; ++d) {
             s_dls[lid] = partial_m[lid * 21u + 5u + d];

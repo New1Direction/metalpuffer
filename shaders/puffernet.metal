@@ -46,9 +46,10 @@ kernel void conv2d_3x3_silu_fwd(
     uint hw_in = p.H_in * p.W_in;
     uint in_base = n * p.in_sample_stride;
 
+    uint w_row = (p.C_in * 9u + 3u) & ~3u;
     float acc = bias[oc];
     for (uint ic = 0u; ic < p.C_in; ++ic) {
-        uint w_base = (oc * p.C_in + ic) * 9u;
+        uint w_base = oc * w_row + ic * 9u;
         uint c_base = in_base + ic * hw_in;
         for (int kh = 0; kh < 3; ++kh) {
             int ih = ih0 + kh;
@@ -90,9 +91,10 @@ kernel void conv2d_3x3_silu_fwd_f16(
     uint hw_in = p.H_in * p.W_in;
     uint in_base = n * p.in_sample_stride;
 
+    uint w_row = (p.C_in * 9u + 3u) & ~3u;
     float acc = bias[oc];
     for (uint ic = 0u; ic < p.C_in; ++ic) {
-        uint w_base = (oc * p.C_in + ic) * 9u;
+        uint w_base = oc * w_row + ic * 9u;
         uint c_base = in_base + ic * hw_in;
         for (int kh = 0; kh < 3; ++kh) {
             int ih = ih0 + kh;
@@ -168,8 +170,9 @@ kernel void conv2d_3x3_bwd_dx(
             if (ow >= p.W_out) continue;
             uint k_off = (uint)(kh * 3 + kw);
             uint sp_off = oh * p.W_out + ow;
+            uint w_row = (p.C_in * 9u + 3u) & ~3u;
             for (uint oc = 0u; oc < p.C_out; ++oc) {
-                acc += d_pre[dp_n + oc * hw_out + sp_off] * W[(oc * p.C_in + ic) * 9u + k_off];
+                acc += d_pre[dp_n + oc * hw_out + sp_off] * W[oc * w_row + ic * 9u + k_off];
             }
         }
     }
@@ -211,8 +214,9 @@ kernel void conv2d_3x3_bwd_dx_f16(
             if (ow >= p.W_out) continue;
             uint k_off = (uint)(kh * 3 + kw);
             uint sp_off = oh * p.W_out + ow;
+            uint w_row = (p.C_in * 9u + 3u) & ~3u;
             for (uint oc = 0u; oc < p.C_out; ++oc) {
-                acc += float(d_pre[dp_n + oc * hw_out + sp_off]) * float(W[(oc * p.C_in + ic) * 9u + k_off]);
+                acc += float(d_pre[dp_n + oc * hw_out + sp_off]) * float(W[oc * w_row + ic * 9u + k_off]);
             }
         }
     }
@@ -261,7 +265,10 @@ kernel void conv2d_3x3_bwd_dw(
         if (lid < s) sdata[lid] += sdata[lid + s];
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    if (lid == 0u) dW[wid] = sdata[0] * p.grad_scale;
+    if (lid == 0u) {
+        uint w_row = (p.C_in * 9u + 3u) & ~3u;
+        dW[oc * w_row + ic * 9u + kh * 3u + kw] = sdata[0] * p.grad_scale;
+    }
 }
 
 kernel void conv2d_3x3_bwd_dw_f16(
@@ -306,7 +313,10 @@ kernel void conv2d_3x3_bwd_dw_f16(
         if (lid < s) sdata[lid] += sdata[lid + s];
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    if (lid == 0u) dW[wid] = sdata[0] * p.grad_scale;
+    if (lid == 0u) {
+        uint w_row = (p.C_in * 9u + 3u) & ~3u;
+        dW[oc * w_row + ic * 9u + kh * 3u + kw] = sdata[0] * p.grad_scale;
+    }
 }
 
 kernel void conv2d_3x3_bwd_db(
@@ -407,7 +417,7 @@ kernel void conv2d_3x3_silu_fwd_tiled(
         uint oh = t % p.H_out;
         uint oc = t / p.H_out;
         uint x_off = (oh * p.stride) * pW + (ow * p.stride);
-        uint w_oc = oc * p.C_in * 9u;
+        uint w_oc = oc * ((p.C_in * 9u + 3u) & ~3u);
 
         float acc = bias[oc];
         for (uint ic = 0u; ic < p.C_in; ++ic) {
@@ -471,7 +481,7 @@ kernel void conv2d_3x3_silu_fwd_tiled_f16(
         uint oh = t % p.H_out;
         uint oc = t / p.H_out;
         uint x_off = (oh * p.stride) * pW + (ow * p.stride);
-        uint w_oc = oc * p.C_in * 9u;
+        uint w_oc = oc * ((p.C_in * 9u + 3u) & ~3u);
 
         float acc = bias[oc];
         for (uint ic = 0u; ic < p.C_in; ++ic) {
@@ -534,8 +544,9 @@ kernel void conv2d_3x3_bwd_dx_tiled(
                 if (ow >= p.W_out) continue;
                 uint k_off = (uint)(kh * 3 + kw);
                 uint sp_off = oh * p.W_out + ow;
+                uint w_row = (p.C_in * 9u + 3u) & ~3u;
                 for (uint oc = 0u; oc < p.C_out; ++oc) {
-                    acc += sd[oc * hw_out + sp_off] * W[(oc * p.C_in + ic) * 9u + k_off];
+                    acc += sd[oc * hw_out + sp_off] * W[oc * w_row + ic * 9u + k_off];
                 }
             }
         }
@@ -585,8 +596,9 @@ kernel void conv2d_3x3_bwd_dx_tiled_f16(
                 if (ow >= p.W_out) continue;
                 uint k_off = (uint)(kh * 3 + kw);
                 uint sp_off = oh * p.W_out + ow;
+                uint w_row = (p.C_in * 9u + 3u) & ~3u;
                 for (uint oc = 0u; oc < p.C_out; ++oc) {
-                    acc += float(sd[oc * hw_out + sp_off]) * float(W[(oc * p.C_in + ic) * 9u + k_off]);
+                    acc += float(sd[oc * hw_out + sp_off]) * float(W[oc * w_row + ic * 9u + k_off]);
                 }
             }
         }
@@ -818,7 +830,11 @@ kernel void conv2d_reduce_partials(
     if (tid < w_total) {
         float sum = 0.0f;
         for (uint g = 0u; g < p.split_n; ++g) sum += part_dw[g * w_total + tid];
-        dW[tid] = sum * p.grad_scale;
+        uint k_in  = p.C_in * 9u;
+        uint w_row = (k_in + 3u) & ~3u;
+        uint oc    = tid / k_in;
+        uint rem   = tid % k_in;
+        dW[oc * w_row + rem] = sum * p.grad_scale;
     } else {
         uint oc = tid - w_total;
         if (oc < p.C_out) {
@@ -889,6 +905,351 @@ kernel void unpack_conv_flat_bwd_f16(
     if (gid.x < p.conv_dim) {
         d_c_out[gid.y * p.conv_dim + gid.x] = d_enc_in[gid.y * p.out_stride + gid.x];
     } else if (p.pad0 != 0u && gid.x < p.conv_dim + p.flat_dim) {
+        d_obs[gid.y * p.obs_stride + p.flat_offset + (gid.x - p.conv_dim)] = d_enc_in[gid.y * p.out_stride + gid.x];
+    }
+}
+
+// ============================================================================
+// Hardware-Wall MPS GEMM Conv2D Support (im2col, col2im, NHWC pack/unpack)
+// Internal Conv2D feature maps live in NHWC [N*H*W, C] so MPS GEMMs run with
+// zero transpose overhead; pack/unpack converts C2 <-> standard CHW flatten.
+// ============================================================================
+kernel void im2col_nchw_to_rows(
+    device const float*  x   [[buffer(0)]],
+    device float*        col [[buffer(1)]],
+    constant ConvParams& p   [[buffer(2)]], // split_n = K_pad
+    uint2 gid [[thread_position_in_grid]]   // x = k [0..K_pad-1], y = row [0..N*H_out*W_out-1]
+) {
+    uint k_pad = p.split_n;
+    uint rows  = p.N * p.H_out * p.W_out;
+    if (gid.x >= k_pad || gid.y >= rows) return;
+    uint K = p.C_in * 9u;
+    float v = 0.0f;
+    if (gid.x < K) {
+        uint ic = gid.x / 9u;
+        uint k9 = gid.x - ic * 9u;
+        uint kh = k9 / 3u;
+        uint kw = k9 - kh * 3u;
+        uint ow = gid.y % p.W_out;
+        uint t  = gid.y / p.W_out;
+        uint oh = t % p.H_out;
+        uint n  = t / p.H_out;
+        int ih = (int)(oh * p.stride) - 1 + (int)kh;
+        int iw = (int)(ow * p.stride) - 1 + (int)kw;
+        if (ih >= 0 && ih < (int)p.H_in && iw >= 0 && iw < (int)p.W_in) {
+            v = x[n * p.in_sample_stride + (ic * p.H_in + (uint)ih) * p.W_in + (uint)iw];
+        }
+    }
+    col[gid.y * k_pad + gid.x] = v;
+}
+
+kernel void im2col_nchw_to_rows_f16(
+    device const half*   x   [[buffer(0)]],
+    device half*         col [[buffer(1)]],
+    constant ConvParams& p   [[buffer(2)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    uint k_pad = p.split_n;
+    uint rows  = p.N * p.H_out * p.W_out;
+    if (gid.x >= k_pad || gid.y >= rows) return;
+    uint K = p.C_in * 9u;
+    half v = half(0.0h);
+    if (gid.x < K) {
+        uint ic = gid.x / 9u;
+        uint k9 = gid.x - ic * 9u;
+        uint kh = k9 / 3u;
+        uint kw = k9 - kh * 3u;
+        uint ow = gid.y % p.W_out;
+        uint t  = gid.y / p.W_out;
+        uint oh = t % p.H_out;
+        uint n  = t / p.H_out;
+        int ih = (int)(oh * p.stride) - 1 + (int)kh;
+        int iw = (int)(ow * p.stride) - 1 + (int)kw;
+        if (ih >= 0 && ih < (int)p.H_in && iw >= 0 && iw < (int)p.W_in) {
+            v = x[n * p.in_sample_stride + (ic * p.H_in + (uint)ih) * p.W_in + (uint)iw];
+        }
+    }
+    col[gid.y * k_pad + gid.x] = v;
+}
+
+kernel void im2col_nhwc_to_rows(
+    device const float*  x   [[buffer(0)]], // [N*H_in*W_in, C_in]
+    device float*        col [[buffer(1)]],
+    constant ConvParams& p   [[buffer(2)]], // split_n = K_pad
+    uint2 gid [[thread_position_in_grid]]
+) {
+    uint k_pad = p.split_n;
+    uint rows  = p.N * p.H_out * p.W_out;
+    if (gid.x >= k_pad || gid.y >= rows) return;
+    uint K = p.C_in * 9u;
+    float v = 0.0f;
+    if (gid.x < K) {
+        uint ic = gid.x / 9u;
+        uint k9 = gid.x - ic * 9u;
+        uint kh = k9 / 3u;
+        uint kw = k9 - kh * 3u;
+        uint ow = gid.y % p.W_out;
+        uint t  = gid.y / p.W_out;
+        uint oh = t % p.H_out;
+        uint n  = t / p.H_out;
+        int ih = (int)(oh * p.stride) - 1 + (int)kh;
+        int iw = (int)(ow * p.stride) - 1 + (int)kw;
+        if (ih >= 0 && ih < (int)p.H_in && iw >= 0 && iw < (int)p.W_in) {
+            v = x[((n * p.H_in + (uint)ih) * p.W_in + (uint)iw) * p.C_in + ic];
+        }
+    }
+    col[gid.y * k_pad + gid.x] = v;
+}
+
+kernel void im2col_nhwc_to_rows_f16(
+    device const half*   x   [[buffer(0)]],
+    device half*         col [[buffer(1)]],
+    constant ConvParams& p   [[buffer(2)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    uint k_pad = p.split_n;
+    uint rows  = p.N * p.H_out * p.W_out;
+    if (gid.x >= k_pad || gid.y >= rows) return;
+    uint K = p.C_in * 9u;
+    half v = half(0.0h);
+    if (gid.x < K) {
+        uint ic = gid.x / 9u;
+        uint k9 = gid.x - ic * 9u;
+        uint kh = k9 / 3u;
+        uint kw = k9 - kh * 3u;
+        uint ow = gid.y % p.W_out;
+        uint t  = gid.y / p.W_out;
+        uint oh = t % p.H_out;
+        uint n  = t / p.H_out;
+        int ih = (int)(oh * p.stride) - 1 + (int)kh;
+        int iw = (int)(ow * p.stride) - 1 + (int)kw;
+        if (ih >= 0 && ih < (int)p.H_in && iw >= 0 && iw < (int)p.W_in) {
+            v = x[((n * p.H_in + (uint)ih) * p.W_in + (uint)iw) * p.C_in + ic];
+        }
+    }
+    col[gid.y * k_pad + gid.x] = v;
+}
+
+kernel void col2im_nhwc_bwd(
+    device const float*  d_col [[buffer(0)]],
+    device float*        d_x   [[buffer(1)]], // [N*H_in*W_in, C_in]
+    constant ConvParams& p     [[buffer(2)]], // split_n = K_pad
+    uint2 gid [[thread_position_in_grid]]     // x = ic, y = row_in [0..N*H_in*W_in-1]
+) {
+    uint rows_in = p.N * p.H_in * p.W_in;
+    if (gid.x >= p.C_in || gid.y >= rows_in) return;
+    uint ic = gid.x;
+    uint iw = gid.y % p.W_in;
+    uint t  = gid.y / p.W_in;
+    uint ih = t % p.H_in;
+    uint n  = t / p.H_in;
+
+    int st = (int)p.stride;
+    uint hw_out = p.H_out * p.W_out;
+    uint k_pad  = p.split_n;
+    float acc = 0.0f;
+    for (int kh = 0; kh < 3; ++kh) {
+        int nh = (int)ih + 1 - kh;
+        if (nh < 0 || (nh % st) != 0) continue;
+        uint oh = (uint)(nh / st);
+        if (oh >= p.H_out) continue;
+        for (int kw = 0; kw < 3; ++kw) {
+            int nw = (int)iw + 1 - kw;
+            if (nw < 0 || (nw % st) != 0) continue;
+            uint ow = (uint)(nw / st);
+            if (ow >= p.W_out) continue;
+            uint row_o = n * hw_out + oh * p.W_out + ow;
+            acc += d_col[row_o * k_pad + ic * 9u + (uint)(kh * 3 + kw)];
+        }
+    }
+    d_x[gid.y * p.C_in + ic] = acc;
+}
+
+kernel void col2im_nhwc_bwd_f16(
+    device const half*   d_col [[buffer(0)]],
+    device half*         d_x   [[buffer(1)]],
+    constant ConvParams& p     [[buffer(2)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    uint rows_in = p.N * p.H_in * p.W_in;
+    if (gid.x >= p.C_in || gid.y >= rows_in) return;
+    uint ic = gid.x;
+    uint iw = gid.y % p.W_in;
+    uint t  = gid.y / p.W_in;
+    uint ih = t % p.H_in;
+    uint n  = t / p.H_in;
+
+    int st = (int)p.stride;
+    uint hw_out = p.H_out * p.W_out;
+    uint k_pad  = p.split_n;
+    float acc = 0.0f;
+    for (int kh = 0; kh < 3; ++kh) {
+        int nh = (int)ih + 1 - kh;
+        if (nh < 0 || (nh % st) != 0) continue;
+        uint oh = (uint)(nh / st);
+        if (oh >= p.H_out) continue;
+        for (int kw = 0; kw < 3; ++kw) {
+            int nw = (int)iw + 1 - kw;
+            if (nw < 0 || (nw % st) != 0) continue;
+            uint ow = (uint)(nw / st);
+            if (ow >= p.W_out) continue;
+            uint row_o = n * hw_out + oh * p.W_out + ow;
+            acc += float(d_col[row_o * k_pad + ic * 9u + (uint)(kh * 3 + kw)]);
+        }
+    }
+    d_x[gid.y * p.C_in + ic] = half(acc);
+}
+
+kernel void col2im_nchw_bwd(
+    device const float*  d_col [[buffer(0)]],
+    device float*        d_x   [[buffer(1)]],
+    constant ConvParams& p     [[buffer(2)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint hw_in = p.H_in * p.W_in;
+    uint total = p.N * p.C_in * hw_in;
+    if (tid >= total) return;
+    uint iw = tid % p.W_in;
+    uint t  = tid / p.W_in;
+    uint ih = t % p.H_in;
+    t      /= p.H_in;
+    uint ic = t % p.C_in;
+    uint n  = t / p.C_in;
+
+    int st = (int)p.stride;
+    uint hw_out = p.H_out * p.W_out;
+    uint k_pad  = p.split_n;
+    float acc = 0.0f;
+    for (int kh = 0; kh < 3; ++kh) {
+        int nh = (int)ih + 1 - kh;
+        if (nh < 0 || (nh % st) != 0) continue;
+        uint oh = (uint)(nh / st);
+        if (oh >= p.H_out) continue;
+        for (int kw = 0; kw < 3; ++kw) {
+            int nw = (int)iw + 1 - kw;
+            if (nw < 0 || (nw % st) != 0) continue;
+            uint ow = (uint)(nw / st);
+            if (ow >= p.W_out) continue;
+            uint row_o = n * hw_out + oh * p.W_out + ow;
+            acc += d_col[row_o * k_pad + ic * 9u + (uint)(kh * 3 + kw)];
+        }
+    }
+    d_x[n * p.in_sample_stride + ic * hw_in + ih * p.W_in + iw] = acc;
+}
+
+kernel void col2im_nchw_bwd_f16(
+    device const half*   d_col [[buffer(0)]],
+    device half*         d_x   [[buffer(1)]],
+    constant ConvParams& p     [[buffer(2)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint hw_in = p.H_in * p.W_in;
+    uint total = p.N * p.C_in * hw_in;
+    if (tid >= total) return;
+    uint iw = tid % p.W_in;
+    uint t  = tid / p.W_in;
+    uint ih = t % p.H_in;
+    t      /= p.H_in;
+    uint ic = t % p.C_in;
+    uint n  = t / p.C_in;
+
+    int st = (int)p.stride;
+    uint hw_out = p.H_out * p.W_out;
+    uint k_pad  = p.split_n;
+    float acc = 0.0f;
+    for (int kh = 0; kh < 3; ++kh) {
+        int nh = (int)ih + 1 - kh;
+        if (nh < 0 || (nh % st) != 0) continue;
+        uint oh = (uint)(nh / st);
+        if (oh >= p.H_out) continue;
+        for (int kw = 0; kw < 3; ++kw) {
+            int nw = (int)iw + 1 - kw;
+            if (nw < 0 || (nw % st) != 0) continue;
+            uint ow = (uint)(nw / st);
+            if (ow >= p.W_out) continue;
+            uint row_o = n * hw_out + oh * p.W_out + ow;
+            acc += float(d_col[row_o * k_pad + ic * 9u + (uint)(kh * 3 + kw)]);
+        }
+    }
+    d_x[n * p.in_sample_stride + ic * hw_in + ih * p.W_in + iw] = half(acc);
+}
+
+kernel void pack_conv_nhwc_flat(
+    device const float*     c_out  [[buffer(0)]], // [N*H2*W2, C2] NHWC
+    device const float*     obs    [[buffer(1)]],
+    device float*           enc_in [[buffer(2)]], // [N, out_stride] CHW conv + flat
+    constant PackConvParams& p     [[buffer(3)]], // pad0 = (C2 << 1), pad1 = H2*W2
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= p.out_stride || gid.y >= p.N) return;
+    float v = 0.0f;
+    if (gid.x < p.conv_dim) {
+        uint c2  = p.pad0 >> 1u;
+        uint hw2 = p.pad1;
+        uint oc  = gid.x / hw2;
+        uint sp  = gid.x - oc * hw2;
+        v = c_out[(gid.y * hw2 + sp) * c2 + oc];
+    } else if (gid.x < p.conv_dim + p.flat_dim) {
+        v = obs[gid.y * p.obs_stride + p.flat_offset + (gid.x - p.conv_dim)];
+    }
+    enc_in[gid.y * p.out_stride + gid.x] = v;
+}
+
+kernel void pack_conv_nhwc_flat_f16(
+    device const half*      c_out  [[buffer(0)]],
+    device const half*      obs    [[buffer(1)]],
+    device half*            enc_in [[buffer(2)]],
+    constant PackConvParams& p     [[buffer(3)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= p.out_stride || gid.y >= p.N) return;
+    half v = half(0.0h);
+    if (gid.x < p.conv_dim) {
+        uint c2  = p.pad0 >> 1u;
+        uint hw2 = p.pad1;
+        uint oc  = gid.x / hw2;
+        uint sp  = gid.x - oc * hw2;
+        v = c_out[(gid.y * hw2 + sp) * c2 + oc];
+    } else if (gid.x < p.conv_dim + p.flat_dim) {
+        v = obs[gid.y * p.obs_stride + p.flat_offset + (gid.x - p.conv_dim)];
+    }
+    enc_in[gid.y * p.out_stride + gid.x] = v;
+}
+
+kernel void unpack_conv_nhwc_bwd(
+    device const float*     d_enc_in [[buffer(0)]],
+    device float*           d_c_out  [[buffer(1)]], // [N*H2*W2, C2] NHWC
+    device float*           d_obs    [[buffer(2)]],
+    constant PackConvParams& p       [[buffer(3)]], // pad0 = (C2 << 1) | write_flat, pad1 = H2*W2
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.y >= p.N) return;
+    if (gid.x < p.conv_dim) {
+        uint c2  = p.pad0 >> 1u;
+        uint hw2 = p.pad1;
+        uint oc  = gid.x / hw2;
+        uint sp  = gid.x - oc * hw2;
+        d_c_out[(gid.y * hw2 + sp) * c2 + oc] = d_enc_in[gid.y * p.out_stride + gid.x];
+    } else if ((p.pad0 & 1u) != 0u && gid.x < p.conv_dim + p.flat_dim) {
+        d_obs[gid.y * p.obs_stride + p.flat_offset + (gid.x - p.conv_dim)] = d_enc_in[gid.y * p.out_stride + gid.x];
+    }
+}
+
+kernel void unpack_conv_nhwc_bwd_f16(
+    device const half*      d_enc_in [[buffer(0)]],
+    device half*            d_c_out  [[buffer(1)]],
+    device half*            d_obs    [[buffer(2)]],
+    constant PackConvParams& p       [[buffer(3)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.y >= p.N) return;
+    if (gid.x < p.conv_dim) {
+        uint c2  = p.pad0 >> 1u;
+        uint hw2 = p.pad1;
+        uint oc  = gid.x / hw2;
+        uint sp  = gid.x - oc * hw2;
+        d_c_out[(gid.y * hw2 + sp) * c2 + oc] = d_enc_in[gid.y * p.out_stride + gid.x];
+    } else if ((p.pad0 & 1u) != 0u && gid.x < p.conv_dim + p.flat_dim) {
         d_obs[gid.y * p.obs_stride + p.flat_offset + (gid.x - p.conv_dim)] = d_enc_in[gid.y * p.out_stride + gid.x];
     }
 }
@@ -1530,8 +1891,9 @@ static inline void sample_from_head_outputs(
     constant SampleParams& p
 ) {
     Pcg32 rng = rngs[b];
-    if (p.action_type == ACT_CONTINUOUS) {
+    if (mp_is_continuous(p.action_type)) {
         uint D = p.action_branches;
+        bool squashed = (p.action_type == ACT_CONTINUOUS_TANH);
         device float* act_f = (device float*)actions_raw + b * D;
         float total_lp = 0.0f;
         const float half_log_2pi = 0.9189385332f;
@@ -1545,12 +1907,23 @@ static inline void sample_from_head_outputs(
                 float u2 = pcg32_uniform(&rng);
                 z = sqrt(-2.0f * log(u1)) * cos(6.28318530718f * u2);
             }
-            act_f[d] = mu + std_v * z;
-            total_lp += -0.5f * z * z - ls - half_log_2pi;
+            float pre_a = mu + std_v * z;
+            if (squashed) {
+                pre_a = clamp(pre_a, -5.0f, 5.0f);
+                float a = tanh(pre_a);
+                float u_eff = (pre_a - mu) / std_v;
+                float ax = fabs(pre_a);
+                float log_det = 2.0f * (0.69314718056f - ax - log(1.0f + exp(-2.0f * ax)));
+                act_f[d] = a;
+                total_lp += -0.5f * u_eff * u_eff - ls - half_log_2pi - log_det;
+            } else {
+                act_f[d] = pre_a;
+                total_lp += -0.5f * z * z - ls - half_log_2pi;
+            }
         }
         rngs[b] = rng;
         logprobs[b] = total_lp;
-        values[b] = val;
+        if (p.skip_value == 0u) values[b] = val;
     } else {
         uint K = p.action_branches;
         uint O = p.actor_out_dim;
@@ -1600,7 +1973,7 @@ static inline void sample_from_head_outputs(
         }
         rngs[b] = rng;
         logprobs[b] = total_lp;
-        values[b] = val;
+        if (p.skip_value == 0u) values[b] = val;
     }
 }
 

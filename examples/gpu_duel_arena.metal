@@ -210,3 +210,30 @@ kernel void mp_env_step(
     duel_write_obs_and_mask(&s, obs_out, mask_out, a0, a1, p);
     states[tid] = s;
 }
+
+kernel void mp_env_render(
+    device const DuelState*   states [[buffer(0)]],
+    device uchar4*            rgba   [[buffer(1)]],
+    constant EnvKernelParams& p      [[buffer(2)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= p.render_w || gid.y >= p.render_h) return;
+    DuelState s = states[0];
+    float wx = ((float)gid.x + 0.5f) / (float)p.render_w * 2.2f - 1.1f;
+    float wy = ((float)gid.y + 0.5f) / (float)p.render_h * 2.2f - 1.1f;
+    float r  = sqrt(wx * wx + wy * wy);
+    float ring_r = duel_ring_radius(s.step);
+
+    uchar4 col = uchar4(9, 13, 20, 255);
+    if (r <= ring_r) {
+        col = uchar4(26, 35, 50, 255);
+        if (r >= ring_r - 0.045f) col = uchar4(245, 158, 11, 255);
+    }
+
+    float d0 = sqrt((wx - s.x[0]) * (wx - s.x[0]) + (wy - s.y[0]) * (wy - s.y[0]));
+    float d1 = sqrt((wx - s.x[1]) * (wx - s.x[1]) + (wy - s.y[1]) * (wy - s.y[1]));
+    if (d0 < 0.12f) col = (s.cd[0] == 0u) ? uchar4(125, 211, 252, 255) : uchar4(56, 189, 248, 255);
+    if (d1 < 0.12f) col = (s.cd[1] == 0u) ? uchar4(249, 168, 212, 255) : uchar4(244, 114, 182, 255);
+
+    rgba[gid.y * p.render_w + gid.x] = col;
+}

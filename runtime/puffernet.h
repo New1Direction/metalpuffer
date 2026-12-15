@@ -15,9 +15,10 @@
 extern "C" {
 #endif
 
-#define MP_INFER_ACT_DISCRETE      0u
-#define MP_INFER_ACT_MULTIDISCRETE 1u
-#define MP_INFER_ACT_CONTINUOUS    2u
+#define MP_INFER_ACT_DISCRETE        0u
+#define MP_INFER_ACT_MULTIDISCRETE   1u
+#define MP_INFER_ACT_CONTINUOUS      2u
+#define MP_INFER_ACT_CONTINUOUS_TANH 3u
 #define MP_INFER_MAX_BRANCHES      8u
 #define MP_INFER_MAX_HEAD_DIM      32u
 #define MP_INFER_MAX_CONT_DIM      16u
@@ -204,7 +205,7 @@ static inline int mp_infer_load_mpw_mem(const void* data, size_t size, MPInferNe
     total_floats += H * E + H;
     total_floats += L * (3u * H * H + 3u * H);
     total_floats += O * H + O;
-    if (h->action_type == MP_INFER_ACT_CONTINUOUS) total_floats += h->action_branches;
+    if (h->action_type == MP_INFER_ACT_CONTINUOUS || h->action_type == MP_INFER_ACT_CONTINUOUS_TANH) total_floats += h->action_branches;
     total_floats += H + 1u;
 
     if (size < hdr_bytes + total_floats * sizeof(float)) return 0;
@@ -232,7 +233,7 @@ static inline int mp_infer_load_mpw_mem(const void* data, size_t size, MPInferNe
     }
     net->W_actor = p; p += O * H;
     net->b_actor = p; p += O;
-    if (h->action_type == MP_INFER_ACT_CONTINUOUS) {
+    if (h->action_type == MP_INFER_ACT_CONTINUOUS || h->action_type == MP_INFER_ACT_CONTINUOUS_TANH) {
         net->log_std = p; p += h->action_branches;
     }
     net->W_critic = p; p += H;
@@ -402,19 +403,20 @@ static inline void mp_infer_step_masked(
     out->value = net->hdr.use_symlog ? mp_infer_symexp(val) : val;
 
     // 4. Decode action
-    if (net->hdr.action_type == MP_INFER_ACT_CONTINUOUS) {
+    if (net->hdr.action_type == MP_INFER_ACT_CONTINUOUS || net->hdr.action_type == MP_INFER_ACT_CONTINUOUS_TANH) {
         uint32_t K = net->hdr.action_branches;
+        int squashed = (net->hdr.action_type == MP_INFER_ACT_CONTINUOUS_TANH);
         for (uint32_t d = 0; d < K; ++d) {
-            if (deterministic) {
-                out->actions_f32[d] = out->head_out[d];
-            } else {
+            float pre_a = out->head_out[d];
+            if (!deterministic) {
                 float u1 = mp_infer_uniform(st);
                 if (u1 < 1e-7f) u1 = 1e-7f;
                 float u2 = mp_infer_uniform(st);
                 float z = sqrtf(-2.0f * logf(u1)) * cosf(6.28318530718f * u2);
                 float ls = mp_infer_clamp(net->log_std[d], -4.0f, 1.5f);
-                out->actions_f32[d] = out->head_out[d] + expf(ls) * z;
+                pre_a += expf(ls) * z;
             }
+            out->actions_f32[d] = squashed ? tanhf(mp_infer_clamp(pre_a, -5.0f, 5.0f)) : pre_a;
         }
         return;
     }

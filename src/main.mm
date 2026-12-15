@@ -43,25 +43,37 @@ static void print_usage() {
         "metalpuffer — Native Apple Silicon Metal RL Engine (C11 + Obj-C++ + MSL)\n\n"
         "Usage: ./metalpuffer [options]\n\n"
         "Modes:\n"
-        "  --test-grad             Run central finite-difference fp64 gradcheck (all spaces, Conv2D, Mask, Symlog)\n"
+        "  --test-grad             Run central finite-difference fp64 gradcheck (all spaces, Conv2D, CTDE, KL, BC)\n"
         "  --test-env              Run CPU/GPU env parity (1000 steps) + raw SPS microbench\n"
         "  --compile-shaders       Validate Metal shader & compute pipeline compilation\n"
         "  --sweep <trials>        Run Protein-lite Pareto hyperparameter sweeper\n"
+        "  --bc <demos.bin>        Behavior Cloning pretraining from recorded MPDM demos\n"
         "  --eval [ckpt]           Evaluate a trained checkpoint (use with --load or inline path)\n"
         "  --convert <in> <out>    Convert checkpoint to standalone inference file (.json or .mpw)\n\n"
         "Environment & Plugin Options:\n"
         "  --env <name>            squared | snake | breakout (default: squared)\n"
-        "  --env-lib <path.dylib>  Load drop-in C11 zero-copy UMA plugin (single/multi-agent, masks, metrics)\n"
+        "  --env-lib <path.dylib>  Load drop-in C11 zero-copy UMA plugin (ABI v3: CTDE, masks, render, metrics)\n"
         "  --env-metal <path.mtl>  Runtime-compile drop-in pure-GPU Metal environment plugin\n"
         "  --backend <mode>        gpu | cpu (default: gpu; auto-set by --env-lib / --env-metal)\n\n"
-        "Model, Normalization & Self-Play Options:\n"
-        "  --obs-shape <C,H,W>     Enable 2-layer FP16/FP32 spatial Conv2D encoder on leading C*H*W obs\n"
+        "Model, Hard-Task RL, Curriculum & Multi-Agent Options:\n"
+        "  --obs-shape <C,H,W>     Enable 2-layer MPS-GEMM/SRAM-tiled Conv2D encoder on leading C*H*W obs\n"
         "  --obs-rms               Enable online GPU Welford observation normalization\n"
         "  --symlog                Enable scale-invariant DreamerV3-style symlog value critic\n"
+        "  --squash-actions        Use bounded tanh-squashed Gaussian with exact Jacobian for continuous envs\n"
+        "  --bc-epochs <E>         Number of epochs for --bc Behavior Cloning (default: 20)\n"
+        "  --kl-ref <ckpt>         Frozen reference policy checkpoint for KL-anchored PPO\n"
+        "  --kl-coef <float>       Reverse-KL anchor penalty coefficient (default: 0.0)\n"
+        "  --curriculum <metric>   Auto-ramp difficulty [0..1] when <metric|return> >= --curr-target\n"
+        "  --curr-target <float>   Target metric threshold to advance curriculum (default: 0.85)\n"
+        "  --curr-step <float>     Difficulty increment per curriculum advancement (default: 0.05)\n"
+        "  --difficulty <float>    Initial / evaluation difficulty scalar in [0, 1] (default: 0.0)\n"
         "  --self-play             Enable PFSP frozen opponent league + live Elo for 2-agent envs\n"
         "  --sp-pool <N>           Max opponent snapshots in self-play pool (default: 12)\n"
         "  --sp-every <I>          Iterations between self-play snapshots (default: 15)\n"
-        "  --eval-opp <ckpt>       Head-to-head opponent checkpoint in --eval mode\n\n"
+        "  --num-policies <K>      Co-evolve K independent policies (K=2..4, matching agents_per_env)\n"
+        "  --eval-opp <ckpt>       Head-to-head opponent checkpoint in --eval mode\n"
+        "  --record-demos <bin>    Record rollouts during --eval to binary MPDM file for --bc\n"
+        "  --record-eval <path>    Export interactive HTML5 Replay Inspector (.html) or JSON (.json)\n\n"
         "Training & Inference Options:\n"
         "  --num-envs <N>          Parallel agents/environments (default: 4096)\n"
         "  --bptt <T>              Rollout / BPTT sequence horizon (default: 16)\n"
@@ -97,7 +109,7 @@ static void print_usage() {
 static int convert_checkpoint_to_infer(const mp::MetalCtx& ctx, const std::string& ckpt_path, const std::string& out_path) {
     mp::CheckpointHeader hdr{};
     if (!mp::PufferNet::peek_checkpoint(ckpt_path, hdr)) {
-        std::fprintf(stderr, "[metalpuffer] ERROR: '%s' is not a valid v5 checkpoint\n", ckpt_path.c_str());
+        std::fprintf(stderr, "[metalpuffer] ERROR: '%s' is not a valid v6 checkpoint\n", ckpt_path.c_str());
         return 1;
     }
     mp::ActionSpec as{};
@@ -106,18 +118,20 @@ static int convert_checkpoint_to_infer(const mp::MetalCtx& ctx, const std::strin
     } else if (hdr.action_type == ACT_MULTIDISCRETE) {
         as = mp::ActionSpec::multi_discrete(hdr.branch_sizes, hdr.action_branches);
     } else {
-        as = mp::ActionSpec::continuous(hdr.action_branches);
+        as = mp::ActionSpec::continuous(hdr.action_branches, hdr.action_type == ACT_CONTINUOUS_TANH);
     }
     mp::ConvSpec cs = mp::ConvSpec::make(hdr.obs_dim, hdr.conv_c_in, hdr.conv_h_in, hdr.conv_w_in,
                                          hdr.conv_c1 > 0u ? hdr.conv_c1 : 16u,
                                          hdr.conv_c2 > 0u ? hdr.conv_c2 : 32u);
     mp::PufferNet net;
-    net.init(ctx, hdr.obs_dim, hdr.hidden_size, hdr.num_layers, as, 0u, 0u, 0u, 0ULL, false, false, cs, hdr.use_symlog != 0u);
+    net.init(ctx, hdr.obs_dim, hdr.hidden_size, hdr.num_layers, as, 0u, 0u, 0u, 0ULL, false, false, cs, hdr.use_symlog != 0u, hdr.critic_obs_dim);
     if (!net.load_checkpoint(ckpt_path)) return 1;
     if (!net.export_infer(out_path)) return 1;
-    std::printf("[metalpuffer] Converted '%s' -> '%s' (obs=%u, enc=%s, H=%u, L=%u, action=%s, obs_rms=%s, symlog=%s)\n",
+    std::printf("[metalpuffer] Converted '%s' -> '%s' (obs=%u%s, enc=%s, H=%u, L=%u, action=%s, obs_rms=%s, symlog=%s)\n",
                 ckpt_path.c_str(), out_path.c_str(),
-                hdr.obs_dim, cs.describe().c_str(), hdr.hidden_size, hdr.num_layers,
+                hdr.obs_dim,
+                hdr.critic_obs_dim > 0u ? "+ctde(actor-only export)" : "",
+                cs.describe().c_str(), hdr.hidden_size, hdr.num_layers,
                 as.describe().c_str(), net.has_obs_rms ? "on" : "off", net.use_symlog ? "on" : "off");
     return 0;
 }
@@ -230,6 +244,30 @@ int main(int argc, char** argv) {
             cfg.use_obs_rms = true;
         } else if (a == "--symlog") {
             cfg.use_symlog = true;
+        } else if (a == "--squash-actions") {
+            cfg.squash_actions = true;
+        } else if (a == "--bc") {
+            cfg.bc_demo_path = need_val("--bc");
+        } else if (a == "--bc-epochs") {
+            cfg.bc_epochs = static_cast<uint32_t>(std::strtoul(need_val("--bc-epochs"), nullptr, 10));
+        } else if (a == "--kl-ref") {
+            cfg.kl_ref_path = need_val("--kl-ref");
+        } else if (a == "--kl-coef") {
+            cfg.kl_coef = std::strtof(need_val("--kl-coef"), nullptr);
+        } else if (a == "--curriculum") {
+            cfg.curriculum_metric = need_val("--curriculum");
+        } else if (a == "--curr-target") {
+            cfg.curr_target = std::strtof(need_val("--curr-target"), nullptr);
+        } else if (a == "--curr-step") {
+            cfg.curr_step = std::strtof(need_val("--curr-step"), nullptr);
+        } else if (a == "--difficulty") {
+            cfg.difficulty = std::strtof(need_val("--difficulty"), nullptr);
+        } else if (a == "--num-policies") {
+            cfg.num_policies = static_cast<uint32_t>(std::strtoul(need_val("--num-policies"), nullptr, 10));
+        } else if (a == "--record-demos") {
+            cfg.record_demos_path = need_val("--record-demos");
+        } else if (a == "--record-eval") {
+            cfg.record_eval_path = need_val("--record-eval");
         } else if (a == "--self-play") {
             cfg.self_play = true;
         } else if (a == "--sp-pool") {
@@ -305,6 +343,9 @@ int main(int argc, char** argv) {
     if (sweep_trials > 0) {
         return mp::run_protein_sweep(ctx, cfg, sweep_trials);
     }
+    if (!cfg.bc_demo_path.empty()) {
+        return mp::run_bc_training(ctx, cfg) ? 0 : 1;
+    }
     if (cfg.eval_mode) {
         mp::EvalResult er = mp::run_ppo_eval(ctx, cfg);
         return er.success ? 0 : 1;
@@ -321,6 +362,12 @@ int main(int argc, char** argv) {
                 m.had_nan ? "YES" : "NO");
     if (m.self_play_active) {
         std::printf(" | Elo=%.0f (pool=%u)", m.elo, m.sp_pool_count);
+    }
+    if (m.curriculum_active) {
+        std::printf(" | diff=%.2f", m.difficulty);
+    }
+    if (m.num_policies > 1u) {
+        std::printf(" | pols=%u", m.num_policies);
     }
     for (uint32_t c = 0; c < m.num_custom_metrics; ++c) {
         std::printf(" | %s=%.3f", m.custom_metric_names[c].c_str(), m.custom_metric_vals[c]);

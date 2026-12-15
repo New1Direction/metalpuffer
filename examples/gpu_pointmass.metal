@@ -114,3 +114,32 @@ kernel void mp_env_step(
     pm_write_obs(&s, obs_out, tid, p);
     states[tid] = s;
 }
+
+kernel void mp_env_render(
+    device const PointMassState* states [[buffer(0)]],
+    device uchar4*               rgba   [[buffer(1)]],
+    constant EnvKernelParams&    p      [[buffer(2)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= p.render_w || gid.y >= p.render_h) return;
+    PointMassState s = states[0];
+    float wx = ((float)gid.x + 0.5f) / (float)p.render_w * 2.0f - 1.0f;
+    float wy = ((float)gid.y + 0.5f) / (float)p.render_h * 2.0f - 1.0f;
+
+    uchar4 col = uchar4(11, 16, 26, 255);
+    if ((gid.x & 7u) == 0u || (gid.y & 7u) == 0u) col = uchar4(19, 27, 42, 255);
+
+    float dt = sqrt((wx - s.tx) * (wx - s.tx) + (wy - s.ty) * (wy - s.ty));
+    if (dt < 0.14f) col = (dt > 0.08f) ? uchar4(74, 222, 128, 255) : uchar4(22, 101, 52, 255);
+
+    float da = sqrt((wx - s.x) * (wx - s.x) + (wy - s.y) * (wy - s.y));
+    if (da < 0.08f) col = uchar4(56, 189, 248, 255);
+
+    // Thrust / velocity tip
+    float tip_x = s.x + s.vx * 2.5f;
+    float tip_y = s.y + s.vy * 2.5f;
+    float dtip  = sqrt((wx - tip_x) * (wx - tip_x) + (wy - tip_y) * (wy - tip_y));
+    if (dtip < 0.04f) col = uchar4(251, 191, 36, 255);
+
+    rgba[gid.y * p.render_w + gid.x] = col;
+}

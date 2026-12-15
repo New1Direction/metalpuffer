@@ -8,6 +8,7 @@
 const ACT_DISCRETE = 0;
 const ACT_MULTIDISCRETE = 1;
 const ACT_CONTINUOUS = 2;
+const ACT_CONTINUOUS_TANH = 3;
 
 function sigmoid(x) {
   return 1.0 / (1.0 + Math.exp(-x));
@@ -104,6 +105,7 @@ export class PufferNet {
     let actionType = ACT_DISCRETE;
     if (obj.action_type === 'multidiscrete') actionType = ACT_MULTIDISCRETE;
     else if (obj.action_type === 'continuous') actionType = ACT_CONTINUOUS;
+    else if (obj.action_type === 'continuous_tanh') actionType = ACT_CONTINUOUS_TANH;
 
     let conv = null;
     if (obj.conv && obj.conv.c_in > 0) {
@@ -220,7 +222,7 @@ export class PufferNet {
     }
     const W_actor = readF32(actorOutDim * hiddenSize);
     const b_actor = readF32(actorOutDim);
-    const logStd = actionType === ACT_CONTINUOUS ? readF32(actionBranches) : null;
+    const logStd = (actionType === ACT_CONTINUOUS || actionType === ACT_CONTINUOUS_TANH) ? readF32(actionBranches) : null;
     const W_critic = readF32(hiddenSize);
     const b_critic = readF32(1);
 
@@ -346,17 +348,18 @@ export class PufferNet {
     for (let k = 0; k < H; k++) value += W_critic[k] * xIn[k];
     if (this.useSymlog) value = symexp(value);
 
-    // 6. Decode action (with optional Action Masking)
-    if (this.actionType === ACT_CONTINUOUS) {
+    // 6. Decode action (with optional Action Masking or Tanh Squashing)
+    if (this.actionType === ACT_CONTINUOUS || this.actionType === ACT_CONTINUOUS_TANH) {
       const K = this.actionBranches;
+      const squashed = this.actionType === ACT_CONTINUOUS_TANH;
       const actions = new Float32Array(K);
       for (let d = 0; d < K; d++) {
-        if (deterministic) {
-          actions[d] = head[d];
-        } else {
+        let preA = head[d];
+        if (!deterministic) {
           const ls = clamp(this.logStd[d], -4.0, 1.5);
-          actions[d] = head[d] + Math.exp(ls) * randn(rng);
+          preA += Math.exp(ls) * randn(rng);
         }
+        actions[d] = squashed ? Math.tanh(clamp(preA, -5.0, 5.0)) : preA;
       }
       return { action: actions, actions, mean: head.slice(), value };
     }

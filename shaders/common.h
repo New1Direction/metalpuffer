@@ -11,6 +11,7 @@ using namespace metal;
 #else
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 #include <math.h>
 #define MP_THREAD
 #define MP_DEVICE
@@ -27,13 +28,20 @@ using namespace metal;
 #define ENV_PLUGIN_CPU  3u
 #define ENV_PLUGIN_GPU  4u
 
-#define ACT_DISCRETE       0u
-#define ACT_MULTIDISCRETE  1u
-#define ACT_CONTINUOUS     2u
-#define MAX_ACT_BRANCHES   8u
-#define MAX_ACT_HEAD_DIM   32u
-#define MAX_CONT_DIM       16u
-#define MAX_CUSTOM_METRICS 4u
+#define ACT_DISCRETE        0u
+#define ACT_MULTIDISCRETE   1u
+#define ACT_CONTINUOUS      2u
+#define ACT_CONTINUOUS_TANH 3u
+#define MAX_ACT_BRANCHES    8u
+#define MAX_ACT_HEAD_DIM    32u
+#define MAX_CONT_DIM        16u
+#define MAX_CUSTOM_METRICS  4u
+#define MAX_POLICIES        4u
+#define MP_RENDER_SIZE      64u
+
+MP_INLINE bool mp_is_continuous(uint32_t t) {
+    return (t == ACT_CONTINUOUS) || (t == ACT_CONTINUOUS_TANH);
+}
 
 #define SQUARED_GRID      11
 #define SQUARED_OBS_DIM   16u
@@ -205,13 +213,15 @@ typedef struct {
     uint32_t B;
     uint32_t H;
     uint32_t actor_out_dim;    // sum(branch_sizes) or cont_dim
-    uint32_t action_type;      // ACT_DISCRETE, ACT_MULTIDISCRETE, ACT_CONTINUOUS
+    uint32_t action_type;      // ACT_DISCRETE, ACT_MULTIDISCRETE, ACT_CONTINUOUS, ACT_CONTINUOUS_TANH
     uint32_t action_branches;  // 1 (discrete), K (multidiscrete), D (continuous)
     uint32_t deterministic;    // 0 = sample, 1 = argmax / mean (for --eval)
     uint32_t use_action_mask;  // 0 or 1
     uint32_t use_symlog;       // 0 or 1 (apply symexp to critic output)
     uint32_t step_seed_lo;
     uint32_t step_seed_hi;
+    uint32_t skip_value;       // 1 = Asymmetric CTDE critic writes value separately
+    uint32_t pad0;
     uint32_t branch_sizes[MAX_ACT_BRANCHES];
 } SampleParams;
 
@@ -221,9 +231,13 @@ typedef struct {
     uint32_t obs_dim_pad;
     uint32_t seed_lo;
     uint32_t seed_hi;
-    uint32_t action_stride; // 1 (discrete), K (multidiscrete), D (continuous)
-    uint32_t actor_out_dim; // stride for action_masks [num_envs, actor_out_dim]
-    uint32_t pad0;
+    uint32_t action_stride;    // 1 (discrete), K (multidiscrete), D (continuous)
+    uint32_t actor_out_dim;    // stride for action_masks [num_envs, actor_out_dim]
+    float    difficulty;       // [0.0, 1.0] auto-curriculum difficulty scalar
+    uint32_t critic_obs_dim;   // 0 (shared critic) or >0 (Asymmetric CTDE privileged critic obs)
+    uint32_t critic_obs_pad;   // padded critic_obs stride
+    uint32_t render_w;         // width for optional mp_env_render
+    uint32_t render_h;         // height for optional mp_env_render
 } EnvKernelParams;
 
 typedef struct {
@@ -261,6 +275,8 @@ typedef struct {
     float    vf_coef;
     float    ent_coef;
     float    grad_scale;
+    float    kl_coef;          // >0 enables KL-anchored PPO against frozen reference policy
+    uint32_t pad_kl;
     uint32_t branch_sizes[MAX_ACT_BRANCHES];
 } PpoLossParams;
 
@@ -294,5 +310,20 @@ typedef struct {
     float adv_mean;
     float adv_inv_std;
 } PpoMetricsBuf;
+
+#ifndef __METAL_VERSION__
+// Binary Behavior Cloning Demonstration File Header ("MPDM" v1)
+typedef struct {
+    uint32_t magic;                           // 0x4D50444Du ("MPDM")
+    uint32_t version;                         // 1u
+    uint32_t obs_dim;
+    uint32_t action_type;
+    uint32_t action_branches;
+    uint32_t branch_sizes[MAX_ACT_BRANCHES];
+    uint32_t actor_out_dim;
+    uint32_t has_masks;                       // 0 or 1
+    uint64_t num_transitions;
+} MPDemoHeader;
+#endif
 
 #endif // METALPUFFER_COMMON_H

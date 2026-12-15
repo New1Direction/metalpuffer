@@ -1,4 +1,5 @@
 #include "metal_ctx.hpp"
+#include "replay_inspector.hpp"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -99,6 +100,8 @@ static const char* kDashboardHtml = R"HTML(<!DOCTYPE html>
       <tr><td>Learning Rate</td><td id="sLr">0</td></tr>
       <tr><td>Completed Episodes</td><td id="sEp">0</td></tr>
       <tr id="rowElo" style="display:none"><td>Self-Play Elo</td><td id="sElo">1000</td></tr>
+      <tr id="rowDiff" style="display:none"><td>Curriculum Difficulty</td><td id="sDiff">0.00</td></tr>
+      <tr id="rowPols" style="display:none"><td>Policies / Critic</td><td id="sPols">1</td></tr>
       <tbody id="sCustom"></tbody>
     </table>
   </div>
@@ -138,10 +141,30 @@ function drawChart(id, series) {
     ctx.stroke();
   });
 }
+let _offCanvas = null, _offCtx = null;
+function drawRgbaFrame(ctx, W, Ht, fw, fh, b64) {
+  if (!_offCanvas || _offCanvas.width !== fw || _offCanvas.height !== fh) {
+    _offCanvas = document.createElement('canvas');
+    _offCanvas.width = fw; _offCanvas.height = fh;
+    _offCtx = _offCanvas.getContext('2d');
+  }
+  const bin = atob(b64);
+  const img = _offCtx.createImageData(fw, fh);
+  const d = img.data;
+  const n = Math.min(bin.length, d.length);
+  for (let i = 0; i < n; i++) d[i] = bin.charCodeAt(i);
+  _offCtx.putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(_offCanvas, 0, 0, W, Ht);
+}
 function drawEnv(e) {
   const c = document.getElementById('cEnv'), ctx = c.getContext('2d');
   const W = c.width, Ht = c.height;
   ctx.clearRect(0, 0, W, Ht);
+  if (e.frame_b64 && e.frame_w && e.frame_h) {
+    drawRgbaFrame(ctx, W, Ht, e.frame_w, e.frame_h, e.frame_b64);
+    return;
+  }
   if (e.name === 'squared') {
     const g = 11, cs = W / g;
     ctx.strokeStyle = '#1b2430';
@@ -207,6 +230,14 @@ es.onmessage = (ev) => {
     document.getElementById('rowElo').style.display = '';
     document.getElementById('sElo').textContent = `${d.elo.toFixed(0)} (pool=${d.sp_pool}, vs=#${d.sp_opp})`;
   }
+  if (d.curr) {
+    document.getElementById('rowDiff').style.display = '';
+    document.getElementById('sDiff').textContent = `${(d.diff * 100).toFixed(0)}% (${d.diff.toFixed(2)})`;
+  }
+  if (d.num_pols > 1 || d.ctde) {
+    document.getElementById('rowPols').style.display = '';
+    document.getElementById('sPols').textContent = `${d.num_pols}x${d.ctde ? ' + CTDE' : ''}`;
+  }
   if (d.custom && d.custom.length) {
     document.getElementById('sCustom').innerHTML = d.custom.map(c =>
       `<tr><td>${c.name}</td><td>${c.val.toFixed(3)}</td></tr>`).join('');
@@ -259,7 +290,8 @@ static std::string build_snapshot_json(const RuntimeMetrics& m, const Env0Snapsh
         "\"sps\":%.1f,\"rsps\":%.1f,\"tsps\":%.1f,\"r_ms\":%.3f,\"g_ms\":%.3f,\"t_ms\":%.3f,\"s_ms\":%.3f,"
         "\"ep_ret\":%.4f,\"ep_len\":%.2f,\"episodes\":%llu,\"pg\":%.5f,\"vf\":%.5f,\"ent\":%.5f,"
         "\"kl\":%.5f,\"cf\":%.5f,\"gn\":%.4f,\"lr\":%.6g,"
-        "\"self_play\":%s,\"elo\":%.1f,\"sp_pool\":%u,\"sp_opp\":%d,\"custom\":[",
+        "\"self_play\":%s,\"elo\":%.1f,\"sp_pool\":%u,\"sp_opp\":%d,"
+        "\"curr\":%s,\"diff\":%.3f,\"num_pols\":%u,\"ctde\":%s,\"custom\":[",
         m.device_name.c_str(), m.backend_name.c_str(), m.env_name.c_str(),
         m.num_envs, m.hidden_size, m.total_params, m.uma_mb,
         static_cast<unsigned long long>(m.total_steps),
@@ -268,7 +300,9 @@ static std::string build_snapshot_json(const RuntimeMetrics& m, const Env0Snapsh
         m.rollout_ms, m.gae_ms, m.train_ms, m.sync_ms,
         m.ep_return, m.ep_length, static_cast<unsigned long long>(m.total_episodes),
         m.policy_loss, m.value_loss, m.entropy, m.approx_kl, m.clipfrac, m.grad_norm, m.lr,
-        m.self_play_active ? "true" : "false", m.elo, m.sp_pool_count, m.sp_opp_id);
+        m.self_play_active ? "true" : "false", m.elo, m.sp_pool_count, m.sp_opp_id,
+        m.curriculum_active ? "true" : "false", m.difficulty, m.num_policies,
+        m.has_critic_obs ? "true" : "false");
     os << buf;
     for (uint32_t c = 0; c < m.num_custom_metrics; ++c) {
         if (c > 0) os << ',';
@@ -299,6 +333,13 @@ static std::string build_snapshot_json(const RuntimeMetrics& m, const Env0Snapsh
             os << static_cast<unsigned>(e0.br.bricks[i]);
         }
         os << "]}}";
+    } else if (e0.has_rgba && e0.rgba_w > 0u && e0.rgba_h > 0u && !e0.rgba.empty()) {
+        std::string b64 = mp_base64_encode(e0.rgba.data(), e0.rgba.size());
+        std::snprintf(buf, sizeof(buf),
+            "{\"name\":\"plugin\",\"label\":\"%s\",\"frame_w\":%u,\"frame_h\":%u,\"frame_b64\":\"",
+            e0.plugin_name.empty() ? "custom" : e0.plugin_name.c_str(),
+            e0.rgba_w, e0.rgba_h);
+        os << buf << b64 << "\"}}";
     } else {
         std::snprintf(buf, sizeof(buf),
             "{\"name\":\"plugin\",\"label\":\"%s\"}}",
@@ -439,10 +480,19 @@ static void render_ansi_tui(const RuntimeMetrics& m, bool first_frame, uint32_t 
                 m.policy_loss, m.value_loss, m.entropy);
     std::printf("  approx_kl:  %8.5f  |  clipfrac:    %7.4f  |  grad_norm:%9.3f | lr=%.2e\n",
                 m.approx_kl, m.clipfrac, m.grad_norm, m.lr);
-    if (m.num_custom_metrics > 0u || m.self_play_active) {
+    if (m.num_custom_metrics > 0u || m.self_play_active || m.curriculum_active || m.num_policies > 1u || m.has_critic_obs) {
         std::printf("  ");
         if (m.self_play_active) {
             std::printf("elo: %.0f (pool=%u vs=#%d)  ", m.elo, m.sp_pool_count, m.sp_opp_id);
+        }
+        if (m.curriculum_active) {
+            std::printf("diff: %.2f  ", m.difficulty);
+        }
+        if (m.num_policies > 1u) {
+            std::printf("pols: %u  ", m.num_policies);
+        }
+        if (m.has_critic_obs) {
+            std::printf("[CTDE]  ");
         }
         for (uint32_t c = 0; c < m.num_custom_metrics; ++c) {
             std::printf("%s: %.3f  ", m.custom_metric_names[c].c_str(), m.custom_metric_vals[c]);
@@ -463,6 +513,15 @@ static void render_log_line(const RuntimeMetrics& m) {
                 m.policy_loss, m.value_loss, m.entropy, m.approx_kl, m.clipfrac, m.grad_norm, m.lr);
     if (m.self_play_active) {
         std::printf(" | elo=%.0f(p=%u,#%d)", m.elo, m.sp_pool_count, m.sp_opp_id);
+    }
+    if (m.curriculum_active) {
+        std::printf(" | diff=%.2f", m.difficulty);
+    }
+    if (m.num_policies > 1u) {
+        std::printf(" | pols=%u", m.num_policies);
+    }
+    if (m.has_critic_obs) {
+        std::printf(" | CTDE");
     }
     for (uint32_t c = 0; c < m.num_custom_metrics; ++c) {
         std::printf(" | %s=%.3f", m.custom_metric_names[c].c_str(), m.custom_metric_vals[c]);

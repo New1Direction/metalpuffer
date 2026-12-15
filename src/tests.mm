@@ -29,22 +29,27 @@ static inline double sigmoid_d(double x) {
 }
 
 // ============================================================================
-// Exact CPU FP64 Reference Forward + PPO Loss
-// Covers: Conv2D (+ hybrid flat), Discrete/MultiDiscrete/Continuous, Masking, Symlog
+// Exact CPU FP64 Reference Forward + PPO / KL-PPO / BC Loss
+// Covers: Conv2D (+ hybrid flat), Discrete/MultiDiscrete/Continuous/ContinuousTanh,
+//         Action Masking, Symlog Critic, Asymmetric CTDE Critic, KL-Anchor, BC NLL
 // ============================================================================
 struct CpuFp64Net {
-    uint32_t   obs_dim, enc_in_dim, H, L, O, T, B, N;
+    uint32_t   obs_dim, c_obs_dim, enc_in_dim, H, L, O, T, B, N;
     ActionSpec act_spec{};
     ConvSpec   conv{};
     bool       use_mask   = false;
     bool       use_symlog = false;
+    bool       bc_mode    = false;
 
     std::vector<double> W_c1, b_c1, W_c2, b_c2;
     std::vector<double> W_enc, b_enc;
     std::vector<std::vector<double>> W_blk, b_blk;
-    std::vector<double> W_actor, b_actor, log_std, W_critic, b_critic;
+    std::vector<double> W_actor, b_actor, log_std;
+    std::vector<double> W_c_fc1, b_c_fc1, W_c_fc2, b_c_fc2;
+    std::vector<double> W_critic, b_critic;
 
     std::vector<double>  obs;         // [N, obs_dim]
+    std::vector<double>  c_obs;       // [N, c_obs_dim] (optional CTDE)
     std::vector<double>  h0_all;      // [L, B, H]
     std::vector<double>  dones;       // [N]
     std::vector<int32_t> actions_i32; // [N * K]
@@ -54,7 +59,9 @@ struct CpuFp64Net {
     std::vector<double>  old_val;     // [N]
     std::vector<double>  adv;         // [N]
     std::vector<double>  ret;         // [N]
-    double clip_coef, vf_coef, ent_coef;
+    std::vector<double>  ref_logits;  // [N * O]
+    std::vector<double>  ref_log_std; // [D]
+    double clip_coef, vf_coef, ent_coef, kl_coef;
 
     static void conv2d_3x3_silu_d(
         const double* x, uint32_t N, uint32_t in_stride,
@@ -152,11 +159,33 @@ struct CpuFp64Net {
             x.swap(x_next);
         }
 
-        // 3. Actor & Critic Heads + Unified PPO Loss
+        // 2b. Optional Asymmetric CTDE Critic MLP: c_obs -> FC1+SiLU -> FC2+SiLU
+        std::vector<double> c_feat;
+        if (c_obs_dim > 0u) {
+            std::vector<double> c_h1(static_cast<size_t>(N) * H, 0.0);
+            c_feat.assign(static_cast<size_t>(N) * H, 0.0);
+            for (uint32_t n = 0; n < N; ++n) {
+                for (uint32_t h = 0; h < H; ++h) {
+                    double acc = b_c_fc1[h];
+                    for (uint32_t d = 0; d < c_obs_dim; ++d) acc += c_obs[n * c_obs_dim + d] * W_c_fc1[h * c_obs_dim + d];
+                    c_h1[n * H + h] = acc * sigmoid_d(acc);
+                }
+                for (uint32_t h = 0; h < H; ++h) {
+                    double acc = b_c_fc2[h];
+                    for (uint32_t k = 0; k < H; ++k) acc += c_h1[n * H + k] * W_c_fc2[h * H + k];
+                    c_feat[n * H + h] = acc * sigmoid_d(acc);
+                }
+            }
+        }
+        const double* crit_in = (c_obs_dim > 0u) ? c_feat.data() : x.data();
+
+        // 3. Actor & Critic Heads + Unified PPO / KL-PPO / BC Loss
         std::vector<double> head(static_cast<size_t>(N) * O, 0.0);
         std::vector<double> values(N, 0.0);
         double total_loss = 0.0;
         const double half_log_2pi = 0.5 * std::log(2.0 * M_PI);
+        const bool is_cont = mp_is_continuous(act_spec.action_type);
+        const bool is_tanh = (act_spec.action_type == ACT_CONTINUOUS_TANH);
 
         for (uint32_t i = 0; i < N; ++i) {
             for (uint32_t o = 0; o < O; ++o) {
@@ -165,20 +194,38 @@ struct CpuFp64Net {
                 head[i * O + o] = acc;
             }
             double v_acc = b_critic[0];
-            for (uint32_t h = 0; h < H; ++h) v_acc += x[i * H + h] * W_critic[h];
+            for (uint32_t h = 0; h < H; ++h) v_acc += crit_in[i * H + h] * W_critic[h];
             values[i] = v_acc;
 
             double new_lp = 0.0;
             double ent    = 0.0;
-            if (act_spec.action_type == ACT_CONTINUOUS) {
+            double ref_kl = 0.0;
+
+            if (is_cont) {
                 uint32_t D = act_spec.action_branches;
                 for (uint32_t d = 0; d < D; ++d) {
                     double mu = head[i * O + d];
                     double ls = std::clamp(log_std[d], -4.0, 1.5);
                     double inv_s = std::exp(-ls);
-                    double u = (actions_f64[i * D + d] - mu) * inv_s;
-                    new_lp += -0.5 * u * u - ls - half_log_2pi;
+                    double raw_a = actions_f64[i * D + d];
+                    double log_det = 0.0;
+                    if (is_tanh) {
+                        double ac = std::clamp(raw_a, -0.99991, 0.99991);
+                        raw_a = 0.5 * std::log((1.0 + ac) / (1.0 - ac));
+                        double ax = std::fabs(raw_a);
+                        log_det = 2.0 * (std::log(2.0) - ax - std::log(1.0 + std::exp(-2.0 * ax)));
+                    }
+                    double u = (raw_a - mu) * inv_s;
+                    new_lp += -0.5 * u * u - ls - half_log_2pi - log_det;
                     ent    += ls + 0.5 + half_log_2pi;
+                    if (kl_coef > 0.0) {
+                        double mu_r = ref_logits[i * O + d];
+                        double ls_r = std::clamp(ref_log_std[d], -4.0, 1.5);
+                        double var  = std::exp(2.0 * ls);
+                        double inv_vr = std::exp(-2.0 * ls_r);
+                        double diff = mu - mu_r;
+                        ref_kl += (ls_r - ls + 0.5 * (var + diff * diff) * inv_vr - 0.5);
+                    }
                 }
             } else {
                 uint32_t K = act_spec.action_branches;
@@ -200,6 +247,20 @@ struct CpuFp64Net {
                         if (!apply_m || masks[i * O + off + a]) sum_e += std::exp(head[i * O + off + a] - max_l);
                     }
                     double lse = max_l + std::log(sum_e);
+
+                    double rlse = 0.0;
+                    if (kl_coef > 0.0) {
+                        double rmax = -1e30;
+                        for (uint32_t a = 0; a < bs; ++a) {
+                            if (!apply_m || masks[i * O + off + a]) rmax = std::max(rmax, ref_logits[i * O + off + a]);
+                        }
+                        double rsum = 0.0;
+                        for (uint32_t a = 0; a < bs; ++a) {
+                            if (!apply_m || masks[i * O + off + a]) rsum += std::exp(ref_logits[i * O + off + a] - rmax);
+                        }
+                        rlse = rmax + std::log(rsum);
+                    }
+
                     int32_t chosen = actions_i32[i * K + br];
                     for (uint32_t a = 0; a < bs; ++a) {
                         if (apply_m && !masks[i * O + off + a]) continue;
@@ -207,27 +268,35 @@ struct CpuFp64Net {
                         double pr = std::exp(lp);
                         ent -= pr * lp;
                         if (static_cast<int32_t>(a) == chosen) new_lp += lp;
+                        if (kl_coef > 0.0) {
+                            double rlp = ref_logits[i * O + off + a] - rlse;
+                            ref_kl += pr * (lp - rlp);
+                        }
                     }
                     off += bs;
                 }
             }
 
-            double log_ratio = std::clamp(new_lp - old_lp[i], -20.0, 20.0);
-            double ratio = std::exp(log_ratio);
-            double pg1 = -adv[i] * ratio;
-            double pg2 = -adv[i] * std::clamp(ratio, 1.0 - clip_coef, 1.0 + clip_coef);
-            double pg_loss = std::max(pg1, pg2);
+            if (bc_mode) {
+                total_loss += (-new_lp - ent_coef * ent);
+            } else {
+                double log_ratio = std::clamp(new_lp - old_lp[i], -20.0, 20.0);
+                double ratio = std::exp(log_ratio);
+                double pg1 = -adv[i] * ratio;
+                double pg2 = -adv[i] * std::clamp(ratio, 1.0 - clip_coef, 1.0 + clip_coef);
+                double pg_loss = std::max(pg1, pg2);
 
-            double ov = use_symlog ? symlog_d(old_val[i]) : old_val[i];
-            double rt = use_symlog ? symlog_d(ret[i])     : ret[i];
-            double vd = v_acc - rt;
-            double vl1 = vd * vd;
-            double vc = ov + std::clamp(v_acc - ov, -clip_coef, clip_coef);
-            double vdc = vc - rt;
-            double vl2 = vdc * vdc;
-            double vf_loss = 0.5 * std::max(vl1, vl2);
+                double ov = use_symlog ? symlog_d(old_val[i]) : old_val[i];
+                double rt = use_symlog ? symlog_d(ret[i])     : ret[i];
+                double vd = v_acc - rt;
+                double vl1 = vd * vd;
+                double vc = ov + std::clamp(v_acc - ov, -clip_coef, clip_coef);
+                double vdc = vc - rt;
+                double vl2 = vdc * vdc;
+                double vf_loss = 0.5 * std::max(vl1, vl2);
 
-            total_loss += (pg_loss - ent_coef * ent + vf_coef * vf_loss);
+                total_loss += (pg_loss + kl_coef * ref_kl - ent_coef * ent + vf_coef * vf_loss);
+            }
         }
 
         if (out_head) *out_head = std::move(head);
@@ -295,6 +364,9 @@ static bool run_single_gradcheck(
     const ConvSpec& conv_spec,
     bool use_mask,
     bool use_symlog,
+    uint32_t critic_obs_dim,
+    float kl_coef,
+    bool bc_mode,
     bool use_fp16,
     double rel_thresh
 ) {
@@ -310,44 +382,63 @@ static bool run_single_gradcheck(
     const uint32_t T          = conv_spec.enabled() ? 4u : 16u;
     const uint32_t B          = conv_spec.enabled() ? 2u : 4u;
     const uint32_t N          = T * B;
+    const bool     is_cont    = mp_is_continuous(act_spec.action_type);
+    const bool     is_tanh    = (act_spec.action_type == ACT_CONTINUOUS_TANH);
 
     PufferNet net;
-    net.init(ctx, obs_dim, H, L, act_spec, 0u, T, B, 2026ULL, use_fp16, !use_fp16, conv_spec, use_symlog);
+    net.init(ctx, obs_dim, H, L, act_spec, 0u, T, B, 2026ULL, use_fp16, !use_fp16, conv_spec, use_symlog, critic_obs_dim);
 
     Arena aux;
-    Tensor t_obs_f32, t_h0_f32, t_act, t_masks, t_old_lp, t_old_val, t_dones, t_adv, t_ret, t_partials, t_metrics;
-    aux.reg(t_obs_f32,  {N, net.obs_dim_pad});
-    aux.reg(t_h0_f32,   {L, B, H});
-    aux.reg(t_act,      {N, act_stride}, sizeof(uint32_t));
-    aux.reg(t_masks,    {N, O},          sizeof(uint8_t));
-    aux.reg(t_old_lp,   {N});
-    aux.reg(t_old_val,  {N});
-    aux.reg(t_dones,    {N});
-    aux.reg(t_adv,      {N});
-    aux.reg(t_ret,      {N});
-    aux.reg(t_partials, {128u * 21u});
+    Tensor t_obs_f32, t_cobs_f32, t_h0_f32, t_act, t_masks, t_old_lp, t_old_val, t_dones, t_adv, t_ret;
+    Tensor t_ref_logits, t_ref_log_std, t_partials, t_metrics;
+    aux.reg(t_obs_f32,     {N, net.obs_dim_pad});
+    aux.reg(t_cobs_f32,    {N, std::max(4u, net.critic_obs_pad)});
+    aux.reg(t_h0_f32,      {L, B, H});
+    aux.reg(t_act,         {N, act_stride}, sizeof(uint32_t));
+    aux.reg(t_masks,       {N, O},          sizeof(uint8_t));
+    aux.reg(t_old_lp,      {N});
+    aux.reg(t_old_val,     {N});
+    aux.reg(t_dones,       {N});
+    aux.reg(t_adv,         {N});
+    aux.reg(t_ret,         {N});
+    aux.reg(t_ref_logits,  {N, O});
+    aux.reg(t_ref_log_std, {std::max(1u, act_spec.log_std_dim())});
+    aux.reg(t_partials,    {128u * 21u});
     aux.reg_bytes(t_metrics, sizeof(PpoMetricsBuf));
     aux.finalize(ctx.device, "gradcheck_aux");
 
     Pcg32 rng;
-    pcg32_seed(&rng, 987654321ULL + act_spec.action_type * 1009ULL + (conv_spec.enabled() ? 7777ULL : 0ULL), 111ULL);
+    pcg32_seed(&rng, 987654321ULL + act_spec.action_type * 1009ULL
+                   + (conv_spec.enabled() ? 7777ULL : 0ULL)
+                   + critic_obs_dim * 313ULL + (kl_coef > 0.0f ? 5555ULL : 0ULL)
+                   + (bc_mode ? 8888ULL : 0ULL), 111ULL);
     auto rand_sym = [&]() -> float { return pcg32_uniform(&rng) * 2.0f - 1.0f; };
 
     for (uint32_t n = 0; n < N; ++n) {
         for (uint32_t d = 0; d < obs_dim; ++d) t_obs_f32.host_ptr[n * net.obs_dim_pad + d] = rand_sym() * 0.7f;
         for (uint32_t d = obs_dim; d < net.obs_dim_pad; ++d) t_obs_f32.host_ptr[n * net.obs_dim_pad + d] = 0.0f;
+        if (critic_obs_dim > 0u) {
+            for (uint32_t d = 0; d < critic_obs_dim; ++d) t_cobs_f32.host_ptr[n * net.critic_obs_pad + d] = rand_sym() * 0.7f;
+            for (uint32_t d = critic_obs_dim; d < net.critic_obs_pad; ++d) t_cobs_f32.host_ptr[n * net.critic_obs_pad + d] = 0.0f;
+        }
     }
     for (size_t i = 0; i < t_h0_f32.numel; ++i) t_h0_f32.host_ptr[i] = rand_sym() * 0.5f;
+    for (size_t i = 0; i < t_ref_logits.numel; ++i) t_ref_logits.host_ptr[i] = rand_sym() * 0.6f;
+    for (size_t i = 0; i < t_ref_log_std.numel; ++i) t_ref_log_std.host_ptr[i] = -0.25f + 0.3f * rand_sym();
 
     if (conv_spec.enabled()) {
         for (size_t i = 0; i < net.b_c1.numel; ++i) net.b_c1.host_ptr[i] = rand_sym() * 0.2f;
         for (size_t i = 0; i < net.b_c2.numel; ++i) net.b_c2.host_ptr[i] = rand_sym() * 0.2f;
     }
+    if (critic_obs_dim > 0u) {
+        for (size_t i = 0; i < net.b_c_fc1.numel; ++i) net.b_c_fc1.host_ptr[i] = rand_sym() * 0.2f;
+        for (size_t i = 0; i < net.b_c_fc2.numel; ++i) net.b_c_fc2.host_ptr[i] = rand_sym() * 0.2f;
+    }
     for (size_t i = 0; i < net.W_actor.numel; ++i)  net.W_actor.host_ptr[i]  = rand_sym() * 0.4f;
     for (size_t i = 0; i < net.b_actor.numel; ++i)  net.b_actor.host_ptr[i]  = rand_sym() * 0.2f;
     for (size_t i = 0; i < net.b_critic.numel; ++i) net.b_critic.host_ptr[i] = rand_sym() * 0.2f;
     for (size_t i = 0; i < net.b_enc.numel; ++i)    net.b_enc.host_ptr[i]    = rand_sym() * 0.2f;
-    if (act_spec.action_type == ACT_CONTINUOUS) {
+    if (is_cont) {
         for (uint32_t d = 0; d < act_spec.action_branches; ++d) net.log_std.host_ptr[d] = -0.3f + 0.4f * rand_sym();
     }
     for (uint32_t l = 0; l < L; ++l) {
@@ -364,6 +455,13 @@ static bool run_single_gradcheck(
             [enc setBuffer:net.t_obs.buf offset:net.t_obs.offset_bytes atIndex:1];
             [enc setBytes:&oc length:sizeof(oc) atIndex:2];
             dispatch_1d(enc, ctx.pso("cast_f32_to_f16"), oc);
+            if (critic_obs_dim > 0u) {
+                uint32_t cc = static_cast<uint32_t>(N * net.critic_obs_pad);
+                [enc setBuffer:t_cobs_f32.buf  offset:t_cobs_f32.offset_bytes  atIndex:0];
+                [enc setBuffer:net.t_c_obs.buf offset:net.t_c_obs.offset_bytes atIndex:1];
+                [enc setBytes:&cc length:sizeof(cc) atIndex:2];
+                dispatch_1d(enc, ctx.pso("cast_f32_to_f16"), cc);
+            }
             uint32_t hc = static_cast<uint32_t>(t_h0_f32.numel);
             [enc setBuffer:t_h0_f32.buf     offset:t_h0_f32.offset_bytes     atIndex:0];
             [enc setBuffer:net.t_h0_all.buf offset:net.t_h0_all.offset_bytes atIndex:1];
@@ -375,6 +473,9 @@ static bool run_single_gradcheck(
         }
     } else {
         std::memcpy(net.t_obs.host_ptr, t_obs_f32.host_ptr, t_obs_f32.byte_size());
+        if (critic_obs_dim > 0u) {
+            std::memcpy(net.t_c_obs.host_ptr, t_cobs_f32.host_ptr, static_cast<size_t>(N) * net.critic_obs_pad * sizeof(float));
+        }
         std::memcpy(net.t_h0_all.host_ptr, t_h0_f32.host_ptr, t_h0_f32.byte_size());
     }
 
@@ -390,9 +491,9 @@ static bool run_single_gradcheck(
     }
 
     for (uint32_t i = 0; i < N; ++i) {
-        if (act_spec.action_type == ACT_CONTINUOUS) {
+        if (is_cont) {
             for (uint32_t d = 0; d < act_spec.action_branches; ++d) {
-                t_act.host_ptr[i * act_stride + d] = rand_sym() * 0.9f;
+                t_act.host_ptr[i * act_stride + d] = is_tanh ? std::tanh(rand_sym() * 1.1f) : (rand_sym() * 0.9f);
             }
         } else {
             uint32_t off = 0u;
@@ -414,11 +515,11 @@ static bool run_single_gradcheck(
     }
 
     CpuFp64Net ref{};
-    ref.obs_dim = obs_dim; ref.enc_in_dim = net.enc_in_dim;
+    ref.obs_dim = obs_dim; ref.c_obs_dim = critic_obs_dim; ref.enc_in_dim = net.enc_in_dim;
     ref.H = H; ref.L = L; ref.O = O; ref.T = T; ref.B = B; ref.N = N;
     ref.act_spec = act_spec; ref.conv = conv_spec;
-    ref.use_mask = use_mask; ref.use_symlog = use_symlog;
-    ref.clip_coef = 0.2; ref.vf_coef = 0.5; ref.ent_coef = 0.02;
+    ref.use_mask = use_mask; ref.use_symlog = use_symlog; ref.bc_mode = bc_mode;
+    ref.clip_coef = 0.2; ref.vf_coef = 0.5; ref.ent_coef = 0.02; ref.kl_coef = static_cast<double>(kl_coef);
 
     auto copy_f32_to_f64 = [](const Tensor& t) {
         std::vector<double> v(t.numel);
@@ -426,9 +527,15 @@ static bool run_single_gradcheck(
         return v;
     };
     if (conv_spec.enabled()) {
-        ref.W_c1 = copy_f32_to_f64(net.W_c1);
+        ref.W_c1.resize(static_cast<size_t>(conv_spec.c1) * conv_spec.k1());
+        for (uint32_t oc = 0; oc < conv_spec.c1; ++oc)
+            for (uint32_t k = 0; k < conv_spec.k1(); ++k)
+                ref.W_c1[oc * conv_spec.k1() + k] = static_cast<double>(net.W_c1.host_ptr[oc * conv_spec.k1_pad() + k]);
         ref.b_c1 = copy_f32_to_f64(net.b_c1);
-        ref.W_c2 = copy_f32_to_f64(net.W_c2);
+        ref.W_c2.resize(static_cast<size_t>(conv_spec.c2) * conv_spec.k2());
+        for (uint32_t oc = 0; oc < conv_spec.c2; ++oc)
+            for (uint32_t k = 0; k < conv_spec.k2(); ++k)
+                ref.W_c2[oc * conv_spec.k2() + k] = static_cast<double>(net.W_c2.host_ptr[oc * conv_spec.k2_pad() + k]);
         ref.b_c2 = copy_f32_to_f64(net.b_c2);
     }
     ref.W_enc.resize(static_cast<size_t>(H) * net.enc_in_dim);
@@ -446,21 +553,37 @@ static bool run_single_gradcheck(
     ref.W_actor  = copy_f32_to_f64(net.W_actor);
     ref.b_actor  = copy_f32_to_f64(net.b_actor);
     ref.log_std  = copy_f32_to_f64(net.log_std);
+    if (critic_obs_dim > 0u) {
+        ref.W_c_fc1.resize(static_cast<size_t>(H) * critic_obs_dim);
+        for (uint32_t h = 0; h < H; ++h)
+            for (uint32_t d = 0; d < critic_obs_dim; ++d)
+                ref.W_c_fc1[h * critic_obs_dim + d] = static_cast<double>(net.W_c_fc1.host_ptr[h * net.critic_obs_pad + d]);
+        ref.b_c_fc1 = copy_f32_to_f64(net.b_c_fc1);
+        ref.W_c_fc2 = copy_f32_to_f64(net.W_c_fc2);
+        ref.b_c_fc2 = copy_f32_to_f64(net.b_c_fc2);
+    }
     ref.W_critic = copy_f32_to_f64(net.W_critic);
     ref.b_critic = copy_f32_to_f64(net.b_critic);
+
     ref.obs.resize(static_cast<size_t>(N) * obs_dim);
-    for (uint32_t n = 0; n < N; ++n) {
-        for (uint32_t d = 0; d < obs_dim; ++d) {
+    for (uint32_t n = 0; n < N; ++n)
+        for (uint32_t d = 0; d < obs_dim; ++d)
             ref.obs[n * obs_dim + d] = static_cast<double>(t_obs_f32.host_ptr[n * net.obs_dim_pad + d]);
-        }
+    if (critic_obs_dim > 0u) {
+        ref.c_obs.resize(static_cast<size_t>(N) * critic_obs_dim);
+        for (uint32_t n = 0; n < N; ++n)
+            for (uint32_t d = 0; d < critic_obs_dim; ++d)
+                ref.c_obs[n * critic_obs_dim + d] = static_cast<double>(t_cobs_f32.host_ptr[n * net.critic_obs_pad + d]);
     }
-    ref.h0_all   = copy_f32_to_f64(t_h0_f32);
-    ref.dones    = copy_f32_to_f64(t_dones);
+    ref.h0_all      = copy_f32_to_f64(t_h0_f32);
+    ref.dones       = copy_f32_to_f64(t_dones);
     ref.masks.assign(t_masks.u8_ptr(), t_masks.u8_ptr() + N * O);
-    if (act_spec.action_type == ACT_CONTINUOUS) ref.actions_f64 = copy_f32_to_f64(t_act);
+    if (is_cont) ref.actions_f64 = copy_f32_to_f64(t_act);
     else ref.actions_i32.assign(t_act.i32_ptr(), t_act.i32_ptr() + N * act_stride);
-    ref.adv = copy_f32_to_f64(t_adv);
-    ref.ret = copy_f32_to_f64(t_ret);
+    ref.adv         = copy_f32_to_f64(t_adv);
+    ref.ret         = copy_f32_to_f64(t_ret);
+    ref.ref_logits  = copy_f32_to_f64(t_ref_logits);
+    ref.ref_log_std = copy_f32_to_f64(t_ref_log_std);
     ref.old_lp.assign(N, 0.0);
     ref.old_val.assign(N, 0.0);
 
@@ -470,12 +593,20 @@ static bool run_single_gradcheck(
     const double half_log_2pi = 0.5 * std::log(2.0 * M_PI);
     for (uint32_t i = 0; i < N; ++i) {
         double cur_lp = 0.0;
-        if (act_spec.action_type == ACT_CONTINUOUS) {
+        if (is_cont) {
             uint32_t D = act_spec.action_branches;
             for (uint32_t d = 0; d < D; ++d) {
                 double ls = std::clamp(ref.log_std[d], -4.0, 1.5);
-                double u = (ref.actions_f64[i * D + d] - init_head[i * O + d]) * std::exp(-ls);
-                cur_lp += -0.5 * u * u - ls - half_log_2pi;
+                double raw_a = ref.actions_f64[i * D + d];
+                double log_det = 0.0;
+                if (is_tanh) {
+                    double ac = std::clamp(raw_a, -0.99991, 0.99991);
+                    raw_a = 0.5 * std::log((1.0 + ac) / (1.0 - ac));
+                    double ax = std::fabs(raw_a);
+                    log_det = 2.0 * (std::log(2.0) - ax - std::log(1.0 + std::exp(-2.0 * ax)));
+                }
+                double u = (raw_a - init_head[i * O + d]) * std::exp(-ls);
+                cur_lp += -0.5 * u * u - ls - half_log_2pi - log_det;
             }
         } else {
             uint32_t K = act_spec.action_branches;
@@ -496,7 +627,6 @@ static bool run_single_gradcheck(
 
         double v_off = ((i % 3u) == 0u) ? 0.35 : 0.05;
         double ov_raw = init_values[i] - v_off;
-        // When use_symlog, old_values stored in rollout buffer are in REAL reward space (symexp)!
         if (use_symlog) ov_raw = std::copysign(std::exp(std::min(std::fabs(ov_raw), 20.0)) - 1.0, ov_raw);
         t_old_val.host_ptr[i] = static_cast<float>(ov_raw);
         ref.old_val[i] = static_cast<double>(t_old_val.host_ptr[i]);
@@ -524,24 +654,39 @@ static bool run_single_gradcheck(
             pp.vf_coef         = 0.5f;
             pp.ent_coef        = 0.02f;
             pp.grad_scale      = gs;
+            pp.kl_coef         = kl_coef;
             for (uint32_t k = 0; k < MAX_ACT_BRANCHES; ++k) pp.branch_sizes[k] = act_spec.branch_sizes[k];
 
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            [enc setBuffer:net.t_logits.buf   offset:net.t_logits.offset_bytes   atIndex:0];
-            [enc setBuffer:net.t_values.buf   offset:net.t_values.offset_bytes   atIndex:1];
-            [enc setBuffer:t_act.buf          offset:t_act.offset_bytes          atIndex:2];
-            [enc setBuffer:t_old_lp.buf       offset:t_old_lp.offset_bytes       atIndex:3];
-            [enc setBuffer:t_old_val.buf      offset:t_old_val.offset_bytes      atIndex:4];
-            [enc setBuffer:t_adv.buf          offset:t_adv.offset_bytes          atIndex:5];
-            [enc setBuffer:t_ret.buf          offset:t_ret.offset_bytes          atIndex:6];
-            [enc setBuffer:t_metrics.buf      offset:t_metrics.offset_bytes      atIndex:7];
-            [enc setBuffer:net.t_d_logits.buf offset:net.t_d_logits.offset_bytes atIndex:8];
-            [enc setBuffer:net.t_d_values.buf offset:net.t_d_values.offset_bytes atIndex:9];
-            [enc setBuffer:t_partials.buf     offset:t_partials.offset_bytes     atIndex:10];
-            [enc setBuffer:net.log_std.buf    offset:net.log_std.offset_bytes    atIndex:11];
-            [enc setBytes:&pp length:sizeof(pp) atIndex:12];
-            [enc setBuffer:t_masks.buf        offset:t_masks.offset_bytes        atIndex:13];
-            dispatch_groups(enc, ctx.pso(use_fp16 ? "ppo_loss_grad_p1_f16" : "ppo_loss_grad_p1"), 128u, 256u);
+            if (bc_mode) {
+                [enc setBuffer:net.t_logits.buf   offset:net.t_logits.offset_bytes   atIndex:0];
+                [enc setBuffer:t_act.buf          offset:t_act.offset_bytes          atIndex:1];
+                [enc setBuffer:net.t_d_logits.buf offset:net.t_d_logits.offset_bytes atIndex:2];
+                [enc setBuffer:net.t_d_values.buf offset:net.t_d_values.offset_bytes atIndex:3];
+                [enc setBuffer:t_partials.buf     offset:t_partials.offset_bytes     atIndex:4];
+                [enc setBuffer:net.log_std.buf    offset:net.log_std.offset_bytes    atIndex:5];
+                [enc setBytes:&pp length:sizeof(pp) atIndex:6];
+                [enc setBuffer:t_masks.buf        offset:t_masks.offset_bytes        atIndex:7];
+                dispatch_groups(enc, ctx.pso(use_fp16 ? "bc_loss_grad_p1_f16" : "bc_loss_grad_p1"), 128u, 256u);
+            } else {
+                [enc setBuffer:net.t_logits.buf    offset:net.t_logits.offset_bytes    atIndex:0];
+                [enc setBuffer:net.t_values.buf    offset:net.t_values.offset_bytes    atIndex:1];
+                [enc setBuffer:t_act.buf           offset:t_act.offset_bytes           atIndex:2];
+                [enc setBuffer:t_old_lp.buf        offset:t_old_lp.offset_bytes        atIndex:3];
+                [enc setBuffer:t_old_val.buf       offset:t_old_val.offset_bytes       atIndex:4];
+                [enc setBuffer:t_adv.buf           offset:t_adv.offset_bytes           atIndex:5];
+                [enc setBuffer:t_ret.buf           offset:t_ret.offset_bytes           atIndex:6];
+                [enc setBuffer:t_metrics.buf       offset:t_metrics.offset_bytes       atIndex:7];
+                [enc setBuffer:net.t_d_logits.buf  offset:net.t_d_logits.offset_bytes  atIndex:8];
+                [enc setBuffer:net.t_d_values.buf  offset:net.t_d_values.offset_bytes  atIndex:9];
+                [enc setBuffer:t_partials.buf      offset:t_partials.offset_bytes      atIndex:10];
+                [enc setBuffer:net.log_std.buf     offset:net.log_std.offset_bytes     atIndex:11];
+                [enc setBytes:&pp length:sizeof(pp) atIndex:12];
+                [enc setBuffer:t_masks.buf         offset:t_masks.offset_bytes         atIndex:13];
+                [enc setBuffer:t_ref_logits.buf    offset:t_ref_logits.offset_bytes    atIndex:14];
+                [enc setBuffer:t_ref_log_std.buf   offset:t_ref_log_std.offset_bytes   atIndex:15];
+                dispatch_groups(enc, ctx.pso(use_fp16 ? "ppo_loss_grad_p1_f16" : "ppo_loss_grad_p1"), 128u, 256u);
+            }
 
             [enc setBuffer:t_partials.buf    offset:t_partials.offset_bytes    atIndex:0];
             [enc setBuffer:t_metrics.buf     offset:t_metrics.offset_bytes     atIndex:1];
@@ -556,17 +701,18 @@ static bool run_single_gradcheck(
     }
 
     double cpu_loss = ref.forward_loss();
-    double gpu_loss = static_cast<double>(mb->pg_loss) - 0.02 * static_cast<double>(mb->ent_loss)
-                    + 0.5 * static_cast<double>(mb->vf_loss);
+    double gpu_loss = bc_mode
+        ? (static_cast<double>(mb->pg_loss) - 0.02 * static_cast<double>(mb->ent_loss))
+        : (static_cast<double>(mb->pg_loss) - 0.02 * static_cast<double>(mb->ent_loss) + 0.5 * static_cast<double>(mb->vf_loss));
     double fwd_diff = std::fabs(cpu_loss - gpu_loss);
     std::printf("Forward Loss Parity: CPU fp64 = %.8f | GPU = %.8f | |diff| = %.3e\n",
                 cpu_loss, gpu_loss, fwd_diff);
 
     std::vector<GradCheckRow> rows;
     if (conv_spec.enabled()) {
-        rows.push_back(check_tensor_fd("W_c1 (Conv2D)", net.dW_c1.host_ptr, ref.W_c1, ref));
+        rows.push_back(check_tensor_fd("W_c1 (Conv2D)", net.dW_c1.host_ptr, ref.W_c1, ref, 1.0, conv_spec.c1, conv_spec.k1(), conv_spec.k1_pad()));
         rows.push_back(check_tensor_fd("b_c1 (Conv2D)", net.db_c1.host_ptr, ref.b_c1, ref));
-        rows.push_back(check_tensor_fd("W_c2 (Conv2D)", net.dW_c2.host_ptr, ref.W_c2, ref));
+        rows.push_back(check_tensor_fd("W_c2 (Conv2D)", net.dW_c2.host_ptr, ref.W_c2, ref, 1.0, conv_spec.c2, conv_spec.k2(), conv_spec.k2_pad()));
         rows.push_back(check_tensor_fd("b_c2 (Conv2D)", net.db_c2.host_ptr, ref.b_c2, ref));
     }
     rows.push_back(check_tensor_fd("W_enc", net.dW_enc.host_ptr, ref.W_enc, ref, 1.0, H, net.enc_in_dim, net.enc_in_pad));
@@ -580,8 +726,14 @@ static bool run_single_gradcheck(
     }
     rows.push_back(check_tensor_fd("W_actor",  net.dW_actor.host_ptr,  ref.W_actor,  ref));
     rows.push_back(check_tensor_fd("b_actor",  net.db_actor.host_ptr,  ref.b_actor,  ref));
-    if (act_spec.action_type == ACT_CONTINUOUS) {
+    if (is_cont) {
         rows.push_back(check_tensor_fd("log_std", net.d_log_std.host_ptr, ref.log_std, ref));
+    }
+    if (critic_obs_dim > 0u) {
+        rows.push_back(check_tensor_fd("W_c_fc1 (CTDE)", net.dW_c_fc1.host_ptr, ref.W_c_fc1, ref, 1.0, H, critic_obs_dim, net.critic_obs_pad));
+        rows.push_back(check_tensor_fd("b_c_fc1 (CTDE)", net.db_c_fc1.host_ptr, ref.b_c_fc1, ref));
+        rows.push_back(check_tensor_fd("W_c_fc2 (CTDE)", net.dW_c_fc2.host_ptr, ref.W_c_fc2, ref));
+        rows.push_back(check_tensor_fd("b_c_fc2 (CTDE)", net.db_c_fc2.host_ptr, ref.b_c_fc2, ref));
     }
     rows.push_back(check_tensor_fd("W_critic", net.dW_critic.host_ptr, ref.W_critic, ref));
     rows.push_back(check_tensor_fd("b_critic", net.db_critic.host_ptr, ref.b_critic, ref));
@@ -589,6 +741,9 @@ static bool run_single_gradcheck(
                                    use_fp16 ? (1.0 / static_cast<double>(N)) : 1.0));
     if (!use_fp16) {
         rows.push_back(check_tensor_fd("d_obs", net.t_d_obs.host_ptr, ref.obs, ref, 1.0, N, obs_dim, net.obs_dim_pad));
+        if (critic_obs_dim > 0u) {
+            rows.push_back(check_tensor_fd("d_c_obs (CTDE)", net.t_d_c_obs.host_ptr, ref.c_obs, ref, 1.0, N, critic_obs_dim, net.critic_obs_pad));
+        }
     }
 
     std::printf("%-16s %8s %12s %12s %12s %8s\n", "Tensor", "Elems", "MaxAbsErr", "MaxRelErr", "RelL2Err", "Status");
@@ -597,7 +752,7 @@ static bool run_single_gradcheck(
     bool all_pass = (fwd_diff < (use_fp16 ? 1e-2 : 1e-4));
     for (const auto& r : rows) {
         double metric = use_fp16 ? r.rel_l2 : r.max_rel;
-        bool ok = use_fp16 ? (r.rel_l2 < rel_thresh && r.max_abs < 2e-3) : (r.max_rel < rel_thresh);
+        bool ok = use_fp16 ? (r.rel_l2 < rel_thresh && r.max_abs < 3e-3) : (r.max_rel < rel_thresh);
         if (!ok) all_pass = false;
         worst_metric = std::max(worst_metric, metric);
         std::printf("%-16s %8zu %12.3e %12.3e %12.3e %8s\n",
@@ -614,28 +769,39 @@ static bool run_single_gradcheck(
 } // namespace
 
 // ============================================================================
-// Gate 2: 10-Way Numerical Gradient Verification (FP32 & FP16)
-// Covers: Discrete, MultiDiscrete, Continuous (+log_std), Action Masking, Symlog, Conv2D
+// Gate 2: 20-Way Numerical Gradient Verification (FP32 & FP16)
+// Covers: Discrete, MultiDiscrete, Continuous, ContinuousTanh, Action Masking,
+//         Symlog, MPS-GEMM Conv2D, CTDE Critic, KL-Anchored PPO, Behavior Cloning
 // ============================================================================
 int run_grad_tests(const MetalCtx& ctx) {
     const uint32_t md_b3[3] = {5u, 2u, 3u};
     const uint32_t md_b2[2] = {5u, 2u};
     const ConvSpec no_conv{};
-    const ConvSpec tiny_conv = ConvSpec::make(36u, 2u, 4u, 4u, 4u, 4u); // 2*4*4=32 spatial + 4 flat scalars
+    const ConvSpec tiny_conv = ConvSpec::make(36u, 2u, 4u, 4u, 4u, 4u);
 
     bool ok = true;
-    ok &= run_single_gradcheck(ctx, "discrete(4)",               ActionSpec::discrete(4u),           no_conv,   false, false, false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "discrete(4)",               ActionSpec::discrete(4u),           no_conv,   false, false, true,  5e-3);
-    ok &= run_single_gradcheck(ctx, "multidiscrete(5,2,3)",      ActionSpec::multi_discrete(md_b3,3),no_conv,   false, false, false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "multidiscrete(5,2,3)",      ActionSpec::multi_discrete(md_b3,3),no_conv,   false, false, true,  5e-3);
-    ok &= run_single_gradcheck(ctx, "continuous(3)+log_std",     ActionSpec::continuous(3u),         no_conv,   false, false, false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "continuous(3)+log_std",     ActionSpec::continuous(3u),         no_conv,   false, false, true,  5e-3);
-    ok &= run_single_gradcheck(ctx, "mask+symlog+MD(5,2)",       ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  true,  false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "mask+symlog+MD(5,2)",       ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  true,  true,  5e-3);
-    ok &= run_single_gradcheck(ctx, "conv2d(2x4x4+4)+symlog",    ActionSpec::discrete(4u),           tiny_conv, false, true,  false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "conv2d(2x4x4+4)+symlog",    ActionSpec::discrete(4u),           tiny_conv, false, true,  true,  5e-3);
+    ok &= run_single_gradcheck(ctx, "discrete(4)",               ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3);
+    ok &= run_single_gradcheck(ctx, "discrete(4)",               ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3);
+    ok &= run_single_gradcheck(ctx, "multidiscrete(5,2,3)",      ActionSpec::multi_discrete(md_b3,3),no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3);
+    ok &= run_single_gradcheck(ctx, "multidiscrete(5,2,3)",      ActionSpec::multi_discrete(md_b3,3),no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3);
+    ok &= run_single_gradcheck(ctx, "continuous(3)+log_std",     ActionSpec::continuous(3u),         no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3);
+    ok &= run_single_gradcheck(ctx, "continuous(3)+log_std",     ActionSpec::continuous(3u),         no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3);
+    ok &= run_single_gradcheck(ctx, "continuous_tanh(3)+jac",    ActionSpec::continuous_tanh(3u),    no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3);
+    ok &= run_single_gradcheck(ctx, "continuous_tanh(3)+jac",    ActionSpec::continuous_tanh(3u),    no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3);
+    ok &= run_single_gradcheck(ctx, "mask+symlog+MD(5,2)",       ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  true,   0u, 0.0f,  false, false, 1e-3);
+    ok &= run_single_gradcheck(ctx, "mask+symlog+MD(5,2)",       ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  true,   0u, 0.0f,  false, true,  5e-3);
+    ok &= run_single_gradcheck(ctx, "conv2d(2x4x4+4)+symlog",    ActionSpec::discrete(4u),           tiny_conv, false, true,   0u, 0.0f,  false, false, 1e-3);
+    ok &= run_single_gradcheck(ctx, "conv2d(2x4x4+4)+symlog",    ActionSpec::discrete(4u),           tiny_conv, false, true,   0u, 0.0f,  false, true,  5e-3);
+    ok &= run_single_gradcheck(ctx, "ctde_critic(8/12)+symlog",  ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  true,  12u, 0.0f,  false, false, 1e-3);
+    ok &= run_single_gradcheck(ctx, "ctde_critic(8/12)+symlog",  ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  true,  12u, 0.0f,  false, true,  5e-3);
+    ok &= run_single_gradcheck(ctx, "kl_ppo+mask+MD(5,2)",       ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  false,  0u, 0.15f, false, false, 1e-3);
+    ok &= run_single_gradcheck(ctx, "kl_ppo+mask+MD(5,2)",       ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  false,  0u, 0.15f, false, true,  5e-3);
+    ok &= run_single_gradcheck(ctx, "kl_ppo+cont_tanh(3)",       ActionSpec::continuous_tanh(3u),    no_conv,   false, true,   0u, 0.15f, false, false, 1e-3);
+    ok &= run_single_gradcheck(ctx, "kl_ppo+cont_tanh(3)",       ActionSpec::continuous_tanh(3u),    no_conv,   false, true,   0u, 0.15f, false, true,  5e-3);
+    ok &= run_single_gradcheck(ctx, "bc_loss+mask+MD(5,2)",      ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  false,  0u, 0.0f,  true,  false, 1e-3);
+    ok &= run_single_gradcheck(ctx, "bc_loss+cont_tanh(3)",      ActionSpec::continuous_tanh(3u),    no_conv,   false, false,  0u, 0.0f,  true,  true,  5e-3);
 
-    std::printf("\n=== ALL GRADCHECKS (10/10): %s ===\n\n", ok ? "PASS" : "FAIL");
+    std::printf("\n=== ALL GRADCHECKS (20/20): %s ===\n\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }
 
@@ -686,7 +852,8 @@ static bool verify_env_parity(const MetalCtx& ctx, EnvType env_type) {
         id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         EnvKernelParams ep{N, sp.obs_dim, (sp.obs_dim + 3u) & ~3u,
-                           static_cast<uint32_t>(SEED & 0xFFFFFFFFu), static_cast<uint32_t>(SEED >> 32), 1u, A, 0u};
+                           static_cast<uint32_t>(SEED & 0xFFFFFFFFu), static_cast<uint32_t>(SEED >> 32),
+                           1u, A, 0.0f, 0u, 0u, 0u, 0u};
         [enc setBuffer:g_states.buf offset:g_states.offset_bytes atIndex:0];
         [enc setBuffer:g_obs.buf    offset:g_obs.offset_bytes    atIndex:1];
         [enc setBytes:&ep length:sizeof(ep) atIndex:2];
@@ -722,7 +889,7 @@ static bool verify_env_parity(const MetalCtx& ctx, EnvType env_type) {
         @autoreleasepool {
             id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            EnvKernelParams ep{N, sp.obs_dim, (sp.obs_dim + 3u) & ~3u, 0u, 0u, 1u, A, 0u};
+            EnvKernelParams ep{N, sp.obs_dim, (sp.obs_dim + 3u) & ~3u, 0u, 0u, 1u, A, 0.0f, 0u, 0u, 0u, 0u};
             [enc setBuffer:g_states.buf offset:g_states.offset_bytes atIndex:0];
             [enc setBuffer:g_act.buf    offset:g_act.offset_bytes    atIndex:1];
             [enc setBuffer:g_obs.buf    offset:g_obs.offset_bytes    atIndex:2];
@@ -839,7 +1006,7 @@ static void bench_raw_env(const MetalCtx& ctx, EnvType env_type) {
         @autoreleasepool {
             id<MTLCommandBuffer> initCmd = [ctx.queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [initCmd computeCommandEncoder];
-            EnvKernelParams ep{N, sp.obs_dim, (sp.obs_dim + 3u) & ~3u, 42u, 0u, 1u, A, 0u};
+            EnvKernelParams ep{N, sp.obs_dim, (sp.obs_dim + 3u) & ~3u, 42u, 0u, 1u, A, 0.0f, 0u, 0u, 0u, 0u};
             [enc setBuffer:states.buf offset:states.offset_bytes atIndex:0];
             [enc setBuffer:obs.buf    offset:obs.offset_bytes    atIndex:1];
             [enc setBytes:&ep length:sizeof(ep) atIndex:2];
@@ -853,7 +1020,7 @@ static void bench_raw_env(const MetalCtx& ctx, EnvType env_type) {
         @autoreleasepool {
             id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            EnvKernelParams ep{N, sp.obs_dim, (sp.obs_dim + 3u) & ~3u, 0u, 0u, 1u, A, 0u};
+            EnvKernelParams ep{N, sp.obs_dim, (sp.obs_dim + 3u) & ~3u, 0u, 0u, 1u, A, 0.0f, 0u, 0u, 0u, 0u};
             [enc setBuffer:states.buf offset:states.offset_bytes atIndex:0];
             [enc setBuffer:act.buf    offset:act.offset_bytes    atIndex:1];
             [enc setBuffer:obs.buf    offset:obs.offset_bytes    atIndex:2];

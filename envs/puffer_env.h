@@ -28,6 +28,9 @@ typedef struct {
     uint32_t         agents_per_env; // 1 (single-agent) or K>=2 (shared-policy teams)
     uint8_t*         action_masks;   // [num_envs * actor_out_dim] optional (1=legal, 0=illegal), NULL if unused
     uint32_t         actor_out_dim;  // sum(branch_sizes) or cont_dim
+    float*           critic_obs;     // [num_envs * critic_obs_dim] optional privileged CTDE critic state, NULL if unused
+    uint32_t         critic_obs_dim; // 0 if shared critic, >0 for Asymmetric CTDE Critic
+    float            difficulty;     // [0.0, 1.0] auto-curriculum difficulty scalar
 } PufferEnv;
 
 static inline void puffer_record_episode(EpisodeStatsBuf* stats, float ep_ret, float ep_len) {
