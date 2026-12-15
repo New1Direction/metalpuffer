@@ -171,6 +171,14 @@ function drawEnv(e) {
     ctx.fillRect((e.px - 0.10)*W, 0.92*Ht, 0.20*W, 0.028*Ht);
     ctx.fillStyle = '#ffffff';
     ctx.beginPath(); ctx.arc(e.bx*W, e.by*Ht, 0.015*W, 0, Math.PI*2); ctx.fill();
+  } else {
+    ctx.fillStyle = '#131922'; ctx.fillRect(20, Ht/2 - 44, W - 40, 88);
+    ctx.strokeStyle = '#232d3b'; ctx.strokeRect(20, Ht/2 - 44, W - 40, 88);
+    ctx.fillStyle = '#38bdf8'; ctx.font = 'bold 16px monospace'; ctx.textAlign = 'center';
+    ctx.fillText('PLUGIN ENV: ' + (e.label || e.name), W/2, Ht/2 - 8);
+    ctx.fillStyle = '#8b949e'; ctx.font = '12px monospace';
+    ctx.fillText('Live PPO + Rollout Telemetry Active', W/2, Ht/2 + 20);
+    ctx.textAlign = 'left';
   }
 }
 const es = new EventSource('/events');
@@ -262,7 +270,7 @@ static std::string build_snapshot_json(const RuntimeMetrics& m, const Env0Snapsh
             os << static_cast<unsigned>(e0.sn.grid[i]);
         }
         os << "]}}";
-    } else {
+    } else if (e0.env == EnvType::Breakout) {
         std::snprintf(buf, sizeof(buf),
             "{\"name\":\"breakout\",\"px\":%.4f,\"bx\":%.4f,\"by\":%.4f,\"bricks\":[",
             e0.br.paddle_x, e0.br.ball_x, e0.br.ball_y);
@@ -272,6 +280,11 @@ static std::string build_snapshot_json(const RuntimeMetrics& m, const Env0Snapsh
             os << static_cast<unsigned>(e0.br.bricks[i]);
         }
         os << "]}}";
+    } else {
+        std::snprintf(buf, sizeof(buf),
+            "{\"name\":\"plugin\",\"label\":\"%s\"}}",
+            e0.plugin_name.empty() ? "custom" : e0.plugin_name.c_str());
+        os << buf;
     }
     return os.str();
 }

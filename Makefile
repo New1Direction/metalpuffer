@@ -1,16 +1,17 @@
+CC       := clang
 CXX      := clang++
 CXXFLAGS := -O3 -std=c++20 -fobjc-arc -Wall -Wextra -fno-exceptions
 LDFLAGS  := -framework Metal -framework MetalPerformanceShaders -framework Foundation -framework Accelerate
 
 SRCS     := src/main.mm src/network.mm src/ppo.mm src/protein.mm src/dashboard.mm src/tests.mm
-HDRS     := src/arena.hpp src/metal_ctx.hpp shaders/common.h envs/puffer_env.h envs/squared.h envs/snake.h envs/breakout.h
+HDRS     := src/arena.hpp src/metal_ctx.hpp shaders/common.h envs/puffer_env.h envs/plugin_abi.h envs/squared.h envs/snake.h envs/breakout.h
 SHADERS  := shaders/puffernet.metal shaders/ppo.metal shaders/envs.metal
 OBJS     := $(SRCS:.mm=.o)
 
 XC_METAL    := $(shell xcrun -sdk macosx -f metal 2>/dev/null)
 XC_METALLIB := $(shell xcrun -sdk macosx -f metallib 2>/dev/null)
 
-.PHONY: all clean shaders
+.PHONY: all clean shaders examples
 
 all: metalpuffer shaders
 
@@ -19,6 +20,11 @@ metalpuffer: $(OBJS)
 
 src/%.o: src/%.mm $(HDRS)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+examples: examples/ocean_coop_gather.dylib
+
+examples/ocean_coop_gather.dylib: examples/ocean_coop_gather.c envs/plugin_abi.h envs/puffer_env.h shaders/common.h
+	$(CC) -O3 -shared -fPIC -Wall -Wextra -I. examples/ocean_coop_gather.c -o $@
 
 ifneq ($(strip $(XC_METAL)),)
 shaders: default.metallib
@@ -35,4 +41,4 @@ shaders: metalpuffer $(SHADERS) shaders/common.h
 endif
 
 clean:
-	rm -f metalpuffer $(OBJS) default.metallib shaders/*.air
+	rm -f metalpuffer $(OBJS) default.metallib shaders/*.air examples/*.dylib

@@ -2,10 +2,12 @@
 metalpuffer
 *.o
 *.air
+*.dylib
 default.metallib
 
-# Checkpoints & sweep outputs
+# Checkpoints, exports & sweep outputs
 *.ckpt
+*.mpw
 sweeps/
 
 # macOS

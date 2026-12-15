@@ -29,14 +29,19 @@ static void print_usage() {
         "metalpuffer — Native Apple Silicon Metal RL Engine (C11 + Obj-C++ + MSL)\n\n"
         "Usage: ./metalpuffer [options]\n\n"
         "Modes:\n"
-        "  --test-grad             Run central finite-difference fp64 gradcheck on all kernels\n"
+        "  --test-grad             Run central finite-difference fp64 gradcheck (Discrete/MultiDiscrete/Continuous)\n"
         "  --test-env              Run CPU/GPU env parity (1000 steps) + raw SPS microbench\n"
         "  --compile-shaders       Validate Metal shader & compute pipeline compilation\n"
-        "  --sweep <trials>        Run Protein-lite Pareto hyperparameter sweeper\n\n"
-        "Training Options:\n"
+        "  --sweep <trials>        Run Protein-lite Pareto hyperparameter sweeper\n"
+        "  --eval [ckpt]           Evaluate a trained checkpoint (use with --load or inline path)\n"
+        "  --convert <in> <out>    Convert checkpoint to standalone inference file (.json or .mpw)\n\n"
+        "Environment & Plugin Options:\n"
         "  --env <name>            squared | snake | breakout (default: squared)\n"
-        "  --backend <mode>        gpu | cpu (default: gpu)\n"
-        "  --num-envs <N>          Parallel environments (default: 4096)\n"
+        "  --env-lib <path.dylib>  Load drop-in C11 zero-copy UMA plugin (single or multi-agent)\n"
+        "  --env-metal <path.mtl>  Runtime-compile drop-in pure-GPU Metal environment plugin\n"
+        "  --backend <mode>        gpu | cpu (default: gpu; auto-set by --env-lib / --env-metal)\n\n"
+        "Training & Inference Options:\n"
+        "  --num-envs <N>          Parallel agents/environments (default: 4096)\n"
         "  --bptt <T>              Rollout / BPTT sequence horizon (default: 16)\n"
         "  --hidden <H>            PufferNet hidden size (default: 128)\n"
         "  --layers <L>            Number of MinGRU + Highway blocks (default: 2)\n"
@@ -52,15 +57,45 @@ static void print_usage() {
         "  --max-grad-norm <float> Global L2 gradient clip norm (default: 0.5)\n"
         "  --wd <float>            AdamW weight decay (default: 0.0)\n"
         "  --fp16 / --fp32         Mixed-precision FP16 (default) or pure FP32 mode\n"
+        "  --obs-rms               Enable online GPU Welford observation normalization\n"
         "  --no-anneal             Disable linear LR annealing\n"
         "  --async                 Enable 1-epoch CleanBa double-buffered overlap\n"
         "  --seed <u64>            Random seed (default: 42)\n"
-        "  --save <path>           Save binary weights checkpoint on completion\n"
-        "  --load <path>           Load binary weights checkpoint at startup\n"
+        "  --save <path>           Save binary weights (+ obs_rms) checkpoint on completion\n"
+        "  --load <path>           Load binary weights (+ obs_rms) checkpoint at startup\n"
+        "  --export-infer <path>   Export standalone runtime weights (.json for JS / .mpw for C11)\n"
+        "  --episodes <N>          Episodes to run in --eval mode (default: 500)\n"
+        "  --deterministic         Greedy argmax / Gaussian mean in --eval mode (default)\n"
+        "  --stochastic            Sample stochastically in --eval mode\n"
         "  --web <port>            Launch zero-dependency HTTP/SSE Canvas dashboard\n"
         "  --no-tui                Force plain scrolling logs instead of ANSI TUI\n"
         "  --help                  Show this message\n"
     );
+}
+
+static int convert_checkpoint_to_infer(const mp::MetalCtx& ctx, const std::string& ckpt_path, const std::string& out_path) {
+    mp::CheckpointHeader hdr{};
+    if (!mp::PufferNet::peek_checkpoint(ckpt_path, hdr)) {
+        std::fprintf(stderr, "[metalpuffer] ERROR: '%s' is not a valid v4 checkpoint\n", ckpt_path.c_str());
+        return 1;
+    }
+    mp::ActionSpec as{};
+    if (hdr.action_type == ACT_DISCRETE) {
+        as = mp::ActionSpec::discrete(hdr.branch_sizes[0]);
+    } else if (hdr.action_type == ACT_MULTIDISCRETE) {
+        as = mp::ActionSpec::multi_discrete(hdr.branch_sizes, hdr.action_branches);
+    } else {
+        as = mp::ActionSpec::continuous(hdr.action_branches);
+    }
+    mp::PufferNet net;
+    net.init(ctx, hdr.obs_dim, hdr.hidden_size, hdr.num_layers, as, 0u, 0u, 0u, 0ULL, false, false);
+    if (!net.load_checkpoint(ckpt_path)) return 1;
+    if (!net.export_infer(out_path)) return 1;
+    std::printf("[metalpuffer] Converted '%s' -> '%s' (obs=%u, H=%u, L=%u, action=%s, obs_rms=%s)\n",
+                ckpt_path.c_str(), out_path.c_str(),
+                hdr.obs_dim, hdr.hidden_size, hdr.num_layers,
+                as.describe().c_str(), net.has_obs_rms ? "on" : "off");
+    return 0;
 }
 
 } // namespace
@@ -71,6 +106,7 @@ int main(int argc, char** argv) {
     bool test_env = false;
     bool run_prof = false;
     bool compile_only = false;
+    bool convert_only = false;
     uint32_t sweep_trials = 0;
 
     for (int i = 1; i < argc; ++i) {
@@ -96,14 +132,28 @@ int main(int argc, char** argv) {
             compile_only = true;
         } else if (a == "--sweep") {
             sweep_trials = static_cast<uint32_t>(std::strtoul(need_val("--sweep"), nullptr, 10));
+        } else if (a == "--eval") {
+            cfg.eval_mode = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                cfg.load_path = argv[++i];
+            }
+        } else if (a == "--convert") {
+            convert_only = true;
+            cfg.load_path = need_val("--convert <ckpt>");
+            cfg.export_infer_path = need_val("--convert <out>");
         } else if (a == "--env") {
             std::string ename = need_val("--env");
             if (!mp::parse_env_name(ename, cfg.env)) {
                 std::fprintf(stderr, "Unknown env '%s' (expected: squared, snake, breakout)\n", ename.c_str());
                 return 1;
             }
+        } else if (a == "--env-lib") {
+            cfg.env_lib_path = need_val("--env-lib");
+        } else if (a == "--env-metal") {
+            cfg.env_metal_path = need_val("--env-metal");
         } else if (a == "--backend") {
             std::string bname = need_val("--backend");
+            cfg.backend_explicit = true;
             if (bname == "gpu") cfg.backend = mp::BackendType::GPU;
             else if (bname == "cpu") cfg.backend = mp::BackendType::CPU;
             else {
@@ -144,6 +194,8 @@ int main(int argc, char** argv) {
             cfg.use_fp16 = true;
         } else if (a == "--fp32") {
             cfg.use_fp16 = false;
+        } else if (a == "--obs-rms") {
+            cfg.use_obs_rms = true;
         } else if (a == "--no-anneal") {
             cfg.anneal_lr = false;
         } else if (a == "--async") {
@@ -154,6 +206,14 @@ int main(int argc, char** argv) {
             cfg.save_path = need_val("--save");
         } else if (a == "--load") {
             cfg.load_path = need_val("--load");
+        } else if (a == "--export-infer") {
+            cfg.export_infer_path = need_val("--export-infer");
+        } else if (a == "--episodes") {
+            cfg.eval_episodes = static_cast<uint32_t>(std::strtoul(need_val("--episodes"), nullptr, 10));
+        } else if (a == "--deterministic") {
+            cfg.eval_deterministic = true;
+        } else if (a == "--stochastic") {
+            cfg.eval_deterministic = false;
         } else if (a == "--web") {
             cfg.web_port = static_cast<uint32_t>(std::strtoul(need_val("--web"), nullptr, 10));
         } else if (a == "--no-tui") {
@@ -181,6 +241,10 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (convert_only || (cfg.total_steps == 0ULL && !cfg.load_path.empty() && !cfg.export_infer_path.empty())) {
+        return convert_checkpoint_to_infer(ctx, cfg.load_path, cfg.export_infer_path);
+    }
+
     std::printf("[metalpuffer] Hardware: %s (%lldP+%lldE cores) | GPU: %s | Unified RAM: %.1f GB | Shaders: %s\n",
                 cpu_brand.c_str(),
                 static_cast<long long>(p_cores),
@@ -200,6 +264,10 @@ int main(int argc, char** argv) {
     }
     if (sweep_trials > 0) {
         return mp::run_protein_sweep(ctx, cfg, sweep_trials);
+    }
+    if (cfg.eval_mode) {
+        mp::EvalResult er = mp::run_ppo_eval(ctx, cfg);
+        return er.success ? 0 : 1;
     }
 
     mp::TrainResult res = mp::run_ppo_training(ctx, cfg);

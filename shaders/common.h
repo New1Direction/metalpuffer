@@ -19,32 +19,41 @@ using namespace metal;
 #endif
 
 // ============================================================================
-// Environment Constants
+// Environment & Action Space Constants
 // ============================================================================
-#define ENV_SQUARED  0u
-#define ENV_SNAKE    1u
-#define ENV_BREAKOUT 2u
+#define ENV_SQUARED     0u
+#define ENV_SNAKE       1u
+#define ENV_BREAKOUT    2u
+#define ENV_PLUGIN_CPU  3u
+#define ENV_PLUGIN_GPU  4u
 
-#define SQUARED_GRID     11
-#define SQUARED_OBS_DIM  16u
-#define SQUARED_ACTIONS  4u
-#define SQUARED_MAX_STEP 64u
+#define ACT_DISCRETE      0u
+#define ACT_MULTIDISCRETE 1u
+#define ACT_CONTINUOUS    2u
+#define MAX_ACT_BRANCHES  8u
+#define MAX_ACT_HEAD_DIM  32u
+#define MAX_CONT_DIM      16u
 
-#define SNAKE_GRID       12
-#define SNAKE_CELLS      144
-#define SNAKE_OBS_DIM    448u
-#define SNAKE_ACTIONS    4u
-#define SNAKE_STARVE     120u
+#define SQUARED_GRID      11
+#define SQUARED_OBS_DIM   16u
+#define SQUARED_ACTIONS   4u
+#define SQUARED_MAX_STEP  64u
 
-#define BREAKOUT_ROWS    4
-#define BREAKOUT_COLS    8
-#define BREAKOUT_BRICKS  32
-#define BREAKOUT_OBS_DIM 37u
-#define BREAKOUT_ACTIONS 3u
+#define SNAKE_GRID        12
+#define SNAKE_CELLS       144
+#define SNAKE_OBS_DIM     448u
+#define SNAKE_ACTIONS     4u
+#define SNAKE_STARVE      120u
+
+#define BREAKOUT_ROWS     4
+#define BREAKOUT_COLS     8
+#define BREAKOUT_BRICKS   32
+#define BREAKOUT_OBS_DIM  37u
+#define BREAKOUT_ACTIONS  3u
 #define BREAKOUT_MAX_STEP 1000u
 
-#define STATS_RING_SIZE  16384u
-#define STATS_RING_MASK  (STATS_RING_SIZE - 1u)
+#define STATS_RING_SIZE   16384u
+#define STATS_RING_MASK   (STATS_RING_SIZE - 1u)
 
 // ============================================================================
 // PCG32 Inline RNG (Bit-Exact Across C11 CPU & Metal GPU)
@@ -85,7 +94,7 @@ MP_INLINE uint32_t pcg32_bounded(MP_THREAD Pcg32* rng, uint32_t bound) {
 }
 
 // ============================================================================
-// Environment State Structs (Identical Layout on CPU & GPU)
+// Built-in Environment State Structs (Identical Layout on CPU & GPU)
 // ============================================================================
 typedef struct {
     Pcg32    rng;
@@ -166,10 +175,13 @@ typedef struct {
 typedef struct {
     uint32_t B;
     uint32_t H;
-    uint32_t A;
+    uint32_t actor_out_dim;    // sum(branch_sizes) or cont_dim
+    uint32_t action_type;      // ACT_DISCRETE, ACT_MULTIDISCRETE, ACT_CONTINUOUS
+    uint32_t action_branches;  // 1 (discrete), K (multidiscrete), D (continuous)
+    uint32_t deterministic;    // 0 = sample, 1 = argmax / mean (for --eval)
     uint32_t step_seed_lo;
     uint32_t step_seed_hi;
-    uint32_t pad0;
+    uint32_t branch_sizes[MAX_ACT_BRANCHES];
 } SampleParams;
 
 typedef struct {
@@ -178,7 +190,7 @@ typedef struct {
     uint32_t obs_dim_pad;
     uint32_t seed_lo;
     uint32_t seed_hi;
-    uint32_t pad0;
+    uint32_t action_stride; // 1 (discrete), K (multidiscrete), D (continuous)
 } EnvKernelParams;
 
 typedef struct {
@@ -197,17 +209,24 @@ typedef struct {
     uint32_t H;
     uint32_t L;
     uint32_t mb_offset;
+    uint32_t action_stride;
+    uint32_t use_obs_rms;
+    uint32_t pad0;
+    uint32_t pad1;
 } GatherParams;
 
 typedef struct {
     uint32_t N;
-    uint32_t A;
-    uint32_t A_pad;
+    uint32_t actor_out_dim;
+    uint32_t actor_out_pad;
     uint32_t normalize_adv;
+    uint32_t action_type;
+    uint32_t action_branches;
     float    clip_coef;
     float    vf_coef;
     float    ent_coef;
     float    grad_scale;
+    uint32_t branch_sizes[MAX_ACT_BRANCHES];
 } PpoLossParams;
 
 typedef struct {
@@ -219,9 +238,16 @@ typedef struct {
     float    eps;
     float    weight_decay;
     float    max_grad_norm;
-    float    bc1_inv; // 1 / (1 - beta1^step)
-    float    bc2_inv; // 1 / (1 - beta2^step)
+    float    bc1_inv;
+    float    bc2_inv;
 } AdamWParams;
+
+typedef struct {
+    uint32_t N;
+    uint32_t obs_dim;
+    uint32_t obs_dim_pad;
+    uint32_t pad0;
+} ObsRmsParams;
 
 typedef struct {
     float pg_loss;

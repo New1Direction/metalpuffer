@@ -12,7 +12,7 @@ extern "C" {
 // Buffer pointers directly alias MTLBuffer.contents in Unified Shared Memory.
 typedef struct {
     float*           observations; // [num_envs, obs_dim]
-    int32_t*         actions;      // [num_envs]
+    int32_t*         actions;      // [num_envs * action_stride] for Discrete/MultiDiscrete
     float*           rewards;      // [num_envs]
     uint8_t*         terminals;    // [num_envs]
     uint8_t*         truncations;  // [num_envs]
@@ -23,6 +23,9 @@ typedef struct {
     uint32_t         obs_dim;
     uint32_t         num_actions;
     uint32_t         env_id;
+    float*           actions_f32;    // [num_envs * action_stride] alias for Continuous actions
+    uint32_t         action_stride;  // 1 (Discrete), K (MultiDiscrete), D (Continuous)
+    uint32_t         agents_per_env; // 1 (single-agent) or K>=2 (shared-policy teams)
 } PufferEnv;
 
 static inline void puffer_record_episode(EpisodeStatsBuf* stats, float ep_ret, float ep_len) {

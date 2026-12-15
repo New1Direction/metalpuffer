@@ -4,12 +4,16 @@ static inline float mp_sigmoid(float x) {
     return 1.0f / (1.0f + exp(-x));
 }
 
+static inline float2 mp_sigmoid2(float2 x) {
+    return 1.0f / (1.0f + exp(-x));
+}
+
 static inline float4 mp_sigmoid4(float4 x) {
     return 1.0f / (1.0f + exp(-x));
 }
 
 // ============================================================================
-// Type Casting Helpers (FP32 <-> FP16)
+// Type Casting & Online GPU Welford Observation Normalization (obs_rms)
 // ============================================================================
 kernel void cast_f32_to_f16(
     device const float* src [[buffer(0)]],
@@ -23,14 +27,169 @@ kernel void cast_f32_to_f16(
 }
 
 kernel void cast_obs_f32_to_f16_pad(
-    device const float*     src [[buffer(0)]], // [N, obs_dim]
-    device half*            dst [[buffer(1)]], // [N, obs_dim_pad]
-    constant BiasActParams& p   [[buffer(2)]], // N=rows, D=obs_dim, D_stride=obs_dim_pad
+    device const float*     src     [[buffer(0)]], // [N, obs_dim]
+    device half*            dst     [[buffer(1)]], // [N, obs_dim_pad]
+    device const float*     rms_m   [[buffer(2)]], // [obs_dim] mean
+    device const float*     rms_is  [[buffer(3)]], // [obs_dim] inv_std
+    constant BiasActParams& p       [[buffer(4)]], // N=rows, D=obs_dim, D_stride=obs_dim_pad, scale=(use_rms?1:0)
     uint2 gid [[thread_position_in_grid]]
 ) {
     if (gid.x >= p.D_stride || gid.y >= p.N) return;
-    half val = (gid.x < p.D) ? half(src[gid.y * p.D + gid.x]) : half(0.0h);
+    half val = half(0.0h);
+    if (gid.x < p.D) {
+        float x = src[gid.y * p.D + gid.x];
+        if (p.scale > 0.5f) {
+            x = clamp((x - rms_m[gid.x]) * rms_is[gid.x], -10.0f, 10.0f);
+        }
+        val = half(x);
+    }
     dst[gid.y * p.D_stride + gid.x] = val;
+}
+
+kernel void norm_obs_f16_to_f16(
+    device const half*      src     [[buffer(0)]], // [N, obs_dim_pad]
+    device half*            dst     [[buffer(1)]], // [N, obs_dim_pad]
+    device const float*     rms_m   [[buffer(2)]],
+    device const float*     rms_is  [[buffer(3)]],
+    constant BiasActParams& p       [[buffer(4)]], // N=rows, D=obs_dim, D_stride=obs_dim_pad
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= p.D_stride || gid.y >= p.N) return;
+    uint idx = gid.y * p.D_stride + gid.x;
+    if (gid.x < p.D) {
+        float x = (float(src[idx]) - rms_m[gid.x]) * rms_is[gid.x];
+        dst[idx] = half(clamp(x, -10.0f, 10.0f));
+    } else {
+        dst[idx] = half(0.0h);
+    }
+}
+
+kernel void norm_obs_f32_to_f32(
+    device const float*     src     [[buffer(0)]], // [N, obs_dim]
+    device float*           dst     [[buffer(1)]], // [N, obs_dim_pad]
+    device const float*     rms_m   [[buffer(2)]],
+    device const float*     rms_is  [[buffer(3)]],
+    constant BiasActParams& p       [[buffer(4)]], // N=rows, D=obs_dim, D_stride=obs_dim_pad, scale=(use_rms?1:0)
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= p.D_stride || gid.y >= p.N) return;
+    uint dst_idx = gid.y * p.D_stride + gid.x;
+    if (gid.x < p.D) {
+        float x = src[gid.y * p.D + gid.x];
+        if (p.scale > 0.5f) {
+            x = clamp((x - rms_m[gid.x]) * rms_is[gid.x], -10.0f, 10.0f);
+        }
+        dst[dst_idx] = x;
+    } else {
+        dst[dst_idx] = 0.0f;
+    }
+}
+
+// Online GPU Welford obs_rms update (1 threadgroup of 256 threads per feature d in [0, obs_dim-1])
+kernel void obs_rms_update_f16(
+    device const half*     obs     [[buffer(0)]], // [N, obs_dim_pad]
+    device float*          count_b [[buffer(1)]], // [1]
+    device float*          mean_b  [[buffer(2)]], // [obs_dim]
+    device float*          m2_b    [[buffer(3)]], // [obs_dim]
+    device float*          inv_b   [[buffer(4)]], // [obs_dim]
+    constant ObsRmsParams& p       [[buffer(5)]],
+    uint d [[threadgroup_position_in_grid]],
+    uint lid [[thread_position_in_threadgroup]],
+    uint tg_size [[threads_per_threadgroup]]
+) {
+    if (d >= p.obs_dim) return;
+    threadgroup float sn[256];
+    threadgroup float sm[256];
+    threadgroup float sm2[256];
+
+    float n = 0.0f, m = 0.0f, m2 = 0.0f;
+    for (uint i = lid; i < p.N; i += tg_size) {
+        float x = float(obs[i * p.obs_dim_pad + d]);
+        n += 1.0f;
+        float delta = x - m;
+        m += delta / n;
+        m2 += delta * (x - m);
+    }
+    sn[lid] = n; sm[lid] = m; sm2[lid] = m2;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = tg_size >> 1u; s > 0u; s >>= 1u) {
+        if (lid < s && sn[lid + s] > 0.0f) {
+            float nA = sn[lid], nB = sn[lid + s];
+            float tot = nA + nB;
+            float dl = sm[lid + s] - sm[lid];
+            sm[lid]  = (nA > 0.0f) ? (sm[lid] + dl * (nB / tot)) : sm[lid + s];
+            sm2[lid] = (nA > 0.0f) ? (sm2[lid] + sm2[lid + s] + dl * dl * (nA * nB / tot)) : sm2[lid + s];
+            sn[lid]  = tot;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lid == 0u && sn[0] > 0.0f) {
+        float old_n  = count_b[d];
+        float old_m  = mean_b[d];
+        float old_m2 = m2_b[d];
+        float new_n  = old_n + sn[0];
+        float dl     = sm[0] - old_m;
+        float new_m  = (old_n > 0.0f) ? (old_m + dl * (sn[0] / new_n)) : sm[0];
+        float new_m2 = (old_n > 0.0f) ? (old_m2 + sm2[0] + dl * dl * (old_n * sn[0] / new_n)) : sm2[0];
+        mean_b[d]  = new_m;
+        m2_b[d]    = new_m2;
+        float var  = new_m2 / max(new_n, 1.0f);
+        inv_b[d]   = 1.0f / sqrt(var + 1e-4f);
+        count_b[d] = new_n;
+    }
+}
+
+kernel void obs_rms_update_f32(
+    device const float*    obs     [[buffer(0)]], // [N, obs_dim]
+    device float*          count_b [[buffer(1)]],
+    device float*          mean_b  [[buffer(2)]],
+    device float*          m2_b    [[buffer(3)]],
+    device float*          inv_b   [[buffer(4)]],
+    constant ObsRmsParams& p       [[buffer(5)]],
+    uint d [[threadgroup_position_in_grid]],
+    uint lid [[thread_position_in_threadgroup]],
+    uint tg_size [[threads_per_threadgroup]]
+) {
+    if (d >= p.obs_dim) return;
+    threadgroup float sn[256];
+    threadgroup float sm[256];
+    threadgroup float sm2[256];
+
+    float n = 0.0f, m = 0.0f, m2 = 0.0f;
+    for (uint i = lid; i < p.N; i += tg_size) {
+        float x = obs[i * p.obs_dim + d];
+        n += 1.0f;
+        float delta = x - m;
+        m += delta / n;
+        m2 += delta * (x - m);
+    }
+    sn[lid] = n; sm[lid] = m; sm2[lid] = m2;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = tg_size >> 1u; s > 0u; s >>= 1u) {
+        if (lid < s && sn[lid + s] > 0.0f) {
+            float nA = sn[lid], nB = sn[lid + s];
+            float tot = nA + nB;
+            float dl = sm[lid + s] - sm[lid];
+            sm[lid]  = (nA > 0.0f) ? (sm[lid] + dl * (nB / tot)) : sm[lid + s];
+            sm2[lid] = (nA > 0.0f) ? (sm2[lid] + sm2[lid + s] + dl * dl * (nA * nB / tot)) : sm2[lid + s];
+            sn[lid]  = tot;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lid == 0u && sn[0] > 0.0f) {
+        float old_n  = count_b[d];
+        float old_m  = mean_b[d];
+        float old_m2 = m2_b[d];
+        float new_n  = old_n + sn[0];
+        float dl     = sm[0] - old_m;
+        float new_m  = (old_n > 0.0f) ? (old_m + dl * (sn[0] / new_n)) : sm[0];
+        float new_m2 = (old_n > 0.0f) ? (old_m2 + sm2[0] + dl * dl * (old_n * sn[0] / new_n)) : sm2[0];
+        mean_b[d]  = new_m;
+        m2_b[d]    = new_m2;
+        float var  = new_m2 / max(new_n, 1.0f);
+        inv_b[d]   = 1.0f / sqrt(var + 1e-4f);
+        count_b[d] = new_n;
+    }
 }
 
 // ============================================================================
@@ -65,7 +224,6 @@ kernel void bias_silu_bwd(
     du[idx] = dy[idx] * s * (1.0f + u * (1.0f - s));
 }
 
-// Vectorized half4 Bias + SiLU (D must be multiple of 4; grid.x = D/4, grid.y = N)
 kernel void bias_silu_fwd_f16(
     device const half4*     pre  [[buffer(0)]],
     device const float4*    bias [[buffer(1)]],
@@ -121,10 +279,9 @@ kernel void add_scalar_bias_out(
     out[tid] = raw_in[tid] + bias[0];
 }
 
-// Stage 1 (FP32 input): 100% coalesced row-major partial column sum across 32 row splits
 kernel void reduce_bias_p1(
     device const float*     dy       [[buffer(0)]],
-    device float*           partials [[buffer(1)]], // [32 * D]
+    device float*           partials [[buffer(1)]],
     constant BiasActParams& p        [[buffer(2)]],
     uint2 tgid [[threadgroup_position_in_grid]],
     uint2 lid  [[thread_position_in_threadgroup]],
@@ -153,10 +310,9 @@ kernel void reduce_bias_p1(
     }
 }
 
-// Stage 1 (FP16 input): accumulates in FP32 registers for zero precision loss
 kernel void reduce_bias_p1_f16(
     device const half*      dy       [[buffer(0)]],
-    device float*           partials [[buffer(1)]], // [32 * D]
+    device float*           partials [[buffer(1)]],
     constant BiasActParams& p        [[buffer(2)]],
     uint2 tgid [[threadgroup_position_in_grid]],
     uint2 lid  [[thread_position_in_threadgroup]],
@@ -185,10 +341,9 @@ kernel void reduce_bias_p1_f16(
     }
 }
 
-// Stage 2: Finalize 32 FP32 partials with optional scale (1.0 in FP32, 1/N in FP16 O(1) mode)
 kernel void reduce_bias_p2(
-    device const float*     partials [[buffer(0)]], // [32 * D]
-    device float*           db       [[buffer(1)]], // [D]
+    device const float*     partials [[buffer(0)]],
+    device float*           db       [[buffer(1)]],
     constant BiasActParams& p        [[buffer(2)]],
     uint d [[thread_position_in_grid]]
 ) {
@@ -232,15 +387,14 @@ kernel void mingru_highway_step_fwd(
     x_out[idx] = g * h_val + (1.0f - g) * x_in[idx];
 }
 
-// half4 vectorized rollout step: grid.x = H/4, grid.y = B
 kernel void mingru_highway_step_fwd_f16(
-    device const half4*    blk_proj [[buffer(0)]], // [B, 3*H/4]
-    device const float4*   b_blk    [[buffer(1)]], // [3*H/4]
-    device const half4*    x_in     [[buffer(2)]], // [B, H/4]
-    device const half4*    h_prev   [[buffer(3)]], // [B, H/4]
-    device const float*    done     [[buffer(4)]], // [B]
-    device half4*          h_new    [[buffer(5)]], // [B, H/4]
-    device half4*          x_out    [[buffer(6)]], // [B, H/4]
+    device const half4*    blk_proj [[buffer(0)]],
+    device const float4*   b_blk    [[buffer(1)]],
+    device const half4*    x_in     [[buffer(2)]],
+    device const half4*    h_prev   [[buffer(3)]],
+    device const float*    done     [[buffer(4)]],
+    device half4*          h_new    [[buffer(5)]],
+    device half4*          x_out    [[buffer(6)]],
     constant MinGRUParams& p        [[buffer(7)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
@@ -262,7 +416,7 @@ kernel void mingru_highway_step_fwd_f16(
 }
 
 // ============================================================================
-// Fused MinGRU + Highway Sequence Forward & Backward Scan — FP32
+// Fused MinGRU + Highway Sequence Scan — FP32
 // ============================================================================
 kernel void mingru_highway_scan_fwd(
     device const float*    blk_proj [[buffer(0)]],
@@ -278,14 +432,10 @@ kernel void mingru_highway_scan_fwd(
     uint h = gid.x;
     uint b = gid.y;
     if (h >= p.H || b >= p.B) return;
-    uint T = p.T;
-    uint B = p.B;
-    uint H = p.H;
+    uint T = p.T, B = p.B, H = p.H;
 
     float h_state = h0[b * H + h];
-    float bz = b_blk[h];
-    float bh = b_blk[H + h];
-    float bg = b_blk[2u * H + h];
+    float bz = b_blk[h], bh = b_blk[H + h], bg = b_blk[2u * H + h];
     uint stride_proj = 3u * H;
 
     for (uint t = 0u; t < T; ++t) {
@@ -322,18 +472,10 @@ kernel void mingru_highway_scan_bwd(
     uint h = gid.x;
     uint b = gid.y;
     if (h >= p.H || b >= p.B) return;
-    uint T = p.T;
-    uint B = p.B;
-    uint H = p.H;
+    uint T = p.T, B = p.B, H = p.H;
 
-    float dh_next = 0.0f;
-    float acc_db_z = 0.0f;
-    float acc_db_h = 0.0f;
-    float acc_db_g = 0.0f;
-
-    float bz = b_blk[h];
-    float bh = b_blk[H + h];
-    float bg = b_blk[2u * H + h];
+    float dh_next = 0.0f, acc_db_z = 0.0f, acc_db_h = 0.0f, acc_db_g = 0.0f;
+    float bz = b_blk[h], bh = b_blk[H + h], bg = b_blk[2u * H + h];
     uint stride_proj = 3u * H;
 
     for (int t = (int)T - 1; t >= 0; --t) {
@@ -341,10 +483,8 @@ kernel void mingru_highway_scan_bwd(
         uint idx = tb * H + h;
         uint p_idx = tb * stride_proj;
 
-        float dy_t = dy[idx];
-        float x_t  = x_in[idx];
-        float fx_t = mg_out[idx];
-        float g    = mp_sigmoid(blk_proj[p_idx + 2u * H + h] + bg);
+        float dy_t = dy[idx], x_t = x_in[idx], fx_t = mg_out[idx];
+        float g = mp_sigmoid(blk_proj[p_idx + 2u * H + h] + bg);
 
         float dfx = dy_t * g;
         dx_skip[idx] = dy_t * (1.0f - g);
@@ -366,7 +506,6 @@ kernel void mingru_highway_scan_bwd(
         d_blk_proj[p_idx + H + h] = dh_raw;
         acc_db_z += dz_logit;
         acc_db_h += dh_raw;
-
         dh_next = dh * (1.0f - z) * d_mask;
     }
 
@@ -378,13 +517,8 @@ kernel void mingru_highway_scan_bwd(
 }
 
 // ============================================================================
-// Fused MinGRU + Highway Sequence Scan — half2 Vectorized DRAM, Low-Register FP32 Math
-// grid.x = H/2, grid.y = MB (doubles occupancy vs half4 on Apple M4!)
+// Fused MinGRU + Highway Sequence Scan — half2 Vectorized DRAM, FP32 Math
 // ============================================================================
-static inline float2 mp_sigmoid2(float2 x) {
-    return 1.0f / (1.0f + exp(-x));
-}
-
 kernel void mingru_highway_scan_fwd_f16(
     device const half2*    blk_proj [[buffer(0)]],
     device const float2*   b_blk    [[buffer(1)]],
@@ -400,13 +534,10 @@ kernel void mingru_highway_scan_fwd_f16(
     uint h2 = gid.x;
     uint b  = gid.y;
     if (h2 >= H2 || b >= p.B) return;
-    uint T = p.T;
-    uint B = p.B;
+    uint T = p.T, B = p.B;
 
     float2 h_state = float2(h0[b * H2 + h2]);
-    float2 bz = b_blk[h2];
-    float2 bh = b_blk[H2 + h2];
-    float2 bg = b_blk[2u * H2 + h2];
+    float2 bz = b_blk[h2], bh = b_blk[H2 + h2], bg = b_blk[2u * H2 + h2];
     uint stride_proj2 = 3u * H2;
 
     for (uint t = 0u; t < T; ++t) {
@@ -444,17 +575,10 @@ kernel void mingru_highway_scan_bwd_f16(
     uint h2 = gid.x;
     uint b  = gid.y;
     if (h2 >= H2 || b >= p.B) return;
-    uint T = p.T;
-    uint B = p.B;
+    uint T = p.T, B = p.B;
 
-    float2 dh_next  = float2(0.0f);
-    float2 acc_db_z = float2(0.0f);
-    float2 acc_db_h = float2(0.0f);
-    float2 acc_db_g = float2(0.0f);
-
-    float2 bz = b_blk[h2];
-    float2 bh = b_blk[H2 + h2];
-    float2 bg = b_blk[2u * H2 + h2];
+    float2 dh_next = float2(0.0f), acc_db_z = float2(0.0f), acc_db_h = float2(0.0f), acc_db_g = float2(0.0f);
+    float2 bz = b_blk[h2], bh = b_blk[H2 + h2], bg = b_blk[2u * H2 + h2];
     uint stride_proj2 = 3u * H2;
 
     for (int t = (int)T - 1; t >= 0; --t) {
@@ -462,10 +586,8 @@ kernel void mingru_highway_scan_bwd_f16(
         uint idx2 = tb * H2 + h2;
         uint p_idx2 = tb * stride_proj2;
 
-        float2 dy_t = float2(dy[idx2]);
-        float2 x_t  = float2(x_in[idx2]);
-        float2 fx_t = float2(mg_out[idx2]);
-        float2 g    = mp_sigmoid2(float2(blk_proj[p_idx2 + 2u * H2 + h2]) + bg);
+        float2 dy_t = float2(dy[idx2]), x_t = float2(x_in[idx2]), fx_t = float2(mg_out[idx2]);
+        float2 g = mp_sigmoid2(float2(blk_proj[p_idx2 + 2u * H2 + h2]) + bg);
 
         float2 dfx = dy_t * g;
         dx_skip[idx2] = half2(dy_t * (1.0f - g));
@@ -487,7 +609,6 @@ kernel void mingru_highway_scan_bwd_f16(
         d_blk_proj[p_idx2 + H2 + h2] = half2(dh_raw);
         acc_db_z += dz_logit;
         acc_db_h += dh_raw;
-
         dh_next = dh * (1.0f - z) * d_mask;
     }
 
@@ -499,9 +620,9 @@ kernel void mingru_highway_scan_bwd_f16(
 }
 
 // ============================================================================
-// Policy RNG Init + Fused Simdgroup Actor/Critic Heads + Categorical Sample
-// Eliminates BOTH Actor & Critic MPS GEMM dispatches on every rollout step!
-// 1 simdgroup (32 threads) per env b; 8 simdgroups (256 threads) per threadgroup
+// Policy RNG Init + Unified Fused Simdgroup Rollout Heads & Sampling
+// Supports Discrete (<=32), MultiDiscrete (<=8 branches, sum<=32), Continuous (<=16)
+// and deterministic argmax/mean mode for --eval!
 // ============================================================================
 kernel void policy_rng_init(
     device Pcg32*           rngs [[buffer(0)]],
@@ -515,17 +636,93 @@ kernel void policy_rng_init(
     rngs[tid] = r;
 }
 
+static inline void sample_from_head_outputs(
+    thread const float* head_out,
+    device const float* log_std_buf,
+    device Pcg32*       rngs,
+    device void*        actions_raw,
+    device float*       logprobs,
+    device float*       values,
+    float               val,
+    uint                b,
+    constant SampleParams& p
+) {
+    Pcg32 rng = rngs[b];
+    if (p.action_type == ACT_CONTINUOUS) {
+        uint D = p.action_branches;
+        device float* act_f = (device float*)actions_raw + b * D;
+        float total_lp = 0.0f;
+        const float half_log_2pi = 0.9189385332f;
+        for (uint d = 0u; d < D; ++d) {
+            float mu = head_out[d];
+            float ls = clamp(log_std_buf[d], -4.0f, 1.5f);
+            float std_v = exp(ls);
+            float z = 0.0f;
+            if (p.deterministic == 0u) {
+                float u1 = max(pcg32_uniform(&rng), 1e-7f);
+                float u2 = pcg32_uniform(&rng);
+                z = sqrt(-2.0f * log(u1)) * cos(6.28318530718f * u2);
+            }
+            act_f[d] = mu + std_v * z;
+            total_lp += -0.5f * z * z - ls - half_log_2pi;
+        }
+        rngs[b] = rng;
+        logprobs[b] = total_lp;
+        values[b] = val;
+    } else {
+        uint K = p.action_branches;
+        device int32_t* act_i = (device int32_t*)actions_raw + b * K;
+        uint off = 0u;
+        float total_lp = 0.0f;
+        for (uint br = 0u; br < K; ++br) {
+            uint bs = p.branch_sizes[br];
+            float max_l = head_out[off];
+            uint argmax = 0u;
+            for (uint a = 1u; a < bs; ++a) {
+                float v = head_out[off + a];
+                if (v > max_l) { max_l = v; argmax = a; }
+            }
+            float sum_e = 0.0f;
+            float probs[MAX_ACT_HEAD_DIM];
+            for (uint a = 0u; a < bs; ++a) {
+                float e = exp(head_out[off + a] - max_l);
+                probs[a] = e;
+                sum_e += e;
+            }
+            float lse = max_l + log(sum_e);
+            uint chosen = argmax;
+            if (p.deterministic == 0u) {
+                float inv_s = 1.0f / sum_e;
+                float u = pcg32_uniform(&rng);
+                float cdf = 0.0f;
+                chosen = bs - 1u;
+                for (uint a = 0u; a < bs; ++a) {
+                    cdf += probs[a] * inv_s;
+                    if (u < cdf) { chosen = a; break; }
+                }
+            }
+            act_i[br] = (int32_t)chosen;
+            total_lp += head_out[off + chosen] - lse;
+            off += bs;
+        }
+        rngs[b] = rng;
+        logprobs[b] = total_lp;
+        values[b] = val;
+    }
+}
+
 kernel void heads_sample_rollout_f16(
-    device const half*      x        [[buffer(0)]], // [B, H]
-    device const half*      W_actor  [[buffer(1)]], // [A, H]
-    device const float*     b_actor  [[buffer(2)]], // [A]
-    device const half*      W_critic [[buffer(3)]], // [1, H]
-    device const float*     b_critic [[buffer(4)]], // [1]
-    device Pcg32*           rngs     [[buffer(5)]], // [B]
-    device int32_t*         actions  [[buffer(6)]], // [B]
-    device float*           logprobs [[buffer(7)]], // [B]
-    device float*           values   [[buffer(8)]], // [B]
-    constant SampleParams&  p        [[buffer(9)]],
+    device const half*     x           [[buffer(0)]],
+    device const half*     W_actor     [[buffer(1)]],
+    device const float*    b_actor     [[buffer(2)]],
+    device const half*     W_critic    [[buffer(3)]],
+    device const float*    b_critic    [[buffer(4)]],
+    device const float*    log_std     [[buffer(5)]],
+    device Pcg32*          rngs        [[buffer(6)]],
+    device void*           actions     [[buffer(7)]],
+    device float*          logprobs    [[buffer(8)]],
+    device float*          values      [[buffer(9)]],
+    constant SampleParams& p           [[buffer(10)]],
     uint tgid [[threadgroup_position_in_grid]],
     uint sgid [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]
@@ -533,62 +730,41 @@ kernel void heads_sample_rollout_f16(
     uint b = tgid * 8u + sgid;
     if (b >= p.B) return;
     uint H = p.H;
-    uint A = p.A;
+    uint O = p.actor_out_dim;
     device const half* xb = x + b * H;
 
     float acc_v = 0.0f;
-    float acc_a[8];
-    for (uint a = 0u; a < A; ++a) acc_a[a] = 0.0f;
-
     for (uint k = lane; k < H; k += 32u) {
-        float xv = float(xb[k]);
-        acc_v += xv * float(W_critic[k]);
-        for (uint a = 0u; a < A; ++a) {
-            acc_a[a] += xv * float(W_actor[a * H + k]);
-        }
+        acc_v += float(xb[k]) * float(W_critic[k]);
     }
-
     float val = simd_sum(acc_v) + b_critic[0];
-    float logits[8];
-    for (uint a = 0u; a < A; ++a) {
-        logits[a] = simd_sum(acc_a[a]) + b_actor[a];
+
+    float head_out[MAX_ACT_HEAD_DIM];
+    for (uint c0 = 0u; c0 < O; c0 += 8u) {
+        uint cnt = min(8u, O - c0);
+        float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        for (uint k = lane; k < H; k += 32u) {
+            float xv = float(xb[k]);
+            for (uint j = 0u; j < cnt; ++j) {
+                acc[j] += xv * float(W_actor[(c0 + j) * H + k]);
+            }
+        }
+        for (uint j = 0u; j < cnt; ++j) {
+            head_out[c0 + j] = simd_sum(acc[j]) + b_actor[c0 + j];
+        }
     }
 
     if (lane == 0u) {
-        float max_l = logits[0];
-        for (uint a = 1u; a < A; ++a) if (logits[a] > max_l) max_l = logits[a];
-        float probs[8];
-        float sum_e = 0.0f;
-        for (uint a = 0u; a < A; ++a) {
-            float e = exp(logits[a] - max_l);
-            probs[a] = e;
-            sum_e += e;
-        }
-        float inv_s = 1.0f / sum_e;
-        float lse = max_l + log(sum_e);
-
-        Pcg32 rng = rngs[b];
-        float u = pcg32_uniform(&rng);
-        rngs[b] = rng;
-
-        float cdf = 0.0f;
-        uint chosen = A - 1u;
-        for (uint a = 0u; a < A; ++a) {
-            cdf += probs[a] * inv_s;
-            if (u < cdf) { chosen = a; break; }
-        }
-        actions[b]  = (int32_t)chosen;
-        logprobs[b] = logits[chosen] - lse;
-        values[b]   = val;
+        sample_from_head_outputs(head_out, log_std, rngs, actions, logprobs, values, val, b, p);
     }
 }
 
 kernel void critic_boot_rollout_f16(
-    device const half*      x        [[buffer(0)]], // [B, H]
-    device const half*      W_critic [[buffer(1)]], // [1, H]
-    device const float*     b_critic [[buffer(2)]], // [1]
-    device float*           out_val  [[buffer(3)]], // [B]
-    constant SampleParams&  p        [[buffer(4)]],
+    device const half*     x        [[buffer(0)]],
+    device const half*     W_critic [[buffer(1)]],
+    device const float*    b_critic [[buffer(2)]],
+    device float*          out_val  [[buffer(3)]],
+    constant SampleParams& p        [[buffer(4)]],
     uint tgid [[threadgroup_position_in_grid]],
     uint sgid [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]
@@ -606,16 +782,17 @@ kernel void critic_boot_rollout_f16(
 }
 
 kernel void heads_sample_rollout_f32(
-    device const float*     x        [[buffer(0)]],
-    device const float*     W_actor  [[buffer(1)]],
-    device const float*     b_actor  [[buffer(2)]],
-    device const float*     W_critic [[buffer(3)]],
-    device const float*     b_critic [[buffer(4)]],
-    device Pcg32*           rngs     [[buffer(5)]],
-    device int32_t*         actions  [[buffer(6)]],
-    device float*           logprobs [[buffer(7)]],
-    device float*           values   [[buffer(8)]],
-    constant SampleParams&  p        [[buffer(9)]],
+    device const float*    x           [[buffer(0)]],
+    device const float*    W_actor     [[buffer(1)]],
+    device const float*    b_actor     [[buffer(2)]],
+    device const float*    W_critic    [[buffer(3)]],
+    device const float*    b_critic    [[buffer(4)]],
+    device const float*    log_std     [[buffer(5)]],
+    device Pcg32*          rngs        [[buffer(6)]],
+    device void*           actions     [[buffer(7)]],
+    device float*          logprobs    [[buffer(8)]],
+    device float*          values      [[buffer(9)]],
+    constant SampleParams& p           [[buffer(10)]],
     uint tgid [[threadgroup_position_in_grid]],
     uint sgid [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]
@@ -623,62 +800,41 @@ kernel void heads_sample_rollout_f32(
     uint b = tgid * 8u + sgid;
     if (b >= p.B) return;
     uint H = p.H;
-    uint A = p.A;
+    uint O = p.actor_out_dim;
     device const float* xb = x + b * H;
 
     float acc_v = 0.0f;
-    float acc_a[8];
-    for (uint a = 0u; a < A; ++a) acc_a[a] = 0.0f;
-
     for (uint k = lane; k < H; k += 32u) {
-        float xv = xb[k];
-        acc_v += xv * W_critic[k];
-        for (uint a = 0u; a < A; ++a) {
-            acc_a[a] += xv * W_actor[a * H + k];
-        }
+        acc_v += xb[k] * W_critic[k];
     }
-
     float val = simd_sum(acc_v) + b_critic[0];
-    float logits[8];
-    for (uint a = 0u; a < A; ++a) {
-        logits[a] = simd_sum(acc_a[a]) + b_actor[a];
+
+    float head_out[MAX_ACT_HEAD_DIM];
+    for (uint c0 = 0u; c0 < O; c0 += 8u) {
+        uint cnt = min(8u, O - c0);
+        float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        for (uint k = lane; k < H; k += 32u) {
+            float xv = xb[k];
+            for (uint j = 0u; j < cnt; ++j) {
+                acc[j] += xv * W_actor[(c0 + j) * H + k];
+            }
+        }
+        for (uint j = 0u; j < cnt; ++j) {
+            head_out[c0 + j] = simd_sum(acc[j]) + b_actor[c0 + j];
+        }
     }
 
     if (lane == 0u) {
-        float max_l = logits[0];
-        for (uint a = 1u; a < A; ++a) if (logits[a] > max_l) max_l = logits[a];
-        float probs[8];
-        float sum_e = 0.0f;
-        for (uint a = 0u; a < A; ++a) {
-            float e = exp(logits[a] - max_l);
-            probs[a] = e;
-            sum_e += e;
-        }
-        float inv_s = 1.0f / sum_e;
-        float lse = max_l + log(sum_e);
-
-        Pcg32 rng = rngs[b];
-        float u = pcg32_uniform(&rng);
-        rngs[b] = rng;
-
-        float cdf = 0.0f;
-        uint chosen = A - 1u;
-        for (uint a = 0u; a < A; ++a) {
-            cdf += probs[a] * inv_s;
-            if (u < cdf) { chosen = a; break; }
-        }
-        actions[b]  = (int32_t)chosen;
-        logprobs[b] = logits[chosen] - lse;
-        values[b]   = val;
+        sample_from_head_outputs(head_out, log_std, rngs, actions, logprobs, values, val, b, p);
     }
 }
 
 kernel void critic_boot_rollout_f32(
-    device const float*     x        [[buffer(0)]],
-    device const float*     W_critic [[buffer(1)]],
-    device const float*     b_critic [[buffer(2)]],
-    device float*           out_val  [[buffer(3)]],
-    constant SampleParams&  p        [[buffer(4)]],
+    device const float*    x        [[buffer(0)]],
+    device const float*    W_critic [[buffer(1)]],
+    device const float*    b_critic [[buffer(2)]],
+    device float*          out_val  [[buffer(3)]],
+    constant SampleParams& p        [[buffer(4)]],
     uint tgid [[threadgroup_position_in_grid]],
     uint sgid [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]

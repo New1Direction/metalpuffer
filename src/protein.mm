@@ -143,14 +143,25 @@ static SweepTrial propose_next(
 
 } // namespace
 
+static std::string sweep_env_label(const EngineConfig& cfg) {
+    if (!cfg.env_lib_path.empty() || !cfg.env_metal_path.empty()) {
+        const std::string& p = !cfg.env_lib_path.empty() ? cfg.env_lib_path : cfg.env_metal_path;
+        size_t sl = p.find_last_of('/');
+        std::string base = (sl == std::string::npos) ? p : p.substr(sl + 1);
+        size_t dot = base.find_last_of('.');
+        return (dot == std::string::npos) ? base : base.substr(0, dot);
+    }
+    return get_env_spec(cfg.env).name;
+}
+
 int run_protein_sweep(const MetalCtx& ctx, const EngineConfig& base_cfg, uint32_t num_trials) {
-    const EnvSpec espec = get_env_spec(base_cfg.env);
+    const std::string env_label = sweep_env_label(base_cfg);
     ::mkdir("sweeps", 0755);
-    std::string log_path = std::string("sweeps/") + espec.name + "_results.jsonl";
+    std::string log_path = std::string("sweeps/") + env_label + "_results.jsonl";
 
     std::printf("\n====================================================================\n");
     std::printf("  metalpuffer Protein-lite Pareto Sweeper | env=%s | trials=%u\n",
-                espec.name, num_trials);
+                env_label.c_str(), num_trials);
     std::printf("  Logging trials to: %s\n", log_path.c_str());
     std::printf("====================================================================\n");
 
@@ -200,7 +211,7 @@ int run_protein_sweep(const MetalCtx& ctx, const EngineConfig& base_cfg, uint32_
                 "{\"trial\":%u,\"env\":\"%s\",\"lr\":%.6g,\"ent_coef\":%.6g,\"clip_coef\":%.4f,"
                 "\"bptt_horizon\":%u,\"num_minibatches\":%u,\"ep_return\":%.5f,\"peak_return\":%.5f,"
                 "\"wall_sec\":%.4f,\"total_sps\":%.1f,\"had_nan\":%s}\n",
-                cand.id, espec.name, cand.lr, cand.ent_coef, cand.clip_coef,
+                cand.id, env_label.c_str(), cand.lr, cand.ent_coef, cand.clip_coef,
                 cand.bptt_horizon, cand.num_minibatches, cand.ep_return, cand.peak_return,
                 cand.wall_sec, cand.total_sps, cand.had_nan ? "true" : "false");
             jf << line;
@@ -227,7 +238,7 @@ int run_protein_sweep(const MetalCtx& ctx, const EngineConfig& base_cfg, uint32_
         std::printf("\nBest Pareto-Optimal Config:\n");
         std::printf("  ./metalpuffer --env %s --backend %s --num-envs %u --bptt %u "
                     "--minibatches %u --lr %.4g --ent-coef %.4g --clip-coef %.3f --total-steps %llu\n\n",
-                    espec.name,
+                    env_label.c_str(),
                     (base_cfg.backend == BackendType::GPU) ? "gpu" : "cpu",
                     base_cfg.num_envs, best_ret->bptt_horizon, best_ret->num_minibatches,
                     best_ret->lr, best_ret->ent_coef, best_ret->clip_coef,
