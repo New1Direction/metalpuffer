@@ -245,6 +245,7 @@ struct EngineConfig {
     uint32_t    bptt_horizon       = 16;
     uint32_t    hidden_size        = 128;
     uint32_t    num_layers         = 2;
+    uint32_t    arch_type          = ARCH_MINGRU;
     uint32_t    update_epochs      = 2;
     uint32_t    num_minibatches    = 4;
     uint64_t    total_steps        = 4000000ULL;
@@ -554,6 +555,7 @@ struct MetalCtx {
             "env_breakout_init_f16", "env_breakout_step_f16",
         };
         const char* nn_kernels[] = {
+            "fill_f32",
             "cast_f32_to_f16", "cast_obs_f32_to_f16_pad",
             "norm_obs_f16_to_f16", "norm_obs_f32_to_f32",
             "obs_rms_update_f16", "obs_rms_update_f32",
@@ -576,6 +578,7 @@ struct MetalCtx {
             "unpack_conv_nhwc_bwd", "unpack_conv_nhwc_bwd_f16",
             "bias_silu_fwd", "bias_silu_bwd",
             "bias_silu_fwd_f16", "bias_silu_bwd_f16",
+            "sgm_64x64_bias_silu_f16",
             "bias_add_inplace", "add_scalar_bias_out",
             "reduce_bias_p1", "reduce_bias_p1_f16", "reduce_bias_p2",
             "mingru_highway_step_fwd", "mingru_highway_step_fwd_f16",
@@ -987,16 +990,17 @@ inline void dispatch_groups_3d(id<MTLComputeCommandEncoder> enc, id<MTLComputePi
 }
 
 // ============================================================================
-// Checkpoint Header (v6: ActionSpec + Conv2D + Symlog + obs_rms + CTDE Critic)
+// Checkpoint Header (v7: ActionSpec + Conv2D + Symlog + obs_rms + CTDE + Arch)
 // ============================================================================
 struct CheckpointHeader {
     uint32_t magic;            // 0x4D505546u ("MPUF")
-    uint32_t version;          // 6u
+    uint32_t version;          // 7u
     uint32_t obs_dim;
     uint32_t obs_dim_pad;
     uint32_t critic_obs_dim;   // 0 = shared critic, >0 = Asymmetric CTDE privileged critic
     uint32_t hidden_size;
     uint32_t num_layers;
+    uint32_t arch_type;        // ARCH_MINGRU (0) or ARCH_MLP (1)
     uint32_t action_type;
     uint32_t action_branches;
     uint32_t branch_sizes[MAX_ACT_BRANCHES];
@@ -1012,11 +1016,11 @@ struct CheckpointHeader {
 };
 
 // ============================================================================
-// PufferNet Interface (FP32/FP16, Conv2D, MinGRU+Highway, CTDE Critic, Symlog)
+// PufferNet Interface (FP32/FP16, Conv2D, MinGRU+Highway / MLP, CTDE, Symlog)
 // ============================================================================
 struct LayerWeights {
-    Tensor W_blk; // [3*H, H] = [W_z; W_h; W_gate]
-    Tensor b_blk; // [3*H]    = [b_z; b_h; b_gate]
+    Tensor W_blk; // [3*H, H] for MinGRU+Highway, or [H, H] for MLP
+    Tensor b_blk; // [3*H] for MinGRU+Highway, or [H] for MLP
 };
 
 struct PufferNet {
@@ -1025,10 +1029,11 @@ struct PufferNet {
     uint32_t   critic_obs_dim  = 0;
     uint32_t   critic_obs_pad  = 0;
     ConvSpec   conv{};
-    uint32_t   enc_in_dim      = 0; // conv.enc_in_dim (== obs_dim when MLP)
+    uint32_t   enc_in_dim      = 0; // conv.enc_in_dim (== obs_dim when no Conv2D)
     uint32_t   enc_in_pad      = 0;
     uint32_t   hidden_size     = 0;
     uint32_t   num_layers      = 0;
+    uint32_t   arch_type       = ARCH_MINGRU;
     ActionSpec act_spec{};
     uint32_t   actor_out_dim   = 0;
     uint32_t   actor_out_pad   = 0;
@@ -1040,8 +1045,11 @@ struct PufferNet {
     bool       has_obs_rms     = false;
     bool       use_symlog      = false;
     bool       need_input_grad = false;
+    bool       private_arenas  = true;
 
     bool has_critic_obs() const { return critic_obs_dim > 0u; }
+    bool is_mlp() const { return arch_type == ARCH_MLP; }
+    uint32_t blk_out_dim() const { return is_mlp() ? hidden_size : (3u * hidden_size); }
 
     // Static UMA arenas
     Arena weights_arena;
@@ -1240,6 +1248,7 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_unpack_conv_nhwc   = nil;
     id<MTLComputePipelineState> pso_bias_silu_fwd      = nil;
     id<MTLComputePipelineState> pso_bias_silu_bwd      = nil;
+    id<MTLComputePipelineState> pso_sgm_bias_silu      = nil;
     id<MTLComputePipelineState> pso_bias_add           = nil;
     id<MTLComputePipelineState> pso_reduce_bias_p1     = nil;
     id<MTLComputePipelineState> pso_reduce_bias_p1_f32 = nil;
@@ -1264,7 +1273,9 @@ struct PufferNet {
         bool need_input_grad_ = false,
         const ConvSpec& conv_spec_ = ConvSpec{},
         bool use_symlog_ = false,
-        uint32_t critic_obs_dim_ = 0u
+        uint32_t critic_obs_dim_ = 0u,
+        uint32_t arch_type_ = ARCH_MINGRU,
+        bool private_arenas_ = true
     );
 
     void init_weights_orthogonal(uint64_t seed);
@@ -1290,6 +1301,12 @@ struct PufferNet {
         id<MTLBuffer> done_buf, size_t done_offset,
         id<MTLBuffer> h_in_buf, size_t h_in_base_offset, size_t h_layer_stride_bytes,
         id<MTLBuffer> h_out_buf, size_t h_out_base_offset
+    ) const;
+
+    // Ultra-fast single-encoder MLP rollout body (uses fused sgm_64x64_bias_silu_f16, ZERO MPS encoder switches!)
+    const Tensor* encode_rollout_mlp_in_enc(
+        id<MTLComputeCommandEncoder> enc,
+        id<MTLBuffer> obs_buf, size_t obs_offset
     ) const;
 
     void encode_rollout_heads_sample(

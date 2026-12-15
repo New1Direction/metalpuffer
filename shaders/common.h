@@ -39,6 +39,9 @@ using namespace metal;
 #define MAX_POLICIES        4u
 #define MP_RENDER_SIZE      64u
 
+#define ARCH_MINGRU         0u
+#define ARCH_MLP            1u
+
 MP_INLINE bool mp_is_continuous(uint32_t t) {
     return (t == ACT_CONTINUOUS) || (t == ACT_CONTINUOUS_TANH);
 }
@@ -171,6 +174,13 @@ typedef struct {
     uint32_t D_stride;
     float    scale;
 } BiasActParams;
+
+typedef struct {
+    uint32_t M;
+    uint32_t N;
+    uint32_t K;
+    uint32_t write_pre;
+} SgmGemmParams;
 
 typedef struct {
     uint32_t N;

@@ -1,4 +1,5 @@
 #include "common.h"
+#include <metal_simdgroup_matrix>
 
 static inline float mp_sigmoid(float x) {
     return 1.0f / (1.0f + exp(-x));
@@ -1255,8 +1256,17 @@ kernel void unpack_conv_nhwc_bwd_f16(
 }
 
 // ============================================================================
-// Type Casting & Online GPU Welford Observation Normalization (obs_rms)
+// Type Casting, Private Buffer Fill & Online GPU Welford obs_rms
 // ============================================================================
+kernel void fill_f32(
+    device float*      dst   [[buffer(0)]],
+    constant uint32_t& count [[buffer(1)]],
+    constant float&    val   [[buffer(2)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    if (tid < count) dst[tid] = val;
+}
+
 kernel void cast_f32_to_f16(
     device const float* src [[buffer(0)]],
     device half*        dst [[buffer(1)]],
@@ -1495,6 +1505,97 @@ kernel void bias_silu_bwd_f16(
     float4 u = float4(pre[idx]) + bias[gid.x];
     float4 s = mp_sigmoid4(u);
     du[idx] = half4(float4(dy[idx]) * s * (1.0f + u * (1.0f - s)));
+}
+
+// ============================================================================
+// Fused 64x64 8-Simdgroup Hardware Matrix GEMM + Bias + SiLU (FP16 I/O, FP32 Accum)
+// Computes C[M, N] = SiLU(A[M, K] @ B[N, K]^T + bias[N]) with optional Pre[M, N] = A @ B^T.
+// Uses only 9.2 KB threadgroup SRAM -> 3 TGs/core occupancy on Apple Silicon!
+// Supports any M >= 1, multiple-of-4 N and K (zero-padded in SRAM for exact partial tiles).
+// ============================================================================
+kernel void sgm_64x64_bias_silu_f16(
+    device const half*      A    [[buffer(0)]],
+    device const half*      B    [[buffer(1)]],
+    device const float*     bias [[buffer(2)]],
+    device half*            C    [[buffer(3)]],
+    device half*            Pre  [[buffer(4)]],
+    constant SgmGemmParams& p    [[buffer(5)]],
+    uint2 tgid [[threadgroup_position_in_grid]],
+    uint  sgid [[simdgroup_index_in_threadgroup]],
+    uint  lid  [[thread_index_in_threadgroup]]
+) {
+    uint M = p.M, N = p.N, K = p.K, write_pre = p.write_pre;
+    uint m0 = tgid.y * 64u;
+    uint n0 = tgid.x * 64u;
+    if (m0 >= M || n0 >= N) return;
+
+    uint sg_m = sgid >> 1; // 0..3 -> 16 rows each
+    uint sg_n = sgid & 1;  // 0..1 -> 32 cols each
+
+    // Contiguous 9.2 KB SRAM buffer:
+    //   GEMM phase:     sA = [64, 36] half (4608B) + sB = [64, 36] half (4608B)
+    //   Epilogue phase: sEp = [32, 68] float (8704B <= 9216B), 16B aligned for float4!
+    threadgroup float4 sBuf4[576]; // 576 * 16B = 9216B
+    threadgroup half*  sA  = (threadgroup half*)sBuf4;
+    threadgroup half*  sB  = sA + (64u * 36u);
+    threadgroup float* sEp = (threadgroup float*)sBuf4;
+
+    simdgroup_float8x8 acc[2][4];
+    for (uint i = 0u; i < 2u; ++i)
+        for (uint j = 0u; j < 4u; ++j)
+            acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+
+    for (uint k0 = 0u; k0 < K; k0 += 32u) {
+        for (uint idx = lid; idx < 512u; idx += 256u) {
+            uint r  = idx >> 3;
+            uint c4 = idx & 7u;
+            uint gr = m0 + r;
+            uint gc = k0 + c4 * 4u;
+            *(threadgroup half4*)(sA + r * 36u + c4 * 4u) =
+                (gr < M && gc < K) ? *(device const half4*)(A + (size_t)gr * K + gc) : half4(0.0h);
+            uint br = n0 + r;
+            *(threadgroup half4*)(sB + r * 36u + c4 * 4u) =
+                (br < N && gc < K) ? *(device const half4*)(B + (size_t)br * K + gc) : half4(0.0h);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        uint k_end = min(32u, K - k0);
+        for (uint kk = 0u; kk < k_end; kk += 8u) {
+            simdgroup_half8x8 af[2], bf[4];
+            for (uint i = 0u; i < 2u; ++i) simdgroup_load(af[i], sA + (sg_m * 16u + i * 8u) * 36u + kk, 36u);
+            for (uint j = 0u; j < 4u; ++j) simdgroup_load(bf[j], sB + (sg_n * 32u + j * 8u) * 36u + kk, 36u, 0, true);
+            for (uint i = 0u; i < 2u; ++i)
+                for (uint j = 0u; j < 4u; ++j)
+                    simdgroup_multiply_accumulate(acc[i][j], af[i], bf[j], acc[i][j]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    // Two-half FP32 epilogue using sEp[32, 68] (Pass 0: top 32 rows, Pass 1: bottom 32 rows)
+    for (uint half_i = 0u; half_i < 2u; ++half_i) {
+        if ((sg_m >> 1) == half_i) {
+            uint local_m = (sg_m & 1u) * 16u;
+            for (uint i = 0u; i < 2u; ++i)
+                for (uint j = 0u; j < 4u; ++j)
+                    simdgroup_store(acc[i][j], sEp + (local_m + i * 8u) * 68u + (sg_n * 32u + j * 8u), 68u);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // 32 rows x 64 cols = 512 float4s -> 2 float4s per thread
+        for (uint idx = lid; idx < 512u; idx += 256u) {
+            uint r  = idx >> 4;
+            uint c4 = idx & 15u;
+            uint gr = m0 + half_i * 32u + r;
+            uint gc = n0 + c4 * 4u;
+            if (gr < M && gc < N) {
+                float4 raw = *(threadgroup float4*)(sEp + r * 68u + c4 * 4u);
+                if (write_pre != 0u) *(device half4*)(Pre + (size_t)gr * N + gc) = half4(raw);
+                float4 u = raw + *(device const float4*)(bias + gc);
+                *(device half4*)(C + (size_t)gr * N + gc) = half4(u * mp_sigmoid4(u));
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
 }
 
 // ============================================================================

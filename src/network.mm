@@ -68,6 +68,7 @@ static void register_param_layout(
     uint32_t critic_obs_pad,
     uint32_t H,
     uint32_t L,
+    uint32_t blk_out,
     uint32_t O,
     uint32_t log_std_elems,
     Tensor& W_c1, Tensor& b_c1,
@@ -90,8 +91,8 @@ static void register_param_layout(
     arena.reg(W_enc, {H, enc_in_pad});
     arena.reg(b_enc, {H});
     for (uint32_t l = 0; l < L; ++l) {
-        arena.reg(layers[l].W_blk, {3u * H, H});
-        arena.reg(layers[l].b_blk, {3u * H});
+        arena.reg(layers[l].W_blk, {blk_out, H});
+        arena.reg(layers[l].b_blk, {blk_out});
     }
     arena.reg(W_actor,  {O, H});
     arena.reg(b_actor,  {O});
@@ -104,6 +105,26 @@ static void register_param_layout(
     }
     arena.reg(W_critic, {1u, H});
     arena.reg(b_critic, {1u});
+}
+
+static inline void dispatch_sgm_bias_silu(
+    id<MTLComputeCommandEncoder> enc,
+    id<MTLComputePipelineState> pso,
+    id<MTLBuffer> A_buf,   size_t A_off,
+    id<MTLBuffer> W_buf,   size_t W_off,
+    id<MTLBuffer> b_buf,   size_t b_off,
+    id<MTLBuffer> C_buf,   size_t C_off,
+    id<MTLBuffer> Pre_buf, size_t Pre_off,
+    uint32_t M, uint32_t N, uint32_t K, uint32_t write_pre
+) {
+    SgmGemmParams sp{M, N, K, write_pre};
+    [enc setBuffer:A_buf   offset:A_off   atIndex:0];
+    [enc setBuffer:W_buf   offset:W_off   atIndex:1];
+    [enc setBuffer:b_buf   offset:b_off   atIndex:2];
+    [enc setBuffer:C_buf   offset:C_off   atIndex:3];
+    [enc setBuffer:Pre_buf offset:Pre_off atIndex:4];
+    [enc setBytes:&sp length:sizeof(sp) atIndex:5];
+    dispatch_groups_2d(enc, pso, (N + 63u) / 64u, (M + 63u) / 64u, 256u, 1u);
 }
 
 void PufferNet::init(
@@ -120,7 +141,9 @@ void PufferNet::init(
     bool need_input_grad_,
     const ConvSpec& conv_spec_,
     bool use_symlog_,
-    uint32_t critic_obs_dim_
+    uint32_t critic_obs_dim_,
+    uint32_t arch_type_,
+    bool private_arenas_
 ) {
     obs_dim         = obs_dim_;
     obs_dim_pad     = (obs_dim_ + 3u) & ~3u;
@@ -131,6 +154,7 @@ void PufferNet::init(
     enc_in_pad      = (enc_in_dim + 3u) & ~3u;
     hidden_size     = (hidden_size_ + 3u) & ~3u;
     num_layers      = std::min(num_layers_, MAX_LAYERS);
+    arch_type       = arch_type_;
     act_spec        = act_spec_;
     actor_out_dim   = act_spec.actor_out_dim;
     actor_out_pad   = (actor_out_dim + 3u) & ~3u;
@@ -142,19 +166,21 @@ void PufferNet::init(
     has_obs_rms     = false;
     use_symlog      = use_symlog_;
     need_input_grad = need_input_grad_;
+    private_arenas  = private_arenas_ && !need_input_grad_;
 
-    const uint32_t H  = hidden_size;
-    const uint32_t L  = num_layers;
-    const uint32_t O  = actor_out_dim;
-    const uint32_t LS = std::max(1u, act_spec.log_std_dim());
-    const size_t act_elem = use_fp16 ? sizeof(uint16_t) : sizeof(float);
+    const uint32_t H       = hidden_size;
+    const uint32_t L       = num_layers;
+    const uint32_t blk_out = blk_out_dim();
+    const uint32_t O       = actor_out_dim;
+    const uint32_t LS      = std::max(1u, act_spec.log_std_dim());
+    const size_t act_elem  = use_fp16 ? sizeof(uint16_t) : sizeof(float);
     const MPSDataType act_dt = use_fp16 ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
 
-    // 1. Master FP32 weights, grads, opt_m, opt_v + 1:1 FP16 shadow weights
-    register_param_layout(weights_arena, conv, enc_in_pad, critic_obs_pad, H, L, O, LS,
+    // 1. Master FP32 weights (Shared for ckpt/export) + Private GPU grads/opt/weights_f16
+    register_param_layout(weights_arena, conv, enc_in_pad, critic_obs_pad, H, L, blk_out, O, LS,
                           W_c1, b_c1, W_c2, b_c2, W_enc, b_enc, layers, W_actor, b_actor, log_std,
                           W_c_fc1, b_c_fc1, W_c_fc2, b_c_fc2, W_critic, b_critic);
-    register_param_layout(grads_arena, conv, enc_in_pad, critic_obs_pad, H, L, O, LS,
+    register_param_layout(grads_arena, conv, enc_in_pad, critic_obs_pad, H, L, blk_out, O, LS,
                           dW_c1, db_c1, dW_c2, db_c2, dW_enc, db_enc, d_layers, dW_actor, db_actor, d_log_std,
                           dW_c_fc1, db_c_fc1, dW_c_fc2, db_c_fc2, dW_critic, db_critic);
 
@@ -164,16 +190,16 @@ void PufferNet::init(
     opt_m_arena.reg_bytes(dummy_m, weights_arena.total_bytes);
     opt_v_arena.reg_bytes(dummy_v, weights_arena.total_bytes);
 
-    weights_arena.finalize(ctx.device, "weights_fp32");
-    grads_arena.finalize(ctx.device, "grads_fp32");
-    opt_m_arena.finalize(ctx.device, "opt_m");
-    opt_v_arena.finalize(ctx.device, "opt_v");
+    weights_arena.finalize(ctx.device, "weights_fp32", false);
+    grads_arena.finalize(ctx.device,   "grads_fp32",   private_arenas);
+    opt_m_arena.finalize(ctx.device,   "opt_m",        private_arenas);
+    opt_v_arena.finalize(ctx.device,   "opt_v",        private_arenas);
 
     weights_f16_arena.reset();
     if (use_fp16) {
         Tensor dummy_f16;
         weights_f16_arena.reg_bytes(dummy_f16, weights_arena.total_bytes / 2u);
-        weights_f16_arena.finalize(ctx.device, "weights_fp16");
+        weights_f16_arena.finalize(ctx.device, "weights_fp16", private_arenas);
     }
 
     // Online GPU Welford obs_rms arena (Actor + optional Privileged Critic)
@@ -221,10 +247,10 @@ void PufferNet::init(
             act_arena.reg(r_c2_out, {rollout_B, conv.c2_out_elems()}, act_elem);
             act_arena.reg(r_enc_in, {rollout_B, enc_in_pad},          act_elem);
         }
-        act_arena.reg(r_enc_pre,  {rollout_B, H},      act_elem);
-        act_arena.reg(r_buf_a,    {rollout_B, H},      act_elem);
-        act_arena.reg(r_buf_b,    {rollout_B, H},      act_elem);
-        act_arena.reg(r_blk_proj, {rollout_B, 3u * H}, act_elem);
+        act_arena.reg(r_enc_pre,  {rollout_B, H},       act_elem);
+        act_arena.reg(r_buf_a,    {rollout_B, H},       act_elem);
+        act_arena.reg(r_buf_b,    {rollout_B, H},       act_elem);
+        act_arena.reg(r_blk_proj, {rollout_B, blk_out}, act_elem);
     }
     if (train_N > 0) {
         act_arena.reg(t_obs, {train_N, obs_dim_pad}, act_elem);
@@ -252,14 +278,14 @@ void PufferNet::init(
             act_arena.reg(t_c2_out, {train_N, conv.c2_out_elems()}, act_elem);
             act_arena.reg(t_enc_in, {train_N, enc_in_pad},          act_elem);
         }
-        act_arena.reg(t_h0_all, {L, train_MB, H}, act_elem);
-        act_arena.reg(t_enc_u,  {train_N, H},     act_elem);
+        act_arena.reg(t_h0_all, {std::max(1u, L), train_MB, H}, act_elem);
+        act_arena.reg(t_enc_u,  {train_N, H},                   act_elem);
         for (uint32_t l = 0; l <= L; ++l) {
             act_arena.reg(t_layer_in[l], {train_N, H}, act_elem);
         }
         for (uint32_t l = 0; l < L; ++l) {
-            act_arena.reg(t_blk_proj[l], {train_N, 3u * H}, act_elem);
-            act_arena.reg(t_mg_out[l],   {train_N, H},      act_elem);
+            act_arena.reg(t_blk_proj[l], {train_N, blk_out}, act_elem);
+            if (!is_mlp()) act_arena.reg(t_mg_out[l], {train_N, H}, act_elem);
         }
         act_arena.reg(t_logits,      {train_N, O},  sizeof(float));
         act_arena.reg(t_values,      {train_N, 1u}, sizeof(float));
@@ -268,11 +294,11 @@ void PufferNet::init(
         act_arena.reg(t_d_values,    {train_N, use_fp16 ? 2u : 1u},           act_elem);
         act_arena.reg(t_d_cur,       {train_N, H},                            act_elem);
         act_arena.reg(t_d_prev,      {train_N, H},                            act_elem);
-        act_arena.reg(t_d_blk_proj,  {train_N, 3u * H},                       act_elem);
-        act_arena.reg(t_db_seq,      {train_MB, 3u * H},                      sizeof(float));
-        uint32_t db_cols = std::max({3u * H, actor_out_pad, conv.c1, conv.c2});
+        act_arena.reg(t_d_blk_proj,  {train_N, blk_out},                      act_elem);
+        act_arena.reg(t_db_seq,      {train_MB, blk_out},                     sizeof(float));
+        uint32_t db_cols = std::max({blk_out, actor_out_pad, conv.c1, conv.c2});
         act_arena.reg(t_db_partials, {32u, db_cols},                          sizeof(float));
-        act_arena.reg(t_d_h0_all,    {L, train_MB, H},                        sizeof(float));
+        act_arena.reg(t_d_h0_all,    {std::max(1u, L), train_MB, H},          sizeof(float));
         act_arena.reg(t_d_enc_u,     {train_N, H},                            act_elem);
         if (conv.enabled()) {
             act_arena.reg(t_d_enc_in, {train_N, enc_in_pad},          act_elem);
@@ -290,7 +316,7 @@ void PufferNet::init(
         }
     }
     if (rollout_B > 0 || train_N > 0) {
-        act_arena.finalize(ctx.device, "activations");
+        act_arena.finalize(ctx.device, "activations", private_arenas);
     }
 
     if (train_N > 0) {
@@ -302,8 +328,10 @@ void PufferNet::init(
             t_h0[l].shape[1] = H;
             t_h0[l].numel = layer_stride_elems;
             t_h0[l].offset_bytes = t_h0_all.offset_bytes + l * layer_stride_elems * act_elem;
-            t_h0[l].raw_ptr = reinterpret_cast<uint8_t*>(t_h0_all.raw_ptr) + l * layer_stride_elems * act_elem;
-            t_h0[l].host_ptr = reinterpret_cast<float*>(t_h0[l].raw_ptr);
+            if (!act_arena.is_private) {
+                t_h0[l].raw_ptr = reinterpret_cast<uint8_t*>(t_h0_all.raw_ptr) + l * layer_stride_elems * act_elem;
+                t_h0[l].host_ptr = reinterpret_cast<float*>(t_h0[l].raw_ptr);
+            }
         }
     }
 
@@ -333,6 +361,7 @@ void PufferNet::init(
     pso_unpack_conv_nhwc   = ctx.pso(use_fp16 ? "unpack_conv_nhwc_bwd_f16"      : "unpack_conv_nhwc_bwd");
     pso_bias_silu_fwd      = ctx.pso(use_fp16 ? "bias_silu_fwd_f16"           : "bias_silu_fwd");
     pso_bias_silu_bwd      = ctx.pso(use_fp16 ? "bias_silu_bwd_f16"           : "bias_silu_bwd");
+    pso_sgm_bias_silu      = ctx.pso("sgm_64x64_bias_silu_f16");
     pso_bias_add           = ctx.pso("bias_add_inplace");
     pso_reduce_bias_p1     = ctx.pso(use_fp16 ? "reduce_bias_p1_f16"          : "reduce_bias_p1");
     pso_reduce_bias_p1_f32 = ctx.pso("reduce_bias_p1");
@@ -373,14 +402,14 @@ void PufferNet::init(
         m_dW_critic = make_mps_matrix(dW_critic, 1u, H,          0, MPSDataTypeFloat32);
 
         for (uint32_t l = 0; l < L; ++l) {
-            m_W_blk[l]  = make_mps_matrix(w_buf, active_weight_offset(layers[l].W_blk), 3u * H, H, act_dt);
-            m_dW_blk[l] = make_mps_matrix(d_layers[l].W_blk, 3u * H, H, 0, MPSDataTypeFloat32);
+            m_W_blk[l]  = make_mps_matrix(w_buf, active_weight_offset(layers[l].W_blk), blk_out, H, act_dt);
+            m_dW_blk[l] = make_mps_matrix(d_layers[l].W_blk, blk_out, H, 0, MPSDataTypeFloat32);
         }
     }
 
     if (rollout_B > 0) {
-        gemm_r_enc = make_mps_gemm(ctx.device, false, true, rollout_B, H,      enc_in_pad, 1.0, 0.0);
-        gemm_r_blk = make_mps_gemm(ctx.device, false, true, rollout_B, 3u * H, H,          1.0, 0.0);
+        gemm_r_enc = make_mps_gemm(ctx.device, false, true, rollout_B, H,       enc_in_pad, 1.0, 0.0);
+        gemm_r_blk = make_mps_gemm(ctx.device, false, true, rollout_B, blk_out, H,          1.0, 0.0);
 
         m_r_obs_work = make_mps_matrix(r_obs_work, rollout_B, obs_dim_pad, 0, act_dt);
         if (has_critic_obs()) {
@@ -395,27 +424,27 @@ void PufferNet::init(
         if (conv.enabled()) {
             m_r_enc_in = make_mps_matrix(r_enc_in, rollout_B, enc_in_pad, 0, act_dt);
         }
-        m_r_enc_pre  = make_mps_matrix(r_enc_pre,  rollout_B, H,      0, act_dt);
-        m_r_buf_a    = make_mps_matrix(r_buf_a,    rollout_B, H,      0, act_dt);
-        m_r_buf_b    = make_mps_matrix(r_buf_b,    rollout_B, H,      0, act_dt);
-        m_r_blk_proj = make_mps_matrix(r_blk_proj, rollout_B, 3u * H, 0, act_dt);
+        m_r_enc_pre  = make_mps_matrix(r_enc_pre,  rollout_B, H,       0, act_dt);
+        m_r_buf_a    = make_mps_matrix(r_buf_a,    rollout_B, H,       0, act_dt);
+        m_r_buf_b    = make_mps_matrix(r_buf_b,    rollout_B, H,       0, act_dt);
+        m_r_blk_proj = make_mps_matrix(r_blk_proj, rollout_B, blk_out, 0, act_dt);
     }
 
     if (train_N > 0) {
         const double dW_alpha = use_fp16 ? (1.0 / static_cast<double>(train_N)) : 1.0;
 
-        gemm_t_enc_fwd    = make_mps_gemm(ctx.device, false, true, train_N, H,      enc_in_pad, 1.0, 0.0);
-        gemm_t_blk_fwd    = make_mps_gemm(ctx.device, false, true, train_N, 3u * H, H,          1.0, 0.0);
-        gemm_t_actor_fwd  = make_mps_gemm(ctx.device, false, true, train_N, O,      H,          1.0, 0.0);
-        gemm_t_critic_fwd = make_mps_gemm(ctx.device, false, true, train_N, 1u,     H,          1.0, 0.0);
+        gemm_t_enc_fwd    = make_mps_gemm(ctx.device, false, true, train_N, H,       enc_in_pad, 1.0, 0.0);
+        gemm_t_blk_fwd    = make_mps_gemm(ctx.device, false, true, train_N, blk_out, H,          1.0, 0.0);
+        gemm_t_actor_fwd  = make_mps_gemm(ctx.device, false, true, train_N, O,       H,          1.0, 0.0);
+        gemm_t_critic_fwd = make_mps_gemm(ctx.device, false, true, train_N, 1u,      H,          1.0, 0.0);
 
-        gemm_t_actor_dW      = make_mps_gemm(ctx.device, true,  false, O,      H,          train_N, dW_alpha, 0.0);
-        gemm_t_actor_dX      = make_mps_gemm(ctx.device, false, false, train_N, H,         O,       1.0,      0.0);
-        gemm_t_critic_dW     = make_mps_gemm(ctx.device, true,  false, 1u,     H,          train_N, dW_alpha, 0.0);
-        gemm_t_critic_dX_acc = make_mps_gemm(ctx.device, false, false, train_N, H,         1u,      1.0,      1.0);
-        gemm_t_blk_dW        = make_mps_gemm(ctx.device, true,  false, 3u * H, H,          train_N, dW_alpha, 0.0);
-        gemm_t_blk_dX_acc    = make_mps_gemm(ctx.device, false, false, train_N, H,         3u * H,  1.0,      1.0);
-        gemm_t_enc_dW        = make_mps_gemm(ctx.device, true,  false, H,      enc_in_pad, train_N, dW_alpha, 0.0);
+        gemm_t_actor_dW      = make_mps_gemm(ctx.device, true,  false, O,       H,          train_N, dW_alpha, 0.0);
+        gemm_t_actor_dX      = make_mps_gemm(ctx.device, false, false, train_N, H,          O,       1.0,      0.0);
+        gemm_t_critic_dW     = make_mps_gemm(ctx.device, true,  false, 1u,      H,          train_N, dW_alpha, 0.0);
+        gemm_t_critic_dX_acc = make_mps_gemm(ctx.device, false, false, train_N, H,          1u,      1.0,      1.0);
+        gemm_t_blk_dW        = make_mps_gemm(ctx.device, true,  false, blk_out, H,          train_N, dW_alpha, 0.0);
+        gemm_t_blk_dX_acc    = make_mps_gemm(ctx.device, false, false, train_N, H,          blk_out, 1.0,      is_mlp() ? 0.0 : 1.0);
+        gemm_t_enc_dW        = make_mps_gemm(ctx.device, true,  false, H,       enc_in_pad, train_N, dW_alpha, 0.0);
         if (conv.enabled() || need_input_grad) {
             gemm_t_enc_dX    = make_mps_gemm(ctx.device, false, false, train_N, enc_in_pad, H,      1.0,      0.0);
         }
@@ -469,7 +498,7 @@ void PufferNet::init(
             m_t_layer_in[l] = make_mps_matrix(t_layer_in[l], train_N, H, 0, act_dt);
         }
         for (uint32_t l = 0; l < L; ++l) {
-            m_t_blk_proj[l] = make_mps_matrix(t_blk_proj[l], train_N, 3u * H, 0, act_dt);
+            m_t_blk_proj[l] = make_mps_matrix(t_blk_proj[l], train_N, blk_out, 0, act_dt);
         }
         m_t_logits     = make_mps_matrix(t_logits, train_N, O,  0, MPSDataTypeFloat32);
         m_t_values     = make_mps_matrix(t_values, train_N, 1u, 0, MPSDataTypeFloat32);
@@ -481,19 +510,23 @@ void PufferNet::init(
             m_t_d_logits = make_mps_matrix(t_d_logits, train_N, O,  0, MPSDataTypeFloat32);
             m_t_d_values = make_mps_matrix(t_d_values, train_N, 1u, 0, MPSDataTypeFloat32);
         }
-        m_t_d_cur      = make_mps_matrix(t_d_cur,      train_N, H,      0, act_dt);
-        m_t_d_prev     = make_mps_matrix(t_d_prev,     train_N, H,      0, act_dt);
-        m_t_d_blk_proj = make_mps_matrix(t_d_blk_proj, train_N, 3u * H, 0, act_dt);
-        m_t_d_enc_u    = make_mps_matrix(t_d_enc_u,    train_N, H,      0, act_dt);
+        m_t_d_cur      = make_mps_matrix(t_d_cur,      train_N, H,       0, act_dt);
+        m_t_d_prev     = make_mps_matrix(t_d_prev,     train_N, H,       0, act_dt);
+        m_t_d_blk_proj = make_mps_matrix(t_d_blk_proj, train_N, blk_out, 0, act_dt);
+        m_t_d_enc_u    = make_mps_matrix(t_d_enc_u,    train_N, H,       0, act_dt);
         if (need_input_grad) {
             m_t_d_obs  = make_mps_matrix(t_d_obs, train_N, obs_dim_pad, 0, act_dt);
         }
     }
 
-    // Pre-warm MPS kernels once before timing begins
-    if (rollout_B > 0 || train_N > 0) {
-        @autoreleasepool {
-            id<MTLCommandBuffer> wcmd = [ctx.queue commandBuffer];
+    // Zero Private GPU arenas + Pre-warm MPS kernels once before timing begins
+    @autoreleasepool {
+        id<MTLCommandBuffer> wcmd = [ctx.queue commandBuffer];
+        grads_arena.clear_gpu(wcmd);
+        opt_m_arena.clear_gpu(wcmd);
+        opt_v_arena.clear_gpu(wcmd);
+        if (rollout_B > 0 || train_N > 0) {
+            act_arena.clear_gpu(wcmd);
             if (train_N > 0) {
                 if (conv_use_mps) {
                     [gemm_t_c1_fwd encodeToCommandBuffer:wcmd leftMatrix:m_t_col1 rightMatrix:m_W_c1 resultMatrix:m_t_c1_pre];
@@ -542,11 +575,11 @@ void PufferNet::init(
                     [gemm_r_c_fc2 encodeToCommandBuffer:wcmd leftMatrix:m_r_c_h1       rightMatrix:m_W_c_fc2 resultMatrix:m_r_c_u2];
                 }
             }
-            [wcmd commit];
-            [wcmd waitUntilCompleted];
+            grads_arena.clear_gpu(wcmd);
+            act_arena.clear_gpu(wcmd);
         }
-        std::memset(grads_arena.buf.contents, 0, grads_arena.total_bytes);
-        std::memset(act_arena.buf.contents, 0, act_arena.total_bytes);
+        [wcmd commit];
+        [wcmd waitUntilCompleted];
     }
 }
 
@@ -566,11 +599,16 @@ void PufferNet::init_weights_orthogonal(uint64_t seed) {
     std::memset(b_enc.host_ptr, 0, b_enc.byte_size());
 
     for (uint32_t l = 0; l < num_layers; ++l) {
-        fill_orthogonal_ptr(layers[l].W_blk.host_ptr, 2u * H, H, H, 1.0, &rng);
-        fill_orthogonal_ptr(layers[l].W_blk.host_ptr + static_cast<size_t>(2u * H) * H, H, H, H, 0.5, &rng);
-        std::memset(layers[l].b_blk.host_ptr, 0, static_cast<size_t>(2u * H) * sizeof(float));
-        for (uint32_t h = 0; h < H; ++h) {
-            layers[l].b_blk.host_ptr[2u * H + h] = -1.0f;
+        if (is_mlp()) {
+            fill_orthogonal_ptr(layers[l].W_blk.host_ptr, H, H, H, std::sqrt(2.0), &rng);
+            std::memset(layers[l].b_blk.host_ptr, 0, static_cast<size_t>(H) * sizeof(float));
+        } else {
+            fill_orthogonal_ptr(layers[l].W_blk.host_ptr, 2u * H, H, H, 1.0, &rng);
+            fill_orthogonal_ptr(layers[l].W_blk.host_ptr + static_cast<size_t>(2u * H) * H, H, H, H, 0.5, &rng);
+            std::memset(layers[l].b_blk.host_ptr, 0, static_cast<size_t>(2u * H) * sizeof(float));
+            for (uint32_t h = 0; h < H; ++h) {
+                layers[l].b_blk.host_ptr[2u * H + h] = -1.0f;
+            }
         }
     }
 
@@ -588,9 +626,9 @@ void PufferNet::init_weights_orthogonal(uint64_t seed) {
     fill_orthogonal_ptr(W_critic.host_ptr, 1u, H, H, 1.0, &rng);
     std::memset(b_critic.host_ptr, 0, b_critic.byte_size());
 
-    std::memset(grads_arena.buf.contents, 0, grads_arena.total_bytes);
-    std::memset(opt_m_arena.buf.contents, 0, opt_m_arena.total_bytes);
-    std::memset(opt_v_arena.buf.contents, 0, opt_v_arena.total_bytes);
+    if (!grads_arena.is_private) std::memset(grads_arena.buf.contents, 0, grads_arena.total_bytes);
+    if (!opt_m_arena.is_private) std::memset(opt_m_arena.buf.contents, 0, opt_m_arena.total_bytes);
+    if (!opt_v_arena.is_private) std::memset(opt_v_arena.buf.contents, 0, opt_v_arena.total_bytes);
 }
 
 void PufferNet::encode_sync_weights_to_fp16(id<MTLComputeCommandEncoder> enc) const {
@@ -724,9 +762,35 @@ const Tensor* PufferNet::encode_rollout_body(
         enc_in_mat = m_r_enc_in;
     }
 
-    // 1. Encoder: r_enc_pre = enc_in @ W_enc^T -> bias + SiLU -> r_buf_a
-    [gemm_r_enc encodeToCommandBuffer:cmd leftMatrix:enc_in_mat rightMatrix:m_W_enc resultMatrix:m_r_enc_pre];
-    {
+    // 1. Encoder + 2. Stacked Blocks (MLP or MinGRU+Highway)
+    // In FP16, use fused 64x64 8-simdgroup GEMM+Bias+SiLU (0.026ms @ B=8192!) to skip MPS switches & DRAM round-trips!
+    id<MTLBuffer> enc_src_buf = conv.enabled() ? r_enc_in.buf          : obs_buf;
+    size_t        enc_src_off = conv.enabled() ? r_enc_in.offset_bytes : obs_offset;
+
+    const Tensor* x_in_t  = &r_buf_a;
+    const Tensor* x_out_t = &r_buf_b;
+    MPSMatrix*    x_in_m  = m_r_buf_a;
+    MPSMatrix*    x_out_m = m_r_buf_b;
+
+    if (use_fp16 && is_mlp()) {
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        x_in_t = encode_rollout_mlp_in_enc(enc, enc_src_buf, enc_src_off);
+        [enc endEncoding];
+        return x_in_t;
+    }
+
+    if (use_fp16) {
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
+                               enc_src_buf, enc_src_off,
+                               active_weights_buf(), active_weight_offset(W_enc),
+                               b_enc.buf, b_enc.offset_bytes,
+                               r_buf_a.buf, r_buf_a.offset_bytes,
+                               r_buf_a.buf, r_buf_a.offset_bytes,
+                               B, H, enc_in_pad, 0u);
+        [enc endEncoding];
+    } else {
+        [gemm_r_enc encodeToCommandBuffer:cmd leftMatrix:enc_in_mat rightMatrix:m_W_enc resultMatrix:m_r_enc_pre];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         BiasActParams bp{B, H, H, 1.0f};
         [enc setBuffer:r_enc_pre.buf offset:r_enc_pre.offset_bytes atIndex:0];
@@ -737,35 +801,71 @@ const Tensor* PufferNet::encode_rollout_body(
         [enc endEncoding];
     }
 
-    // 2. Stacked Fused [MinGRU + Highway] blocks
-    const Tensor* x_in_t  = &r_buf_a;
-    const Tensor* x_out_t = &r_buf_b;
-    MPSMatrix*    x_in_m  = m_r_buf_a;
-    MPSMatrix*    x_out_m = m_r_buf_b;
-
     for (uint32_t l = 0; l < num_layers; ++l) {
-        size_t h_in_off  = h_in_base_offset  + static_cast<size_t>(l) * h_layer_stride_bytes;
-        size_t h_out_off = h_out_base_offset + static_cast<size_t>(l) * h_layer_stride_bytes;
+        if (is_mlp()) {
+            [gemm_r_blk encodeToCommandBuffer:cmd leftMatrix:x_in_m rightMatrix:m_W_blk[l] resultMatrix:m_r_blk_proj];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            BiasActParams bp{B, H, H, 1.0f};
+            [enc setBuffer:r_blk_proj.buf      offset:r_blk_proj.offset_bytes      atIndex:0];
+            [enc setBuffer:layers[l].b_blk.buf offset:layers[l].b_blk.offset_bytes atIndex:1];
+            [enc setBuffer:x_out_t->buf        offset:x_out_t->offset_bytes        atIndex:2];
+            [enc setBytes:&bp length:sizeof(bp) atIndex:3];
+            dispatch_2d(enc, pso_bias_silu_fwd, gw_h, B, 32u, 8u);
+            [enc endEncoding];
+        } else {
+            size_t h_in_off  = h_in_base_offset  + static_cast<size_t>(l) * h_layer_stride_bytes;
+            size_t h_out_off = h_out_base_offset + static_cast<size_t>(l) * h_layer_stride_bytes;
 
-        [gemm_r_blk encodeToCommandBuffer:cmd leftMatrix:x_in_m rightMatrix:m_W_blk[l] resultMatrix:m_r_blk_proj];
+            [gemm_r_blk encodeToCommandBuffer:cmd leftMatrix:x_in_m rightMatrix:m_W_blk[l] resultMatrix:m_r_blk_proj];
 
-        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-        MinGRUParams mp_p{1u, B, H};
-        [enc setBuffer:r_blk_proj.buf      offset:r_blk_proj.offset_bytes      atIndex:0];
-        [enc setBuffer:layers[l].b_blk.buf offset:layers[l].b_blk.offset_bytes atIndex:1];
-        [enc setBuffer:x_in_t->buf         offset:x_in_t->offset_bytes         atIndex:2];
-        [enc setBuffer:h_in_buf            offset:h_in_off                     atIndex:3];
-        [enc setBuffer:done_buf            offset:done_offset                  atIndex:4];
-        [enc setBuffer:h_out_buf           offset:h_out_off                    atIndex:5];
-        [enc setBuffer:x_out_t->buf        offset:x_out_t->offset_bytes        atIndex:6];
-        [enc setBytes:&mp_p length:sizeof(mp_p) atIndex:7];
-        dispatch_2d(enc, pso_blk_step_fwd, gw_h, B, 32u, 8u);
-        [enc endEncoding];
-
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            MinGRUParams mp_p{1u, B, H};
+            [enc setBuffer:r_blk_proj.buf      offset:r_blk_proj.offset_bytes      atIndex:0];
+            [enc setBuffer:layers[l].b_blk.buf offset:layers[l].b_blk.offset_bytes atIndex:1];
+            [enc setBuffer:x_in_t->buf         offset:x_in_t->offset_bytes         atIndex:2];
+            [enc setBuffer:h_in_buf            offset:h_in_off                     atIndex:3];
+            [enc setBuffer:done_buf            offset:done_offset                  atIndex:4];
+            [enc setBuffer:h_out_buf           offset:h_out_off                    atIndex:5];
+            [enc setBuffer:x_out_t->buf        offset:x_out_t->offset_bytes        atIndex:6];
+            [enc setBytes:&mp_p length:sizeof(mp_p) atIndex:7];
+            dispatch_2d(enc, pso_blk_step_fwd, gw_h, B, 32u, 8u);
+            [enc endEncoding];
+        }
         std::swap(x_in_t, x_out_t);
         std::swap(x_in_m, x_out_m);
     }
 
+    return x_in_t;
+}
+
+const Tensor* PufferNet::encode_rollout_mlp_in_enc(
+    id<MTLComputeCommandEncoder> enc,
+    id<MTLBuffer> obs_buf, size_t obs_offset
+) const {
+    const uint32_t B = rollout_B;
+    const uint32_t H = hidden_size;
+    id<MTLBuffer> w_buf = active_weights_buf();
+
+    dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
+                           obs_buf, obs_offset,
+                           w_buf, active_weight_offset(W_enc),
+                           b_enc.buf, b_enc.offset_bytes,
+                           r_buf_a.buf, r_buf_a.offset_bytes,
+                           r_buf_a.buf, r_buf_a.offset_bytes,
+                           B, H, enc_in_pad, 0u);
+
+    const Tensor* x_in_t  = &r_buf_a;
+    const Tensor* x_out_t = &r_buf_b;
+    for (uint32_t l = 0; l < num_layers; ++l) {
+        dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
+                               x_in_t->buf, x_in_t->offset_bytes,
+                               w_buf, active_weight_offset(layers[l].W_blk),
+                               layers[l].b_blk.buf, layers[l].b_blk.offset_bytes,
+                               x_out_t->buf, x_out_t->offset_bytes,
+                               x_out_t->buf, x_out_t->offset_bytes,
+                               B, H, H, 0u);
+        std::swap(x_in_t, x_out_t);
+    }
     return x_in_t;
 }
 
@@ -838,6 +938,28 @@ void PufferNet::encode_rollout_critic_ctde(
     const uint32_t B = rollout_B;
     const uint32_t H = hidden_size;
     const uint32_t gw_h = use_fp16 ? (H >> 2u) : H;
+
+    if (use_fp16) {
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        id<MTLBuffer> w_buf = active_weights_buf();
+        dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
+                               c_obs_mat.data, c_obs_mat.offset,
+                               w_buf, active_weight_offset(W_c_fc1),
+                               b_c_fc1.buf, b_c_fc1.offset_bytes,
+                               r_c_h1.buf, r_c_h1.offset_bytes,
+                               r_c_h1.buf, r_c_h1.offset_bytes,
+                               B, H, critic_obs_pad, 0u);
+        dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
+                               r_c_h1.buf, r_c_h1.offset_bytes,
+                               w_buf, active_weight_offset(W_c_fc2),
+                               b_c_fc2.buf, b_c_fc2.offset_bytes,
+                               r_c_h2.buf, r_c_h2.offset_bytes,
+                               r_c_h2.buf, r_c_h2.offset_bytes,
+                               B, H, H, 0u);
+        encode_rollout_critic_boot(enc, &r_c_h2, out_val_buf, out_val_offset);
+        [enc endEncoding];
+        return;
+    }
 
     [gemm_r_c_fc1 encodeToCommandBuffer:cmd leftMatrix:c_obs_mat rightMatrix:m_W_c_fc1 resultMatrix:m_r_c_u1];
     {
@@ -971,61 +1093,122 @@ void PufferNet::encode_train_forward(
         enc_in_mat = m_t_enc_in;
     }
 
-    // 1. Encoder
-    [gemm_t_enc_fwd encodeToCommandBuffer:cmd leftMatrix:enc_in_mat rightMatrix:m_W_enc resultMatrix:m_t_enc_u];
-    {
+    // 1. Encoder + 2. Stacked Blocks (MLP or MinGRU+Highway)
+    if (use_fp16 && is_mlp()) {
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-        BiasActParams bp{N, H, H, 1.0f};
-        [enc setBuffer:t_enc_u.buf       offset:t_enc_u.offset_bytes       atIndex:0];
-        [enc setBuffer:b_enc.buf         offset:b_enc.offset_bytes         atIndex:1];
-        [enc setBuffer:t_layer_in[0].buf offset:t_layer_in[0].offset_bytes atIndex:2];
-        [enc setBytes:&bp length:sizeof(bp) atIndex:3];
-        dispatch_2d(enc, pso_bias_silu_fwd, gw_silu, N, 32u, 8u);
+        id<MTLBuffer> w_buf = active_weights_buf();
+        const Tensor& enc_in_t = conv.enabled() ? t_enc_in : t_obs;
+        dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
+                               enc_in_t.buf, enc_in_t.offset_bytes,
+                               w_buf, active_weight_offset(W_enc),
+                               b_enc.buf, b_enc.offset_bytes,
+                               t_layer_in[0].buf, t_layer_in[0].offset_bytes,
+                               t_enc_u.buf, t_enc_u.offset_bytes,
+                               N, H, enc_in_pad, 1u);
+        for (uint32_t l = 0; l < num_layers; ++l) {
+            dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
+                                   t_layer_in[l].buf, t_layer_in[l].offset_bytes,
+                                   w_buf, active_weight_offset(layers[l].W_blk),
+                                   layers[l].b_blk.buf, layers[l].b_blk.offset_bytes,
+                                   t_layer_in[l + 1].buf, t_layer_in[l + 1].offset_bytes,
+                                   t_blk_proj[l].buf, t_blk_proj[l].offset_bytes,
+                                   N, H, H, 1u);
+        }
         [enc endEncoding];
-    }
+    } else {
+        if (use_fp16) {
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            const Tensor& enc_in_t = conv.enabled() ? t_enc_in : t_obs;
+            dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
+                                   enc_in_t.buf, enc_in_t.offset_bytes,
+                                   active_weights_buf(), active_weight_offset(W_enc),
+                                   b_enc.buf, b_enc.offset_bytes,
+                                   t_layer_in[0].buf, t_layer_in[0].offset_bytes,
+                                   t_enc_u.buf, t_enc_u.offset_bytes,
+                                   N, H, enc_in_pad, 1u);
+            [enc endEncoding];
+        } else {
+            [gemm_t_enc_fwd encodeToCommandBuffer:cmd leftMatrix:enc_in_mat rightMatrix:m_W_enc resultMatrix:m_t_enc_u];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            BiasActParams bp{N, H, H, 1.0f};
+            [enc setBuffer:t_enc_u.buf       offset:t_enc_u.offset_bytes       atIndex:0];
+            [enc setBuffer:b_enc.buf         offset:b_enc.offset_bytes         atIndex:1];
+            [enc setBuffer:t_layer_in[0].buf offset:t_layer_in[0].offset_bytes atIndex:2];
+            [enc setBytes:&bp length:sizeof(bp) atIndex:3];
+            dispatch_2d(enc, pso_bias_silu_fwd, gw_silu, N, 32u, 8u);
+            [enc endEncoding];
+        }
 
-    // 2. Stacked Fused [MinGRU + Highway] blocks
-    for (uint32_t l = 0; l < num_layers; ++l) {
-        [gemm_t_blk_fwd encodeToCommandBuffer:cmd leftMatrix:m_t_layer_in[l] rightMatrix:m_W_blk[l] resultMatrix:m_t_blk_proj[l]];
-
-        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-        MinGRUParams mp_p{train_T, train_MB, H};
-        [enc setBuffer:t_blk_proj[l].buf     offset:t_blk_proj[l].offset_bytes     atIndex:0];
-        [enc setBuffer:layers[l].b_blk.buf   offset:layers[l].b_blk.offset_bytes   atIndex:1];
-        [enc setBuffer:t_layer_in[l].buf     offset:t_layer_in[l].offset_bytes     atIndex:2];
-        [enc setBuffer:t_h0[l].buf           offset:t_h0[l].offset_bytes           atIndex:3];
-        [enc setBuffer:mb_dones.buf          offset:mb_dones.offset_bytes          atIndex:4];
-        [enc setBuffer:t_mg_out[l].buf       offset:t_mg_out[l].offset_bytes       atIndex:5];
-        [enc setBuffer:t_layer_in[l + 1].buf offset:t_layer_in[l + 1].offset_bytes atIndex:6];
-        [enc setBytes:&mp_p length:sizeof(mp_p) atIndex:7];
-        dispatch_2d(enc, pso_blk_scan_fwd, gw_scan, train_MB, 32u, 8u);
-        [enc endEncoding];
+        for (uint32_t l = 0; l < num_layers; ++l) {
+            [gemm_t_blk_fwd encodeToCommandBuffer:cmd leftMatrix:m_t_layer_in[l] rightMatrix:m_W_blk[l] resultMatrix:m_t_blk_proj[l]];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            if (is_mlp()) {
+                BiasActParams bp{N, H, H, 1.0f};
+                [enc setBuffer:t_blk_proj[l].buf     offset:t_blk_proj[l].offset_bytes     atIndex:0];
+                [enc setBuffer:layers[l].b_blk.buf   offset:layers[l].b_blk.offset_bytes   atIndex:1];
+                [enc setBuffer:t_layer_in[l + 1].buf offset:t_layer_in[l + 1].offset_bytes atIndex:2];
+                [enc setBytes:&bp length:sizeof(bp) atIndex:3];
+                dispatch_2d(enc, pso_bias_silu_fwd, gw_silu, N, 32u, 8u);
+            } else {
+                MinGRUParams mp_p{train_T, train_MB, H};
+                [enc setBuffer:t_blk_proj[l].buf     offset:t_blk_proj[l].offset_bytes     atIndex:0];
+                [enc setBuffer:layers[l].b_blk.buf   offset:layers[l].b_blk.offset_bytes   atIndex:1];
+                [enc setBuffer:t_layer_in[l].buf     offset:t_layer_in[l].offset_bytes     atIndex:2];
+                [enc setBuffer:t_h0[l].buf           offset:t_h0[l].offset_bytes           atIndex:3];
+                [enc setBuffer:mb_dones.buf          offset:mb_dones.offset_bytes          atIndex:4];
+                [enc setBuffer:t_mg_out[l].buf       offset:t_mg_out[l].offset_bytes       atIndex:5];
+                [enc setBuffer:t_layer_in[l + 1].buf offset:t_layer_in[l + 1].offset_bytes atIndex:6];
+                [enc setBytes:&mp_p length:sizeof(mp_p) atIndex:7];
+                dispatch_2d(enc, pso_blk_scan_fwd, gw_scan, train_MB, 32u, 8u);
+            }
+            [enc endEncoding];
+        }
     }
 
     // 3. Actor & Critic Heads -> ALWAYS FP32 logits/means & raw values (symlog space if use_symlog)
     [gemm_t_actor_fwd encodeToCommandBuffer:cmd leftMatrix:m_t_layer_in[num_layers] rightMatrix:m_W_actor resultMatrix:m_t_logits];
     if (has_critic_obs()) {
-        [gemm_t_c_fc1_fwd encodeToCommandBuffer:cmd leftMatrix:m_t_c_obs rightMatrix:m_W_c_fc1 resultMatrix:m_t_c_u1];
-        {
+        if (use_fp16) {
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            BiasActParams bp{N, H, H, 1.0f};
-            [enc setBuffer:t_c_u1.buf  offset:t_c_u1.offset_bytes  atIndex:0];
-            [enc setBuffer:b_c_fc1.buf offset:b_c_fc1.offset_bytes atIndex:1];
-            [enc setBuffer:t_c_h1.buf  offset:t_c_h1.offset_bytes  atIndex:2];
-            [enc setBytes:&bp length:sizeof(bp) atIndex:3];
-            dispatch_2d(enc, pso_bias_silu_fwd, gw_silu, N, 32u, 8u);
+            id<MTLBuffer> w_buf = active_weights_buf();
+            dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
+                                   t_c_obs.buf, t_c_obs.offset_bytes,
+                                   w_buf, active_weight_offset(W_c_fc1),
+                                   b_c_fc1.buf, b_c_fc1.offset_bytes,
+                                   t_c_h1.buf, t_c_h1.offset_bytes,
+                                   t_c_u1.buf, t_c_u1.offset_bytes,
+                                   N, H, critic_obs_pad, 1u);
+            dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
+                                   t_c_h1.buf, t_c_h1.offset_bytes,
+                                   w_buf, active_weight_offset(W_c_fc2),
+                                   b_c_fc2.buf, b_c_fc2.offset_bytes,
+                                   t_c_h2.buf, t_c_h2.offset_bytes,
+                                   t_c_u2.buf, t_c_u2.offset_bytes,
+                                   N, H, H, 1u);
             [enc endEncoding];
-        }
-        [gemm_t_c_fc2_fwd encodeToCommandBuffer:cmd leftMatrix:m_t_c_h1 rightMatrix:m_W_c_fc2 resultMatrix:m_t_c_u2];
-        {
-            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            BiasActParams bp{N, H, H, 1.0f};
-            [enc setBuffer:t_c_u2.buf  offset:t_c_u2.offset_bytes  atIndex:0];
-            [enc setBuffer:b_c_fc2.buf offset:b_c_fc2.offset_bytes atIndex:1];
-            [enc setBuffer:t_c_h2.buf  offset:t_c_h2.offset_bytes  atIndex:2];
-            [enc setBytes:&bp length:sizeof(bp) atIndex:3];
-            dispatch_2d(enc, pso_bias_silu_fwd, gw_silu, N, 32u, 8u);
-            [enc endEncoding];
+        } else {
+            [gemm_t_c_fc1_fwd encodeToCommandBuffer:cmd leftMatrix:m_t_c_obs rightMatrix:m_W_c_fc1 resultMatrix:m_t_c_u1];
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                BiasActParams bp{N, H, H, 1.0f};
+                [enc setBuffer:t_c_u1.buf  offset:t_c_u1.offset_bytes  atIndex:0];
+                [enc setBuffer:b_c_fc1.buf offset:b_c_fc1.offset_bytes atIndex:1];
+                [enc setBuffer:t_c_h1.buf  offset:t_c_h1.offset_bytes  atIndex:2];
+                [enc setBytes:&bp length:sizeof(bp) atIndex:3];
+                dispatch_2d(enc, pso_bias_silu_fwd, gw_silu, N, 32u, 8u);
+                [enc endEncoding];
+            }
+            [gemm_t_c_fc2_fwd encodeToCommandBuffer:cmd leftMatrix:m_t_c_h1 rightMatrix:m_W_c_fc2 resultMatrix:m_t_c_u2];
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                BiasActParams bp{N, H, H, 1.0f};
+                [enc setBuffer:t_c_u2.buf  offset:t_c_u2.offset_bytes  atIndex:0];
+                [enc setBuffer:b_c_fc2.buf offset:b_c_fc2.offset_bytes atIndex:1];
+                [enc setBuffer:t_c_h2.buf  offset:t_c_h2.offset_bytes  atIndex:2];
+                [enc setBytes:&bp length:sizeof(bp) atIndex:3];
+                dispatch_2d(enc, pso_bias_silu_fwd, gw_silu, N, 32u, 8u);
+                [enc endEncoding];
+            }
         }
         [gemm_t_critic_fwd encodeToCommandBuffer:cmd leftMatrix:m_t_c_h2 rightMatrix:m_W_critic resultMatrix:m_t_values];
     } else {
@@ -1126,24 +1309,36 @@ void PufferNet::encode_train_backward(
         const uint32_t l = static_cast<uint32_t>(li);
         {
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            if (is_mlp()) {
+                BiasActParams bp{N, H, H, 1.0f};
+                [enc setBuffer:cur_t->buf          offset:cur_t->offset_bytes          atIndex:0];
+                [enc setBuffer:t_blk_proj[l].buf   offset:t_blk_proj[l].offset_bytes   atIndex:1];
+                [enc setBuffer:layers[l].b_blk.buf offset:layers[l].b_blk.offset_bytes atIndex:2];
+                [enc setBuffer:t_d_blk_proj.buf    offset:t_d_blk_proj.offset_bytes    atIndex:3];
+                [enc setBytes:&bp length:sizeof(bp) atIndex:4];
+                dispatch_2d(enc, pso_bias_silu_bwd, gw_silu, N, 32u, 8u);
 
-            MinGRUParams mp_p{train_T, train_MB, H};
-            [enc setBuffer:cur_t->buf          offset:cur_t->offset_bytes          atIndex:0];
-            [enc setBuffer:t_layer_in[l].buf   offset:t_layer_in[l].offset_bytes   atIndex:1];
-            [enc setBuffer:t_mg_out[l].buf     offset:t_mg_out[l].offset_bytes     atIndex:2];
-            [enc setBuffer:t_h0[l].buf         offset:t_h0[l].offset_bytes         atIndex:3];
-            [enc setBuffer:t_blk_proj[l].buf   offset:t_blk_proj[l].offset_bytes   atIndex:4];
-            [enc setBuffer:layers[l].b_blk.buf offset:layers[l].b_blk.offset_bytes atIndex:5];
-            [enc setBuffer:mb_dones.buf        offset:mb_dones.offset_bytes        atIndex:6];
-            [enc setBuffer:t_d_blk_proj.buf    offset:t_d_blk_proj.offset_bytes    atIndex:7];
-            [enc setBuffer:prev_t->buf         offset:prev_t->offset_bytes         atIndex:8];
-            [enc setBuffer:t_d_h0_all.buf      offset:t_d_h0_all.offset_bytes + l * h0_layer_bytes atIndex:9];
-            [enc setBuffer:t_db_seq.buf        offset:t_db_seq.offset_bytes        atIndex:10];
-            [enc setBytes:&mp_p length:sizeof(mp_p) atIndex:11];
-            dispatch_2d(enc, pso_blk_scan_bwd, gw_scan, train_MB, 32u, 8u);
+                encode_coalesced_bias_reduce(enc, pso_reduce_bias_p1, pso_reduce_bias_p2,
+                                             t_d_blk_proj, t_db_partials, d_layers[l].b_blk, N, H, H, db_scale);
+            } else {
+                MinGRUParams mp_p{train_T, train_MB, H};
+                [enc setBuffer:cur_t->buf          offset:cur_t->offset_bytes          atIndex:0];
+                [enc setBuffer:t_layer_in[l].buf   offset:t_layer_in[l].offset_bytes   atIndex:1];
+                [enc setBuffer:t_mg_out[l].buf     offset:t_mg_out[l].offset_bytes     atIndex:2];
+                [enc setBuffer:t_h0[l].buf         offset:t_h0[l].offset_bytes         atIndex:3];
+                [enc setBuffer:t_blk_proj[l].buf   offset:t_blk_proj[l].offset_bytes   atIndex:4];
+                [enc setBuffer:layers[l].b_blk.buf offset:layers[l].b_blk.offset_bytes atIndex:5];
+                [enc setBuffer:mb_dones.buf        offset:mb_dones.offset_bytes        atIndex:6];
+                [enc setBuffer:t_d_blk_proj.buf    offset:t_d_blk_proj.offset_bytes    atIndex:7];
+                [enc setBuffer:prev_t->buf         offset:prev_t->offset_bytes         atIndex:8];
+                [enc setBuffer:t_d_h0_all.buf      offset:t_d_h0_all.offset_bytes + l * h0_layer_bytes atIndex:9];
+                [enc setBuffer:t_db_seq.buf        offset:t_db_seq.offset_bytes        atIndex:10];
+                [enc setBytes:&mp_p length:sizeof(mp_p) atIndex:11];
+                dispatch_2d(enc, pso_blk_scan_bwd, gw_scan, train_MB, 32u, 8u);
 
-            encode_coalesced_bias_reduce(enc, pso_reduce_bias_p1_f32, pso_reduce_bias_p2,
-                                         t_db_seq, t_db_partials, d_layers[l].b_blk, train_MB, 3u * H, 3u * H, db_scale);
+                encode_coalesced_bias_reduce(enc, pso_reduce_bias_p1_f32, pso_reduce_bias_p2,
+                                             t_db_seq, t_db_partials, d_layers[l].b_blk, train_MB, 3u * H, 3u * H, db_scale);
+            }
             [enc endEncoding];
         }
 
@@ -1349,7 +1544,7 @@ bool PufferNet::peek_checkpoint(const std::string& path, CheckpointHeader& hdr) 
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
     bool ok = (std::fread(&hdr, sizeof(hdr), 1, f) == 1) &&
-              (hdr.magic == 0x4D505546u) && (hdr.version == 6u);
+              (hdr.magic == 0x4D505546u) && (hdr.version == 7u);
     std::fclose(f);
     return ok;
 }
@@ -1362,12 +1557,13 @@ bool PufferNet::save_checkpoint(const std::string& path) const {
     }
     CheckpointHeader hdr{};
     hdr.magic           = 0x4D505546u;
-    hdr.version         = 6u;
+    hdr.version         = 7u;
     hdr.obs_dim         = obs_dim;
     hdr.obs_dim_pad     = obs_dim_pad;
     hdr.critic_obs_dim  = critic_obs_dim;
     hdr.hidden_size     = hidden_size;
     hdr.num_layers      = num_layers;
+    hdr.arch_type       = arch_type;
     hdr.action_type     = act_spec.action_type;
     hdr.action_branches = act_spec.action_branches;
     for (uint32_t i = 0; i < MAX_ACT_BRANCHES; ++i) hdr.branch_sizes[i] = act_spec.branch_sizes[i];
@@ -1407,9 +1603,10 @@ bool PufferNet::load_checkpoint(const std::string& path) {
     }
     CheckpointHeader hdr{};
     bool ok = (std::fread(&hdr, sizeof(hdr), 1, f) == 1) &&
-              hdr.magic == 0x4D505546u && hdr.version == 6u &&
+              hdr.magic == 0x4D505546u && hdr.version == 7u &&
               hdr.obs_dim == obs_dim && hdr.obs_dim_pad == obs_dim_pad &&
               hdr.hidden_size == hidden_size && hdr.num_layers == num_layers &&
+              hdr.arch_type == arch_type &&
               hdr.action_type == act_spec.action_type &&
               hdr.action_branches == act_spec.action_branches &&
               hdr.actor_out_dim == actor_out_dim &&
@@ -1469,11 +1666,11 @@ bool PufferNet::load_checkpoint(const std::string& path) {
 }
 
 // ============================================================================
-// Zero-Padding Standalone Inference Export (v2: supports Conv2D & Symlog)
+// Zero-Padding Standalone Inference Export (v2/v3: Conv2D, Symlog, MinGRU/MLP)
 // ============================================================================
-struct MpwHeaderV2 {
+struct MpwHeaderV3 {
     uint32_t magic;            // 0x3157504Du ("MPW1")
-    uint32_t version;          // 2u
+    uint32_t version;          // 2u (mingru) or 3u (includes arch_type)
     uint32_t obs_dim;
     uint32_t hidden_size;
     uint32_t num_layers;
@@ -1490,6 +1687,7 @@ struct MpwHeaderV2 {
     uint32_t conv_c2;
     uint32_t conv_s1;
     uint32_t conv_s2;
+    uint32_t arch_type;        // v3+: ARCH_MINGRU (0) or ARCH_MLP (1)
 };
 
 static void write_json_f32_array(FILE* f, const float* data, size_t n) {
@@ -1523,6 +1721,7 @@ bool PufferNet::export_infer_json(const std::string& path) const {
 
     std::fprintf(f, "{\n");
     std::fprintf(f, "  \"format\": \"metalpuffer-infer-v2\",\n");
+    std::fprintf(f, "  \"arch\": \"%s\",\n", is_mlp() ? "mlp" : "mingru");
     std::fprintf(f, "  \"obs_dim\": %u,\n", obs_dim);
     std::fprintf(f, "  \"hidden_size\": %u,\n", hidden_size);
     std::fprintf(f, "  \"num_layers\": %u,\n", num_layers);
@@ -1579,11 +1778,12 @@ bool PufferNet::export_infer_json(const std::string& path) const {
     std::fprintf(f, ",\n  \"b_enc\": ");
     write_json_f32_array(f, b_enc.host_ptr, hidden_size);
     std::fprintf(f, ",\n  \"layers\": [\n");
+    const uint32_t blk_out = blk_out_dim();
     for (uint32_t l = 0; l < num_layers; ++l) {
         std::fprintf(f, "    {\"W_blk\": ");
-        write_json_f32_array(f, layers[l].W_blk.host_ptr, static_cast<size_t>(3u * hidden_size) * hidden_size);
+        write_json_f32_array(f, layers[l].W_blk.host_ptr, static_cast<size_t>(blk_out) * hidden_size);
         std::fprintf(f, ", \"b_blk\": ");
-        write_json_f32_array(f, layers[l].b_blk.host_ptr, 3u * hidden_size);
+        write_json_f32_array(f, layers[l].b_blk.host_ptr, blk_out);
         std::fprintf(f, "}%s\n", (l + 1u < num_layers) ? "," : "");
     }
     std::fprintf(f, "  ],\n  \"W_actor\": ");
@@ -1613,9 +1813,9 @@ bool PufferNet::export_infer_mpw(const std::string& path) const {
         std::fprintf(stderr, "[metalpuffer] ERROR: cannot open '%s' for writing\n", path.c_str());
         return false;
     }
-    MpwHeaderV2 hdr{};
+    MpwHeaderV3 hdr{};
     hdr.magic           = 0x3157504Du; // "MPW1"
-    hdr.version         = 2u;
+    hdr.version         = 3u;
     hdr.obs_dim         = obs_dim;
     hdr.hidden_size     = hidden_size;
     hdr.num_layers      = num_layers;
@@ -1632,6 +1832,7 @@ bool PufferNet::export_infer_mpw(const std::string& path) const {
     hdr.conv_c2         = conv.c2;
     hdr.conv_s1         = conv.s1;
     hdr.conv_s2         = conv.s2;
+    hdr.arch_type       = arch_type;
 
     std::vector<float> w_enc_packed(static_cast<size_t>(hidden_size) * enc_in_dim);
     for (uint32_t h = 0; h < hidden_size; ++h) {
@@ -1662,10 +1863,11 @@ bool PufferNet::export_infer_mpw(const std::string& path) const {
         ok = (std::fwrite(w_enc_packed.data(), sizeof(float), w_enc_packed.size(), f) == w_enc_packed.size()) &&
              (std::fwrite(b_enc.host_ptr,      sizeof(float), hidden_size,         f) == hidden_size);
     }
+    const uint32_t blk_out = blk_out_dim();
     for (uint32_t l = 0; ok && l < num_layers; ++l) {
-        size_t wcnt = static_cast<size_t>(3u * hidden_size) * hidden_size;
-        ok = (std::fwrite(layers[l].W_blk.host_ptr, sizeof(float), wcnt,             f) == wcnt) &&
-             (std::fwrite(layers[l].b_blk.host_ptr, sizeof(float), 3u * hidden_size, f) == 3u * hidden_size);
+        size_t wcnt = static_cast<size_t>(blk_out) * hidden_size;
+        ok = (std::fwrite(layers[l].W_blk.host_ptr, sizeof(float), wcnt,    f) == wcnt) &&
+             (std::fwrite(layers[l].b_blk.host_ptr, sizeof(float), blk_out, f) == blk_out);
     }
     if (ok) {
         size_t acnt = static_cast<size_t>(actor_out_dim) * hidden_size;

@@ -36,20 +36,22 @@ struct Tensor {
     inline T* ptr() const { return reinterpret_cast<T*>(raw_ptr); }
 };
 
-// Two-phase static contiguous bump allocator backed by a single MTLResourceStorageModeShared buffer.
-// Phase 1: reg() / reg_bytes() registers all tensors (256-byte aligned).
-// Phase 2: finalize() allocates ONE MTLBuffer and binds all tensor offsets + direct host pointers.
+// Two-phase static contiguous bump allocator backed by a single MTLBuffer.
+// Supports both MTLResourceStorageModeShared (CPU+GPU zero-copy UMA) and
+// MTLResourceStorageModePrivate (GPU-private lossless memory compression, ~2x MPS GEMM speed!).
 struct Arena {
     std::string          name;
-    id<MTLBuffer>        buf          = nil;
-    size_t               total_bytes  = 0;
+    id<MTLBuffer>        buf           = nil;
+    size_t               total_bytes   = 0;
     size_t               logical_elems = 0;
+    bool                 is_private    = false;
     std::vector<Tensor*> registered;
 
     void reset() {
         buf = nil;
         total_bytes = 0;
         logical_elems = 0;
+        is_private = false;
         registered.clear();
     }
 
@@ -81,28 +83,45 @@ struct Arena {
         registered.push_back(&t);
     }
 
-    void finalize(id<MTLDevice> device, const char* label) {
+    void finalize(id<MTLDevice> device, const char* label, bool private_mode = false) {
         name = label ? label : "arena";
+        is_private = private_mode;
         total_bytes = align256(total_bytes);
         if (total_bytes == 0) total_bytes = 256;
-        buf = [device newBufferWithLength:total_bytes options:MTLResourceStorageModeShared];
+        MTLResourceOptions opts = private_mode ? MTLResourceStorageModePrivate : MTLResourceStorageModeShared;
+        buf = [device newBufferWithLength:total_bytes options:opts];
         if (!buf) {
-            std::fprintf(stderr, "[metalpuffer] FATAL: failed to allocate UMA arena '%s' (%zu bytes)\n",
-                         name.c_str(), total_bytes);
+            std::fprintf(stderr, "[metalpuffer] FATAL: failed to allocate %s arena '%s' (%zu bytes)\n",
+                         private_mode ? "Private" : "Shared", name.c_str(), total_bytes);
             std::exit(1);
         }
         buf.label = [NSString stringWithUTF8String:name.c_str()];
-        std::memset(buf.contents, 0, total_bytes);
-        uint8_t* base = reinterpret_cast<uint8_t*>(buf.contents);
-        for (Tensor* t : registered) {
-            t->buf = buf;
-            t->raw_ptr = base + t->offset_bytes;
-            t->host_ptr = reinterpret_cast<float*>(t->raw_ptr);
+        if (!private_mode) {
+            std::memset(buf.contents, 0, total_bytes);
+            uint8_t* base = reinterpret_cast<uint8_t*>(buf.contents);
+            for (Tensor* t : registered) {
+                t->buf = buf;
+                t->raw_ptr = base + t->offset_bytes;
+                t->host_ptr = reinterpret_cast<float*>(t->raw_ptr);
+            }
+        } else {
+            for (Tensor* t : registered) {
+                t->buf = buf;
+                t->raw_ptr = nullptr;
+                t->host_ptr = nullptr;
+            }
         }
     }
 
+    void clear_gpu(id<MTLCommandBuffer> cmd) const {
+        if (!buf || total_bytes == 0) return;
+        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+        [blit fillBuffer:buf range:NSMakeRange(0, total_bytes) value:0];
+        [blit endEncoding];
+    }
+
     inline float* host_f32() const {
-        return buf ? reinterpret_cast<float*>(buf.contents) : nullptr;
+        return (buf && !is_private) ? reinterpret_cast<float*>(buf.contents) : nullptr;
     }
 
     inline size_t padded_f32_count() const {

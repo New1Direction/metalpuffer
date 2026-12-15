@@ -3,12 +3,14 @@
 //   Optional obs_rms -> Optional 2-layer 3x3 Conv2D+SiLU (hybrid spatial+flat) ->
 //   SiLU Encoder -> Lx[MinGRU + Highway] -> Actor (Discrete/MultiDiscrete/Continuous + Action Masking) & Critic (Raw/Symlog)
 //
-// Supports v1 and v2 JSON (.json) and binary (.mpw) exported weights.
+// Supports v1, v2, and v3 JSON (.json) and binary (.mpw) exported weights (MinGRU+Highway & MLP).
 
 const ACT_DISCRETE = 0;
 const ACT_MULTIDISCRETE = 1;
 const ACT_CONTINUOUS = 2;
 const ACT_CONTINUOUS_TANH = 3;
+const ARCH_MINGRU = 0;
+const ARCH_MLP = 1;
 
 function sigmoid(x) {
   return 1.0 / (1.0 + Math.exp(-x));
@@ -67,6 +69,7 @@ export class PufferNet {
     this.obsDim = spec.obsDim;
     this.hiddenSize = spec.hiddenSize;
     this.numLayers = spec.numLayers;
+    this.archType = spec.archType || ARCH_MINGRU;
     this.actionType = spec.actionType;
     this.actionBranches = spec.actionBranches;
     this.branchSizes = spec.branchSizes;
@@ -130,6 +133,7 @@ export class PufferNet {
       obsDim: obj.obs_dim,
       hiddenSize: obj.hidden_size,
       numLayers: obj.num_layers,
+      archType: obj.arch === 'mlp' ? ARCH_MLP : ARCH_MINGRU,
       actionType,
       actionBranches: obj.action_branches,
       branchSizes: Uint32Array.from(obj.branch_sizes),
@@ -155,7 +159,7 @@ export class PufferNet {
     const dv = new DataView(ab);
     const magic = dv.getUint32(0, true);
     const version = dv.getUint32(4, true);
-    if (magic !== 0x3157504d || (version !== 1 && version !== 2)) {
+    if (magic !== 0x3157504d || version < 1 || version > 3) {
       throw new Error(`Invalid .mpw header: magic=0x${magic.toString(16)} version=${version}`);
     }
     const obsDim = dv.getUint32(8, true);
@@ -170,6 +174,7 @@ export class PufferNet {
 
     let useSymlog = false;
     let convMeta = null;
+    let archType = ARCH_MINGRU;
     let off = 68;
     if (version >= 2) {
       useSymlog = dv.getUint32(68, true) !== 0;
@@ -181,6 +186,10 @@ export class PufferNet {
       const s1 = dv.getUint32(92, true);
       const s2 = dv.getUint32(96, true);
       off = 100;
+      if (version >= 3) {
+        archType = dv.getUint32(100, true);
+        off = 104;
+      }
       if (cIn > 0 && hIn > 0 && wIn > 0) {
         const h1 = Math.floor((hIn - 1) / s1) + 1;
         const w1 = Math.floor((wIn - 1) / s1) + 1;
@@ -214,10 +223,11 @@ export class PufferNet {
     const encInDim = conv ? (conv.c2 * conv.h2 * conv.w2 + conv.flatDim) : obsDim;
     const W_enc = readF32(hiddenSize * encInDim);
     const b_enc = readF32(hiddenSize);
+    const blkOut = archType === ARCH_MLP ? hiddenSize : 3 * hiddenSize;
     const layers = [];
     for (let l = 0; l < numLayers; l++) {
-      const W_blk = readF32(3 * hiddenSize * hiddenSize);
-      const b_blk = readF32(3 * hiddenSize);
+      const W_blk = readF32(blkOut * hiddenSize);
+      const b_blk = readF32(blkOut);
       layers.push({ W_blk, b_blk });
     }
     const W_actor = readF32(actorOutDim * hiddenSize);
@@ -230,6 +240,7 @@ export class PufferNet {
       obsDim,
       hiddenSize,
       numLayers,
+      archType,
       actionType,
       actionBranches,
       branchSizes,
@@ -309,26 +320,35 @@ export class PufferNet {
       xIn[h] = acc * sigmoid(acc);
     }
 
-    // 4. Stacked Fused [MinGRU + Highway] blocks
+    // 4. Stacked blocks (MLP SiLU or Fused [MinGRU + Highway])
     const proj = this._proj;
     const threeH = 3 * H;
     for (let l = 0; l < L; l++) {
       const { W_blk, b_blk } = this.layers[l];
-      const hPrev = state.h[l];
-      for (let o = 0; o < threeH; o++) {
-        let acc = b_blk[o];
-        const row = o * H;
-        for (let k = 0; k < H; k++) acc += W_blk[row + k] * xIn[k];
-        proj[o] = acc;
-      }
-      for (let h = 0; h < H; h++) {
-        const z = sigmoid(proj[h]);
-        const hTilde = Math.tanh(proj[H + h]);
-        const hIn = done ? 0.0 : hPrev[h];
-        const hNew = (1.0 - z) * hIn + z * hTilde;
-        hPrev[h] = hNew;
-        const g = sigmoid(proj[2 * H + h]);
-        xOut[h] = g * hNew + (1.0 - g) * xIn[h];
+      if (this.archType === ARCH_MLP) {
+        for (let h = 0; h < H; h++) {
+          let acc = b_blk[h];
+          const row = h * H;
+          for (let k = 0; k < H; k++) acc += W_blk[row + k] * xIn[k];
+          xOut[h] = acc * sigmoid(acc);
+        }
+      } else {
+        const hPrev = state.h[l];
+        for (let o = 0; o < threeH; o++) {
+          let acc = b_blk[o];
+          const row = o * H;
+          for (let k = 0; k < H; k++) acc += W_blk[row + k] * xIn[k];
+          proj[o] = acc;
+        }
+        for (let h = 0; h < H; h++) {
+          const z = sigmoid(proj[h]);
+          const hTilde = Math.tanh(proj[H + h]);
+          const hIn = done ? 0.0 : hPrev[h];
+          const hNew = (1.0 - z) * hIn + z * hTilde;
+          hPrev[h] = hNew;
+          const g = sigmoid(proj[2 * H + h]);
+          xOut[h] = g * hNew + (1.0 - g) * xIn[h];
+        }
       }
       const tmp = xIn; xIn = xOut; xOut = tmp;
     }

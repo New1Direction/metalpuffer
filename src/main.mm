@@ -75,10 +75,11 @@ static void print_usage() {
         "  --record-demos <bin>    Record rollouts during --eval to binary MPDM file for --bc\n"
         "  --record-eval <path>    Export interactive HTML5 Replay Inspector (.html) or JSON (.json)\n\n"
         "Training & Inference Options:\n"
+        "  --arch <type>           mingru | mlp (default: mingru; use mlp for max Markov SPS via fused SGM)\n"
         "  --num-envs <N>          Parallel agents/environments (default: 4096)\n"
         "  --bptt <T>              Rollout / BPTT sequence horizon (default: 16)\n"
         "  --hidden <H>            PufferNet hidden size (default: 128)\n"
-        "  --layers <L>            Number of MinGRU + Highway blocks (default: 2)\n"
+        "  --layers <L>            Number of MinGRU+Highway or MLP blocks (default: 2)\n"
         "  --epochs <E>            PPO update epochs per rollout (default: 2)\n"
         "  --minibatches <M>       Sequence minibatches per epoch (default: 4)\n"
         "  --total-steps <S>       Total environment steps to train (default: 4000000)\n"
@@ -109,7 +110,7 @@ static void print_usage() {
 static int convert_checkpoint_to_infer(const mp::MetalCtx& ctx, const std::string& ckpt_path, const std::string& out_path) {
     mp::CheckpointHeader hdr{};
     if (!mp::PufferNet::peek_checkpoint(ckpt_path, hdr)) {
-        std::fprintf(stderr, "[metalpuffer] ERROR: '%s' is not a valid v6 checkpoint\n", ckpt_path.c_str());
+        std::fprintf(stderr, "[metalpuffer] ERROR: '%s' is not a valid checkpoint\n", ckpt_path.c_str());
         return 1;
     }
     mp::ActionSpec as{};
@@ -124,11 +125,12 @@ static int convert_checkpoint_to_infer(const mp::MetalCtx& ctx, const std::strin
                                          hdr.conv_c1 > 0u ? hdr.conv_c1 : 16u,
                                          hdr.conv_c2 > 0u ? hdr.conv_c2 : 32u);
     mp::PufferNet net;
-    net.init(ctx, hdr.obs_dim, hdr.hidden_size, hdr.num_layers, as, 0u, 0u, 0u, 0ULL, false, false, cs, hdr.use_symlog != 0u, hdr.critic_obs_dim);
+    net.init(ctx, hdr.obs_dim, hdr.hidden_size, hdr.num_layers, as, 0u, 0u, 0u, 0ULL, false, false, cs, hdr.use_symlog != 0u, hdr.critic_obs_dim, hdr.arch_type, false);
     if (!net.load_checkpoint(ckpt_path)) return 1;
     if (!net.export_infer(out_path)) return 1;
-    std::printf("[metalpuffer] Converted '%s' -> '%s' (obs=%u%s, enc=%s, H=%u, L=%u, action=%s, obs_rms=%s, symlog=%s)\n",
+    std::printf("[metalpuffer] Converted '%s' -> '%s' (arch=%s, obs=%u%s, enc=%s, H=%u, L=%u, action=%s, obs_rms=%s, symlog=%s)\n",
                 ckpt_path.c_str(), out_path.c_str(),
+                (hdr.arch_type == ARCH_MLP) ? "mlp" : "mingru",
                 hdr.obs_dim,
                 hdr.critic_obs_dim > 0u ? "+ctde(actor-only export)" : "",
                 cs.describe().c_str(), hdr.hidden_size, hdr.num_layers,
@@ -204,6 +206,14 @@ int main(int argc, char** argv) {
             else if (bname == "cpu") cfg.backend = mp::BackendType::CPU;
             else {
                 std::fprintf(stderr, "Unknown backend '%s' (expected: gpu, cpu)\n", bname.c_str());
+                return 1;
+            }
+        } else if (a == "--arch") {
+            std::string aname = need_val("--arch");
+            if (aname == "mingru") cfg.arch_type = ARCH_MINGRU;
+            else if (aname == "mlp") cfg.arch_type = ARCH_MLP;
+            else {
+                std::fprintf(stderr, "Unknown arch '%s' (expected: mingru, mlp)\n", aname.c_str());
                 return 1;
             }
         } else if (a == "--num-envs") {
