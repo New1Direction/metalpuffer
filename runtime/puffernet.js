@@ -3,7 +3,7 @@
 //   Optional obs_rms -> Optional 2-layer 3x3 Conv2D+SiLU or Permutation-Invariant Entity Cross-Attention ->
 //   SiLU Encoder -> Lx[MinGRU + Highway or MLP] -> Actor (Discrete/MultiDiscrete/Continuous + Action Masking) & Critic (Raw/Symlog)
 //
-// Supports v1, v2, v3, and v4 JSON (.json) and binary (.mpw) exported weights (MinGRU+Highway & MLP).
+// Supports v1, v2, v3, v4, and v5 JSON (.json) and binary (.mpw) exported weights (MinGRU+Highway, MLP, Conv2D, Entity Cross+Self-Attn).
 
 const ACT_DISCRETE = 0;
 const ACT_MULTIDISCRETE = 1;
@@ -99,6 +99,8 @@ export class PufferNet {
     this._c2Out = this.conv ? new Float32Array(this.conv.c2 * this.conv.h2 * this.conv.w2) : null;
     this._entQ = this.entity ? new Float32Array(this.entity.embedDim) : null;
     this._entH = this.entity ? new Float32Array(this.entity.maxEntities * this.entity.embedDim) : null;
+    this._entSaQkv = (this.entity && this.entity.selfAttn) ? new Float32Array(this.entity.maxEntities * 3 * this.entity.embedDim) : null;
+    this._entSaCtx = (this.entity && this.entity.selfAttn) ? new Float32Array(this.entity.maxEntities * this.entity.embedDim) : null;
     this._entKV = this.entity ? new Float32Array(this.entity.maxEntities * 2 * this.entity.embedDim) : null;
     this._entMask = this.entity ? new Uint8Array(this.entity.maxEntities) : null;
     this._entScores = this.entity ? new Float32Array(this.entity.maxEntities) : null;
@@ -135,14 +137,20 @@ export class PufferNet {
 
     let entity = null;
     if (!conv && obj.entity && obj.entity.ego_dim > 0) {
+      const selfAttn = Boolean(obj.entity.self_attn);
       entity = {
         egoDim: obj.entity.ego_dim,
         maxEntities: obj.entity.max_entities,
         entDim: obj.entity.ent_dim,
         embedDim: obj.entity.embed_dim,
         numHeads: obj.entity.num_heads,
+        selfAttn,
         W_ent: Float32Array.from(obj.entity.W_ent),
         b_ent: Float32Array.from(obj.entity.b_ent),
+        W_sa_qkv: selfAttn ? Float32Array.from(obj.entity.W_sa_qkv) : null,
+        b_sa_qkv: selfAttn ? Float32Array.from(obj.entity.b_sa_qkv) : null,
+        W_sa_out: selfAttn ? Float32Array.from(obj.entity.W_sa_out) : null,
+        b_sa_out: selfAttn ? Float32Array.from(obj.entity.b_sa_out) : null,
         W_q: Float32Array.from(obj.entity.W_q),
         b_q: Float32Array.from(obj.entity.b_q),
         W_kv: Float32Array.from(obj.entity.W_kv),
@@ -186,7 +194,7 @@ export class PufferNet {
     const dv = new DataView(ab);
     const magic = dv.getUint32(0, true);
     const version = dv.getUint32(4, true);
-    if (magic !== 0x3157504d || version < 1 || version > 4) {
+    if (magic !== 0x3157504d || version < 1 || version > 5) {
       throw new Error(`Invalid .mpw header: magic=0x${magic.toString(16)} version=${version}`);
     }
     const obsDim = dv.getUint32(8, true);
@@ -224,9 +232,14 @@ export class PufferNet {
         const entDim = dv.getUint32(112, true);
         const embedDim = dv.getUint32(116, true);
         const numHeads = dv.getUint32(120, true);
+        let selfAttn = false;
         off = 124;
+        if (version >= 5) {
+          selfAttn = dv.getUint32(124, true) !== 0;
+          off = 128;
+        }
         if (egoDim > 0 && maxEntities > 0 && entDim >= 2 && embedDim > 0 && numHeads > 0) {
-          entMeta = { egoDim, maxEntities, entDim, embedDim, numHeads };
+          entMeta = { egoDim, maxEntities, entDim, embedDim, numHeads, selfAttn };
         }
       }
       if (cIn > 0 && hIn > 0 && wIn > 0) {
@@ -262,10 +275,20 @@ export class PufferNet {
     let entity = null;
     if (!conv && entMeta) {
       const Dm = entMeta.embedDim;
+      const W_ent = readF32(Dm * entMeta.entDim);
+      const b_ent = readF32(Dm);
+      const W_sa_qkv = entMeta.selfAttn ? readF32(3 * Dm * Dm) : null;
+      const b_sa_qkv = entMeta.selfAttn ? readF32(3 * Dm) : null;
+      const W_sa_out = entMeta.selfAttn ? readF32(Dm * Dm) : null;
+      const b_sa_out = entMeta.selfAttn ? readF32(Dm) : null;
       entity = {
         ...entMeta,
-        W_ent: readF32(Dm * entMeta.entDim),
-        b_ent: readF32(Dm),
+        W_ent,
+        b_ent,
+        W_sa_qkv,
+        b_sa_qkv,
+        W_sa_out,
+        b_sa_out,
         W_q: readF32(Dm * entMeta.egoDim),
         b_q: readF32(Dm),
         W_kv: readF32(2 * Dm * Dm),
@@ -398,15 +421,87 @@ export class PufferNet {
             for (let d = 0; d < ed; d++) acc += ent.W_ent[row + d] * xObs[eOff + d];
             entH[hOff + m] = acc * sigmoid(acc);
           }
-          const kvOff = e * (2 * Dm);
-          for (let m = 0; m < 2 * Dm; m++) {
-            let acc = ent.b_kv[m];
-            const row = m * Dm;
-            for (let d = 0; d < Dm; d++) acc += ent.W_kv[row + d] * entH[hOff + d];
-            kvBuf[kvOff + m] = acc;
-          }
         } else {
           emask[e] = 0;
+        }
+      }
+
+      // Optional Masked Entity-to-Entity Multi-Head Self-Attention + Residual (E_1 = E_0 + MHSA(E_0))
+      if (ent.selfAttn && active > 0) {
+        const saQkv = this._entSaQkv;
+        const saCtx = this._entSaCtx;
+        for (let e = 0; e < K; e++) {
+          if (!emask[e]) continue;
+          const hOff = e * Dm;
+          const qkvOff = e * (3 * Dm);
+          for (let m = 0; m < 3 * Dm; m++) {
+            let acc = ent.b_sa_qkv[m];
+            const row = m * Dm;
+            for (let d = 0; d < Dm; d++) acc += ent.W_sa_qkv[row + d] * entH[hOff + d];
+            saQkv[qkvOff + m] = acc;
+          }
+        }
+        for (let q = 0; q < K; q++) {
+          if (!emask[q]) continue;
+          const qBase = q * (3 * Dm);
+          const cBase = q * Dm;
+          for (let hd = 0; hd < nH; hd++) {
+            const c0 = hd * dh;
+            let maxS = -1e30;
+            for (let k = 0; k < K; k++) {
+              if (emask[k]) {
+                const kBase = k * (3 * Dm) + Dm + c0;
+                let dot = 0.0;
+                for (let j = 0; j < dh; j++) dot += saQkv[qBase + c0 + j] * saQkv[kBase + j];
+                const s = dot * invSqrtDh;
+                scores[k] = s;
+                if (s > maxS) maxS = s;
+              } else {
+                scores[k] = -1e30;
+              }
+            }
+            let sumE = 0.0;
+            for (let k = 0; k < K; k++) {
+              if (emask[k]) {
+                const w = Math.exp(scores[k] - maxS);
+                attn[k] = w;
+                sumE += w;
+              } else {
+                attn[k] = 0.0;
+              }
+            }
+            const invS = 1.0 / Math.max(sumE, 1e-20);
+            for (let k = 0; k < K; k++) attn[k] *= invS;
+            for (let j = 0; j < dh; j++) {
+              let cv = 0.0;
+              for (let k = 0; k < K; k++) {
+                if (emask[k]) cv += attn[k] * saQkv[k * (3 * Dm) + 2 * Dm + c0 + j];
+              }
+              saCtx[cBase + c0 + j] = cv;
+            }
+          }
+        }
+        for (let e = 0; e < K; e++) {
+          if (!emask[e]) continue;
+          const hOff = e * Dm;
+          for (let m = 0; m < Dm; m++) {
+            let acc = ent.b_sa_out[m];
+            const row = m * Dm;
+            for (let d = 0; d < Dm; d++) acc += ent.W_sa_out[row + d] * saCtx[hOff + d];
+            entH[hOff + m] += acc;
+          }
+        }
+      }
+
+      for (let e = 0; e < K; e++) {
+        if (!emask[e]) continue;
+        const hOff = e * Dm;
+        const kvOff = e * (2 * Dm);
+        for (let m = 0; m < 2 * Dm; m++) {
+          let acc = ent.b_kv[m];
+          const row = m * Dm;
+          for (let d = 0; d < Dm; d++) acc += ent.W_kv[row + d] * entH[hOff + d];
+          kvBuf[kvOff + m] = acc;
         }
       }
 

@@ -549,6 +549,80 @@ struct FastTd3Net {
         [enc setBytes:&pq length:sizeof(pq) atIndex:3];
         dispatch_1d(enc, pso_polyak, pq.N, 256u);
     }
+
+    // Copy FastTD3 deterministic tanh actor into a standard PufferNet (ARCH_MLP, L=1, ACT_CONTINUOUS_TANH)
+    // for zero-allocation --save / --save-best / --export-infer (.mpw/.json) / --eval / --record-eval!
+    void copy_actor_to_puffernet(PufferNet& dst, bool use_rms,
+                                 const Tensor* rms_c, const Tensor* rms_m,
+                                 const Tensor* rms_m2, const Tensor* rms_is) const {
+        std::memset(dst.weights_arena.buf.contents, 0, dst.weights_arena.total_bytes);
+        std::memcpy(dst.W_enc.host_ptr,           Wa1.host_ptr, Wa1.byte_size());
+        std::memcpy(dst.b_enc.host_ptr,           ba1.host_ptr, ba1.byte_size());
+        std::memcpy(dst.layers[0].W_blk.host_ptr, Wa2.host_ptr, Wa2.byte_size());
+        std::memcpy(dst.layers[0].b_blk.host_ptr, ba2.host_ptr, ba2.byte_size());
+        std::memcpy(dst.W_actor.host_ptr,         Wa3.host_ptr, static_cast<size_t>(act_dim) * H * sizeof(float));
+        std::memcpy(dst.b_actor.host_ptr,         ba3.host_ptr, static_cast<size_t>(act_dim) * sizeof(float));
+        for (uint32_t d = 0; d < act_dim; ++d) dst.log_std.host_ptr[d] = -10.0f;
+        dst.has_obs_rms = use_rms;
+        if (use_rms && rms_c && rms_m && rms_m2 && rms_is) {
+            std::memcpy(dst.rms_count.host_ptr,   rms_c->host_ptr,  obs_dim * sizeof(float));
+            std::memcpy(dst.rms_mean.host_ptr,    rms_m->host_ptr,  obs_dim * sizeof(float));
+            std::memcpy(dst.rms_m2.host_ptr,      rms_m2->host_ptr, obs_dim * sizeof(float));
+            std::memcpy(dst.rms_inv_std.host_ptr, rms_is->host_ptr, obs_dim * sizeof(float));
+        }
+    }
+
+    // Load actor weights (+ optional obs_rms) from any standard PufferNet MLP(L=1) continuous checkpoint!
+    bool load_actor_from_checkpoint(const MetalCtx& ctx, const std::string& path, bool& use_rms,
+                                    Tensor& rms_c, Tensor& rms_m, Tensor& rms_m2, Tensor& rms_is) {
+        CheckpointHeader hdr{};
+        if (!PufferNet::peek_checkpoint(path, hdr)) return false;
+        if (hdr.obs_dim != obs_dim || hdr.hidden_size != H || hdr.num_layers != 1u ||
+            hdr.arch_type != ARCH_MLP || !mp_is_continuous(hdr.action_type) || hdr.action_branches != act_dim) {
+            std::fprintf(stderr, "[metalpuffer] ERROR: TD3 --load '%s' incompatible (expected MLP L=1 H=%u obs=%u cont(%u))\n",
+                         path.c_str(), H, obs_dim, act_dim);
+            return false;
+        }
+        PufferNet tmp;
+        tmp.init(ctx, obs_dim, H, 1u, ActionSpec::continuous(act_dim, hdr.action_type == ACT_CONTINUOUS_TANH),
+                 0u, 0u, 0u, 0ULL, false, false, ConvSpec{}, hdr.use_symlog != 0u, hdr.critic_obs_dim, ARCH_MLP, false);
+        if (!tmp.load_checkpoint(path)) return false;
+
+        std::memcpy(Wa1.host_ptr, tmp.W_enc.host_ptr,           Wa1.byte_size());
+        std::memcpy(ba1.host_ptr, tmp.b_enc.host_ptr,           ba1.byte_size());
+        std::memcpy(Wa2.host_ptr, tmp.layers[0].W_blk.host_ptr, Wa2.byte_size());
+        std::memcpy(ba2.host_ptr, tmp.layers[0].b_blk.host_ptr, ba2.byte_size());
+        std::memset(Wa3.host_ptr, 0, Wa3.byte_size());
+        std::memset(ba3.host_ptr, 0, ba3.byte_size());
+        std::memcpy(Wa3.host_ptr, tmp.W_actor.host_ptr, static_cast<size_t>(act_dim) * H * sizeof(float));
+        std::memcpy(ba3.host_ptr, tmp.b_actor.host_ptr, static_cast<size_t>(act_dim) * sizeof(float));
+        std::memcpy(targ_act_w_arena.buf.contents, act_w_arena.buf.contents, act_w_arena.total_bytes);
+
+        if (tmp.has_obs_rms) {
+            use_rms = true;
+            std::memcpy(rms_c.host_ptr,  tmp.rms_count.host_ptr,   obs_dim * sizeof(float));
+            std::memcpy(rms_m.host_ptr,  tmp.rms_mean.host_ptr,    obs_dim * sizeof(float));
+            std::memcpy(rms_m2.host_ptr, tmp.rms_m2.host_ptr,      obs_dim * sizeof(float));
+            std::memcpy(rms_is.host_ptr, tmp.rms_inv_std.host_ptr, obs_dim * sizeof(float));
+        }
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            auto sync_f16 = [&](const Arena& src, const Arena& dst) {
+                uint32_t cnt = static_cast<uint32_t>(src.total_bytes / sizeof(float));
+                [enc setBuffer:src.buf offset:0 atIndex:0];
+                [enc setBuffer:dst.buf offset:0 atIndex:1];
+                [enc setBytes:&cnt length:sizeof(cnt) atIndex:2];
+                dispatch_1d(enc, pso_cast_f16, cnt, 256u);
+            };
+            sync_f16(act_w_arena,      act_w16_arena);
+            sync_f16(targ_act_w_arena, targ_act_w16_arena);
+            [enc endEncoding];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+        }
+        return true;
+    }
 };
 
 TrainResult run_td3_training(const MetalCtx& ctx, const EngineConfig& cfg);

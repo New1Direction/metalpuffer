@@ -5,6 +5,8 @@
 #include "../envs/snake.h"
 #include "../envs/breakout.h"
 #include "../shaders/physics2d.h"
+#define XP_ENABLE_SELFTEST 1
+#include "../shaders/xpbd.h"
 
 #import <dispatch/dispatch.h>
 #include <algorithm>
@@ -1315,22 +1317,23 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
     // directly against unfused FP16 PPO (gather + norm_obs + encode_train_forward + ppo_loss_grad_p1_f16 + encode_train_backward)
     // on BOTH Discrete+Mask+Symlog+RMS AND ContinuousTanh+Symlog+RMS with shuffled perm & non-multiple-of-64 N_mb!
     bool all_ok = true;
-    for (int cfg_i = 0; cfg_i < 2; ++cfg_i) {
+    for (int cfg_i = 0; cfg_i < 4; ++cfg_i) {
+        const uint32_t HID     = (cfg_i < 2) ? 64u : 128u;
         const uint32_t B       = 16u;
-        const uint32_t T       = (cfg_i == 0) ? 8u  : 9u;
-        const uint32_t MB      = (cfg_i == 0) ? 9u  : 11u; // N_mb = 72 & 99 (non-mult of 64!)
+        const uint32_t T       = (cfg_i % 2 == 0) ? 8u  : 9u;
+        const uint32_t MB      = (cfg_i % 2 == 0) ? 9u  : 11u; // N_mb = 72 & 99 (non-mult of 64!)
         const uint32_t N_mb    = T * MB;
-        const uint32_t obs_dim = (cfg_i == 0) ? 37u : 18u;
-        const ActionSpec as    = (cfg_i == 0) ? ActionSpec::discrete(5u) : ActionSpec::continuous_tanh(3u);
+        const uint32_t obs_dim = (cfg_i % 2 == 0) ? 37u : 18u;
+        const ActionSpec as    = (cfg_i % 2 == 0) ? ActionSpec::discrete(5u) : ActionSpec::continuous_tanh(3u);
         const uint32_t O       = as.actor_out_dim;
         const uint32_t act_str = as.action_stride();
-        const bool use_mask    = (cfg_i == 0);
+        const bool use_mask    = (cfg_i % 2 == 0);
         const bool is_cont     = mp_is_continuous(as.action_type);
-        const uint32_t num_slices = (cfg_i == 0) ? 4u : 5u;
+        const uint32_t num_slices = (cfg_i % 2 == 0) ? 4u : 5u;
 
         PufferNet net_ref, net_fl;
-        net_ref.init(ctx, obs_dim, 64u, 1u, as, 0u, T, MB, 4242ULL + cfg_i, true, false, ConvSpec{}, true, 0u, ARCH_MLP, false);
-        net_fl.init (ctx, obs_dim, 64u, 1u, as, 0u, T, MB, 4242ULL + cfg_i, true, false, ConvSpec{}, true, 0u, ARCH_MLP, false);
+        net_ref.init(ctx, obs_dim, HID, 1u, as, 0u, T, MB, 4242ULL + cfg_i, true, false, ConvSpec{}, true, 0u, ARCH_MLP, false);
+        net_fl.init (ctx, obs_dim, HID, 1u, as, 0u, T, MB, 4242ULL + cfg_i, true, false, ConvSpec{}, true, 0u, ARCH_MLP, false);
         net_ref.has_obs_rms = true;
         net_fl.has_obs_rms  = true;
 
@@ -1433,7 +1436,7 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
                 dispatch_1d(enc, ctx.pso("cast_f32_to_f16"), cnt);
 
                 // --- Reference Unfused FP16 PPO ---
-                GatherParams gp{T, B, MB, obs_dim, obs_pad, 64u, 1u, mb_off, act_str, 1u, O, 0u};
+                GatherParams gp{T, B, MB, obs_dim, obs_pad, HID, 1u, mb_off, act_str, 1u, O, 0u};
                 [enc setBuffer:obs16.buf               offset:obs16.offset_bytes               atIndex:0];
                 [enc setBuffer:perm.buf                offset:perm.offset_bytes                atIndex:1];
                 [enc setBuffer:net_ref.t_obs.buf       offset:net_ref.t_obs.offset_bytes       atIndex:2];
@@ -1558,7 +1561,7 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
                 [enc setBuffer:net_fl.t_dw_partials.buf     offset:net_fl.t_dw_partials.offset_bytes     atIndex:13];
                 [enc setBytes:&fp length:sizeof(fp) atIndex:14];
                 [enc setBytes:&pp length:sizeof(pp) atIndex:15];
-                dispatch_groups(enc, ctx.pso("flash_ppo_train_h64_f16"), num_slices, 256u);
+                dispatch_groups(enc, ctx.pso(net_fl.flash_ppo_kernel()), num_slices, net_fl.flash_ppo_threads());
 
                 [enc setBuffer:net_fl.t_dw_partials.buf offset:net_fl.t_dw_partials.offset_bytes atIndex:0];
                 [enc setBuffer:net_fl.grads_arena.buf   offset:0                                  atIndex:1];
@@ -1598,8 +1601,8 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
 
         bool ok = (rel_l2 < 3e-3) && (max_abs < 3e-3) && (met_diff < 3e-3);
         all_ok &= ok;
-        std::printf("  FLASHPPO SRAM PARITY [%s N=%u rms+symlog+perm]: grad_relL2=%.3e | max_abs=%.3e | met_diff=%.3e | %s\n",
-                    as.describe().c_str(), N_mb, rel_l2, max_abs, met_diff, ok ? "PASS" : "FAIL");
+        std::printf("  FLASHPPO SRAM PARITY [H=%u %s N=%u rms+symlog+perm]: grad_relL2=%.3e | max_abs=%.3e | met_diff=%.3e | %s\n",
+                    HID, as.describe().c_str(), N_mb, rel_l2, max_abs, met_diff, ok ? "PASS" : "FAIL");
     }
     return all_ok;
 }
@@ -2341,6 +2344,67 @@ static bool verify_physics2d_parity(const MetalCtx& ctx) {
     return pass;
 }
 
+static bool verify_xpbd_parity(const MetalCtx& ctx) {
+    // Runs the single-source xp_selftest_chain() (hinges + limits + damping + friction contacts)
+    // on CPU C11 and on Metal for 64 initial conditions x 600 substeps and compares final states.
+    const uint32_t N = 64u, OUT_D = 12u;
+    const int STEPS = 600;
+    std::string sdir = ctx.locate_shader_dir();
+    std::string src = "#define XP_ENABLE_SELFTEST 1\n" + MetalCtx::read_text_file(sdir + "/xpbd.h") + R"(
+        kernel void xp_parity_test(device float* out [[buffer(0)]], constant uint32_t& N [[buffer(1)]],
+                                   constant int& steps [[buffer(2)]], uint tid [[thread_position_in_grid]]) {
+            if (tid >= N) return;
+            float tmp[12];
+            xp_selftest_chain((float)tid / (float)N, steps, tmp);
+            for (uint k = 0u; k < 12u; ++k) out[tid * 12u + k] = tmp[k];
+        }
+    )";
+    MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+    if (@available(macOS 15.0, *)) {
+        opts.mathMode = MTLMathModeSafe;
+        opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+    }
+    NSError* err = nil;
+    id<MTLLibrary> lib = [ctx.device newLibraryWithSource:[NSString stringWithUTF8String:src.c_str()] options:opts error:&err];
+    if (!lib) {
+        std::printf("  XPBD PARITY: FAIL (Metal compile error: %s)\n", err ? [[err localizedDescription] UTF8String] : "?");
+        return false;
+    }
+    id<MTLComputePipelineState> pso = [ctx.device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"xp_parity_test"] error:&err];
+    Arena ar;
+    Tensor gout;
+    ar.reg(gout, {N, OUT_D});
+    ar.finalize(ctx.device, "xp_parity");
+    @autoreleasepool {
+        id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setBuffer:gout.buf offset:gout.offset_bytes atIndex:0];
+        [enc setBytes:&N length:sizeof(N) atIndex:1];
+        [enc setBytes:&STEPS length:sizeof(STEPS) atIndex:2];
+        dispatch_1d(enc, pso, N, 64u);
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+    }
+    float max_diff = 0.0f;
+    bool finite = true;
+    float min_y = 1e9f;
+    for (uint32_t tid = 0; tid < N; ++tid) {
+        float cpu[12];
+        xp_selftest_chain(static_cast<float>(tid) / static_cast<float>(N), STEPS, cpu);
+        const float* gp = gout.host_ptr + static_cast<size_t>(tid) * OUT_D;
+        for (uint32_t k = 0; k < OUT_D; ++k) {
+            if (!std::isfinite(cpu[k]) || !std::isfinite(gp[k])) finite = false;
+            max_diff = std::max(max_diff, std::fabs(cpu[k] - gp[k]));
+        }
+        min_y = std::min({min_y, cpu[1], cpu[5], cpu[9]});
+    }
+    bool pass = finite && (max_diff < 1e-3f) && (min_y > -0.05f);
+    std::printf("  %-10s (xpbd.h 3-link chain, 600 substeps, C11 vs Metal): max_diff=%.3e | min_body_y=%.3f | %s\n",
+                "xpbd", max_diff, min_y, pass ? "PASS" : "FAIL");
+    return pass;
+}
+
 int run_env_tests(const MetalCtx& ctx) {
     std::printf("\n====================================================================\n");
     std::printf("  METALPUFFER CPU vs GPU ENV PARITY TEST (64 envs x 1,000 steps)\n");
@@ -2350,6 +2414,7 @@ int run_env_tests(const MetalCtx& ctx) {
     ok &= verify_env_parity(ctx, EnvType::Snake);
     ok &= verify_env_parity(ctx, EnvType::Breakout);
     ok &= verify_physics2d_parity(ctx);
+    ok &= verify_xpbd_parity(ctx);
 
     std::printf("\n====================================================================\n");
     std::printf("  RAW ENVIRONMENT STEPPING THROUGHPUT (CPU GCD vs GPU Metal)\n");

@@ -524,29 +524,40 @@ struct MetalCtx {
     }
 
     static std::string strip_common_include(const std::string& src, const std::string& sdir = "") {
+        static const char* kLibHeaders[] = {"physics2d.h", "xpbd.h"};
         std::string out;
         out.reserve(src.size() + 1024);
         std::istringstream iss(src);
         std::string line;
-        bool inlined_p2 = false;
+        bool inlined[2] = {false, false};
         while (std::getline(iss, line)) {
             if (line.find("#include \"common.h\"") != std::string::npos ||
                 line.find("#include \"../shaders/common.h\"") != std::string::npos) {
                 out += "// [inlined common.h]\n";
-            } else if (!sdir.empty() &&
-                       (line.find("#include \"physics2d.h\"") != std::string::npos ||
-                        line.find("#include \"shaders/physics2d.h\"") != std::string::npos ||
-                        line.find("#include \"../shaders/physics2d.h\"") != std::string::npos)) {
-                if (!inlined_p2) {
-                    std::string p2 = read_text_file(sdir + "/physics2d.h");
-                    if (!p2.empty()) {
-                        out += "// [inlined physics2d.h]\n" + p2 + "\n";
-                        inlined_p2 = true;
-                    } else {
-                        out += line + "\n";
+                continue;
+            }
+            bool handled = false;
+            if (!sdir.empty() && line.find("#include") != std::string::npos) {
+                for (int k = 0; k < 2; ++k) {
+                    const std::string hn = kLibHeaders[k];
+                    if (line.find("\"" + hn + "\"") != std::string::npos ||
+                        line.find("\"shaders/" + hn + "\"") != std::string::npos ||
+                        line.find("\"../shaders/" + hn + "\"") != std::string::npos) {
+                        handled = true;
+                        if (!inlined[k]) {
+                            std::string body = read_text_file(sdir + "/" + hn);
+                            if (!body.empty()) {
+                                out += "// [inlined " + hn + "]\n" + body + "\n";
+                                inlined[k] = true;
+                            } else {
+                                out += line + "\n";
+                            }
+                        }
+                        break;
                     }
                 }
-            } else {
+            }
+            if (!handled) {
                 out += line;
                 out += '\n';
             }
@@ -714,7 +725,7 @@ struct MetalCtx {
             "gather_minibatch_scalars", "gather_minibatch_h0", "gather_minibatch_h0_f16",
             "gather_minibatch_masks", "copy_u8",
             "adv_stats_p1", "adv_stats_perm_p1", "adv_stats_p2",
-            "flash_ppo_train_h64_f16", "flash_ppo_reduce",
+            "flash_ppo_train_h64_f16", "flash_ppo_train_h128_f16", "flash_ppo_reduce",
             "rnd_mse_err_and_grad_f16", "rnd_rms_p1", "rnd_rms_p2", "rnd_apply_bonus",
             "td3_actor_explore_f16", "td3_replay_push_f16", "td3_replay_sample_f16",
             "td3_target_sa_pack_f16", "td3_critic_loss_grad_f16",
@@ -1574,8 +1585,11 @@ struct PufferNet {
     // "FlashPPO" SRAM-Fused Training Mega-Kernel eligibility (H=64, L=1, obs_dim_pad<=64, O<=12, shared critic)
     bool can_flash_ppo() const {
         return use_fp16 && is_mlp() && !conv.enabled() && !entity.enabled() && !has_critic_obs() &&
-               hidden_size == 64u && num_layers == 1u && obs_dim_pad <= 64u && actor_out_dim <= 12u;
+               (hidden_size == 64u || hidden_size == 128u) && num_layers == 1u &&
+               obs_dim_pad <= 64u && actor_out_dim <= 12u;
     }
+    const char* flash_ppo_kernel() const { return (hidden_size == 128u) ? "flash_ppo_train_h128_f16" : "flash_ppo_train_h64_f16"; }
+    uint32_t    flash_ppo_threads() const { return (hidden_size == 128u) ? 512u : 256u; }
 
     void encode_rollout_mlp_fused_sample(
         id<MTLComputeCommandEncoder> enc,

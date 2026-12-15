@@ -3150,11 +3150,11 @@ bool PufferNet::load_checkpoint(const std::string& path) {
 }
 
 // ============================================================================
-// Zero-Padding Standalone Inference Export (v4: Conv2D, EntityAttn, Symlog, MinGRU/MLP)
+// Zero-Padding Standalone Inference Export (v5: Conv2D, Entity Cross+Self-Attn, Symlog, MinGRU/MLP)
 // ============================================================================
-struct MpwHeaderV4 {
+struct MpwHeaderV5 {
     uint32_t magic;            // 0x3157504Du ("MPW1")
-    uint32_t version;          // 4u (v3 + Entity Cross-Attention)
+    uint32_t version;          // 5u (v4 + Entity Self-Attention Transformer)
     uint32_t obs_dim;
     uint32_t hidden_size;
     uint32_t num_layers;
@@ -3177,6 +3177,7 @@ struct MpwHeaderV4 {
     uint32_t entity_dim;       // v4+: ent_dim
     uint32_t entity_embed;     // v4+: embed_dim
     uint32_t entity_heads;     // v4+: num_heads
+    uint32_t entity_self_attn; // v5+: 1 if masked entity-to-entity self-attention is enabled
 };
 
 static void write_json_f32_array(FILE* f, const float* data, size_t n) {
@@ -3275,12 +3276,23 @@ bool PufferNet::export_infer_json(const std::string& path) const {
                         entity.ego_dim * sizeof(float));
         }
         std::fprintf(f, "  \"entity\": {\n");
-        std::fprintf(f, "    \"ego_dim\": %u, \"max_entities\": %u, \"ent_dim\": %u, \"embed_dim\": %u, \"num_heads\": %u,\n",
-                     entity.ego_dim, entity.max_entities, entity.ent_dim, entity.embed_dim, entity.num_heads);
+        std::fprintf(f, "    \"ego_dim\": %u, \"max_entities\": %u, \"ent_dim\": %u, \"embed_dim\": %u, \"num_heads\": %u, \"self_attn\": %s,\n",
+                     entity.ego_dim, entity.max_entities, entity.ent_dim, entity.embed_dim, entity.num_heads,
+                     entity.self_attn ? "true" : "false");
         std::fprintf(f, "    \"W_ent\": ");
         write_json_f32_array(f, w_ent_p.data(), w_ent_p.size());
         std::fprintf(f, ",\n    \"b_ent\": ");
         write_json_f32_array(f, b_ent.host_ptr, Dm);
+        if (entity.self_attn) {
+            std::fprintf(f, ",\n    \"W_sa_qkv\": ");
+            write_json_f32_array(f, W_sa_qkv.host_ptr, static_cast<size_t>(3u * Dm) * Dm);
+            std::fprintf(f, ",\n    \"b_sa_qkv\": ");
+            write_json_f32_array(f, b_sa_qkv.host_ptr, 3u * Dm);
+            std::fprintf(f, ",\n    \"W_sa_out\": ");
+            write_json_f32_array(f, W_sa_out.host_ptr, static_cast<size_t>(Dm) * Dm);
+            std::fprintf(f, ",\n    \"b_sa_out\": ");
+            write_json_f32_array(f, b_sa_out.host_ptr, Dm);
+        }
         std::fprintf(f, ",\n    \"W_q\": ");
         write_json_f32_array(f, w_q_p.data(), w_q_p.size());
         std::fprintf(f, ",\n    \"b_q\": ");
@@ -3333,31 +3345,32 @@ bool PufferNet::export_infer_mpw(const std::string& path) const {
         std::fprintf(stderr, "[metalpuffer] ERROR: cannot open '%s' for writing\n", path.c_str());
         return false;
     }
-    MpwHeaderV4 hdr{};
-    hdr.magic           = 0x3157504Du; // "MPW1"
-    hdr.version         = 4u;
-    hdr.obs_dim         = obs_dim;
-    hdr.hidden_size     = hidden_size;
-    hdr.num_layers      = num_layers;
-    hdr.action_type     = act_spec.action_type;
-    hdr.action_branches = act_spec.action_branches;
+    MpwHeaderV5 hdr{};
+    hdr.magic            = 0x3157504Du; // "MPW1"
+    hdr.version          = 5u;
+    hdr.obs_dim          = obs_dim;
+    hdr.hidden_size      = hidden_size;
+    hdr.num_layers       = num_layers;
+    hdr.action_type      = act_spec.action_type;
+    hdr.action_branches  = act_spec.action_branches;
     for (uint32_t i = 0; i < MAX_ACT_BRANCHES; ++i) hdr.branch_sizes[i] = act_spec.branch_sizes[i];
-    hdr.actor_out_dim   = actor_out_dim;
-    hdr.has_obs_rms     = has_obs_rms ? 1u : 0u;
-    hdr.use_symlog      = use_symlog ? 1u : 0u;
-    hdr.conv_c_in       = conv.c_in;
-    hdr.conv_h_in       = conv.h_in;
-    hdr.conv_w_in       = conv.w_in;
-    hdr.conv_c1         = conv.c1;
-    hdr.conv_c2         = conv.c2;
-    hdr.conv_s1         = conv.s1;
-    hdr.conv_s2         = conv.s2;
-    hdr.arch_type       = arch_type;
-    hdr.entity_ego      = entity.ego_dim;
-    hdr.entity_max      = entity.max_entities;
-    hdr.entity_dim      = entity.ent_dim;
-    hdr.entity_embed    = entity.embed_dim;
-    hdr.entity_heads    = entity.num_heads;
+    hdr.actor_out_dim    = actor_out_dim;
+    hdr.has_obs_rms      = has_obs_rms ? 1u : 0u;
+    hdr.use_symlog       = use_symlog ? 1u : 0u;
+    hdr.conv_c_in        = conv.c_in;
+    hdr.conv_h_in        = conv.h_in;
+    hdr.conv_w_in        = conv.w_in;
+    hdr.conv_c1          = conv.c1;
+    hdr.conv_c2          = conv.c2;
+    hdr.conv_s1          = conv.s1;
+    hdr.conv_s2          = conv.s2;
+    hdr.arch_type        = arch_type;
+    hdr.entity_ego       = entity.ego_dim;
+    hdr.entity_max       = entity.max_entities;
+    hdr.entity_dim       = entity.ent_dim;
+    hdr.entity_embed     = entity.embed_dim;
+    hdr.entity_heads     = entity.num_heads;
+    hdr.entity_self_attn = entity.self_attn ? 1u : 0u;
 
     std::vector<float> w_enc_packed(static_cast<size_t>(hidden_size) * enc_in_dim);
     for (uint32_t h = 0; h < hidden_size; ++h) {
@@ -3398,11 +3411,21 @@ bool PufferNet::export_infer_mpw(const std::string& path) const {
         }
         size_t kv_cnt = static_cast<size_t>(2u * Dm) * Dm;
         ok = (std::fwrite(w_ent_p.data(), sizeof(float), w_ent_p.size(), f) == w_ent_p.size()) &&
-             (std::fwrite(b_ent.host_ptr, sizeof(float), Dm,             f) == Dm) &&
-             (std::fwrite(w_q_p.data(),   sizeof(float), w_q_p.size(),   f) == w_q_p.size()) &&
-             (std::fwrite(b_q.host_ptr,   sizeof(float), Dm,             f) == Dm) &&
-             (std::fwrite(W_kv.host_ptr,  sizeof(float), kv_cnt,         f) == kv_cnt) &&
-             (std::fwrite(b_kv.host_ptr,  sizeof(float), 2u * Dm,        f) == 2u * Dm);
+             (std::fwrite(b_ent.host_ptr, sizeof(float), Dm,             f) == Dm);
+        if (ok && entity.self_attn) {
+            size_t sa_qkv_cnt = static_cast<size_t>(3u * Dm) * Dm;
+            size_t sa_out_cnt = static_cast<size_t>(Dm) * Dm;
+            ok = (std::fwrite(W_sa_qkv.host_ptr, sizeof(float), sa_qkv_cnt, f) == sa_qkv_cnt) &&
+                 (std::fwrite(b_sa_qkv.host_ptr, sizeof(float), 3u * Dm,    f) == 3u * Dm) &&
+                 (std::fwrite(W_sa_out.host_ptr, sizeof(float), sa_out_cnt, f) == sa_out_cnt) &&
+                 (std::fwrite(b_sa_out.host_ptr, sizeof(float), Dm,         f) == Dm);
+        }
+        if (ok) {
+            ok = (std::fwrite(w_q_p.data(),   sizeof(float), w_q_p.size(),   f) == w_q_p.size()) &&
+                 (std::fwrite(b_q.host_ptr,   sizeof(float), Dm,             f) == Dm) &&
+                 (std::fwrite(W_kv.host_ptr,  sizeof(float), kv_cnt,         f) == kv_cnt) &&
+                 (std::fwrite(b_kv.host_ptr,  sizeof(float), 2u * Dm,        f) == 2u * Dm);
+        }
     }
     if (ok) {
         ok = (std::fwrite(w_enc_packed.data(), sizeof(float), w_enc_packed.size(), f) == w_enc_packed.size()) &&

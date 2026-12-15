@@ -639,7 +639,19 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     id<MTLComputePipelineState> pso_adv_p1      = ctx.pso("adv_stats_p1");
     id<MTLComputePipelineState> pso_adv_perm_p1 = ctx.pso("adv_stats_perm_p1");
     id<MTLComputePipelineState> pso_adv_p2      = ctx.pso("adv_stats_p2");
-    id<MTLComputePipelineState> pso_flash_ppo   = ctx.pso("flash_ppo_train_h64_f16");
+    id<MTLComputePipelineState> pso_flash_ppo   = ctx.pso(net.flash_ppo_kernel());
+    const uint32_t flash_threads = net.flash_ppo_threads();
+    // FlashPPO-128 is gradient-exact but compute-bound at H=128 (measured: ties/loses vs unfused SGM),
+    // so it is opt-in via MP_FLASH128=1. H=64 FlashPPO (memory-bound regime) is always on.
+    const bool     flash_h_ok    = (net.hidden_size != 128u) || (std::getenv("MP_FLASH128") != nullptr);
+    const bool     flash_tg_ok   = flash_h_ok && (pso_flash_ppo.maxTotalThreadsPerThreadgroup >= flash_threads) &&
+                                   (std::getenv("MP_DISABLE_FLASH") == nullptr);
+    const uint32_t flash_max_slices = std::getenv("MP_FLASH_SLICES") ? static_cast<uint32_t>(std::atoi(std::getenv("MP_FLASH_SLICES")))
+                                                                     : ((net.hidden_size == 128u) ? 10u : 40u);
+    if (!flash_tg_ok && flash_h_ok && net.can_flash_ppo() && !cfg.quiet && std::getenv("MP_DISABLE_FLASH") == nullptr) {
+        std::printf("[metalpuffer] NOTE: %s limited to %lu threads/TG (need %u) -> using unfused PPO path\n",
+                    net.flash_ppo_kernel(), static_cast<unsigned long>(pso_flash_ppo.maxTotalThreadsPerThreadgroup), flash_threads);
+    }
     id<MTLComputePipelineState> pso_flash_red   = ctx.pso("flash_ppo_reduce");
     id<MTLComputePipelineState> pso_ppo_p1      = ctx.pso(use_fp16 ? "ppo_loss_grad_p1_f16" : "ppo_loss_grad_p1");
     id<MTLComputePipelineState> pso_ppo_fin     = ctx.pso("ppo_loss_metrics_finalize");
@@ -1392,10 +1404,10 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
 
             // "FlashPPO" SRAM-Fused Training Mega-Kernel Fast Path (H=64, L=1, obs_dim_pad<=64, O<=12)
             // Runs ALL epochs x minibatches + AdamW + obs_rms in ONE single encoder with ZERO activation DRAM!
-            if (gpu_obs_f16 && pnet.can_flash_ppo() && !apply_kl) {
+            if (gpu_obs_f16 && pnet.can_flash_ppo() && flash_tg_ok && !apply_kl) {
                 const uint32_t slice_stride = padded_params + 8u;
                 const uint32_t max_sl = static_cast<uint32_t>(pnet.t_dw_partials.numel / slice_stride);
-                const uint32_t num_slices = std::max(1u, std::min({40u, (N_mb + 31u) / 32u, max_sl}));
+                const uint32_t num_slices = std::max(1u, std::min({std::max(1u, flash_max_slices), (N_mb + 31u) / 32u, max_sl}));
                 const uint32_t is_contig = (cfg.num_minibatches == 1u && !self_play && !multi_pol) ? 1u : 0u;
 
                 id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
@@ -1456,7 +1468,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                         [enc setBuffer:pnet.t_dw_partials.buf     offset:pnet.t_dw_partials.offset_bytes    atIndex:13];
                         [enc setBytes:&fp length:sizeof(fp) atIndex:14];
                         [enc setBytes:&pp length:sizeof(pp) atIndex:15];
-                        dispatch_groups(enc, pso_flash_ppo, num_slices, 256u);
+                        dispatch_groups(enc, pso_flash_ppo, num_slices, flash_threads);
 
                         // 3. Slice Reduction -> grads_arena + PpoMetricsBuf
                         [enc setBuffer:pnet.t_dw_partials.buf offset:pnet.t_dw_partials.offset_bytes atIndex:0];

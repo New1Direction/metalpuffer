@@ -47,7 +47,7 @@ TrainResult run_td3_training(const MetalCtx& ctx, const EngineConfig& cfg) {
     const uint32_t warmup_steps= std::max(B, cfg.td3_warmup_steps);
     const uint32_t steps_per_iter = B * K_roll;
     const uint32_t total_iters = static_cast<uint32_t>((cfg.total_steps + steps_per_iter - 1ULL) / steps_per_iter);
-    const bool     use_rms     = cfg.use_obs_rms;
+    bool           use_rms     = cfg.use_obs_rms;
 
     FastTd3Net net;
     net.init(ctx, obs_dim, act_dim, H, B, batch_size, cfg.seed, true);
@@ -94,6 +94,32 @@ TrainResult run_td3_training(const MetalCtx& ctx, const EngineConfig& cfg) {
         rms_mean.host_ptr[d]    = 0.0f;
         rms_m2.host_ptr[d]      = 0.0f;
         rms_inv_std.host_ptr[d] = 1.0f;
+    }
+
+    if (!cfg.load_path.empty()) {
+        if (!net.load_actor_from_checkpoint(ctx, cfg.load_path, use_rms, rms_count, rms_mean, rms_m2, rms_inv_std)) {
+            return result;
+        }
+        if (!cfg.quiet) {
+            std::printf("[metalpuffer] Loaded FastTD3 actor checkpoint '%s' (obs_rms=%s)\n",
+                        cfg.load_path.c_str(), use_rms ? "on" : "off");
+        }
+    }
+
+    // Pre-allocate lightweight actor export net ONCE outside hot loop (zero hot-loop allocs!)
+    const bool need_save_net = !cfg.save_path.empty() || !cfg.save_best_path.empty() || !cfg.export_infer_path.empty();
+    PufferNet save_net;
+    if (need_save_net) {
+        save_net.init(ctx, obs_dim, H, 1u, ActionSpec::continuous(act_dim, true),
+                      0u, 0u, 0u, 0ULL, false, false, ConvSpec{}, false, 0u, ARCH_MLP, false);
+    }
+
+    FILE* log_fp = nullptr;
+    if (!cfg.log_path.empty()) {
+        log_fp = std::fopen(cfg.log_path.c_str(), "wb");
+        if (!log_fp) {
+            std::fprintf(stderr, "[metalpuffer] WARNING: cannot open --log '%s'\n", cfg.log_path.c_str());
+        }
     }
 
     id<MTLComputePipelineState> pso_rng_init     = ctx.pso("policy_rng_init");
@@ -150,6 +176,8 @@ TrainResult run_td3_training(const MetalCtx& ctx, const EngineConfig& cfg) {
     double cm_sum[MAX_CUSTOM_METRICS] = {};
     uint32_t last_stats_idx = 0;
     float peak_return = -1e30f;
+    float best_saved_return = -1e30f;
+    bool  saved_best_any = false;
 
     auto drain_stats = [&]() {
         EpisodeStatsBuf* sb = stats_tensor.ptr<EpisodeStatsBuf>();
@@ -355,19 +383,59 @@ TrainResult run_td3_training(const MetalCtx& ctx, const EngineConfig& cfg) {
         float mean_q = net.t_stats.host_ptr[1];
         if (!std::isfinite(q_loss) || !std::isfinite(mean_q)) had_nan = true;
 
+        if (!cfg.save_best_path.empty() && !had_nan && total_updates > 0u && ep_ring_count >= 64u && ep_ret > best_saved_return) {
+            best_saved_return = ep_ret;
+            net.copy_actor_to_puffernet(save_net, use_rms, &rms_count, &rms_mean, &rms_m2, &rms_inv_std);
+            if (save_net.save_checkpoint(cfg.save_best_path)) saved_best_any = true;
+        }
+
         double now = td3_now_sec();
-        if (!cfg.quiet && (iter == 1u || iter == total_iters || (now - last_print) >= 0.5)) {
+        if (iter == 1u || iter == total_iters || (now - last_print) >= 0.5) {
             double sps = static_cast<double>(total_steps) / std::max(now - t_start, 1e-6);
-            std::printf("[%5u/%5u] steps=%8llu | sps=%9.0f | ret=%7.3f len=%5.1f | qloss=%7.4f meanQ=%7.3f | rb=%u upd=%u lr=%.1e",
-                        iter, total_iters, static_cast<unsigned long long>(total_steps), sps,
-                        ep_ret, ep_len, q_loss, mean_q, cur_rb_size, total_updates, cur_lr);
-            for (uint32_t c = 0; c < num_cm; ++c) {
-                float cv = (ep_ring_count > 0) ? static_cast<float>(cm_sum[c] / static_cast<double>(ep_ring_count)) : 0.0f;
-                std::printf(" | %s=%.3f", espec.custom_metric_names[c].c_str(), cv);
+            if (!cfg.quiet) {
+                std::printf("[%5u/%5u] steps=%8llu | sps=%9.0f | ret=%7.3f len=%5.1f | qloss=%7.4f meanQ=%7.3f | rb=%u upd=%u lr=%.1e",
+                            iter, total_iters, static_cast<unsigned long long>(total_steps), sps,
+                            ep_ret, ep_len, q_loss, mean_q, cur_rb_size, total_updates, cur_lr);
+                for (uint32_t c = 0; c < num_cm; ++c) {
+                    float cv = (ep_ring_count > 0) ? static_cast<float>(cm_sum[c] / static_cast<double>(ep_ring_count)) : 0.0f;
+                    std::printf(" | %s=%.3f", espec.custom_metric_names[c].c_str(), cv);
+                }
+                std::printf("\n");
+                std::fflush(stdout);
             }
-            std::printf("\n");
-            std::fflush(stdout);
+            if (log_fp) {
+                std::fprintf(log_fp,
+                    "{\"iter\":%u,\"steps\":%llu,\"elapsed_sec\":%.4f,\"total_sps\":%.1f,"
+                    "\"ep_return\":%.4f,\"ep_length\":%.2f,\"q_loss\":%.6f,\"mean_q\":%.4f,\"lr\":%.6g",
+                    iter, static_cast<unsigned long long>(total_steps), now - t_start, sps,
+                    ep_ret, ep_len, q_loss, mean_q, cur_lr);
+                for (uint32_t c = 0; c < num_cm; ++c) {
+                    float cv = (ep_ring_count > 0) ? static_cast<float>(cm_sum[c] / static_cast<double>(ep_ring_count)) : 0.0f;
+                    std::fprintf(log_fp, ",\"%s\":%.5f", espec.custom_metric_names[c].c_str(), cv);
+                }
+                std::fprintf(log_fp, "}\n");
+                std::fflush(log_fp);
+            }
             last_print = now;
+        }
+    }
+
+    if (log_fp) std::fclose(log_fp);
+
+    if (need_save_net) {
+        net.copy_actor_to_puffernet(save_net, use_rms, &rms_count, &rms_mean, &rms_m2, &rms_inv_std);
+        if (!cfg.save_path.empty()) {
+            if (save_net.save_checkpoint(cfg.save_path) && !cfg.quiet) {
+                std::printf("[metalpuffer] Saved FastTD3 actor checkpoint -> %s\n", cfg.save_path.c_str());
+            }
+        }
+        if (!cfg.save_best_path.empty() && !saved_best_any) {
+            save_net.save_checkpoint(cfg.save_best_path);
+        }
+        if (!cfg.export_infer_path.empty()) {
+            if (save_net.export_infer(cfg.export_infer_path) && !cfg.quiet) {
+                std::printf("[metalpuffer] Exported FastTD3 standalone inference -> %s\n", cfg.export_infer_path.c_str());
+            }
         }
     }
 

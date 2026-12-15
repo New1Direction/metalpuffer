@@ -9,8 +9,8 @@
   Zero-dependency C11 + Objective-C++ + MSL engine for Apple Silicon UMA, inspired by <a href="https://github.com/PufferAI/PufferLib">PufferLib</a>.
 </p>
 
-- **Up to 37.80M SPS Self-Play League, 32.76M SPS Pure-GPU Single-Agent (`130.8M eval SPS`), 27.53M SPS Breakout, 18.85M SPS GPU RND Intrinsic Curiosity, 18.71M SPS 2D Planar Quadrotor (`100%` survival, `5.15` waypoints), 1.51M SPS Native Off-Policy GPU FastTD3 (`820K` on Quadrotor), 3.59M SPS Entity Cross-Attention + Masked Entity Self-Attention Transformer (`540K` agent-SPS on 2-agent rigid-body rafting), 1.37M SPS CPU C11 Plugin, 189K SPS Zero-Copy POSIX `shm` Python Bridge, and Native Multi-Mac Thunderbolt / TCP Clusters** on a base **Apple M4 (10-core GPU, 16 GB RAM)**!
-- **Hardware-Wall Metal Architecture (133 Compute Pipelines, Zero MPS in FP16 MLP/Entity/MinGRU/RND/FastTD3):**
+- **Up to 37.80M SPS Self-Play League, 32.76M SPS Pure-GPU Single-Agent (`130.8M eval SPS`), 27.53M SPS Breakout, 18.85M SPS GPU RND Intrinsic Curiosity, 18.71M SPS 2D Planar Quadrotor (`100%` survival, `5.15` waypoints), 1.51M SPS Native Off-Policy GPU FastTD3 (`820K` on Quadrotor), 3.59M SPS Entity Cross-Attention + Masked Entity Self-Attention Transformer (`540K` agent-SPS on 2-agent rigid-body rafting), **4.14M SPS XPBD Bipedal Walker2D (learns to run `47.5 m` per 10 s episode in `14.5 s` of training, `92.2%` survival)**, 1.37M SPS CPU C11 Plugin, 189K SPS Zero-Copy POSIX `shm` Python Bridge, and Native Multi-Mac Thunderbolt / TCP Clusters** on a base **Apple M4 (10-core GPU, 16 GB RAM)**!
+- **Hardware-Wall Metal Architecture (134 Compute Pipelines, Zero MPS in FP16 MLP/Entity/MinGRU/RND/FastTD3):**
   - **"FlashPPO" SRAM-Fused Training Mega-Kernel (`flash_ppo_train_h64_f16`):** Permanently pins BOTH `W_enc[64,64]` and `W_blk[64,64]` inside **30.75 KB threadgroup SRAM** and executes Gather(`perm`) + inline `obs_rms` + Forward + PPO Clipped Loss + Full Backward (`dX`, register-pinned `dW/db`) in **one Metal kernel launch** with **zero intermediate activation or gradient DRAM traffic** — accelerating end-to-end training to **`37.80M SPS`** on 2-agent Self-Play (**2.67× faster**), **`32.76M SPS`** on `squared` (40M steps in `1.22s`), **`27.53M SPS`** on `breakout` (**2.96× faster**), and **`18.71M SPS`** on 2D Planar Quadrotor (**+40%**)!
   - **SRAM-Pinned "Zero-DRAM Mega-Kernel" Rollout (`sgm_mlp_fused_rollout_h64/h128_f16`):** Fits entire inline `obs_rms` + Encoder + $L\times$MLP + Actor/Critic + PCG32 sampling (or bootstrap) inside **13 KB threadgroup SRAM** (2 full threadgroups/core on Apple M4) with **zero intermediate activation DRAM writes/reads** — cutting `squared` rollout time by **3.03×** (`2.82ms → 0.93ms`, **141M rollout SPS**, and **130.8M eval SPS**)!
   - **Zero-MPS All-Simdgroup Forward/Backward + Split-K Fused `dW+db` (`32×32` & `64×64`) + Fused `dX+SiLU_bwd` + Single-Pass Heads:** Eliminates `MPSMatrixMultiplication` Split-K starvation on tall-skinny RL matrices (`dW_ent`, `dW_kv`, `dW_actor`, `dW_critic`) and runs the ENTIRE FP16 forward pass and ENTIRE FP16 backward pass in **one `MTLComputeCommandEncoder` each** — accelerating Entity Cross-Attention training by **3.67×–4.09×** (`171.9ms → 46.88ms` @ `d=64`, **`3.59M SPS`** @ `d=32, H=64`, **`2.78M SPS`** @ `d=32, H=128`)!
@@ -55,11 +55,12 @@
 
 ```text
 metalpuffer/
-├── Makefile                    # Builds `metalpuffer`, validates 133 shaders, builds `make examples`
+├── Makefile                    # Builds `metalpuffer`, validates 134 shaders, builds `make examples`
 ├── README.md                   # Architecture, plugin guide, CLI flags, Apple M4 benchmarks
 ├── shaders/
 │   ├── common.h                # Shared structs, ActionSpec/Conv/Entity/FlashPPO/RND/TD3 params, PCG32 RNG
 │   ├── physics2d.h             # Dual Metal + C11 2D rigid-body & fluid physics (circles, AABBs, springs, currents, raycasts)
+│   ├── xpbd.h                  # Dual Metal + C11 articulated XPBD (capsules, hinges, joint limits, torques, frictional ground)
 │   ├── puffernet.metal         # SRAM rollout, Zero-MPS SGM fwd/bwd/Split-K, Entity Self-Attn + Cross-Attn, Conv2D, MinGRU
 │   ├── ppo.metal               # FlashPPO SRAM mega-kernel, GAE, PPO/KL/BC, GPU RND curiosity, FastTD3 kernels, AdamW
 │   └── envs.metal              # Pure GPU-resident built-ins: squared, snake, breakout + custom telemetry helper
@@ -68,12 +69,13 @@ metalpuffer/
 │   ├── plugin_abi.h            # Drop-in --env-lib (.dylib) ABI v3 (CTDE, difficulty, RGBA render, masks, telemetry)
 │   ├── squared.h / snake.h / breakout.h
 ├── runtime/
-│   ├── puffernet.js            # Zero-dependency Browser & Node.js ESM runtime (.json/.mpw v1–v4, EntityAttn, Conv2D, MLP & MinGRU)
-│   ├── puffernet.h             # Zero-dependency C11 runtime (ARM NEON / AVX2 / 4x4 Batched SGEMM, .mpw v1–v4, EntityAttn)
+│   ├── puffernet.js            # Zero-dependency Browser & Node.js ESM runtime (.json/.mpw v1–v5, Entity Cross+Self-Attn, Conv2D, MLP & MinGRU)
+│   ├── puffernet.h             # Zero-dependency C11 runtime (ARM NEON / AVX2 / 4x4 Batched SGEMM, .mpw v1–v5, Entity Cross+Self-Attn)
 │   └── mp_shm_client.py        # Pure Python 3 stdlib zero-copy POSIX shm external simulator client + `py_grid_chase` demo
 ├── examples/
 │   ├── ocean_coop_gather.c     # ABI v3 2-agent Co-op: CTDE(22) + Auto-Curriculum + Masking + RGBA render + rescue_rate
 │   ├── shm_bridge.c            # ABI v3 zero-copy POSIX shm + FIFO doorbell bridge (`examples/shm_bridge.dylib`)
+│   ├── gpu_walker2d.metal      # Pure-GPU MuJoCo-style Bipedal Walker (`#include "xpbd.h"`, 7 bodies, 6 motors, continuous_tanh(6))
 │   ├── gpu_coop_raft.metal     # Pure-GPU 2-agent Cooperative Rigid-Body Rafting (`#include "physics2d.h"` + Entity Self-Attn!)
 │   ├── gpu_sandbox_coop.metal  # Pure-GPU Multi-Object Shuffled Cargo Rescue (entity_obs=8,8,8 + Curriculum + RGBA render)
 │   ├── gpu_quadrotor.metal     # Pure-GPU 2D Planar Quadrotor Hover & Waypoint Racing (continuous_tanh(2) + Wind + RGBA render)
@@ -85,7 +87,7 @@ metalpuffer/
     ├── arena.hpp               # Static contiguous Shared & Private (GPU-compressed) bump allocators + Blit clear
     ├── metal_ctx.hpp           # MTLDevice, 133 pipelines, ActionSpec/ConvSpec/EntitySpec, `#include "physics2d.h"` plugin loader
     ├── rnd.hpp                 # Native GPU Random Network Distillation (RND) intrinsic curiosity module (Zero-MPS FP16)
-    ├── td3.hpp / td3.mm        # Native Off-Policy GPU FastTD3 engine (Private replay buffer, Twin-Q, Polyak EMA, pre-tanh reg)
+    ├── td3.hpp / td3.mm        # Native Off-Policy GPU FastTD3 engine (Private replay, Twin-Q, Polyak EMA, --save/--save-best/--load/--log/--export-infer)
     ├── dist.hpp                # Zero-dependency POSIX TCP multi-Mac engine (Sync Local-SGD / DiLoCo + exact Chan Welford + Async PBT)
     ├── network.mm              # Zero-MPS FP16 PufferNet (SRAM rollout, Entity Self-Attn, Split-K dW+db, v9 ckpt)
     ├── ppo.mm                  # Single-CmdBuf GPU + FlashPPO fast-path, RND hook, Distributed Sync/PBT, Adaptive-KL, MTLSharedEvent CPU
@@ -297,6 +299,28 @@ MP_SHM_NAME=mp_shm ./metalpuffer --env-lib examples/shm_bridge.dylib --arch mlp 
   --num-envs 64 --bptt 16 --epochs 2 --minibatches 2 --lr 3e-3 --total-steps 250000 --no-tui
 ```
 
+### 10. Articulated XPBD Robotics (`shaders/xpbd.h`) + Bipedal Walker2D, FastTD3 Deploy, v5 Runtimes
+[shaders/xpbd.h](shaders/xpbd.h) is a dual-compiled (Metal + C11) **Extended Position-Based Dynamics** library for articulated 2D robots: capsule rigid bodies with orientation stored as a unit complex number (no libm trig in the hot path), rigid hinges, hard joint limits, joint torques/damping, frictional ground contact with a depenetration guard, and substepped integration. CPU and GPU produce **bit-identical** trajectories (`max_diff = 0.000e+00` over 600 substeps). [examples/gpu_walker2d.metal](examples/gpu_walker2d.metal) builds a MuJoCo-Walker2d-style biped (7 bodies, 6 motors, gear 100, 10 substeps per 50 Hz control step):
+
+```bash
+# PPO: 60M steps in 14.5 s (4.14M SPS = 41M articulated physics substeps/s) -> runs 44 m / episode, 87% survival
+./metalpuffer --env-metal examples/gpu_walker2d.metal --arch mlp --layers 1 --hidden 128 \
+  --num-envs 4096 --bptt 32 --epochs 2 --minibatches 4 --obs-rms --symlog --squash-actions \
+  --ent-coef 0.0 --lr 3e-4 --target-kl 0.01 --total-steps 60000000 --save-best walker.ckpt
+
+# Deterministic eval (500 eps): return 2858 +/- 340, 47.5 m per 10 s episode, 92.2% full-episode survival
+./metalpuffer --env-metal examples/gpu_walker2d.metal --eval walker.ckpt --episodes 500 --record-eval walker_replay.html
+
+# Off-policy FastTD3 now has the full lifecycle (--save / --save-best / --load / --log / --export-infer / --eval):
+./metalpuffer --algo td3 --env-metal examples/gpu_walker2d.metal --hidden 128 --num-envs 1024 --bptt 4 \
+  --td3-updates 2 --replay-size 1048576 --tau 0.02 --lr 1e-3 --obs-rms --total-steps 8000000 \
+  --save-best walker_td3.ckpt --export-infer walker_td3.mpw
+```
+
+**Entity Self-Attention deploys everywhere:** `--export-infer` / `--convert` now write `.mpw`/`.json` **v5** carrying the self-attention block, and both [runtime/puffernet.js](runtime/puffernet.js) and [runtime/puffernet.h](runtime/puffernet.h) execute it (`.mpw` vs `.json` diff `1.2e-09`, slot-permutation diff `3.0e-08` in C11 / `0` in JS, `5.65 µs/step` on one M4 core for the `coop_raft` Transformer policy).
+
+**FlashPPO-128 (measured, opt-in):** `flash_ppo_train_h128_f16` (512 threads, 26.75 KB SRAM, register-pinned `dW`) is gradient-exact (`relL2 4.3e-04 / 2.5e-04`) but at `H=128` training is compute-bound, so removing DRAM traffic only ties the unfused path (`22.8 ms` vs `22.1 ms` train on breakout). It stays opt-in via `MP_FLASH128=1`; `H=64` FlashPPO (memory-bound) remains always-on.
+
 ---
 
 ## Architecture
@@ -327,11 +351,11 @@ MP_SHM_NAME=mp_shm ./metalpuffer --env-lib examples/shm_bridge.dylib --arch mlp 
 ## Build
 
 ```bash
-make clean && make          # Core engine + validates all 133 Metal compute pipelines (0 warnings)
+make clean && make          # Core engine + validates all 134 Metal compute pipelines (0 warnings)
 make examples               # Builds examples/ocean_coop_gather.dylib & examples/shm_bridge.dylib (ABI v3)
 ```
 
-If Xcode's offline Metal compiler (`xcrun metal` / `metallib`) is installed, `make` builds `default.metallib`; on CommandLineTools-only macOS, `make` validates all 133 compute pipelines via Metal's runtime compiler (`./metalpuffer --compile-shaders`) with zero warnings.
+If Xcode's offline Metal compiler (`xcrun metal` / `metallib`) is installed, `make` builds `default.metallib`; on CommandLineTools-only macOS, `make` validates all 134 compute pipelines via Metal's runtime compiler (`./metalpuffer --compile-shaders`) with zero warnings.
 
 ---
 
@@ -345,6 +369,7 @@ Central finite differences (`eps = 1e-4`) computed in CPU `fp64` with mid-sequen
 | Configuration | Precision | Worst Metric | Status |
 |---|---|---:|:---:|
 | **`flash_ppo_train_h64_f16` SRAM Mega-Kernel (`disc(5)` & `cont_tanh(3)`)** | FP16→FP32 | `grad_relL2 = 3.784e-04 / 3.133e-04`, `met ≤ 3.1e-05` | **PASS** |
+| **`flash_ppo_train_h128_f16` Tiled Mega-Kernel (`disc(5)` & `cont_tanh(3)`)** | FP16→FP32 | `grad_relL2 = 4.343e-04 / 2.477e-04`, `met ≤ 1.2e-05` | **PASS** |
 | **Native GPU FastTD3 (`Q1`, `Q2`, `Actor -Q1 + reg`)** | FP16→FP64 FD | `Q1 = 6.818e-04`, `Q2 = 1.082e-03`, `Actor = 1.030e-03` | **PASS** |
 | **Native GPU RND Curiosity (`obs → 64 → 32` + Welford RMS)** | FP16 | `99.4%` MSE drop (`0.1389→0.00084`), **`467.9×` OOD ratio** | **PASS** |
 | **`sgm_64x64_bias_silu_f16` multi-tile (`137×128×132`)** | FP16→FP32 | `max_pre = 4.303e-04`, `max_out = 3.724e-04` | **PASS** |
@@ -393,6 +418,7 @@ Cross-runtime JS (`.json` vs `.mpw` v4) parity: `1.40e-08` (`Entity-Attn`, `perm
 - `snake`: `obs_diff = 0.00e+00`, `rew_diff = 0.00e+00`, `done_diff = 0.00e+00`, `episodes = 3149/3149` — **PASS**
 - `breakout`: `obs_diff = 0.00e+00`, `rew_diff = 0.00e+00`, `done_diff = 0.00e+00`, `episodes = 1102/1102` — **PASS** (`535M SPS` raw GPU @ 16,384 envs)
 - `physics2d.h` (circles + AABB + fluid current + spring joint + lidar raycasts): `max_diff = 0.000e+00` — **PASS**
+- `xpbd.h` (3-link torque-driven chain, hinges + limits + friction contacts, 600 substeps): `max_diff = 0.000e+00` — **PASS**
 
 ### 5. End-to-End RL Convergence, Throughput, Off-Policy FastTD3, Distributed & `--eval` Benchmarks (Apple M4)
 All runs use `gamma = 0.99`, `gae_lambda = 0.95`, zero NaNs:
@@ -416,6 +442,8 @@ All runs use `gamma = 0.99`, `gae_lambda = 0.95`, zero NaNs:
 | **`snake` Hybrid Conv2D (`MLP-1` / `MinGRU`)** | `MPS-GEMM Conv2D 3×12×12+16 + symlog, 4096×32, 16M, ep=1` | **29.24 s** | **551,371** | **22.459** (`MinGRU ep=2`: **29.977**, pk **`30.359`**!) | `MinGRU ep=1`: **471K SPS** (`23.84` food/ep) | 0 |
 | **`gpu_coop_raft.metal` (`physics2d` + SA)** | **2-Agent Rigid-Body Rafting + Entity Self-Attn**, `4096×16, 10M` | **18.56 s** | **540,166** | **`1.72/2` rescued**, **`74.2%`** (pk **`79.3%`**) clear | `3.24M` entity-tok/s + `1.08M` physics substeps/s | 0 |
 | **`shm_bridge.dylib` + `mp_shm_client.py`** | **Zero-Copy POSIX `shm` + Pure Python 3 Stdlib**, `64×16, 250K` | **1.33 s** | **188,953** | **25.14** (pk `25.33`), **`8.32` hits**, **`100%` hit rate** | Zero pip deps, zero serialization, clean unlink | 0 |
+| **`gpu_walker2d.metal` (XPBD PPO)** | **xpbd.h Biped, 10 substeps/step, MLP-1 `H=128`**, `4096×32, 60M, ep=2` | **14.51 s** | **4,137,896** | **2679** (pk `2725`), **`44.2 m`**, **`87.1%` alive** | Eval: **`2858 ± 340`**, **`47.5 m`**, **`92.2%`** alive | 0 |
+| **`gpu_walker2d.metal` (XPBD FastTD3)** | **GPU FastTD3**, `H=128, 1024×4, replay=1M, 8M` | **10.96 s** | **730,552** | **1123** (pk `1147`), `14.5 m`, `59.0%` alive | Off-policy baseline on the same robot | 0 |
 
 ---
 
