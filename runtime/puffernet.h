@@ -1,9 +1,10 @@
 #ifndef METALPUFFER_RUNTIME_PUFFERNET_H
 #define METALPUFFER_RUNTIME_PUFFERNET_H
 
-// Zero-dependency single-header C11 inference runtime for metalpuffer PufferNet (.mpw v1, v2 & v3).
+// Zero-dependency single-header C11 inference runtime for metalpuffer PufferNet (.mpw v1, v2, v3 & v4).
 // Supports MinGRU+Highway and MLP architectures, Discrete/MultiDiscrete/Continuous/ContinuousTanh,
-// Action Masking, obs_rms, Conv2D, Symlog critic, ARM NEON / AVX2 SIMD acceleration, and batched inference.
+// Action Masking, obs_rms, Conv2D, Permutation-Invariant Entity Cross-Attention, Symlog critic,
+// ARM NEON / AVX2 SIMD acceleration, and batched inference.
 // Runs anywhere (macOS, Linux, Windows, iOS, WASM, embedded) with only libc + libm.
 
 #include <math.h>
@@ -34,6 +35,7 @@ extern "C" {
 #define MP_INFER_MAX_HEAD_DIM        32u
 #define MP_INFER_MAX_CONT_DIM        16u
 #define MP_INFER_MAX_LAYERS          8u
+#define MP_INFER_MAX_ENTITIES        32u
 #define MP_INFER_MPW_MAGIC           0x3157504Du
 
 typedef struct {
@@ -58,6 +60,12 @@ typedef struct {
     uint32_t conv_s2;
     // v3 field (zeroed automatically when loading v1/v2 files -> ARCH_MINGRU):
     uint32_t arch_type;
+    // v4 fields (zeroed automatically when loading v1/v2/v3 files -> disabled):
+    uint32_t entity_ego;
+    uint32_t entity_max;
+    uint32_t entity_dim;
+    uint32_t entity_embed;
+    uint32_t entity_heads;
 } MPInferHeader;
 
 typedef struct {
@@ -72,6 +80,12 @@ typedef struct {
     const float*  b_c1;
     const float*  W_c2;
     const float*  b_c2;
+    const float*  W_ent;
+    const float*  b_ent;
+    const float*  W_q;
+    const float*  b_q;
+    const float*  W_kv;
+    const float*  b_kv;
     const float*  W_enc;
     const float*  b_enc;
     const float*  W_blk[MP_INFER_MAX_LAYERS];
@@ -569,6 +583,90 @@ static inline void mp_infer_conv2d_3x3_silu(
     }
 }
 
+static inline void mp_infer_entity_mha(
+    const MPInferNet* net,
+    const float*      x_obs,
+    float*            q_buf,    // [Dm]
+    float*            ent_h,    // [K * Dm]
+    float*            kv_buf,   // [K * 2 * Dm]
+    float*            enc_in    // [ego_dim + 2 * Dm]
+) {
+    const uint32_t ego = net->hdr.entity_ego;
+    const uint32_t K   = net->hdr.entity_max;
+    const uint32_t ed  = net->hdr.entity_dim;
+    const uint32_t Dm  = net->hdr.entity_embed;
+    const uint32_t nH  = net->hdr.entity_heads;
+    const uint32_t dh  = Dm / nH;
+    const float inv_sqrt_dh = 1.0f / sqrtf((float)dh);
+
+    memcpy(enc_in, x_obs, ego * sizeof(float));
+    mp_infer_matvec(net->W_q, net->b_q, x_obs, q_buf, Dm, ego, 0);
+
+    uint8_t mask[MP_INFER_MAX_ENTITIES];
+    uint32_t active = 0u;
+    for (uint32_t e = 0u; e < K; ++e) {
+        const float* esrc = x_obs + ego + (size_t)e * ed;
+        if (esrc[ed - 1u] > 0.5f) {
+            mask[e] = 1u;
+            active++;
+            float* eh = ent_h + (size_t)e * Dm;
+            mp_infer_matvec(net->W_ent, net->b_ent, esrc, eh, Dm, ed, 1);
+            mp_infer_matvec(net->W_kv, net->b_kv, eh, kv_buf + (size_t)e * (2u * Dm), 2u * Dm, Dm, 0);
+        } else {
+            mask[e] = 0u;
+        }
+    }
+
+    float inv_cnt = (active > 0u) ? (1.0f / (float)active) : 0.0f;
+    float scores[MP_INFER_MAX_ENTITIES];
+    float attn[MP_INFER_MAX_ENTITIES];
+
+    for (uint32_t hd = 0u; hd < nH; ++hd) {
+        uint32_t c0 = hd * dh;
+        const float* qh = q_buf + c0;
+        float max_s = -1e30f;
+        for (uint32_t e = 0u; e < K; ++e) {
+            if (mask[e]) {
+                const float* kh = kv_buf + (size_t)e * (2u * Dm) + c0;
+                float s = mp_infer_dot(qh, kh, dh) * inv_sqrt_dh;
+                scores[e] = s;
+                if (s > max_s) max_s = s;
+            } else {
+                scores[e] = -1e30f;
+            }
+        }
+        if (active > 0u) {
+            float sum_e = 0.0f;
+            for (uint32_t e = 0u; e < K; ++e) {
+                if (mask[e]) {
+                    float w = expf(scores[e] - max_s);
+                    attn[e] = w;
+                    sum_e += w;
+                } else {
+                    attn[e] = 0.0f;
+                }
+            }
+            float inv_s = 1.0f / (sum_e > 1e-20f ? sum_e : 1e-20f);
+            for (uint32_t e = 0u; e < K; ++e) attn[e] *= inv_s;
+        } else {
+            for (uint32_t e = 0u; e < K; ++e) attn[e] = 0.0f;
+        }
+
+        for (uint32_t j = 0u; j < dh; ++j) {
+            float ctx_v = 0.0f;
+            float pool_v = 0.0f;
+            for (uint32_t e = 0u; e < K; ++e) {
+                if (mask[e]) {
+                    ctx_v  += attn[e] * kv_buf[(size_t)e * (2u * Dm) + Dm + c0 + j];
+                    pool_v += ent_h[(size_t)e * Dm + c0 + j];
+                }
+            }
+            enc_in[ego + c0 + j]      = ctx_v;
+            enc_in[ego + Dm + c0 + j] = pool_v * inv_cnt;
+        }
+    }
+}
+
 static inline void mp_infer_free(MPInferNet* net) {
     if (net && net->blob) {
         free(net->blob);
@@ -580,22 +678,27 @@ static inline int mp_infer_load_mpw_mem(const void* data, size_t size, MPInferNe
     memset(net, 0, sizeof(*net));
     const size_t hdr_v1_bytes = 68u;
     const size_t hdr_v2_bytes = 100u;
-    const size_t hdr_v3_bytes = sizeof(MPInferHeader);
+    const size_t hdr_v3_bytes = 104u;
+    const size_t hdr_v4_bytes = sizeof(MPInferHeader);
     if (!data || size < hdr_v1_bytes) return 0;
 
     memcpy(&net->hdr, data, hdr_v1_bytes);
     MPInferHeader* h = &net->hdr;
-    if (h->magic != MP_INFER_MPW_MAGIC || (h->version < 1u || h->version > 3u)) return 0;
+    if (h->magic != MP_INFER_MPW_MAGIC || (h->version < 1u || h->version > 4u)) return 0;
 
     size_t hdr_bytes = hdr_v1_bytes;
     if (h->version == 2u) {
         if (size < hdr_v2_bytes) return 0;
         memcpy(&net->hdr, data, hdr_v2_bytes);
         hdr_bytes = hdr_v2_bytes;
-    } else if (h->version >= 3u) {
+    } else if (h->version == 3u) {
         if (size < hdr_v3_bytes) return 0;
         memcpy(&net->hdr, data, hdr_v3_bytes);
         hdr_bytes = hdr_v3_bytes;
+    } else if (h->version >= 4u) {
+        if (size < hdr_v4_bytes) return 0;
+        memcpy(&net->hdr, data, hdr_v4_bytes);
+        hdr_bytes = hdr_v4_bytes;
     }
 
     if (h->obs_dim == 0u || h->hidden_size == 0u ||
@@ -611,6 +714,10 @@ static inline int mp_infer_load_mpw_mem(const void* data, size_t size, MPInferNe
     size_t blk_out = (h->arch_type == MP_INFER_ARCH_MLP) ? H : (3u * H);
 
     int has_conv = (h->conv_c_in > 0u && h->conv_h_in > 0u && h->conv_w_in > 0u);
+    int has_ent  = (!has_conv && h->entity_ego > 0u && h->entity_max > 0u && h->entity_max <= MP_INFER_MAX_ENTITIES &&
+                    h->entity_dim >= 2u && h->entity_embed > 0u && h->entity_heads > 0u &&
+                    (h->entity_embed % h->entity_heads) == 0u &&
+                    h->entity_ego + h->entity_max * h->entity_dim <= h->obs_dim);
     if (has_conv) {
         uint32_t s1 = h->conv_s1 ? h->conv_s1 : 1u;
         uint32_t s2 = h->conv_s2 ? h->conv_s2 : 1u;
@@ -620,6 +727,8 @@ static inline int mp_infer_load_mpw_mem(const void* data, size_t size, MPInferNe
         net->conv_w2    = (net->conv_w1 - 1u) / s2 + 1u;
         net->flat_dim   = h->obs_dim - (h->conv_c_in * h->conv_h_in * h->conv_w_in);
         net->enc_in_dim = h->conv_c2 * net->conv_h2 * net->conv_w2 + net->flat_dim;
+    } else if (has_ent) {
+        net->enc_in_dim = h->entity_ego + 2u * h->entity_embed;
     } else {
         net->enc_in_dim = h->obs_dim;
     }
@@ -630,6 +739,12 @@ static inline int mp_infer_load_mpw_mem(const void* data, size_t size, MPInferNe
     if (has_conv) {
         total_floats += (size_t)h->conv_c1 * h->conv_c_in * 9u + h->conv_c1;
         total_floats += (size_t)h->conv_c2 * h->conv_c1 * 9u + h->conv_c2;
+    }
+    if (has_ent) {
+        size_t Dm = h->entity_embed;
+        total_floats += Dm * h->entity_dim + Dm;
+        total_floats += Dm * h->entity_ego + Dm;
+        total_floats += (2u * Dm) * Dm + (2u * Dm);
     }
     total_floats += H * E + H;
     total_floats += L * (blk_out * H + blk_out);
@@ -653,6 +768,15 @@ static inline int mp_infer_load_mpw_mem(const void* data, size_t size, MPInferNe
         net->b_c1 = p; p += h->conv_c1;
         net->W_c2 = p; p += (size_t)h->conv_c2 * h->conv_c1 * 9u;
         net->b_c2 = p; p += h->conv_c2;
+    }
+    if (has_ent) {
+        size_t Dm = h->entity_embed;
+        net->W_ent = p; p += Dm * h->entity_dim;
+        net->b_ent = p; p += Dm;
+        net->W_q   = p; p += Dm * h->entity_ego;
+        net->b_q   = p; p += Dm;
+        net->W_kv  = p; p += (2u * Dm) * Dm;
+        net->b_kv  = p; p += (2u * Dm);
     }
     net->W_enc = p; p += H * E;
     net->b_enc = p; p += H;
@@ -702,6 +826,10 @@ static inline int mp_infer_state_init(const MPInferNet* net, MPInferState* st, u
         c_scratch = (size_t)net->hdr.conv_c1 * net->conv_h1 * net->conv_w1 +
                     (size_t)net->hdr.conv_c2 * net->conv_h2 * net->conv_w2 +
                     (size_t)net->enc_in_dim;
+    } else if (net->W_ent != NULL) {
+        size_t K  = net->hdr.entity_max;
+        size_t Dm = net->hdr.entity_embed;
+        c_scratch = Dm + K * Dm + K * 2u * Dm + (size_t)net->enc_in_dim;
     }
     size_t h_elems = (L > 0 ? L * H : 1u);
     st->h = (float*)calloc(h_elems, sizeof(float));
@@ -842,7 +970,7 @@ static inline void mp_infer_step_masked(
     float* ptr   = st->buf;
     float* x_obs = ptr; ptr += D;
     const float* enc_vec = obs;
-    if (net->hdr.has_obs_rms || net->hdr.conv_c_in > 0u) {
+    if (net->hdr.has_obs_rms || net->hdr.conv_c_in > 0u || net->W_ent != NULL) {
         mp_infer_norm_obs(net, obs, x_obs);
         enc_vec = x_obs;
     }
@@ -865,6 +993,15 @@ static inline void mp_infer_step_masked(
             uint32_t flat_off = net->hdr.conv_c_in * net->hdr.conv_h_in * net->hdr.conv_w_in;
             memcpy(enc_in + c2_sz, x_obs + flat_off, net->flat_dim * sizeof(float));
         }
+        enc_vec = enc_in;
+    } else if (net->W_ent != NULL) {
+        size_t K  = net->hdr.entity_max;
+        size_t Dm = net->hdr.entity_embed;
+        float* q_buf  = ptr; ptr += Dm;
+        float* ent_h  = ptr; ptr += K * Dm;
+        float* kv_buf = ptr; ptr += K * 2u * Dm;
+        float* enc_in = ptr; ptr += E;
+        mp_infer_entity_mha(net, x_obs, q_buf, ent_h, kv_buf, enc_in);
         enc_vec = enc_in;
     }
 
@@ -933,7 +1070,7 @@ static inline void mp_infer_step_batch(
     uint32_t bi = 0u;
 
 #if defined(MP_INFER_SIMD_NEON)
-    if (net->hdr.conv_c_in == 0u && D <= 512u && H <= 512u &&
+    if (net->hdr.conv_c_in == 0u && net->W_ent == NULL && D <= 512u && H <= 512u &&
         (net->hdr.arch_type == MP_INFER_ARCH_MLP || states != NULL)) {
         float obs_t[4u * 512u];
         float xa[4u * 512u];

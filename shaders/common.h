@@ -42,6 +42,9 @@ using namespace metal;
 #define ARCH_MINGRU         0u
 #define ARCH_MLP            1u
 
+#define MAX_ENTITIES        32u
+#define MAX_ENT_HEAD_DIM    32u
+
 MP_INLINE bool mp_is_continuous(uint32_t t) {
     return (t == ACT_CONTINUOUS) || (t == ACT_CONTINUOUS_TANH);
 }
@@ -305,9 +308,24 @@ typedef struct {
 
 typedef struct {
     uint32_t N;
+    uint32_t ego_dim;
+    uint32_t ego_pad;
+    uint32_t max_entities;
+    uint32_t ent_dim;
+    uint32_t ent_pad;
+    uint32_t embed_dim;
+    uint32_t num_heads;
+    uint32_t head_dim;
+    uint32_t obs_stride;
+    uint32_t enc_in_pad;
+    float    inv_sqrt_dh;
+} EntityParams;
+
+typedef struct {
+    uint32_t N;
     uint32_t obs_dim;
     uint32_t obs_dim_pad;
-    uint32_t pad0;
+    uint32_t skip_from; // if >0, skip normalizing d >= skip_from (preserves entity permutation invariance & presence mask!)
 } ObsRmsParams;
 
 typedef struct {

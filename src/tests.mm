@@ -38,11 +38,13 @@ struct CpuFp64Net {
     uint32_t   arch_type  = ARCH_MINGRU;
     ActionSpec act_spec{};
     ConvSpec   conv{};
+    EntitySpec entity{};
     bool       use_mask   = false;
     bool       use_symlog = false;
     bool       bc_mode    = false;
 
     std::vector<double> W_c1, b_c1, W_c2, b_c2;
+    std::vector<double> W_ent, b_ent, W_q, b_q, W_kv, b_kv;
     std::vector<double> W_enc, b_enc;
     std::vector<std::vector<double>> W_blk, b_blk;
     std::vector<double> W_actor, b_actor, log_std;
@@ -116,6 +118,86 @@ struct CpuFp64Net {
             for (uint32_t n = 0; n < N; ++n) {
                 for (uint32_t j = 0; j < c2e; ++j) enc_in_buf[n * enc_in_dim + j] = c2_out[n * c2e + j];
                 for (uint32_t f = 0; f < conv.flat_dim; ++f) enc_in_buf[n * enc_in_dim + c2e + f] = obs[n * obs_dim + foff + f];
+            }
+            enc_in = enc_in_buf.data();
+        } else if (entity.enabled()) {
+            const uint32_t ego = entity.ego_dim;
+            const uint32_t K   = entity.max_entities;
+            const uint32_t ed  = entity.ent_dim;
+            const uint32_t Dm  = entity.embed_dim;
+            const uint32_t nH  = entity.num_heads;
+            const uint32_t dh  = entity.head_dim();
+            const double inv_sqrt_dh = 1.0 / std::sqrt(static_cast<double>(dh));
+
+            enc_in_buf.assign(static_cast<size_t>(N) * enc_in_dim, 0.0);
+            std::vector<double> Q(Dm), ent_h(static_cast<size_t>(K) * Dm), KV(static_cast<size_t>(K) * 2u * Dm);
+            std::vector<uint8_t> mk(K);
+            std::vector<double> scores(K), attn(K);
+
+            for (uint32_t n = 0; n < N; ++n) {
+                const double* row = obs.data() + static_cast<size_t>(n) * obs_dim;
+                double* dst = enc_in_buf.data() + static_cast<size_t>(n) * enc_in_dim;
+                for (uint32_t d = 0; d < ego; ++d) dst[d] = row[d];
+
+                for (uint32_t m = 0; m < Dm; ++m) {
+                    double acc = b_q[m];
+                    for (uint32_t d = 0; d < ego; ++d) acc += W_q[m * ego + d] * row[d];
+                    Q[m] = acc;
+                }
+                uint32_t active = 0u;
+                for (uint32_t e = 0; e < K; ++e) {
+                    const double* erow = row + ego + e * ed;
+                    mk[e] = (erow[ed - 1u] > 0.5) ? 1u : 0u;
+                    if (mk[e]) {
+                        active++;
+                        for (uint32_t m = 0; m < Dm; ++m) {
+                            double acc = b_ent[m];
+                            for (uint32_t d = 0; d < ed; ++d) acc += W_ent[m * ed + d] * erow[d];
+                            ent_h[e * Dm + m] = acc * sigmoid_d(acc);
+                        }
+                        for (uint32_t m = 0; m < 2u * Dm; ++m) {
+                            double acc = b_kv[m];
+                            for (uint32_t d = 0; d < Dm; ++d) acc += W_kv[m * Dm + d] * ent_h[e * Dm + d];
+                            KV[e * (2u * Dm) + m] = acc;
+                        }
+                    }
+                }
+                double inv_cnt = (active > 0u) ? (1.0 / static_cast<double>(active)) : 0.0;
+                for (uint32_t hd = 0; hd < nH; ++hd) {
+                    uint32_t c0 = hd * dh;
+                    double max_s = -1e30;
+                    for (uint32_t e = 0; e < K; ++e) {
+                        if (mk[e]) {
+                            double dot = 0.0;
+                            for (uint32_t j = 0; j < dh; ++j) dot += Q[c0 + j] * KV[e * (2u * Dm) + c0 + j];
+                            scores[e] = dot * inv_sqrt_dh;
+                            if (scores[e] > max_s) max_s = scores[e];
+                        } else {
+                            scores[e] = -1e30;
+                        }
+                    }
+                    if (active > 0u) {
+                        double se = 0.0;
+                        for (uint32_t e = 0; e < K; ++e) {
+                            attn[e] = mk[e] ? std::exp(scores[e] - max_s) : 0.0;
+                            se += attn[e];
+                        }
+                        for (uint32_t e = 0; e < K; ++e) attn[e] /= std::max(se, 1e-20);
+                    } else {
+                        for (uint32_t e = 0; e < K; ++e) attn[e] = 0.0;
+                    }
+                    for (uint32_t j = 0; j < dh; ++j) {
+                        double cv = 0.0, pv = 0.0;
+                        for (uint32_t e = 0; e < K; ++e) {
+                            if (mk[e]) {
+                                cv += attn[e] * KV[e * (2u * Dm) + Dm + c0 + j];
+                                pv += ent_h[e * Dm + c0 + j];
+                            }
+                        }
+                        dst[ego + c0 + j]      = cv;
+                        dst[ego + Dm + c0 + j] = pv * inv_cnt;
+                    }
+                }
             }
             enc_in = enc_in_buf.data();
         }
@@ -382,25 +464,28 @@ static bool run_single_gradcheck(
     bool bc_mode,
     bool use_fp16,
     double rel_thresh,
-    uint32_t arch_type = ARCH_MINGRU
+    uint32_t arch_type = ARCH_MINGRU,
+    const EntitySpec& entity_spec = EntitySpec{}
 ) {
     std::printf("\n====================================================================\n");
     std::printf("  GRADCHECK [%s | %s]\n", label, use_fp16 ? "FP16 Mixed" : "FP32 Full");
     std::printf("====================================================================\n");
 
-    const uint32_t obs_dim    = conv_spec.enabled() ? (conv_spec.c_in * conv_spec.h_in * conv_spec.w_in + conv_spec.flat_dim) : 8u;
-    const uint32_t H          = conv_spec.enabled() ? 8u : 16u;
-    const uint32_t L          = conv_spec.enabled() ? 1u : 2u;
+    const uint32_t obs_dim    = conv_spec.enabled()
+        ? (conv_spec.c_in * conv_spec.h_in * conv_spec.w_in + conv_spec.flat_dim)
+        : (entity_spec.enabled() ? (entity_spec.ego_dim + entity_spec.max_entities * entity_spec.ent_dim) : 8u);
+    const uint32_t H          = (conv_spec.enabled() || entity_spec.enabled()) ? 8u : 16u;
+    const uint32_t L          = (conv_spec.enabled() || entity_spec.enabled()) ? 1u : 2u;
     const uint32_t O          = act_spec.actor_out_dim;
     const uint32_t act_stride = act_spec.action_stride();
-    const uint32_t T          = conv_spec.enabled() ? 4u : 16u;
-    const uint32_t B          = conv_spec.enabled() ? 2u : 4u;
+    const uint32_t T          = (conv_spec.enabled() || entity_spec.enabled()) ? 4u : 16u;
+    const uint32_t B          = (conv_spec.enabled() || entity_spec.enabled()) ? 2u : 4u;
     const uint32_t N          = T * B;
     const bool     is_cont    = mp_is_continuous(act_spec.action_type);
     const bool     is_tanh    = (act_spec.action_type == ACT_CONTINUOUS_TANH);
 
     PufferNet net;
-    net.init(ctx, obs_dim, H, L, act_spec, 0u, T, B, 2026ULL, use_fp16, !use_fp16, conv_spec, use_symlog, critic_obs_dim, arch_type, false);
+    net.init(ctx, obs_dim, H, L, act_spec, 0u, T, B, 2026ULL, use_fp16, !use_fp16, conv_spec, use_symlog, critic_obs_dim, arch_type, false, entity_spec);
 
     Arena aux;
     Tensor t_obs_f32, t_cobs_f32, t_h0_f32, t_act, t_masks, t_old_lp, t_old_val, t_dones, t_adv, t_ret;
@@ -430,6 +515,14 @@ static bool run_single_gradcheck(
 
     for (uint32_t n = 0; n < N; ++n) {
         for (uint32_t d = 0; d < obs_dim; ++d) t_obs_f32.host_ptr[n * net.obs_dim_pad + d] = rand_sym() * 0.7f;
+        if (entity_spec.enabled()) {
+            // Mix active entity counts across rows (0, 1, 2, ..., K active) to verify masked & empty paths
+            uint32_t active_k = n % (entity_spec.max_entities + 1u);
+            for (uint32_t e = 0; e < entity_spec.max_entities; ++e) {
+                uint32_t m_idx = entity_spec.ego_dim + e * entity_spec.ent_dim + (entity_spec.ent_dim - 1u);
+                t_obs_f32.host_ptr[n * net.obs_dim_pad + m_idx] = (e < active_k) ? 1.0f : 0.0f;
+            }
+        }
         for (uint32_t d = obs_dim; d < net.obs_dim_pad; ++d) t_obs_f32.host_ptr[n * net.obs_dim_pad + d] = 0.0f;
         if (critic_obs_dim > 0u) {
             for (uint32_t d = 0; d < critic_obs_dim; ++d) t_cobs_f32.host_ptr[n * net.critic_obs_pad + d] = rand_sym() * 0.7f;
@@ -443,6 +536,11 @@ static bool run_single_gradcheck(
     if (conv_spec.enabled()) {
         for (size_t i = 0; i < net.b_c1.numel; ++i) net.b_c1.host_ptr[i] = rand_sym() * 0.2f;
         for (size_t i = 0; i < net.b_c2.numel; ++i) net.b_c2.host_ptr[i] = rand_sym() * 0.2f;
+    }
+    if (entity_spec.enabled()) {
+        for (size_t i = 0; i < net.b_ent.numel; ++i) net.b_ent.host_ptr[i] = rand_sym() * 0.2f;
+        for (size_t i = 0; i < net.b_q.numel;   ++i) net.b_q.host_ptr[i]   = rand_sym() * 0.2f;
+        for (size_t i = 0; i < net.b_kv.numel;  ++i) net.b_kv.host_ptr[i]  = rand_sym() * 0.2f;
     }
     if (critic_obs_dim > 0u) {
         for (size_t i = 0; i < net.b_c_fc1.numel; ++i) net.b_c_fc1.host_ptr[i] = rand_sym() * 0.2f;
@@ -532,7 +630,7 @@ static bool run_single_gradcheck(
     ref.obs_dim = obs_dim; ref.c_obs_dim = critic_obs_dim; ref.enc_in_dim = net.enc_in_dim;
     ref.H = H; ref.L = L; ref.O = O; ref.T = T; ref.B = B; ref.N = N;
     ref.arch_type = arch_type;
-    ref.act_spec = act_spec; ref.conv = conv_spec;
+    ref.act_spec = act_spec; ref.conv = conv_spec; ref.entity = entity_spec;
     ref.use_mask = use_mask; ref.use_symlog = use_symlog; ref.bc_mode = bc_mode;
     ref.clip_coef = 0.2; ref.vf_coef = 0.5; ref.ent_coef = 0.02; ref.kl_coef = static_cast<double>(kl_coef);
 
@@ -552,6 +650,21 @@ static bool run_single_gradcheck(
             for (uint32_t k = 0; k < conv_spec.k2(); ++k)
                 ref.W_c2[oc * conv_spec.k2() + k] = static_cast<double>(net.W_c2.host_ptr[oc * conv_spec.k2_pad() + k]);
         ref.b_c2 = copy_f32_to_f64(net.b_c2);
+    }
+    if (entity_spec.enabled()) {
+        const uint32_t Dm = entity_spec.embed_dim;
+        ref.W_ent.resize(static_cast<size_t>(Dm) * entity_spec.ent_dim);
+        for (uint32_t r = 0; r < Dm; ++r)
+            for (uint32_t c = 0; c < entity_spec.ent_dim; ++c)
+                ref.W_ent[r * entity_spec.ent_dim + c] = static_cast<double>(net.W_ent.host_ptr[r * entity_spec.ent_pad() + c]);
+        ref.b_ent = copy_f32_to_f64(net.b_ent);
+        ref.W_q.resize(static_cast<size_t>(Dm) * entity_spec.ego_dim);
+        for (uint32_t r = 0; r < Dm; ++r)
+            for (uint32_t c = 0; c < entity_spec.ego_dim; ++c)
+                ref.W_q[r * entity_spec.ego_dim + c] = static_cast<double>(net.W_q.host_ptr[r * entity_spec.ego_pad() + c]);
+        ref.b_q  = copy_f32_to_f64(net.b_q);
+        ref.W_kv = copy_f32_to_f64(net.W_kv);
+        ref.b_kv = copy_f32_to_f64(net.b_kv);
     }
     ref.W_enc.resize(static_cast<size_t>(H) * net.enc_in_dim);
     for (uint32_t h = 0; h < H; ++h) {
@@ -730,6 +843,15 @@ static bool run_single_gradcheck(
         rows.push_back(check_tensor_fd("W_c2 (Conv2D)", net.dW_c2.host_ptr, ref.W_c2, ref, 1.0, conv_spec.c2, conv_spec.k2(), conv_spec.k2_pad()));
         rows.push_back(check_tensor_fd("b_c2 (Conv2D)", net.db_c2.host_ptr, ref.b_c2, ref));
     }
+    if (entity_spec.enabled()) {
+        const uint32_t Dm = entity_spec.embed_dim;
+        rows.push_back(check_tensor_fd("W_ent (Entity)", net.dW_ent.host_ptr, ref.W_ent, ref, 1.0, Dm, entity_spec.ent_dim, entity_spec.ent_pad()));
+        rows.push_back(check_tensor_fd("b_ent (Entity)", net.db_ent.host_ptr, ref.b_ent, ref));
+        rows.push_back(check_tensor_fd("W_q   (Entity)", net.dW_q.host_ptr,   ref.W_q,   ref, 1.0, Dm, entity_spec.ego_dim, entity_spec.ego_pad()));
+        rows.push_back(check_tensor_fd("b_q   (Entity)", net.db_q.host_ptr,   ref.b_q,   ref));
+        rows.push_back(check_tensor_fd("W_kv  (Entity)", net.dW_kv.host_ptr,  ref.W_kv,  ref));
+        rows.push_back(check_tensor_fd("b_kv  (Entity)", net.db_kv.host_ptr,  ref.b_kv,  ref));
+    }
     rows.push_back(check_tensor_fd("W_enc", net.dW_enc.host_ptr, ref.W_enc, ref, 1.0, H, net.enc_in_dim, net.enc_in_pad));
     rows.push_back(check_tensor_fd("b_enc", net.db_enc.host_ptr, ref.b_enc, ref));
     for (uint32_t l = 0; l < L; ++l) {
@@ -878,22 +1000,116 @@ static bool verify_sgm_multitile(const MetalCtx& ctx) {
     return ok;
 }
 
+static bool verify_entity_invariance(const MetalCtx& ctx) {
+    // Verify 100% permutation invariance over entity slots AND exact zero leakage from masked slots (FP32 & FP16)
+    const uint32_t ego = 8u, K = 8u, ed = 8u, obs_dim = ego + K * ed;
+    const EntitySpec es = EntitySpec::make(obs_dim, ego, K, ed, 64u, 4u);
+    const ActionSpec as = ActionSpec::discrete(5u);
+    const uint32_t N = 4u; // 0=orig, 1=shuffled slots, 2=corrupted inactive slots, 3=all inactive
+    bool all_ok = true;
+
+    for (int mode = 0; mode < 2; ++mode) {
+        const bool use_fp16 = (mode == 1);
+        PufferNet net;
+        net.init(ctx, obs_dim, 64u, 1u, as, 0u, 1u, N, 9001ULL, use_fp16, false, ConvSpec{}, false, 0u, ARCH_MLP, false, es);
+        Arena aux;
+        Tensor obs_f32, dones;
+        aux.reg(obs_f32, {N, net.obs_dim_pad});
+        aux.reg(dones, {N});
+        aux.finalize(ctx.device, "ent_inv_aux");
+        std::memset(dones.host_ptr, 0, dones.byte_size());
+
+        Pcg32 rng;
+        pcg32_seed(&rng, 12345ULL, 6789ULL);
+        auto rf = [&]() { return (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.8f; };
+        std::vector<float> base(obs_dim, 0.0f);
+        for (uint32_t d = 0; d < ego; ++d) base[d] = rf();
+        // Activate 5 of 8 entity slots (0, 2, 3, 5, 7)
+        const uint8_t active_flags[8] = {1, 0, 1, 1, 0, 1, 0, 1};
+        for (uint32_t e = 0; e < K; ++e) {
+            for (uint32_t d = 0; d < ed - 1u; ++d) base[ego + e * ed + d] = rf();
+            base[ego + e * ed + ed - 1u] = active_flags[e] ? 1.0f : 0.0f;
+        }
+
+        // Row 0: original
+        std::memcpy(obs_f32.host_ptr + 0 * net.obs_dim_pad, base.data(), obs_dim * sizeof(float));
+        // Row 1: reversed/permuted slot order
+        const uint32_t perm[8] = {7, 4, 2, 6, 0, 5, 1, 3};
+        std::memcpy(obs_f32.host_ptr + 1 * net.obs_dim_pad, base.data(), ego * sizeof(float));
+        for (uint32_t e = 0; e < K; ++e) {
+            std::memcpy(obs_f32.host_ptr + 1 * net.obs_dim_pad + ego + e * ed,
+                        base.data() + ego + perm[e] * ed, ed * sizeof(float));
+        }
+        // Row 2: identical active slots, huge garbage injected into inactive slots (active flag stays 0)
+        std::memcpy(obs_f32.host_ptr + 2 * net.obs_dim_pad, base.data(), obs_dim * sizeof(float));
+        for (uint32_t e = 0; e < K; ++e) {
+            if (!active_flags[e]) {
+                for (uint32_t d = 0; d < ed - 1u; ++d)
+                    obs_f32.host_ptr[2 * net.obs_dim_pad + ego + e * ed + d] = 999.0f * (d + 1u);
+            }
+        }
+        // Row 3: all 8 slots inactive (active=0) -> finite output check
+        std::memcpy(obs_f32.host_ptr + 3 * net.obs_dim_pad, base.data(), ego * sizeof(float));
+        for (uint32_t e = 0; e < K; ++e) {
+            for (uint32_t d = 0; d < ed; ++d) obs_f32.host_ptr[3 * net.obs_dim_pad + ego + e * ed + d] = 0.0f;
+        }
+
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+            if (use_fp16) {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                uint32_t cnt = static_cast<uint32_t>(obs_f32.numel);
+                [enc setBuffer:obs_f32.buf   offset:obs_f32.offset_bytes   atIndex:0];
+                [enc setBuffer:net.t_obs.buf offset:net.t_obs.offset_bytes atIndex:1];
+                [enc setBytes:&cnt length:sizeof(cnt) atIndex:2];
+                dispatch_1d(enc, ctx.pso("cast_f32_to_f16"), cnt);
+                [enc endEncoding];
+            } else {
+                std::memcpy(net.t_obs.host_ptr, obs_f32.host_ptr, obs_f32.byte_size());
+            }
+            net.encode_train_forward(cmd, dones);
+            [cmd commit];
+            [cmd waitUntilCompleted];
+        }
+
+        double max_perm_diff = 0.0, max_mask_diff = 0.0;
+        bool finite_empty = std::isfinite(net.t_values.host_ptr[3]);
+        for (uint32_t o = 0; o < 5u; ++o) {
+            max_perm_diff = std::max(max_perm_diff, std::fabs(static_cast<double>(net.t_logits.host_ptr[0 * 5u + o] - net.t_logits.host_ptr[1 * 5u + o])));
+            max_mask_diff = std::max(max_mask_diff, std::fabs(static_cast<double>(net.t_logits.host_ptr[0 * 5u + o] - net.t_logits.host_ptr[2 * 5u + o])));
+            if (!std::isfinite(net.t_logits.host_ptr[3 * 5u + o])) finite_empty = false;
+        }
+        max_perm_diff = std::max(max_perm_diff, std::fabs(static_cast<double>(net.t_values.host_ptr[0] - net.t_values.host_ptr[1])));
+        max_mask_diff = std::max(max_mask_diff, std::fabs(static_cast<double>(net.t_values.host_ptr[0] - net.t_values.host_ptr[2])));
+
+        double thresh = use_fp16 ? 5e-3 : 1e-5;
+        bool ok = (max_perm_diff < thresh) && (max_mask_diff == 0.0) && finite_empty;
+        all_ok &= ok;
+        std::printf("  ENTITY INVARIANCE [%s]: perm_diff=%.3e | masked_leak=%.3e | zero_ent=%s | %s\n",
+                    use_fp16 ? "FP16" : "FP32", max_perm_diff, max_mask_diff,
+                    finite_empty ? "FINITE" : "NAN", ok ? "PASS" : "FAIL");
+    }
+    return all_ok;
+}
+
 } // namespace
 
 // ============================================================================
-// Gate 2: 22-Way Numerical Gradient Verification (FP32 & FP16)
+// Gate 2: 24-Way Numerical Gradient Verification (FP32 & FP16)
 // Covers: Discrete, MultiDiscrete, Continuous, ContinuousTanh, Action Masking,
-//         Symlog, MPS-GEMM Conv2D, CTDE Critic, KL-Anchored PPO, Behavior Cloning,
-//         ARCH_MLP + Fused sgm_64x64_bias_silu_f16 Hardware Matrix Kernel
+//         Symlog, MPS-GEMM Conv2D, Entity Cross-Attention, CTDE Critic, KL-PPO,
+//         Behavior Cloning, ARCH_MLP + Fused sgm_64x64_bias_silu_f16
 // ============================================================================
 int run_grad_tests(const MetalCtx& ctx) {
     const uint32_t md_b3[3] = {5u, 2u, 3u};
     const uint32_t md_b2[2] = {5u, 2u};
     const ConvSpec no_conv{};
     const ConvSpec tiny_conv = ConvSpec::make(36u, 2u, 4u, 4u, 4u, 4u);
+    const EntitySpec tiny_ent = EntitySpec::make(20u, 4u, 4u, 4u, 8u, 2u);
 
     bool ok = true;
     ok &= verify_sgm_multitile(ctx);
+    ok &= verify_entity_invariance(ctx);
     ok &= run_single_gradcheck(ctx, "discrete(4)",               ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3);
     ok &= run_single_gradcheck(ctx, "discrete(4)",               ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3);
     ok &= run_single_gradcheck(ctx, "multidiscrete(5,2,3)",      ActionSpec::multi_discrete(md_b3,3),no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3);
@@ -916,8 +1132,10 @@ int run_grad_tests(const MetalCtx& ctx) {
     ok &= run_single_gradcheck(ctx, "bc_loss+cont_tanh(3)",      ActionSpec::continuous_tanh(3u),    no_conv,   false, false,  0u, 0.0f,  true,  true,  5e-3);
     ok &= run_single_gradcheck(ctx, "mlp(L=2,H=16)+symlog",      ActionSpec::discrete(4u),           no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP);
     ok &= run_single_gradcheck(ctx, "mlp(L=2,H=16)+symlog+sgm",  ActionSpec::discrete(4u),           no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP);
+    ok &= run_single_gradcheck(ctx, "entity_attn(4,4x4,d8,h2)",  ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP, tiny_ent);
+    ok &= run_single_gradcheck(ctx, "entity_attn(4,4x4,d8,h2)",  ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, tiny_ent);
 
-    std::printf("\n=== ALL GRADCHECKS (22/22 + SGM MULTI-TILE): %s ===\n\n", ok ? "PASS" : "FAIL");
+    std::printf("\n=== ALL GRADCHECKS (24/24 + SGM MULTI-TILE + ENTITY INVARIANCE): %s ===\n\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }
 

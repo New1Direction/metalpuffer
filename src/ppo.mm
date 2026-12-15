@@ -425,6 +425,13 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     const uint32_t   conv_w       = (cfg.obs_c > 0u) ? cfg.obs_w : espec.obs_w;
     const ConvSpec   conv_spec    = ConvSpec::make(obs_dim, conv_c, conv_h, conv_w);
 
+    const uint32_t   ent_ego      = cfg.entity_obs_explicit ? cfg.entity_ego : espec.entity_ego;
+    const uint32_t   ent_max      = cfg.entity_obs_explicit ? cfg.entity_max : espec.entity_max;
+    const uint32_t   ent_dim      = cfg.entity_obs_explicit ? cfg.entity_dim : espec.entity_dim;
+    const EntitySpec entity_spec  = conv_spec.enabled()
+        ? EntitySpec::make(obs_dim, 0u, 0u, 0u)
+        : EntitySpec::make(obs_dim, ent_ego, ent_max, ent_dim, cfg.entity_embed, cfg.entity_heads);
+
     const bool use_kl_ref = (!cfg.kl_ref_path.empty() && cfg.kl_coef > 0.0f);
     const bool use_curr   = !cfg.curriculum_metric.empty();
     int32_t curr_metric_idx = -1; // -1 = ep_return, >=0 = custom_metrics[idx]
@@ -437,19 +444,22 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     uint32_t curr_cooldown_iter = 0u;
 
     if (!cfg.quiet && (espec.type == EnvType::PluginCpu || espec.type == EnvType::PluginGpu ||
-                       conv_spec.enabled() || has_mask || has_cobs || cfg.use_symlog || self_play || multi_pol || use_kl_ref || use_curr || cfg.arch_type == ARCH_MLP)) {
-        std::printf("[metalpuffer] Env '%s': arch=%s(L=%u,H=%u) | obs=%u%s (%s) | action=%s%s | agents/env=%u | obs_rms=%s | symlog=%s%s%s%s\n",
+                       conv_spec.enabled() || entity_spec.enabled() || has_mask || has_cobs || cfg.use_symlog ||
+                       self_play || multi_pol || use_kl_ref || use_curr || cfg.target_kl > 0.0f || cfg.arch_type == ARCH_MLP)) {
+        const std::string fe_desc = entity_spec.enabled() ? entity_spec.describe() : conv_spec.describe();
+        std::printf("[metalpuffer] Env '%s': arch=%s(L=%u,H=%u) | obs=%u%s (%s) | action=%s%s | agents/env=%u | obs_rms=%s | symlog=%s%s%s%s%s\n",
                     espec.name.c_str(),
                     (cfg.arch_type == ARCH_MLP) ? "mlp" : "mingru", L, H,
                     obs_dim,
                     has_cobs ? ("+ctde(" + std::to_string(c_obs_dim) + ")").c_str() : "",
-                    conv_spec.describe().c_str(),
+                    fe_desc.c_str(),
                     act_spec.describe().c_str(), has_mask ? "+mask" : "",
                     K_agents, cfg.use_obs_rms ? "on" : "off",
                     cfg.use_symlog ? "on" : "off",
                     self_play ? " | SELF-PLAY LEAGUE" : (multi_pol ? (" | CO-EVOLVE x" + std::to_string(num_pols)).c_str() : ""),
                     use_kl_ref ? (" | KL-REF=" + std::to_string(cfg.kl_coef)).c_str() : "",
-                    use_curr ? (" | CURR=" + cfg.curriculum_metric).c_str() : "");
+                    use_curr ? (" | CURR=" + cfg.curriculum_metric).c_str() : "",
+                    (cfg.target_kl > 0.0f) ? (" | TARGET-KL=" + std::to_string(cfg.target_kl)).c_str() : "");
     }
 
     // 1. Initialize Learner PufferNet(s) + Optional Frozen Opponent / KL Reference (GPU-Private Arenas!)
@@ -458,7 +468,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     for (uint32_t p = 0; p < num_pols; ++p) {
         nets[p].init(ctx, obs_dim, H, L, act_spec, rollout_batch, T, MB,
                      cfg.seed + static_cast<uint64_t>(p) * 1337ULL,
-                     use_fp16, false, conv_spec, cfg.use_symlog, c_obs_dim, cfg.arch_type, true);
+                     use_fp16, false, conv_spec, cfg.use_symlog, c_obs_dim, cfg.arch_type, true, entity_spec);
     }
     PufferNet& net = nets[0];
 
@@ -479,7 +489,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     PufferNet opp_net;
     SelfPlayPool sp_pool;
     if (self_play) {
-        opp_net.init(ctx, obs_dim, H, L, act_spec, B_half, 0u, 0u, cfg.seed + 999ULL, use_fp16, false, conv_spec, net.use_symlog, c_obs_dim, cfg.arch_type, true);
+        opp_net.init(ctx, obs_dim, H, L, act_spec, B_half, 0u, 0u, cfg.seed + 999ULL, use_fp16, false, conv_spec, net.use_symlog, c_obs_dim, cfg.arch_type, true, entity_spec);
         sp_pool.init(cfg.sp_pool_size, net.weights_arena.total_bytes, obs_dim);
     }
 
@@ -487,8 +497,14 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     if (use_kl_ref) {
         CheckpointHeader rhdr{};
         uint32_t ref_arch = cfg.arch_type;
-        if (PufferNet::peek_checkpoint(cfg.kl_ref_path, rhdr)) ref_arch = rhdr.arch_type;
-        ref_net.init(ctx, obs_dim, H, L, act_spec, 0u, T, MB, cfg.seed + 555ULL, use_fp16, false, conv_spec, net.use_symlog, 0u, ref_arch, true);
+        EntitySpec ref_ent = entity_spec;
+        if (PufferNet::peek_checkpoint(cfg.kl_ref_path, rhdr)) {
+            ref_arch = rhdr.arch_type;
+            ref_ent = EntitySpec::make(rhdr.obs_dim, rhdr.entity_ego, rhdr.entity_max, rhdr.entity_dim,
+                                       rhdr.entity_embed > 0u ? rhdr.entity_embed : 64u,
+                                       rhdr.entity_heads > 0u ? rhdr.entity_heads : 4u);
+        }
+        ref_net.init(ctx, obs_dim, H, L, act_spec, 0u, T, MB, cfg.seed + 555ULL, use_fp16, false, conv_spec, net.use_symlog, 0u, ref_arch, true, ref_ent);
         if (!ref_net.load_checkpoint(cfg.kl_ref_path)) {
             std::fprintf(stderr, "[metalpuffer] ERROR: failed to load --kl-ref checkpoint '%s'\n", cfg.kl_ref_path.c_str());
             return result;
@@ -573,8 +589,9 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     const bool cpu_direct_obs     = !use_fp16 && !use_rms && (obs_dim == obs_dim_pad);
     const uint32_t num_roll_slices = self_play ? 2u : ((cfg.backend == BackendType::CPU && !multi_pol) ? 2u : num_pols);
 
+    const bool has_frontend = conv_spec.enabled() || entity_spec.enabled();
     for (uint32_t s = 0; s < num_slots; ++s) {
-        if (cfg.backend == BackendType::GPU && gpu_direct_obs && !conv_spec.enabled()) {
+        if (cfg.backend == BackendType::GPU && gpu_direct_obs && !has_frontend) {
             MPSDataType odt = gpu_obs_f16 ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
             if (num_roll_slices == 1u) {
                 slots[s].obs_mats_full.resize(T + 1u);
@@ -590,7 +607,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     }
                 }
             }
-        } else if (cfg.backend == BackendType::CPU && cpu_direct_obs && !conv_spec.enabled()) {
+        } else if (cfg.backend == BackendType::CPU && cpu_direct_obs && !has_frontend) {
             for (uint32_t sl_i = 0; sl_i < num_roll_slices; ++sl_i) {
                 slots[s].obs_mats_slice[sl_i].resize(T + 1u);
                 for (uint32_t t = 0; t <= T; ++t) {
@@ -741,7 +758,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         const size_t src_off = sl.obs.offset_bytes + t * step_obs_bytes + ((slice_idx > 0) ? (static_cast<size_t>(slice_idx) * slice_obs_bytes) : 0u);
         const bool direct = !pnet.has_obs_rms && (gpu_obs_f16 || obs_dim == obs_dim_pad);
         if (direct) {
-            MPSMatrix* m = (!conv_spec.enabled())
+            MPSMatrix* m = (!has_frontend)
                 ? ((slice_idx >= 0) ? sl.obs_mats_slice[slice_idx][t] : sl.obs_mats_full[t])
                 : nil;
             return {sl.obs.buf, src_off, slot_obs_cols, m};
@@ -762,7 +779,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         const size_t src_off = sl.obs.offset_bytes + t * step_obs_bytes + static_cast<size_t>(slice_idx) * slice_obs_bytes;
         const bool direct = !use_fp16 && !pnet.has_obs_rms && (obs_dim == obs_dim_pad);
         if (direct) {
-            return {sl.obs.buf, src_off, obs_dim, conv_spec.enabled() ? nil : sl.obs_mats_slice[slice_idx][t]};
+            return {sl.obs.buf, src_off, obs_dim, has_frontend ? nil : sl.obs_mats_slice[slice_idx][t]};
         }
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         BiasActParams bp{rollout_batch, obs_dim, obs_dim_pad, pnet.has_obs_rms ? 1.0f : 0.0f};
@@ -811,7 +828,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         // ULTRA-FAST SINGLE-ENCODER MLP GPU ROLLOUT:
         // Encodes copy_from_prev + ALL T steps (ObsNorm -> Enc+L*MLP via sgm_64x64_bias_silu_f16 -> Heads+Sample -> EnvStep)
         // + Bootstrap inside ONE SINGLE MTLComputeCommandEncoder (ZERO MPS encoder switches!)
-        if (use_fp16 && net.is_mlp() && !conv_spec.enabled() && !has_cobs) {
+        if (use_fp16 && net.is_mlp() && !has_frontend && !has_cobs) {
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             if (self_play) opp_net.encode_sync_weights_to_fp16(enc);
             if (copy_from_prev) {
@@ -1078,7 +1095,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
 
         auto encode_cpu_slice = [&](id<MTLCommandBuffer> cmd, uint32_t t, uint32_t sl_i, const PufferNet& pnet, bool sync_opp) {
             const size_t base_elem = static_cast<size_t>(t) * B + static_cast<size_t>(sl_i) * rollout_batch;
-            if (use_fp16 && pnet.is_mlp() && !conv_spec.enabled() && !has_cobs) {
+            if (use_fp16 && pnet.is_mlp() && !has_frontend && !has_cobs) {
                 id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
                 if (sync_opp) pnet.encode_sync_weights_to_fp16(enc);
                 const size_t src_off = sl.obs.offset_bytes + t * step_obs_bytes + static_cast<size_t>(sl_i) * slice_obs_bytes;
@@ -1625,9 +1642,27 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
 
     double ema_rollout_ms = 0.0, ema_gae_ms = 0.0, ema_train_ms = 0.0, ema_sync_ms = 0.0;
     bool ema_init = false;
+    float adapt_lr = cfg.lr;
+    float best_score = -1e30f;
+    uint32_t best_save_cd = 0u;
+    uint32_t best_save_count = 0u;
+    FILE* log_fp = nullptr;
+    if (!cfg.log_path.empty()) {
+        log_fp = std::fopen(cfg.log_path.c_str(), "wb");
+        if (!log_fp) {
+            std::fprintf(stderr, "[metalpuffer] WARNING: cannot open --log file '%s' for writing\n", cfg.log_path.c_str());
+        }
+    }
+
+    auto compute_iter_lr = [&](uint32_t it) -> float {
+        if (cfg.target_kl > 0.0f) return adapt_lr;
+        const float frac = 1.0f - static_cast<float>(it) / static_cast<float>(std::max(1u, total_iters));
+        return cfg.anneal_lr ? std::max(cfg.lr * frac, cfg.lr * 0.02f) : cfg.lr;
+    };
 
     auto finish_iter_metrics = [&](uint32_t finished_it, uint32_t buf_idx, float lr_used, int32_t opp_id_used,
-                                   double r_ms, double g_ms, double t_ms, double s_ms, bool is_last) {
+                                   double r_ms, double g_ms, double t_ms, double s_ms, bool is_last,
+                                   id<MTLCommandBuffer> inflight_cmd) {
         if (!ema_init) {
             ema_rollout_ms = r_ms; ema_gae_ms = g_ms; ema_train_ms = t_ms; ema_sync_ms = s_ms;
             ema_init = true;
@@ -1700,6 +1735,68 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         m.lr          = lr_used;
         if (nan_seen) m.had_nan = true;
 
+        // IsaacGym / rsl_rl-style Adaptive-KL Learning Rate controller
+        if (cfg.target_kl > 0.0f && std::isfinite(m.approx_kl)) {
+            const float lr_min = std::max(1e-5f, cfg.lr * 0.05f);
+            const float lr_max = std::min(1e-2f, cfg.lr * 5.0f);
+            if (m.approx_kl > cfg.target_kl * 2.0f) {
+                adapt_lr = std::max(lr_min, adapt_lr / 1.5f);
+            } else if (m.approx_kl < cfg.target_kl * 0.5f && m.approx_kl > 1e-6f) {
+                adapt_lr = std::min(lr_max, adapt_lr * 1.5f);
+            }
+        }
+
+        // Race-free Auto-Save Best Checkpoint
+        if (!cfg.save_best_path.empty() && !m.had_nan && ep_ring_count >= 32 &&
+            finished_it >= 4u && finished_it >= best_save_cd &&
+            (!use_curr || cur_difficulty >= 0.999f)) {
+            float score = (use_curr && curr_metric_idx >= 0) ? m.custom_metric_vals[curr_metric_idx] : m.ep_return;
+            if (score > best_score + 1e-4f) {
+                if (inflight_cmd) [inflight_cmd waitUntilCompleted];
+                bool saved_ok = true;
+                for (uint32_t p = 0; p < num_pols; ++p) {
+                    std::string bpath = (p == 0u) ? cfg.save_best_path : (cfg.save_best_path + ".p" + std::to_string(p));
+                    if (!nets[p].save_checkpoint(bpath)) saved_ok = false;
+                }
+                if (saved_ok) {
+                    best_score = score;
+                    best_save_cd = finished_it + 4u;
+                    best_save_count++;
+                }
+            }
+        }
+
+        // Zero-allocation structured JSONL logging
+        if (log_fp) {
+            char jbuf[1024];
+            int pos = std::snprintf(
+                jbuf, sizeof(jbuf),
+                "{\"iter\":%u,\"steps\":%llu,\"elapsed_s\":%.4f,\"sps\":%.1f,"
+                "\"rollout_ms\":%.3f,\"gae_ms\":%.3f,\"train_ms\":%.3f,\"sync_ms\":%.3f,"
+                "\"ep_return\":%.5f,\"ep_len\":%.2f,\"pg_loss\":%.5f,\"vf_loss\":%.5f,"
+                "\"entropy\":%.5f,\"kl\":%.6f,\"clipfrac\":%.4f,\"grad_norm\":%.4f,"
+                "\"lr\":%.6g,\"difficulty\":%.3f",
+                m.iteration, static_cast<unsigned long long>(m.total_steps),
+                m.elapsed_sec, m.total_sps,
+                m.rollout_ms, m.gae_ms, m.train_ms, m.sync_ms,
+                m.ep_return, m.ep_length, m.policy_loss, m.value_loss,
+                m.entropy, m.approx_kl, m.clipfrac, m.grad_norm,
+                m.lr, m.difficulty);
+            if (self_play && pos > 0 && static_cast<size_t>(pos) < sizeof(jbuf) - 64u) {
+                pos += std::snprintf(jbuf + pos, sizeof(jbuf) - static_cast<size_t>(pos), ",\"elo\":%.1f", m.elo);
+            }
+            for (uint32_t c = 0; c < num_cm && pos > 0 && static_cast<size_t>(pos) < sizeof(jbuf) - 64u; ++c) {
+                pos += std::snprintf(jbuf + pos, sizeof(jbuf) - static_cast<size_t>(pos),
+                                     ",\"%s\":%.5f", m.custom_metric_names[c].c_str(), m.custom_metric_vals[c]);
+            }
+            if (pos > 0 && static_cast<size_t>(pos) < sizeof(jbuf) - 4u) {
+                jbuf[pos++] = '}';
+                jbuf[pos++] = '\n';
+                std::fwrite(jbuf, 1, static_cast<size_t>(pos), log_fp);
+                if (is_last || ((m.iteration & 15u) == 0u)) std::fflush(log_fp);
+            }
+        }
+
         if (ep_ring_count >= 16 && m.ep_return > result.peak_ep_return) result.peak_ep_return = m.ep_return;
         capture_env0(ctx, lenv, env_states,
                      (espec.type == EnvType::PluginGpu && espec.has_render && cfg.web_port > 0u) ? &gpu_rgba_buf : nullptr,
@@ -1718,7 +1815,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         double   prev_end_wall = t_global_start;
         double   r_frac = 0.45, g_frac = 0.03, t_frac = 0.52;
 
-        auto finish_prev_gpu = [&](bool is_last) {
+        auto finish_prev_gpu = [&](bool is_last, id<MTLCommandBuffer> inflight_cmd) {
             if (!prevTrain) return;
             [prevTrain waitUntilCompleted];
             double now_w = now_sec();
@@ -1742,14 +1839,13 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 t_ms = tot_gpu * t_frac;
             }
             double s_ms = std::max(0.0, wall_ms - (r_ms + g_ms + t_ms));
-            finish_iter_metrics(prev_it, prev_buf, prev_lr, -1, r_ms, g_ms, t_ms, s_ms, is_last);
+            finish_iter_metrics(prev_it, prev_buf, prev_lr, -1, r_ms, g_ms, t_ms, s_ms, is_last, inflight_cmd);
         };
 
         for (uint32_t it = 0; it < total_iters; ++it) {
             id<MTLCommandBuffer> curRoll = nil, curGae = nil, curTrain = nil;
             const uint32_t buf_idx = it & 1u;
-            const float frac = 1.0f - static_cast<float>(it) / static_cast<float>(std::max(1u, total_iters));
-            const float cur_lr = cfg.anneal_lr ? std::max(cfg.lr * frac, cfg.lr * 0.02f) : cfg.lr;
+            const float cur_lr = compute_iter_lr(it);
             const bool measure_split = (it < 4u) || ((it & 31u) == 0u) || (it + 1u == total_iters);
 
             @autoreleasepool {
@@ -1776,7 +1872,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     [curTrain commit];
                 }
 
-                finish_prev_gpu(false);
+                finish_prev_gpu(false, curTrain);
             }
             prevRoll = curRoll; prevGae = curGae; prevTrain = curTrain;
             prev_split = measure_split;
@@ -1787,13 +1883,12 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 break;
             }
         }
-        finish_prev_gpu(true);
+        finish_prev_gpu(true, nil);
     } else {
         for (uint32_t it = 0; it < total_iters; ++it) {
             @autoreleasepool {
                 const uint32_t buf_idx = it & 1u;
-                const float frac = 1.0f - static_cast<float>(it) / static_cast<float>(std::max(1u, total_iters));
-                const float cur_lr = cfg.anneal_lr ? std::max(cfg.lr * frac, cfg.lr * 0.02f) : cfg.lr;
+                const float cur_lr = compute_iter_lr(it);
                 double iter_rollout_ms = 0.0, iter_gae_ms = 0.0, iter_train_ms = 0.0, iter_sync_ms = 0.0;
                 const double t_iter_start = now_sec();
 
@@ -1884,13 +1979,23 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                         iter_sync_ms += std::max(0.0, (now_sec() - sw0) * 1000.0 - iter_gae_ms);
                     }
                 }
-                finish_iter_metrics(it, buf_idx, cur_lr, opp_id, iter_rollout_ms, iter_gae_ms, iter_train_ms, iter_sync_ms, (it + 1u == total_iters));
+                finish_iter_metrics(it, buf_idx, cur_lr, opp_id, iter_rollout_ms, iter_gae_ms, iter_train_ms, iter_sync_ms, (it + 1u == total_iters), nil);
                 if (m.had_nan) {
                     std::fprintf(stderr, "\n[metalpuffer] ERROR: NaN detected at iteration %u!\n", it + 1u);
                     break;
                 }
             }
         }
+    }
+
+    if (log_fp) {
+        std::fclose(log_fp);
+        log_fp = nullptr;
+        if (!cfg.quiet) std::printf("[metalpuffer] Wrote structured JSONL metrics to %s\n", cfg.log_path.c_str());
+    }
+    if (best_save_count > 0u && !cfg.quiet) {
+        std::printf("[metalpuffer] Auto-saved best checkpoint to %s (best_score=%.4f, updates=%u)\n",
+                    cfg.save_best_path.c_str(), best_score, best_save_count);
     }
 
     dash.stop();
@@ -1983,9 +2088,12 @@ bool run_bc_training(const MetalCtx& ctx, const EngineConfig& cfg) {
     const uint32_t L = std::min(cfg.num_layers, MAX_LAYERS);
     const bool use_fp16 = cfg.use_fp16;
     const ConvSpec conv_spec = ConvSpec::make(obs_dim, cfg.obs_c, cfg.obs_h, cfg.obs_w);
+    const EntitySpec entity_spec = conv_spec.enabled()
+        ? EntitySpec::make(obs_dim, 0u, 0u, 0u)
+        : EntitySpec::make(obs_dim, cfg.entity_ego, cfg.entity_max, cfg.entity_dim, cfg.entity_embed, cfg.entity_heads);
 
     PufferNet net;
-    net.init(ctx, obs_dim, H, L, as, 0u, T, MB, cfg.seed, use_fp16, false, conv_spec, cfg.use_symlog, 0u, cfg.arch_type, true);
+    net.init(ctx, obs_dim, H, L, as, 0u, T, MB, cfg.seed, use_fp16, false, conv_spec, cfg.use_symlog, 0u, cfg.arch_type, true, entity_spec);
     if (!cfg.load_path.empty()) {
         if (!net.load_checkpoint(cfg.load_path)) return false;
         if (use_fp16) net.sync_weights_to_fp16(ctx);
@@ -1993,7 +2101,8 @@ bool run_bc_training(const MetalCtx& ctx, const EngineConfig& cfg) {
 
     if (cfg.use_obs_rms) {
         net.has_obs_rms = true;
-        for (uint32_t d = 0; d < obs_dim; ++d) {
+        const uint32_t rms_limit = entity_spec.enabled() ? entity_spec.ego_dim : obs_dim;
+        for (uint32_t d = 0; d < rms_limit; ++d) {
             double mean = 0.0, m2 = 0.0;
             for (uint64_t i = 0; i < N_tot; ++i) {
                 double x = static_cast<double>(all_obs[i * obs_dim + d]);
@@ -2038,7 +2147,8 @@ bool run_bc_training(const MetalCtx& ctx, const EngineConfig& cfg) {
     std::printf("[metalpuffer] Behavior Cloning: %llu transitions (%u seqs x T=%u, MB=%u) | arch=%s | obs=%u (%s) | action=%s | epochs=%u\n",
                 static_cast<unsigned long long>(N_tot), num_seqs, T, MB,
                 net.is_mlp() ? "mlp" : "mingru", obs_dim,
-                conv_spec.describe().c_str(), as.describe().c_str(), cfg.bc_epochs);
+                (entity_spec.enabled() ? entity_spec.describe() : conv_spec.describe()).c_str(),
+                as.describe().c_str(), cfg.bc_epochs);
 
     for (uint32_t ep = 0; ep < cfg.bc_epochs; ++ep) {
         for (uint32_t i = num_seqs - 1u; i > 0u; --i) {
@@ -2192,13 +2302,17 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
 
     CheckpointHeader hdr{};
     if (!PufferNet::peek_checkpoint(cfg.load_path, hdr)) {
-        std::fprintf(stderr, "[metalpuffer] ERROR: cannot read v6 checkpoint header from '%s'\n", cfg.load_path.c_str());
+        std::fprintf(stderr, "[metalpuffer] ERROR: cannot read checkpoint header from '%s'\n", cfg.load_path.c_str());
         return res;
     }
 
     const ConvSpec conv_spec = ConvSpec::make(hdr.obs_dim, hdr.conv_c_in, hdr.conv_h_in, hdr.conv_w_in,
                                               hdr.conv_c1 > 0u ? hdr.conv_c1 : 16u,
                                               hdr.conv_c2 > 0u ? hdr.conv_c2 : 32u);
+    const EntitySpec entity_spec = EntitySpec::make(hdr.obs_dim, hdr.entity_ego, hdr.entity_max, hdr.entity_dim,
+                                                    hdr.entity_embed > 0u ? hdr.entity_embed : 64u,
+                                                    hdr.entity_heads > 0u ? hdr.entity_heads : 4u);
+    const bool has_frontend = conv_spec.enabled() || entity_spec.enabled();
     const bool h2h      = (espec.agents_per_env == 2u) && (cfg.self_play || !cfg.eval_opp_path.empty());
     const bool has_mask = espec.has_action_mask;
     const uint32_t c_obs_dim = espec.critic_obs_dim;
@@ -2227,7 +2341,7 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
 
     const uint32_t rollout_batch = (cfg.backend == BackendType::CPU || h2h) ? B_half : B;
     PufferNet net;
-    net.init(ctx, obs_dim, H, L, act_spec, rollout_batch, 0u, 0u, cfg.seed, use_fp16, false, conv_spec, hdr.use_symlog != 0u, hdr.critic_obs_dim, hdr.arch_type, true);
+    net.init(ctx, obs_dim, H, L, act_spec, rollout_batch, 0u, 0u, cfg.seed, use_fp16, false, conv_spec, hdr.use_symlog != 0u, hdr.critic_obs_dim, hdr.arch_type, true, entity_spec);
     if (!net.load_checkpoint(cfg.load_path)) return res;
     if (use_fp16) net.sync_weights_to_fp16(ctx);
 
@@ -2235,6 +2349,7 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     bool opp_deterministic = false;
     if (h2h) {
         ConvSpec opp_conv = conv_spec;
+        EntitySpec opp_entity = entity_spec;
         uint32_t opp_H = H, opp_L = L, opp_cobs = hdr.critic_obs_dim, opp_arch = hdr.arch_type;
         bool opp_symlog = net.use_symlog;
         if (!cfg.eval_opp_path.empty()) {
@@ -2247,8 +2362,11 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             opp_cobs = ohdr.critic_obs_dim; opp_arch = ohdr.arch_type;
             opp_conv = ConvSpec::make(ohdr.obs_dim, ohdr.conv_c_in, ohdr.conv_h_in, ohdr.conv_w_in,
                                       ohdr.conv_c1 > 0u ? ohdr.conv_c1 : 16u, ohdr.conv_c2 > 0u ? ohdr.conv_c2 : 32u);
+            opp_entity = EntitySpec::make(ohdr.obs_dim, ohdr.entity_ego, ohdr.entity_max, ohdr.entity_dim,
+                                          ohdr.entity_embed > 0u ? ohdr.entity_embed : 64u,
+                                          ohdr.entity_heads > 0u ? ohdr.entity_heads : 4u);
         }
-        opp_net.init(ctx, obs_dim, opp_H, opp_L, act_spec, B_half, 0u, 0u, cfg.seed + 7777ULL, use_fp16, false, opp_conv, opp_symlog, opp_cobs, opp_arch, true);
+        opp_net.init(ctx, obs_dim, opp_H, opp_L, act_spec, B_half, 0u, 0u, cfg.seed + 7777ULL, use_fp16, false, opp_conv, opp_symlog, opp_cobs, opp_arch, true, opp_entity);
         if (!cfg.eval_opp_path.empty()) {
             if (!opp_net.load_checkpoint(cfg.eval_opp_path)) return res;
             if (use_fp16) opp_net.sync_weights_to_fp16(ctx);
@@ -2300,14 +2418,14 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     const size_t half_h_bytes    = static_cast<size_t>(B_half) * H * h_elem_bytes;
     const uint32_t gpu_step_threads = (espec.type == EnvType::PluginGpu && K_agents > 1u) ? (B / K_agents) : B;
 
-    MPSMatrix* m_gpu_obs = (!net.has_obs_rms && (gpu_obs_f16 || obs_dim == obs_dim_pad) && !conv_spec.enabled() && !h2h)
+    MPSMatrix* m_gpu_obs = (!net.has_obs_rms && (gpu_obs_f16 || obs_dim == obs_dim_pad) && !has_frontend && !h2h)
         ? make_mps_matrix(obs_buf, B, obs_cols, 0, gpu_obs_f16 ? MPSDataTypeFloat16 : MPSDataTypeFloat32) : nil;
     MPSMatrix* m_half_obs[2] = {nil, nil};
     if ((cfg.backend == BackendType::GPU && h2h && (gpu_obs_f16 || obs_dim == obs_dim_pad)) ||
         (cfg.backend == BackendType::CPU && !use_fp16 && obs_dim == obs_dim_pad)) {
         MPSDataType odt = gpu_obs_f16 ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
-        if (!conv_spec.enabled()) m_half_obs[0] = make_mps_matrix(obs_buf, B_half, obs_cols, 0, odt);
-        if (!h2h ? !conv_spec.enabled() : !opp_net.conv.enabled())
+        if (!has_frontend) m_half_obs[0] = make_mps_matrix(obs_buf, B_half, obs_cols, 0, odt);
+        if (!h2h ? !has_frontend : (!opp_net.conv.enabled() && !opp_net.entity.enabled()))
             m_half_obs[1] = make_mps_matrix(obs_buf, B_half, obs_cols, half_obs_bytes, odt);
     }
 
@@ -2481,7 +2599,7 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         @autoreleasepool {
             if (cfg.backend == BackendType::GPU) {
                 id<MTLCommandBuffer> cmd = [ctx.queue commandBufferWithUnretainedReferences];
-                if (!h2h && use_fp16 && net.is_mlp() && !conv_spec.enabled() && !has_cobs) {
+                if (!h2h && use_fp16 && net.is_mlp() && !has_frontend && !has_cobs) {
                     id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
                     for (uint32_t st = 0; st < chunk_steps; ++st) {
                         id<MTLBuffer> obuf = obs_buf.buf;

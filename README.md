@@ -9,14 +9,18 @@
   Zero-dependency C11 + Objective-C++ + MSL engine for Apple Silicon UMA, inspired by <a href="https://github.com/PufferAI/PufferLib">PufferLib</a>.
 </p>
 
-- **Up to 14.84M SPS Pure-GPU Single-Agent (`7.69M` @ `H=128`), 9.95M SPS Self-Play League, 6.94M SPS 2-Policy Co-Evolution, 4.23M SPS Breakout (`20.2` return), 4.12M SPS Continuous Physics (`58.7` return), and 1.37M SPS CPU C11 Plugin (`MTLSharedEvent` Ping-Pong + CTDE)** on a base **Apple M4 (10-core GPU, 16 GB RAM)**!
+- **Up to 14.84M SPS Pure-GPU Single-Agent (`7.69M` @ `H=128`), 9.95M SPS Self-Play League, 6.94M SPS 2-Policy Co-Evolution, 4.23M SPS Breakout (`20.2` return), 4.08M SPS 2D Planar Quadrotor (`99.4%` wind survival, `4.53` waypoints/flight), 1.91M SPS Permutation-Invariant Entity Cross-Attention (`100%` clear rate + `2.77×` zero-shot OOD generalization over flat MLP), and 1.37M SPS CPU C11 Plugin (`MTLSharedEvent` Ping-Pong + CTDE)** on a base **Apple M4 (10-core GPU, 16 GB RAM)**!
 - **Hardware-Wall Metal Architecture:**
-  - **Fused 64×64 8-Simdgroup Hardware Matrix Kernel (`sgm_64x64_bias_silu_f16`):** Custom 9.2 KB SRAM `simdgroup_half8x8 → simdgroup_float8x8` GEMM + Bias + SiLU (**1.91× faster** than MPS + elementwise SiLU; **`0.026 ms`** rollout at `B=8192`). Powers Encoder, all `--arch mlp` blocks (enabling a **single `MTLComputeCommandEncoder` for the entire `T`-step GPU rollout**!), and CTDE Critic MLP layers.
+  - **Fused 64×64 8-Simdgroup Hardware Matrix Kernel (`sgm_64x64_bias_silu_f16`):** Custom 9.2 KB SRAM `simdgroup_half8x8 → simdgroup_float8x8` GEMM + Bias + SiLU (**1.91× faster** than MPS + elementwise SiLU; **`0.026 ms`** rollout at `B=8192`). Powers Encoder, all `--arch mlp` blocks (enabling a **single `MTLComputeCommandEncoder` for the entire `T`-step GPU rollout**!), Entity MLP, and CTDE Critic MLP layers.
+  - **Permutation-Invariant Entity Multi-Head Cross-Attention (`--entity-obs <E,K,D>`):** 4-wide SIMD-coalesced (`half4`/`float4` + `simd_shuffle_xor`) FlashAttention-style masked Multi-Head Cross-Attention + Masked Mean Pool (`[ego | attn_ctx | mean_pool]`) over variable active entities (`0..32` slots, last feature `> 0.5` = presence mask). Automatically preserves permutation invariance and presence flags under `--obs-rms` (`skip_from = ego_dim`). Solves multi-object shuffled rescue sandboxes at **1.91M SPS** (`100.0%` clear rate) and achieves **87.4% vs 31.6% (`2.77×`) zero-shot generalization** to unseen object counts!
   - **GPU-Private Lossless-Compressed Arenas (`MTLResourceStorageModePrivate`):** Weights FP16 shadow, grads, AdamW moments, activations, and GPU rollout tensors live in `StorageModePrivate` (eliminating CPU cache-coherency snooping and unlocking lossless GPU memory compression), while zero-copy `Shared` arenas carry only live CPU/GPU I/O.
   - **Single-`MTLCommandBuffer` Iterations & `MTLSharedEvent` CPU Ping-Pong:** Steady-state GPU iterations merge Rollout + GAE + Train into **one `MTLCommandBuffer`** (`sync_ms = 0.02–0.04 ms`), and `--backend cpu` encodes the entire `T`-step half-A / half-B ping-pong rollout + bootstrap into **one `MTLCommandBuffer`** synchronized via `MTLSharedEvent` (crushing per-step driver round-trips to boost CPU C11 `ocean_coop_gather` to **1.37M SPS**!).
   - **Dual Backbone Support (`--arch mingru | mlp`):** Choose fused `[MinGRU + Highway]` for partially observable / memory tasks or `--arch mlp` (with fused `sgm_64x64_bias_silu_f16`) for maximum Markov throughput (`14.84M SPS` @ `H=64`, `7.69M SPS` @ `H=128`).
-- **Hard-Task RL Suite (Built-In, Zero External Libraries):**
-  - **Bounded `tanh`-Squashed Continuous Control (`--squash-actions`):** Exact symmetric Jacobian log-prob across Metal rollout, PPO, BC, and JS/C11 runtimes — hitting **4.12M SPS** (`58.66` return) on continuous GPU physics.
+- **Production RL Ergonomics & Hard-Task Suite (Built-In, Zero External Libraries):**
+  - **Adaptive-KL Learning Rate (`--target-kl <float>`):** IsaacGym/`rsl_rl`-style adaptive LR schedule that automatically brakes learning rate on KL spikes (such as curriculum jumps or continuous physics instability) and accelerates when updates are conservative.
+  - **Race-Free Auto-Save Best (`--save-best <ckpt>`) & Zero-Alloc Structured JSONL Logger (`--log <metrics.jsonl>`):** Continuously snapshots the best post-curriculum checkpoint and streams per-iteration SPS, GPU timings, losses, KL, LR, curriculum difficulty, Elo, and custom metrics to JSONL with zero hot-loop heap allocations.
+  - **One-Command Plugin Scaffolder (`--init-env <name> [--metal|--c11]`):** Generates a ready-to-train pure-GPU `.metal` or ABI v3 C11 `.c` plugin template complete with `mp_env_render` and custom telemetry.
+  - **Bounded `tanh`-Squashed Continuous Control (`--squash-actions`):** Exact symmetric Jacobian log-prob across Metal rollout, PPO, BC, and JS/C11 runtimes — hitting **4.12M SPS** (`58.66` return) on continuous thruster tracking and **4.08M SPS** (`99.4%` wind survival, `4.53` waypoints/flight) on 2D Planar Quadrotor racing!
   - **Asymmetric Actor-Critic / CTDE (`critic_obs_dim > 0`):** Decoupled 2-layer SGM-fused privileged critic MLP with online GPU Welford `c_rms`; `--export-infer` automatically strips privileged state for local-obs deployment.
   - **Demo Recording → Behavior Cloning (`--bc`) → KL-Anchored PPO (`--kl-ref`):** Record trajectories (`--record-demos`), pretrain on GPU in **0.035–0.55s**, and fine-tune with analytical reverse-KL anchoring (`--kl-coef`).
   - **Automatic Curriculum (`--curriculum <metric|return>`):** Dynamically ramps `difficulty ∈ [0, 1]` inside both C11 and Metal plugins whenever your tracked metric clears `--curr-target`.
@@ -29,8 +33,8 @@
   - `--record-eval <out.html|out.json>` emits a self-contained **HTML5 Canvas Replay Inspector** comparing Best vs Worst episodes with scrubber, critic `V(s)`, cumulative return, MinGRU `||h||`, actions, and legal masks.
 - **Drop-in Environment Plugins (ABI v3 & Runtime-Compiled `.metal`, Zero Engine Edits):**
   - `--env-lib <path.dylib>`: Zero-copy UMA C11 plugin ABI (`envs/plugin_abi.h`) supporting multi-agent teams, action masking, CTDE `critic_obs`, `difficulty`, live RGBA `mp_plugin_render`, spatial obs shapes, and up to 4 custom telemetry metrics.
-  - `--env-metal <path.metal>`: Runtime-compiled pure-GPU Metal plugin with automatic FP16/FP32 obs (`mp_obs_t`), CTDE (`mp_write_cobs`), masks (`mp_write_mask`), `mp_env_render`, and custom telemetry (`gpu_record_episode_m`).
-- **SIMD-Accelerated Train-to-Deploy in One Command:** Sub-second evaluator (`--eval`, up to **12.61M eval SPS**), v3 inference export (`--export-infer` / `--convert` to `.json` or `.mpw`), and zero-dependency runtimes in **JavaScript/ESM** ([runtime/puffernet.js](runtime/puffernet.js)) and **ARM NEON + AVX2 single-header C11** ([runtime/puffernet.h](runtime/puffernet.h)) with 1–2 ULP vectorized `exp/sigmoid/tanh` and 4×4 register-blocked batched `mp_infer_step_batch` — reaching **1.63M steps/s on a single Apple M4 CPU core (`39.8×` faster than scalar C11!)**.
+  - `--env-metal <path.metal>`: Runtime-compiled pure-GPU Metal plugin with automatic FP16/FP32 obs (`mp_obs_t`), `@mp_env entity_obs=E,K,D` auto-detection, CTDE (`mp_write_cobs`), masks (`mp_write_mask`), `mp_env_render`, and custom telemetry (`gpu_record_episode_m`).
+- **SIMD-Accelerated Train-to-Deploy in One Command:** Sub-second evaluator (`--eval`, up to **12.61M eval SPS**), v4 inference export (`--export-infer` / `--convert` to `.json` or `.mpw` with Conv2D + Entity Cross-Attention + MinGRU/MLP), and zero-dependency runtimes in **JavaScript/ESM** ([runtime/puffernet.js](runtime/puffernet.js)) and **ARM NEON + AVX2 single-header C11** ([runtime/puffernet.h](runtime/puffernet.h)) with 1–2 ULP vectorized `exp/sigmoid/tanh` and 4×4 register-blocked batched `mp_infer_step_batch` — reaching **1.63M steps/s on a single Apple M4 CPU core (`39.8×` vs scalar C11)** and **365K steps/s (`2.74 µs/step`)** for full 4-head Entity Cross-Attention!
 - **Zero Python, PyTorch, MLX, or third-party dependencies.** Compiles cleanly with Apple Clang (`clang++ -O3 -std=c++20 -fobjc-arc -Wall -Wextra -fno-exceptions`) linking only Apple system frameworks (`Metal`, `MetalPerformanceShaders`, `Foundation`, `Accelerate`), with **zero dynamic heap or GPU allocations inside training/rollout/eval hot loops**.
 
 ---
@@ -39,11 +43,11 @@
 
 ```text
 metalpuffer/
-├── Makefile                    # Builds `metalpuffer`, validates 94 shaders, builds `make examples`
+├── Makefile                    # Builds `metalpuffer`, validates 102 shaders, builds `make examples`
 ├── README.md                   # Architecture, plugin guide, CLI flags, Apple M4 benchmarks
 ├── shaders/
-│   ├── common.h                # Shared structs, ActionSpec/ConvParams/SgmGemmParams, MPDemoHeader, PCG32 RNG
-│   ├── puffernet.metal         # Fused sgm_64x64_bias_silu_f16, Hybrid Conv2D, MinGRU+Highway, obs_rms, sampler
+│   ├── common.h                # Shared structs, ActionSpec/ConvParams/EntityParams/SgmGemmParams, PCG32 RNG
+│   ├── puffernet.metal         # Fused sgm_64x64_bias_silu_f16, SIMD-coalesced Entity MHA, Hybrid Conv2D, MinGRU+Highway, obs_rms
 │   ├── ppo.metal               # Fused GAE, PPO + KL-Anchor + BC loss/grads (Discrete/MD/Cont/ContTanh), AdamW
 │   └── envs.metal              # Pure GPU-resident built-ins: squared, snake, breakout + custom telemetry helper
 ├── envs/
@@ -51,30 +55,71 @@ metalpuffer/
 │   ├── plugin_abi.h            # Drop-in --env-lib (.dylib) ABI v3 (CTDE, difficulty, RGBA render, masks, telemetry)
 │   ├── squared.h / snake.h / breakout.h
 ├── runtime/
-│   ├── puffernet.js            # Zero-dependency Browser & Node.js ESM runtime (.json/.mpw v1–v3, MLP & MinGRU)
-│   └── puffernet.h             # Zero-dependency C11 runtime (ARM NEON / AVX2 / 4x4 Batched SGEMM, .mpw v1–v3)
+│   ├── puffernet.js            # Zero-dependency Browser & Node.js ESM runtime (.json/.mpw v1–v4, EntityAttn, Conv2D, MLP & MinGRU)
+│   └── puffernet.h             # Zero-dependency C11 runtime (ARM NEON / AVX2 / 4x4 Batched SGEMM, .mpw v1–v4, EntityAttn)
 ├── examples/
 │   ├── ocean_coop_gather.c     # ABI v3 2-agent Co-op: CTDE(22) + Auto-Curriculum + Masking + RGBA render + rescue_rate
+│   ├── gpu_sandbox_coop.metal  # Pure-GPU Multi-Object Shuffled Cargo Rescue (entity_obs=8,8,8 + Curriculum + RGBA render)
+│   ├── gpu_quadrotor.metal     # Pure-GPU 2D Planar Quadrotor Hover & Waypoint Racing (continuous_tanh(2) + Wind + RGBA render)
 │   ├── gpu_pointmass.metal     # Continuous 2D thruster + drift currents + RGBA render (.metal)
 │   ├── gpu_duel_arena.metal    # Pure-GPU 1v1 "Sumo Dash Arena" + Self-Play + Masking + RGBA render (.metal)
 │   └── gpu_predator_prey.metal # Pure-GPU 1v1 Asymmetric Predator vs Prey (--num-policies 2) + pillar + RGBA render (.metal)
 └── src/
-    ├── main.mm                 # CLI parser (--arch mingru|mlp), hardware probe, --bc / --eval / --convert / dispatch
+    ├── main.mm                 # CLI parser, --init-env scaffolder, --bc / --eval / --convert / dispatch
     ├── arena.hpp               # Static contiguous Shared & Private (GPU-compressed) bump allocators + Blit clear
-    ├── metal_ctx.hpp           # MTLDevice, 94 pipelines, ActionSpec, ConvSpec, CpuPlugin(v3) & GpuMetalPlugin loaders
-    ├── network.mm              # PufferNet (Hybrid Conv2D -> SGM MLP or MinGRU+Highway -> Actor + SGM CTDE Critic), v7 ckpt
-    ├── ppo.mm                  # Single-CmdBuf GPU, Single-Encoder MLP rollout, MTLSharedEvent CPU ping-pong, Self-Play, BC, Eval
+    ├── metal_ctx.hpp           # MTLDevice, 102 pipelines, ActionSpec, ConvSpec, EntitySpec, CpuPlugin(v3) & GpuMetalPlugin loaders
+    ├── network.mm              # PufferNet (EntityAttn / Hybrid Conv2D -> SGM MLP or MinGRU+Highway -> Actor + SGM CTDE Critic), v8 ckpt
+    ├── ppo.mm                  # Single-CmdBuf GPU, Adaptive-KL LR, --save-best, zero-alloc JSONL --log, MTLSharedEvent CPU, Self-Play, BC, Eval
     ├── replay_inspector.hpp    # Base64 RGBA encoder, built-in renderers, self-contained HTML5 Replay Inspector emitter
     ├── protein.mm              # Pareto-frontier hyperparameter sweeper (time vs return)
     ├── dashboard.mm            # Live ANSI TUI + POSIX-socket HTTP/SSE Canvas dashboard (live plugin RGBA, diff, Elo)
-    └── tests.mm                # 22-way fp64 gradcheck + SGM multi-tile parity + CPU/GPU env parity + M4 stage profiler
+    └── tests.mm                # 24-way fp64 gradcheck + Entity invariance + SGM multi-tile parity + CPU/GPU env parity + M4 stage profiler
 ```
 
 ---
 
-## Drop-in Plugins, Hard-Task RL, Co-Evolution & Deployment
+## Drop-in Plugins, Entity Attention, Hard-Task RL & Deployment
 
-### 1. Asymmetric CTDE + Auto-Curriculum + Single-CmdBuf `MTLSharedEvent` Ping-Pong (`--env-lib`, ABI v3)
+### 1. Permutation-Invariant Entity Cross-Attention (`--entity-obs <E,K,D>`) & Zero-Shot Generalization
+For multi-object sandboxes, games, and swarms where objects appear/disappear or change slot order, pack observations as `[ego (ego_dim) | entity_0 (ent_dim) | ... | entity_{K-1} (ent_dim)]` with the last feature of each entity slot as its active mask (`1.0` active, `0.0` inactive). Declare `@mp_env entity_obs=8,8,8` in a `.metal` plugin or pass `--entity-obs 8,8,8`:
+
+```bash
+# Multi-Object Shuffled Cargo Rescue: 1.91M SPS, 20M steps in 10.48s -> diff 1.00, 100.0% clear (5.00/5 crates!)
+./metalpuffer --env-metal examples/gpu_sandbox_coop.metal --arch mlp --layers 1 --hidden 128 \
+  --entity-embed 32 --entity-heads 4 --num-envs 4096 --bptt 32 --epochs 1 --minibatches 4 \
+  --obs-rms --symlog --target-kl 0.015 --curriculum clear_rate --curr-target 0.75 --curr-step 0.25 \
+  --total-steps 20000000 --save-best sandbox_best.ckpt --log sandbox.jsonl --export-infer sandbox.mpw
+
+# Evaluate at max difficulty (5 crates + 3 drifting hazards, randomly shuffled across 8 slots) + Replay Inspector
+./metalpuffer --env-metal examples/gpu_sandbox_coop.metal --eval sandbox_best.ckpt \
+  --difficulty 1.0 --episodes 500 --record-eval sandbox_replay.html
+
+# Compare against flat MLP baseline by explicitly disabling entity attention (--entity-obs 0,0,0)
+./metalpuffer --env-metal examples/gpu_sandbox_coop.metal --entity-obs 0,0,0 --arch mlp --layers 1 \
+  --num-envs 4096 --bptt 32 --obs-rms --symlog --target-kl 0.015 --total-steps 16000000
+```
+
+### 2. 2D Planar Quadrotor Physics + Adaptive-KL (`--target-kl`) + `--save-best` + `--log` + `--init-env`
+In [examples/gpu_quadrotor.metal](examples/gpu_quadrotor.metal), a dual-rotor quadrotor fights gravity (`9.81 m/s²`), pitch dynamics, and curriculum wind gusts up to `±2.6 m/s²`. `--target-kl 0.015` automatically brakes learning rate on curriculum transitions and re-accelerates once stabilized:
+
+```bash
+# 4.08M SPS, 24M steps in 5.90s -> diff 1.00, 99.4% wind survival, 4.53 waypoints/flight!
+./metalpuffer --env-metal examples/gpu_quadrotor.metal --arch mlp --layers 1 --hidden 128 \
+  --num-envs 4096 --bptt 32 --epochs 2 --minibatches 4 --obs-rms --symlog --squash-actions \
+  --target-kl 0.015 --curriculum waypoints --curr-target 2.5 --curr-step 0.25 \
+  --lr 3e-3 --ent-coef 0.005 --total-steps 24000000 \
+  --save-best quad_best.ckpt --log quad.jsonl --export-infer quad.mpw
+
+# Evaluate under max wind gusts (diff=1.0) + interactive HTML5 Replay Inspector
+./metalpuffer --env-metal examples/gpu_quadrotor.metal --eval quad_best.ckpt \
+  --difficulty 1.0 --episodes 500 --record-eval quad_replay.html
+
+# Scaffold your own drop-in GPU (.metal) or C11 (.c) environment in 1 second:
+./metalpuffer --init-env my_sim          # Creates ready-to-train my_sim.metal (with mp_env_render)
+./metalpuffer --init-env my_sim --c11    # Creates ready-to-compile ABI v3 my_sim.c
+```
+
+### 3. Asymmetric CTDE + Auto-Curriculum + Single-CmdBuf `MTLSharedEvent` Ping-Pong (`--env-lib`, ABI v3)
 Include `envs/plugin_abi.h` and export `mp_plugin_spec`, `mp_plugin_init`, `mp_plugin_step`, and optional `mp_plugin_render`. In [examples/ocean_coop_gather.c](examples/ocean_coop_gather.c), the Actor sees 18 local ego-relative features while the CTDE Critic sees 22 privileged global features, `--curriculum rescue_rate` ramps ocean currents past solo-towing strength, and `MTLSharedEvent` single-command-buffer ping-pong drives **1.37M SPS** (MLP-1) / **743K SPS** (MinGRU):
 
 ```bash
@@ -90,7 +135,7 @@ make examples
   --difficulty 1.0 --episodes 500 --record-eval coop_replay.html
 ```
 
-### 2. Squashed Continuous Control → Demo Record → Behavior Cloning → KL-Anchored PPO
+### 4. Squashed Continuous Control → Demo Record → Behavior Cloning → KL-Anchored PPO
 Train bounded `tanh`-squashed continuous policies (`--squash-actions`), record trajectories (`--record-demos`), pretrain a fresh policy with GPU Behavior Cloning (`--bc`), and fine-tune with reverse-KL anchoring (`--kl-ref` + `--kl-coef`):
 
 ```bash
@@ -113,7 +158,7 @@ Train bounded `tanh`-squashed continuous policies (`--squash-actions`), record t
   --kl-coef 0.02 --num-envs 4096 --bptt 32 --epochs 1 --lr 1e-3 --total-steps 8000000 --save pm_kl.ckpt
 ```
 
-### 3. Pure-GPU Self-Play (`--self-play`) & Heterogeneous Co-Evolution (`--num-policies K`)
+### 5. Pure-GPU Self-Play (`--self-play`) & Heterogeneous Co-Evolution (`--num-policies K`)
 ```bash
 # Symmetric 1v1 PFSP Self-Play League (9.95M SPS, 16M steps in 1.62s, Elo 1218)
 ./metalpuffer --env-metal examples/gpu_duel_arena.metal --arch mlp --layers 1 --self-play \
@@ -130,7 +175,7 @@ Train bounded `tanh`-squashed continuous policies (`--squash-actions`), record t
   --eval tag.ckpt --eval-opp tag.ckpt.p1 --episodes 500 --record-eval tag_replay.html
 ```
 
-### 4. Ultra-High-SPS Built-In GPU Training & Hybrid Conv2D (`--obs-shape C,H,W`)
+### 6. Ultra-High-SPS Built-In GPU Training & Hybrid Conv2D (`--obs-shape C,H,W`)
 ```bash
 # 14.84M SPS on squared (MLP-1 H=64, 16M steps in 1.09s -> 0.925 return!)
 ./metalpuffer --env squared --arch mlp --layers 1 --hidden 64 --backend gpu \
@@ -146,15 +191,15 @@ Train bounded `tanh`-squashed continuous policies (`--squash-actions`), record t
   --save snake_conv.ckpt --export-infer snake_conv.mpw
 ```
 
-### 5. Deploy Anywhere (Browser / Node.js / ARM NEON & AVX2 C11)
-Export directly during training (`--export-infer model.json` or `model.mpw`) or convert any saved v7 checkpoint offline (`./metalpuffer --convert model.ckpt model.mpw`). CTDE models automatically export the actor-only local-obs network:
+### 7. Deploy Anywhere (Browser / Node.js / ARM NEON & AVX2 C11)
+Export directly during training (`--export-infer model.json` or `model.mpw`) or convert any saved v7/v8 checkpoint offline (`./metalpuffer --convert model.ckpt model.mpw`). CTDE models automatically export the actor-only local-obs network, and Entity Cross-Attention models export seamlessly to v4 `.mpw` / `.json`:
 
 ```js
-// Browser or Node.js (zero dependencies, supports both MinGRU & MLP v1–v3)
+// Browser or Node.js (zero dependencies, supports MinGRU, MLP, Conv2D & Entity Cross-Attention v1–v4)
 import { PufferNet } from './runtime/puffernet.js';
 
-const net = PufferNet.fromJSON(await fetch('./coop_ctde.json').then(r => r.json()));
-// Or binary v3: const net = PufferNet.fromMPW(await fetch('./coop_ctde.mpw').then(r => r.arrayBuffer()));
+const net = PufferNet.fromJSON(await fetch('./sandbox.json').then(r => r.json()));
+// Or binary v4: const net = PufferNet.fromMPW(await fetch('./sandbox.mpw').then(r => r.arrayBuffer()));
 const state = net.createState();
 const { actions, value } = net.step(obsFloat32, state, {
   done: false,
@@ -170,10 +215,10 @@ const { actions, value } = net.step(obsFloat32, state, {
 MPInferNet net;
 MPInferState st;
 MPInferOut out;
-mp_infer_load_mpw("coop_ctde.mpw", &net);
+mp_infer_load_mpw("sandbox.mpw", &net);
 mp_infer_state_init(&net, &st, 42ULL);
 
-// Single-agent (1.61 us/step MLP-1 | 5.16 us/step MinGRU on Apple M4)
+// Single-agent (1.61 us/step MLP-1 | 2.74 us/step 4-Head Entity Attn | 5.16 us/step MinGRU on M4)
 mp_infer_step_masked(&net, &st, obs, legal_mask, /*done=*/0, /*deterministic=*/1, &out);
 
 // High-throughput 4x4 NEON SGEMM batched inference (0.61 us/agent = 1.63M steps/s on 1 core!)
@@ -191,9 +236,10 @@ mp_infer_step_batch(&net, states, obs_batch, masks_batch, dones_batch, /*B=*/64,
 - **Single-Kernel Global L2 Clip + AdamW + FP16 Shadow Sync:** Executes over flat `total_params` in **`0.010–0.017 ms`** on Apple M4.
 
 ### 2. Hybrid Hardware-Matrix PufferNet (`src/network.mm`, `shaders/puffernet.metal`)
-- **Fused `sgm_64x64_bias_silu_f16`:** Custom 8-simdgroup 64×64 FP16→FP32 hardware matrix kernel using only 9.2 KB threadgroup SRAM (3 TGs/core occupancy) with fused bias + SiLU epilogue (`0.225–0.500 ms` @ `N=32768`, `0.026 ms` @ `B=8192`). Drives Encoder, all `--arch mlp` blocks, and CTDE Critic MLP layers.
+- **Fused `sgm_64x64_bias_silu_f16`:** Custom 8-simdgroup 64×64 FP16→FP32 hardware matrix kernel using only 9.2 KB threadgroup SRAM (3 TGs/core occupancy) with fused bias + SiLU epilogue (`0.225–0.500 ms` @ `N=32768`, `0.026 ms` @ `B=8192`). Drives Encoder, all `--arch mlp` blocks, Entity MLP, and CTDE Critic MLP layers.
+- **SIMD-Coalesced Entity Multi-Head Cross-Attention (`entity_mha_fwd/bwd[_f16]`):** 1 thread per `half4`/`float4` channel (128-byte coalesced cacheline bursts across contiguous lanes) with sub-simdgroup `simd_shuffle_xor` dot products (zero threadgroup barriers, zero register spills) + masked mean pooling (`[ego | attn_ctx | mean_pool]`). Leaves entity feature columns un-normalized under `--obs-rms` (`skip_from = ego_dim`) to guarantee exact slot-permutation invariance and untouched `0/1` presence masks across Metal, C11, and JS.
 - **Mixed-Precision Design (`--fp16` default, `--fp32` toggle):** Activations and hidden states use `float16`; master weights, `log_std`, `obs_rms`/`c_rms`, AdamW moments, GAE, PPO/KL/BC ratios, and `dW`/`db` accumulations remain in `float32` (`MPSMatrixMultiplication` `FP16 × FP16 → FP32`).
-- **Dual Backbone (`--arch mingru | mlp`) + Hybrid Conv2D + CTDE:** Choose fused `[MinGRU + Highway]` (`W_blk [3*H, H]`) for recurrent memory or `--arch mlp` (`W_blk [H, H]`) for maximum Markov throughput, with optional SRAM-tiled/MPS-GEMM Conv2D and decoupled CTDE Critic.
+- **Dual Backbone (`--arch mingru | mlp`) + Hybrid Conv2D + CTDE:** Choose fused `[MinGRU + Highway]` (`W_blk [3*H, H]`) for recurrent memory or `--arch mlp` (`W_blk [H, H]`) for maximum Markov throughput, with optional Entity Cross-Attention or SRAM-tiled/MPS-GEMM Conv2D and decoupled CTDE Critic.
 
 ### 3. Single-CmdBuf GPU Pipelining & `MTLSharedEvent` CPU Ping-Pong (`src/ppo.mm`)
 - **`--backend gpu`:** Steady-state iterations encode **Rollout + GAE + PPO Train** into a **single `MTLCommandBuffer`** (overlapped 1-deep with CPU encoding, `sync_ms = 0.02–0.04 ms`). In `--arch mlp` FP16 mode, the entire $T$-step rollout + bootstrap runs inside **one single `MTLComputeCommandEncoder`** with zero MPS encoder switches!
@@ -205,11 +251,11 @@ mp_infer_step_batch(&net, states, obs_batch, masks_batch, dones_batch, /*B=*/64,
 ## Build
 
 ```bash
-make clean && make          # Core engine + validates all 94 Metal compute pipelines (0 warnings)
+make clean && make          # Core engine + validates all 102 Metal compute pipelines (0 warnings)
 make examples               # Builds examples/ocean_coop_gather.dylib (ABI v3)
 ```
 
-If Xcode's offline Metal compiler (`xcrun metal` / `metallib`) is installed, `make` builds `default.metallib`; on CommandLineTools-only macOS, `make` validates all 94 compute pipelines via Metal's runtime compiler (`./metalpuffer --compile-shaders`) with zero warnings.
+If Xcode's offline Metal compiler (`xcrun metal` / `metallib`) is installed, `make` builds `default.metallib`; on CommandLineTools-only macOS, `make` validates all 102 compute pipelines via Metal's runtime compiler (`./metalpuffer --compile-shaders`) with zero warnings.
 
 ---
 
@@ -217,12 +263,14 @@ If Xcode's offline Metal compiler (`xcrun metal` / `metallib`) is installed, `ma
 
 **Test Machine:** Apple M4 (4P + 6E CPU cores, 10-core Apple M4 GPU, 16.0 GB LPDDR5X Unified RAM, macOS Darwin 25.5.0 arm64, Apple Clang 21.0.0)
 
-### 1. 22-Way Numerical Gradient Verification + SGM Multi-Tile Parity (`./metalpuffer --test-grad`)
+### 1. 24-Way Numerical Gradient Verification + Entity Invariance + SGM Multi-Tile Parity (`./metalpuffer --test-grad`)
 Central finite differences (`eps = 1e-4`) computed in CPU `fp64` with mid-sequence `done = 1` resets and active PPO policy/value clipping across every differentiable kernel in the engine:
 
 | Configuration | Precision | Worst Metric | Status |
 |---|---|---:|:---:|
 | **`sgm_64x64_bias_silu_f16` multi-tile (`137×128×132`)** | FP16→FP32 | `max_pre = 4.303e-04`, `max_out = 3.724e-04` | **PASS** |
+| **Entity Permutation Invariance & Zero Mask Leak** | FP32 / FP16 | `perm = 2.328e-10 / 0.000e+00`, `leak = 0.000e+00` | **PASS** |
+| **`entity_attn(ego=4, K=4×4, d=8, h=2) + mlp`** | FP32 / FP16 | `max_rel = 2.153e-05` / `rel_l2 = 2.092e-03` | **PASS** |
 | **`mlp(L=2, H=16) + symlog` (`sgm` in FP16)** | FP32 / FP16 | `max_rel = 2.432e-05` / `rel_l2 = 1.032e-03` | **PASS** |
 | `discrete(4)` | FP32 / FP16 | `max_rel = 1.240e-05` / `rel_l2 = 6.183e-04` | **PASS** |
 | `multidiscrete(5,2,3)` | FP32 / FP16 | `max_rel = 1.674e-05` / `rel_l2 = 7.413e-04` | **PASS** |
@@ -234,26 +282,35 @@ Central finite differences (`eps = 1e-4`) computed in CPU `fp64` with mid-sequen
 | `kl_ppo + mask + MD(5,2)` / `kl_ppo + cont_tanh(3)` | FP32 / FP16 | `max_rel = 2.345e-05` / `rel_l2 = 1.993e-03` | **PASS** |
 | `bc_loss + mask + MD(5,2)` / `bc_loss + cont_tanh(3)` | FP32 / FP16 | `max_rel = 4.744e-05` / `rel_l2 = 6.555e-04` | **PASS** |
 
-### 2. Standalone C11 NEON Runtime Speedup & 3-Way Parity (`runtime/puffernet.h` `-Werror` vs `runtime/puffernet.js`)
+### 2. Entity Cross-Attention vs Flat MLP — Zero-Shot Generalization (`gpu_sandbox_coop.metal`)
+Both models trained **only at `difficulty = 0.0` (2 crates + 1 hazard randomly shuffled across 8 slots)** for 16M steps (`seed=42`, `--target-kl 0.015 --obs-rms --symlog`), then evaluated deterministically over 500 episodes on **unseen `difficulty = 1.0` (5 crates + 3 drifting hazards = all 8 slots active!)**:
+
+| Model (`H=128, L=1`) | Steps to 98%+ Clear (`diff=0.0`) | In-Dist Eval (`diff=0.0`: 3 objects) | **Zero-Shot OOD Eval (`diff=1.0`: 8 objects!)** |
+|---|---:|---:|---:|
+| Flat MLP (`--entity-obs 0,0,0`) | `7.2M` steps | Return `11.79` · `2.00/2` crates · `100.0%` clear | Return `10.50` · `3.47/5` crates · **`31.6%` clear** |
+| **Entity Cross-Attention (`d=64, h=4`)** | **`2.88M` steps (`2.5×` faster!)** | Return **`12.43`** · `2.00/2` crates · `100.0%` clear | Return **`21.42` (`+104%`)** · **`4.85/5` crates** · **`87.4%` clear (`2.77×`!)** |
+
+### 3. Standalone C11 NEON Runtime Speedup & v4 Parity (`runtime/puffernet.h` `-Werror` vs `runtime/puffernet.js`)
 Compiled strictly with `clang -std=c11 -O3 -Wall -Wextra -Werror`. Vectorized degree-6 NEON `exp4` / `sigmoid4` / `tanh4` matches IEEE-754 `libm` to **1–2 ULPs** (`exp4 rel = 2.53e-07`, `sigmoid4/tanh4 abs = 1.19e-07`):
 
-| Model (`H=128`) | Mode | Single-Core Latency | Single-Core Throughput | Speedup vs Scalar | Single vs Batch Parity | Mismatches |
+| Model (`H=128` / Entity `H=64`) | Mode | Single-Core Latency | Single-Core Throughput | Speedup vs Scalar | Parity / Perm Diff | Mismatches |
 |---|---|---:|---:|---:|---:|:---:|
 | `MinGRU (L=2)` | Scalar C11 (baseline) | `24.26 µs/step` | `41,220 steps/s` | `1.0×` | — | — |
 | `MinGRU (L=2)` | **NEON Single-Agent** | **`5.16 µs/step`** | **`193,753 steps/s`** | **`4.7×`** | `4.77e-07` | `0` |
 | `MinGRU (L=2)` | **NEON Batched (`B=64`)** | **`2.49 µs/agent`** | **`401,518 steps/s`** | **`9.7×`** | `4.77e-07` | `0` |
+| **`Entity-Attn (4H, d=64)`** | **NEON Single-Agent (v4)** | **`2.74 µs/step`** | **`365,000 steps/s`** | — | `perm = 1.49e-08` | `0` |
 | `MLP (L=1)` | **NEON Single-Agent** | **`1.61 µs/step`** | **`621,601 steps/s`** | **`15.1×`** | `1.43e-06` | `0` |
 | `MLP (L=1)` | **NEON Batched (`B=64`)** | **`0.61 µs/agent`** | **`1,629,494 steps/s`** | **`39.8×`** | `1.43e-06` | `0` |
 
-Cross-runtime JS (`.json` vs `.mpw` v3) parity: `1.19e-07` (`MinGRU`) / `4.77e-07` (`MLP`), **0 action mismatches** across C11 NEON, JS `.mpw`, and JS `.json`.
+Cross-runtime JS (`.json` vs `.mpw` v4) parity: `1.40e-08` (`Entity-Attn`, `perm = 0.00e+00`), `1.19e-07` (`MinGRU`), `4.77e-07` (`MLP`) — **0 action mismatches** across C11 NEON, JS `.mpw`, and JS `.json`.
 
-### 3. CPU vs GPU Environment Parity & Raw Stepping (`./metalpuffer --test-env`)
+### 4. CPU vs GPU Environment Parity & Raw Stepping (`./metalpuffer --test-env`)
 1,000-step parity (64 envs, identical seeds & actions):
-- `squared`: `obs_diff = 0.00e+00`, `rew_diff = 0.00e+00`, `done_diff = 0.00e+00`, `episodes = 1022/1022` — **PASS** (`1.20B SPS` raw GPU @ 16,384 envs)
+- `squared`: `obs_diff = 0.00e+00`, `rew_diff = 0.00e+00`, `done_diff = 0.00e+00`, `episodes = 1022/1022` — **PASS** (`2.08B SPS` raw GPU @ 16,384 envs)
 - `snake`: `obs_diff = 0.00e+00`, `rew_diff = 0.00e+00`, `done_diff = 0.00e+00`, `episodes = 3149/3149` — **PASS**
-- `breakout`: `obs_diff = 0.00e+00`, `rew_diff = 0.00e+00`, `done_diff = 0.00e+00`, `episodes = 1102/1102` — **PASS** (`590M SPS` raw GPU @ 16,384 envs)
+- `breakout`: `obs_diff = 0.00e+00`, `rew_diff = 0.00e+00`, `done_diff = 0.00e+00`, `episodes = 1102/1102` — **PASS** (`550M SPS` raw GPU @ 16,384 envs)
 
-### 4. End-to-End RL Convergence, Throughput & `--eval` Benchmarks (Apple M4)
+### 5. End-to-End RL Convergence, Throughput & `--eval` Benchmarks (Apple M4)
 All runs use `gamma = 0.99`, `gae_lambda = 0.95`, `minibatches = 4`, zero NaNs:
 
 | Benchmark | Arch / Mode / Features | Wall Time | Total SPS | Train Metric | Eval / Notes | NaNs |
@@ -264,7 +321,9 @@ All runs use `gamma = 0.99`, `gae_lambda = 0.95`, `minibatches = 4`, zero NaNs:
 | **`gpu_predator_prey.metal` (Co-Evolve ×2)** | `--arch mlp --layers 1 --num-policies 2, 4096×32, 16M, ep=1` | **2.32 s** | **6,938,406** | **2 independent nets** (`catch=0.984`) | **3.11×** vs MinGRU co-evolution | 0 |
 | **`breakout` (GPU MLP-1, `H=128`)** | `--arch mlp --layers 1, 4096×32, 24M, ep=2` | **5.70 s** | **4,233,546** | **20.184** (pk `20.217`, `len 974.8`) | **5.55M SPS** @ `8192×32 ep=1` | 0 |
 | **`gpu_pointmass.metal` (Squashed Tanh)** | `--arch mlp --layers 1 --squash-actions --obs-rms --symlog, 16M, ep=2` | **3.92 s** | **4,115,510** | **58.657** (pk `58.657`) | Exact tanh-Jacobian continuous | 0 |
+| **`gpu_quadrotor.metal` (2D Quadrotor)** | `--arch mlp --squash-actions --target-kl 0.015 --curriculum waypoints, 24M, ep=2` | **5.90 s** | **4,084,287** | **`diff: 0.00→1.00`**, **`wp=4.28`**, **`alive=99.8%`** | Eval @ `diff=1.0`: **`38.18 ± 5.99`**, **`4.53` wp**, **`99.4%` alive** | 0 |
 | **`squared` (GPU MinGRU, `L=2 H=128`)** | `8192×16, 8M, ep=1, Private + SGM Enc` | **3.61 s** | **2,252,777** | **0.924** (pk `0.925`, `len 7.6`) | **0.919 ± 0.018** (`4.61M eval SPS`) | 0 |
+| **`gpu_sandbox_coop.metal` (Entity Attn)** | `entity(8,8×8,d=32,h=4) + --target-kl 0.015 + Curriculum, 20M, ep=1` | **10.48 s** | **1,913,385** | **`diff: 0.00→1.00`**, **`5.00/5`**, **`100.0%` clear** | Eval @ `diff=1.0`: **`20.65 ± 2.80`**, **`5.00/5`**, **`100.0%` clear** | 0 |
 | **`ocean_coop_gather.dylib` (CPU MLP-1)** | `MTLSharedEvent + CTDE(18/22) + Curriculum + MD(5,2)+mask, 2048×32, 6M` | **4.41 s** | **1,368,117** | **`diff: 0.00→1.00`**, **`rescue=1.000`** | **5.244** (pk `5.300`), **2.38×** speedup | 0 |
 | **`ocean_coop_gather.dylib` (CPU MinGRU)** | `MTLSharedEvent + CTDE(18/22) + Curriculum + MD(5,2)+mask, 2048×32, 6M` | **8.11 s** | **743,422** | **`diff: 0.00→1.00`**, **`rescue=1.000`** | **5.244** (pk `5.298`), **+30%** vs multi-cmdbuf | 0 |
 | **`snake` Hybrid Conv2D (`MLP-1` / `MinGRU`)** | `MPS-GEMM Conv2D 3×12×12+16 + symlog, 4096×32, 16M, ep=1` | **29.24 s** | **551,371** | **22.459** (`MinGRU ep=2`: **29.977**, pk **`30.359`**!) | `MinGRU ep=1`: **471K SPS** (`23.84` food/ep) | 0 |
@@ -273,12 +332,12 @@ All runs use `gamma = 0.99`, `gae_lambda = 0.95`, `minibatches = 4`, zero NaNs:
 
 ## CLI Flag Reference
 
-- **Environments & Plugins:** `--env <squared|snake|breakout>`, `--env-lib <path.dylib>`, `--env-metal <path.metal>`, `--backend <gpu|cpu>`
+- **Environments, Plugins & Scaffolding:** `--env <squared|snake|breakout>`, `--env-lib <path.dylib>`, `--env-metal <path.metal>`, `--backend <gpu|cpu>`, `--init-env <name> [--metal|--c11]`
 - **Backbone & Precision:** `--arch <mingru|mlp>`, `--fp16` (default), `--fp32`, `--obs-rms`, `--symlog`, `--squash-actions`
-- **Architecture & Rollout:** `--obs-shape <C,H,W>`, `--num-envs <N>`, `--bptt <T>`, `--hidden <H>`, `--layers <L>`, `--epochs <E>`, `--minibatches <M>`, `--total-steps <S>`, `--async`, `--seed <u64>`
+- **Encoders & Rollout:** `--obs-shape <C,H,W>`, `--entity-obs <E,K,D>`, `--entity-embed <Dm>`, `--entity-heads <nH>`, `--num-envs <N>`, `--bptt <T>`, `--hidden <H>`, `--layers <L>`, `--epochs <E>`, `--minibatches <M>`, `--total-steps <S>`, `--async`, `--seed <u64>`
 - **Imitation Learning & KL-Anchored PPO:** `--bc <demos.bin>`, `--bc-epochs <E>`, `--kl-ref <ckpt>`, `--kl-coef <float>`, `--record-demos <out.bin>`
 - **Automatic Curriculum:** `--curriculum <metric|return>`, `--curr-target <float>`, `--curr-step <float>`, `--difficulty <float>`
 - **Self-Play & Multi-Policy Co-Evolution:** `--self-play`, `--sp-pool <N>`, `--sp-every <I>`, `--num-policies <K>`, `--eval-opp <ckpt>`
-- **PPO / Optimizer:** `--lr`, `--gamma`, `--gae-lambda`, `--clip-coef`, `--vf-coef`, `--ent-coef`, `--max-grad-norm`, `--wd`, `--no-anneal`
-- **Checkpoints, Eval, Replay & Export:** `--save <ckpt>`, `--load <ckpt>`, `--eval [ckpt]`, `--episodes <N>`, `--deterministic` / `--stochastic`, `--record-eval <out.html|out.json>`, `--export-infer <out.json|out.mpw>`, `--convert <ckpt> <out.json|out.mpw>`
+- **PPO / Optimizer:** `--lr`, `--target-kl <float>`, `--gamma`, `--gae-lambda`, `--clip-coef`, `--vf-coef`, `--ent-coef`, `--max-grad-norm`, `--wd`, `--no-anneal`
+- **Checkpoints, Logging, Eval, Replay & Export:** `--save <ckpt>`, `--save-best <ckpt>`, `--log <metrics.jsonl>`, `--load <ckpt>`, `--eval [ckpt]`, `--episodes <N>`, `--deterministic` / `--stochastic`, `--record-eval <out.html|out.json>`, `--export-infer <out.json|out.mpw>`, `--convert <ckpt> <out.json|out.mpw>`
 - **Observability & Tuning:** `--sweep <trials>`, `--web <port>` (live Canvas + SSE plugin RGBA streaming), `--no-tui`, `--profile`

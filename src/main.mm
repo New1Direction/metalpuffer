@@ -26,16 +26,248 @@ static int64_t sysctl_i64(const char* name) {
     return val;
 }
 
-static bool parse_obs_shape(const std::string& s, uint32_t& c, uint32_t& h, uint32_t& w) {
+static bool parse_triple_u32(const std::string& s, uint32_t& a, uint32_t& b, uint32_t& c, bool allow_zero) {
     std::istringstream ss(s);
     std::string tok;
     std::vector<uint32_t> vals;
     while (std::getline(ss, tok, ',')) {
         if (!tok.empty()) vals.push_back(static_cast<uint32_t>(std::strtoul(tok.c_str(), nullptr, 10)));
     }
-    if (vals.size() != 3 || vals[0] == 0 || vals[1] == 0 || vals[2] == 0) return false;
-    c = vals[0]; h = vals[1]; w = vals[2];
+    if (vals.size() != 3) return false;
+    if (!allow_zero && (vals[0] == 0 || vals[1] == 0 || vals[2] == 0)) return false;
+    a = vals[0]; b = vals[1]; c = vals[2];
     return true;
+}
+
+static int scaffold_env_plugin(const std::string& raw_target, bool is_c11) {
+    std::string out_path = raw_target;
+    const char* ext = is_c11 ? ".c" : ".metal";
+    size_t ext_len = std::strlen(ext);
+    if (out_path.size() < ext_len || out_path.compare(out_path.size() - ext_len, ext_len, ext) != 0) {
+        out_path += ext;
+    }
+    size_t slash = out_path.find_last_of('/');
+    std::string base = (slash == std::string::npos) ? out_path : out_path.substr(slash + 1);
+    size_t dot = base.find_last_of('.');
+    if (dot != std::string::npos) base = base.substr(0, dot);
+    std::string ename;
+    for (char ch : base) {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_') {
+            ename.push_back(ch);
+        } else {
+            ename.push_back('_');
+        }
+    }
+    if (ename.empty()) ename = "custom_env";
+
+    FILE* f = std::fopen(out_path.c_str(), "wb");
+    if (!f) {
+        std::fprintf(stderr, "[metalpuffer] ERROR: cannot create '%s'\n", out_path.c_str());
+        return 1;
+    }
+
+    if (!is_c11) {
+        std::fprintf(f,
+            "// @mp_env name=%s obs_dim=6 action_type=discrete action_dim=5 state_bytes=48 metrics=reached\n"
+            "//\n"
+            "// Pure-GPU Metal environment plugin scaffolded by `metalpuffer --init-env`.\n"
+            "// Train (10M+ SPS on Apple Silicon):\n"
+            "//   ./metalpuffer --env-metal %s --arch mlp --layers 1 --num-envs 4096 --bptt 32 --target-kl 0.015 --total-steps 8000000 --save %s.ckpt\n"
+            "// Live Web Dashboard:\n"
+            "//   ./metalpuffer --env-metal %s --web 8080\n\n"
+            "struct EnvState {\n"
+            "    Pcg32    rng;       // 16B\n"
+            "    float    x, y;      //  8B\n"
+            "    float    tx, ty;    //  8B\n"
+            "    uint32_t step;      //  4B\n"
+            "    uint32_t hits;      //  4B\n"
+            "    float    ep_return; //  4B\n"
+            "    float    pad0;      //  4B -> 48B total\n"
+            "};\n\n"
+            "static inline void env_reset(thread EnvState* s, float difficulty) {\n"
+            "    s->x = pcg32_uniform(&s->rng) * 1.6f - 0.8f;\n"
+            "    s->y = pcg32_uniform(&s->rng) * 1.6f - 0.8f;\n"
+            "    float rad = 0.35f + 0.55f * clamp(difficulty, 0.0f, 1.0f);\n"
+            "    float ang = pcg32_uniform(&s->rng) * 6.2831853f;\n"
+            "    s->tx = clamp(cos(ang) * rad, -0.9f, 0.9f);\n"
+            "    s->ty = clamp(sin(ang) * rad, -0.9f, 0.9f);\n"
+            "    s->step = 0u; s->hits = 0u; s->ep_return = 0.0f; s->pad0 = 0.0f;\n"
+            "}\n\n"
+            "static inline void env_write_obs(thread const EnvState* s, device mp_obs_t* obs, uint32_t tid, constant EnvKernelParams& p) {\n"
+            "    mp_write_obs(obs, tid, p, 0u, s->x);\n"
+            "    mp_write_obs(obs, tid, p, 1u, s->y);\n"
+            "    mp_write_obs(obs, tid, p, 2u, s->tx - s->x);\n"
+            "    mp_write_obs(obs, tid, p, 3u, s->ty - s->y);\n"
+            "    mp_write_obs(obs, tid, p, 4u, (float)s->step * (1.0f / 64.0f));\n"
+            "    mp_write_obs(obs, tid, p, 5u, p.difficulty);\n"
+            "    mp_zero_obs_pad(obs, tid, p);\n"
+            "}\n\n"
+            "kernel void mp_env_init(\n"
+            "    device EnvState*          states [[buffer(0)]],\n"
+            "    device mp_obs_t*          obs    [[buffer(1)]],\n"
+            "    constant EnvKernelParams& p      [[buffer(2)]],\n"
+            "    uint tid [[thread_position_in_grid]]\n"
+            ") {\n"
+            "    if (tid >= p.num_envs) return;\n"
+            "    uint64_t seed = ((uint64_t)p.seed_hi << 32) | (uint64_t)p.seed_lo;\n"
+            "    EnvState s;\n"
+            "    pcg32_seed(&s.rng, seed + (uint64_t)tid * 747796405ULL + 2891336453ULL, (uint64_t)tid + 17ULL);\n"
+            "    env_reset(&s, p.difficulty);\n"
+            "    env_write_obs(&s, obs, tid, p);\n"
+            "    states[tid] = s;\n"
+            "}\n\n"
+            "kernel void mp_env_step(\n"
+            "    device EnvState*          states   [[buffer(0)]],\n"
+            "    device const int32_t*     actions  [[buffer(1)]],\n"
+            "    device mp_obs_t*          obs_out  [[buffer(2)]],\n"
+            "    device float*             rew_out  [[buffer(3)]],\n"
+            "    device float*             done_out [[buffer(4)]],\n"
+            "    device EpisodeStatsBuf*   stats    [[buffer(5)]],\n"
+            "    constant EnvKernelParams& p        [[buffer(6)]],\n"
+            "    uint tid [[thread_position_in_grid]]\n"
+            ") {\n"
+            "    if (tid >= p.num_envs) return;\n"
+            "    EnvState s = states[tid];\n"
+            "    int32_t a = actions[tid];\n"
+            "    float prev_d = sqrt((s.tx - s.x) * (s.tx - s.x) + (s.ty - s.y) * (s.ty - s.y));\n"
+            "    float spd = 0.08f;\n"
+            "    if (a == 1) s.y = clamp(s.y - spd, -1.0f, 1.0f);\n"
+            "    else if (a == 2) s.y = clamp(s.y + spd, -1.0f, 1.0f);\n"
+            "    else if (a == 3) s.x = clamp(s.x - spd, -1.0f, 1.0f);\n"
+            "    else if (a == 4) s.x = clamp(s.x + spd, -1.0f, 1.0f);\n"
+            "    float d = sqrt((s.tx - s.x) * (s.tx - s.x) + (s.ty - s.y) * (s.ty - s.y));\n"
+            "    float rew = (prev_d - d) - 0.01f;\n"
+            "    s.step += 1u;\n"
+            "    uint8_t reached = (d < 0.14f) ? 1u : 0u;\n"
+            "    if (reached) { rew += 1.0f; s.hits = 1u; }\n"
+            "    s.ep_return += rew;\n"
+            "    uint8_t done = (reached || s.step >= 64u) ? 1u : 0u;\n"
+            "    rew_out[tid]  = rew;\n"
+            "    done_out[tid] = done ? 1.0f : 0.0f;\n"
+            "    if (done) {\n"
+            "        gpu_record_episode_m(stats, s.ep_return, (float)s.step, (float)s.hits, 0.0f, 0.0f, 0.0f);\n"
+            "        env_reset(&s, p.difficulty);\n"
+            "    }\n"
+            "    env_write_obs(&s, obs_out, tid, p);\n"
+            "    states[tid] = s;\n"
+            "}\n\n"
+            "kernel void mp_env_render(\n"
+            "    device const EnvState*    states [[buffer(0)]],\n"
+            "    device uchar4*            rgba   [[buffer(1)]],\n"
+            "    constant EnvKernelParams& p      [[buffer(2)]],\n"
+            "    uint2 gid [[thread_position_in_grid]]\n"
+            ") {\n"
+            "    if (gid.x >= p.render_w || gid.y >= p.render_h) return;\n"
+            "    EnvState s = states[0];\n"
+            "    float wx = ((float)gid.x + 0.5f) / (float)p.render_w * 2.0f - 1.0f;\n"
+            "    float wy = ((float)gid.y + 0.5f) / (float)p.render_h * 2.0f - 1.0f;\n"
+            "    uchar4 col = uchar4(12, 18, 30, 255);\n"
+            "    if (sqrt((wx - s.tx) * (wx - s.tx) + (wy - s.ty) * (wy - s.ty)) < 0.14f) col = uchar4(74, 222, 128, 255);\n"
+            "    if (sqrt((wx - s.x) * (wx - s.x) + (wy - s.y) * (wy - s.y)) < 0.08f)   col = uchar4(56, 189, 248, 255);\n"
+            "    rgba[gid.y * p.render_w + gid.x] = col;\n"
+            "}\n",
+            ename.c_str(), out_path.c_str(), ename.c_str(), out_path.c_str());
+    } else {
+        std::string dylib_path = out_path.substr(0, out_path.size() - 2) + ".dylib";
+        std::fprintf(f,
+            "// Zero-copy C11 UMA environment plugin (ABI v3) scaffolded by `metalpuffer --init-env --c11`.\n"
+            "// Build:\n"
+            "//   clang -O3 -std=c11 -Wall -Wextra -shared -fPIC -I. %s -o %s -lm\n"
+            "// Train:\n"
+            "//   ./metalpuffer --env-lib %s --num-envs 1024 --bptt 32 --total-steps 4000000\n\n"
+            "#include \"envs/plugin_abi.h\"\n"
+            "#include <math.h>\n\n"
+            "#define MY_OBS_DIM 6u\n"
+            "#define MY_ACTIONS 5u\n\n"
+            "typedef struct {\n"
+            "    Pcg32    rng;\n"
+            "    float    x, y, tx, ty;\n"
+            "    uint32_t step;\n"
+            "    uint32_t hits;\n"
+            "    float    ep_return;\n"
+            "} MyEnvState;\n\n"
+            "static inline float clampf(float x, float lo, float hi) { return (x < lo) ? lo : ((x > hi) ? hi : x); }\n\n"
+            "static void reset_one(MyEnvState* s, float difficulty) {\n"
+            "    s->x = pcg32_uniform(&s->rng) * 1.6f - 0.8f;\n"
+            "    s->y = pcg32_uniform(&s->rng) * 1.6f - 0.8f;\n"
+            "    float rad = 0.35f + 0.55f * clampf(difficulty, 0.0f, 1.0f);\n"
+            "    float ang = pcg32_uniform(&s->rng) * 6.2831853f;\n"
+            "    s->tx = clampf(cosf(ang) * rad, -0.9f, 0.9f);\n"
+            "    s->ty = clampf(sinf(ang) * rad, -0.9f, 0.9f);\n"
+            "    s->step = 0u; s->hits = 0u; s->ep_return = 0.0f;\n"
+            "}\n\n"
+            "static void write_obs_one(const MyEnvState* s, float* obs, float difficulty) {\n"
+            "    obs[0] = s->x; obs[1] = s->y;\n"
+            "    obs[2] = s->tx - s->x; obs[3] = s->ty - s->y;\n"
+            "    obs[4] = (float)s->step * (1.0f / 64.0f); obs[5] = difficulty;\n"
+            "}\n\n"
+            "MPPluginSpec mp_plugin_spec(void) {\n"
+            "    MPPluginSpec sp = {0};\n"
+            "    sp.abi_version           = MP_PLUGIN_ABI_VERSION;\n"
+            "    sp.name                  = \"%s\";\n"
+            "    sp.obs_dim               = MY_OBS_DIM;\n"
+            "    sp.action_type           = ACT_DISCRETE;\n"
+            "    sp.action_branches       = 1u;\n"
+            "    sp.branch_sizes[0]       = MY_ACTIONS;\n"
+            "    sp.agents_per_env        = 1u;\n"
+            "    sp.state_bytes_per_agent = sizeof(MyEnvState);\n"
+            "    sp.num_custom_metrics    = 1u;\n"
+            "    sp.metric_names[0]       = \"reached\";\n"
+            "    return sp;\n"
+            "}\n\n"
+            "void mp_plugin_init(void* states_v, float* obs0, float* critic_obs0, uint8_t* mask0,\n"
+            "                    uint32_t num_agents, uint64_t seed, float difficulty) {\n"
+            "    (void)critic_obs0; (void)mask0;\n"
+            "    MyEnvState* st = (MyEnvState*)states_v;\n"
+            "    for (uint32_t i = 0; i < num_agents; ++i) {\n"
+            "        pcg32_seed(&st[i].rng, seed + (uint64_t)i * 747796405ULL + 2891336453ULL, (uint64_t)i + 17ULL);\n"
+            "        reset_one(&st[i], difficulty);\n"
+            "        write_obs_one(&st[i], obs0 + (size_t)i * MY_OBS_DIM, difficulty);\n"
+            "    }\n"
+            "}\n\n"
+            "void mp_plugin_step(const PufferEnv* env, uint32_t start_agent, uint32_t count) {\n"
+            "    MyEnvState* st = (MyEnvState*)env->state;\n"
+            "    for (uint32_t i = start_agent; i < start_agent + count; ++i) {\n"
+            "        MyEnvState* s = &st[i];\n"
+            "        int32_t a = env->actions[i];\n"
+            "        float prev_d = sqrtf((s->tx - s->x) * (s->tx - s->x) + (s->ty - s->y) * (s->ty - s->y));\n"
+            "        float spd = 0.08f;\n"
+            "        if (a == 1) s->y = clampf(s->y - spd, -1.0f, 1.0f);\n"
+            "        else if (a == 2) s->y = clampf(s->y + spd, -1.0f, 1.0f);\n"
+            "        else if (a == 3) s->x = clampf(s->x - spd, -1.0f, 1.0f);\n"
+            "        else if (a == 4) s->x = clampf(s->x + spd, -1.0f, 1.0f);\n"
+            "        float d = sqrtf((s->tx - s->x) * (s->tx - s->x) + (s->ty - s->y) * (s->ty - s->y));\n"
+            "        float rew = (prev_d - d) - 0.01f;\n"
+            "        s->step += 1u;\n"
+            "        uint8_t reached = (d < 0.14f) ? 1u : 0u;\n"
+            "        if (reached) { rew += 1.0f; s->hits = 1u; }\n"
+            "        s->ep_return += rew;\n"
+            "        uint8_t done = (reached || s->step >= 64u) ? 1u : 0u;\n"
+            "        env->rewards[i]     = rew;\n"
+            "        env->terminals[i]   = reached;\n"
+            "        env->truncations[i] = (!reached && done) ? 1u : 0u;\n"
+            "        env->dones_f32[i]   = done ? 1.0f : 0.0f;\n"
+            "        if (done) {\n"
+            "            puffer_record_episode_m(env->stats, s->ep_return, (float)s->step, (float)s->hits, 0.0f, 0.0f, 0.0f);\n"
+            "            reset_one(s, env->difficulty);\n"
+            "        }\n"
+            "        write_obs_one(s, env->observations + (size_t)i * MY_OBS_DIM, env->difficulty);\n"
+            "    }\n"
+            "}\n",
+            out_path.c_str(), dylib_path.c_str(), dylib_path.c_str(), ename.c_str());
+    }
+    std::fclose(f);
+    std::printf("[metalpuffer] Scaffolded %s environment plugin: %s\n", is_c11 ? "C11 (ABI v3)" : "pure-GPU Metal", out_path.c_str());
+    if (!is_c11) {
+        std::printf("  Train immediately:\n    ./metalpuffer --env-metal %s --arch mlp --layers 1 --num-envs 4096 --bptt 32 --target-kl 0.015 --total-steps 4000000\n",
+                    out_path.c_str());
+    } else {
+        std::string dylib_path = out_path.substr(0, out_path.size() - 2) + ".dylib";
+        std::printf("  Compile & train:\n    clang -O3 -std=c11 -Wall -Wextra -shared -fPIC -I. %s -o %s -lm\n"
+                    "    ./metalpuffer --env-lib %s --num-envs 1024 --bptt 32 --total-steps 4000000\n",
+                    out_path.c_str(), dylib_path.c_str(), dylib_path.c_str());
+    }
+    return 0;
 }
 
 static void print_usage() {
@@ -43,9 +275,10 @@ static void print_usage() {
         "metalpuffer — Native Apple Silicon Metal RL Engine (C11 + Obj-C++ + MSL)\n\n"
         "Usage: ./metalpuffer [options]\n\n"
         "Modes:\n"
-        "  --test-grad             Run central finite-difference fp64 gradcheck (all spaces, Conv2D, CTDE, KL, BC)\n"
+        "  --test-grad             Run central finite-difference fp64 gradcheck (all spaces, Conv2D, EntityAttn, CTDE, KL, BC)\n"
         "  --test-env              Run CPU/GPU env parity (1000 steps) + raw SPS microbench\n"
         "  --compile-shaders       Validate Metal shader & compute pipeline compilation\n"
+        "  --init-env <name>       Scaffold a drop-in pure-GPU .metal (default) or C11 .c (--c11) env plugin\n"
         "  --sweep <trials>        Run Protein-lite Pareto hyperparameter sweeper\n"
         "  --bc <demos.bin>        Behavior Cloning pretraining from recorded MPDM demos\n"
         "  --eval [ckpt]           Evaluate a trained checkpoint (use with --load or inline path)\n"
@@ -57,12 +290,16 @@ static void print_usage() {
         "  --backend <mode>        gpu | cpu (default: gpu; auto-set by --env-lib / --env-metal)\n\n"
         "Model, Hard-Task RL, Curriculum & Multi-Agent Options:\n"
         "  --obs-shape <C,H,W>     Enable 2-layer MPS-GEMM/SRAM-tiled Conv2D encoder on leading C*H*W obs\n"
+        "  --entity-obs <E,K,D>    Enable permutation-invariant Entity Multi-Head Cross-Attention (ego,max_ent,ent_dim; 0,0,0 disables)\n"
+        "  --entity-embed <Dm>     Entity attention embedding dim (default: 64)\n"
+        "  --entity-heads <nH>     Entity attention head count (default: 4)\n"
         "  --obs-rms               Enable online GPU Welford observation normalization\n"
         "  --symlog                Enable scale-invariant DreamerV3-style symlog value critic\n"
         "  --squash-actions        Use bounded tanh-squashed Gaussian with exact Jacobian for continuous envs\n"
         "  --bc-epochs <E>         Number of epochs for --bc Behavior Cloning (default: 20)\n"
         "  --kl-ref <ckpt>         Frozen reference policy checkpoint for KL-anchored PPO\n"
         "  --kl-coef <float>       Reverse-KL anchor penalty coefficient (default: 0.0)\n"
+        "  --target-kl <float>     Adaptive-KL learning rate controller (e.g. 0.015; overrides linear anneal)\n"
         "  --curriculum <metric>   Auto-ramp difficulty [0..1] when <metric|return> >= --curr-target\n"
         "  --curr-target <float>   Target metric threshold to advance curriculum (default: 0.85)\n"
         "  --curr-step <float>     Difficulty increment per curriculum advancement (default: 0.05)\n"
@@ -95,7 +332,9 @@ static void print_usage() {
         "  --no-anneal             Disable linear LR annealing\n"
         "  --async                 Enable 1-epoch CleanBa double-buffered overlap\n"
         "  --seed <u64>            Random seed (default: 42)\n"
-        "  --save <path>           Save binary weights (+ obs_rms/symlog/conv) checkpoint\n"
+        "  --save <path>           Save binary weights (+ obs_rms/symlog/conv/entity) checkpoint\n"
+        "  --save-best <path>      Auto-save best-performing checkpoint during training\n"
+        "  --log <path.jsonl>      Write zero-alloc structured JSONL metrics per iteration\n"
         "  --load <path>           Load binary weights checkpoint at startup\n"
         "  --export-infer <path>   Export standalone runtime weights (.json for JS / .mpw for C11)\n"
         "  --episodes <N>          Episodes to run in --eval mode (default: 500)\n"
@@ -124,8 +363,11 @@ static int convert_checkpoint_to_infer(const mp::MetalCtx& ctx, const std::strin
     mp::ConvSpec cs = mp::ConvSpec::make(hdr.obs_dim, hdr.conv_c_in, hdr.conv_h_in, hdr.conv_w_in,
                                          hdr.conv_c1 > 0u ? hdr.conv_c1 : 16u,
                                          hdr.conv_c2 > 0u ? hdr.conv_c2 : 32u);
+    mp::EntitySpec es = mp::EntitySpec::make(hdr.obs_dim, hdr.entity_ego, hdr.entity_max, hdr.entity_dim,
+                                             hdr.entity_embed > 0u ? hdr.entity_embed : 64u,
+                                             hdr.entity_heads > 0u ? hdr.entity_heads : 4u);
     mp::PufferNet net;
-    net.init(ctx, hdr.obs_dim, hdr.hidden_size, hdr.num_layers, as, 0u, 0u, 0u, 0ULL, false, false, cs, hdr.use_symlog != 0u, hdr.critic_obs_dim, hdr.arch_type, false);
+    net.init(ctx, hdr.obs_dim, hdr.hidden_size, hdr.num_layers, as, 0u, 0u, 0u, 0ULL, false, false, cs, hdr.use_symlog != 0u, hdr.critic_obs_dim, hdr.arch_type, false, es);
     if (!net.load_checkpoint(ckpt_path)) return 1;
     if (!net.export_infer(out_path)) return 1;
     std::printf("[metalpuffer] Converted '%s' -> '%s' (arch=%s, obs=%u%s, enc=%s, H=%u, L=%u, action=%s, obs_rms=%s, symlog=%s)\n",
@@ -133,7 +375,7 @@ static int convert_checkpoint_to_infer(const mp::MetalCtx& ctx, const std::strin
                 (hdr.arch_type == ARCH_MLP) ? "mlp" : "mingru",
                 hdr.obs_dim,
                 hdr.critic_obs_dim > 0u ? "+ctde(actor-only export)" : "",
-                cs.describe().c_str(), hdr.hidden_size, hdr.num_layers,
+                (es.enabled() ? es.describe() : cs.describe()).c_str(), hdr.hidden_size, hdr.num_layers,
                 as.describe().c_str(), net.has_obs_rms ? "on" : "off", net.use_symlog ? "on" : "off");
     return 0;
 }
@@ -147,6 +389,8 @@ int main(int argc, char** argv) {
     bool run_prof = false;
     bool compile_only = false;
     bool convert_only = false;
+    std::string init_env_name;
+    bool init_env_c11 = false;
     uint32_t sweep_trials = 0;
 
     for (int i = 1; i < argc; ++i) {
@@ -170,6 +414,12 @@ int main(int argc, char** argv) {
             run_prof = true;
         } else if (a == "--compile-shaders") {
             compile_only = true;
+        } else if (a == "--init-env") {
+            init_env_name = need_val("--init-env");
+        } else if (a == "--c11") {
+            init_env_c11 = true;
+        } else if (a == "--metal") {
+            init_env_c11 = false;
         } else if (a == "--sweep") {
             sweep_trials = static_cast<uint32_t>(std::strtoul(need_val("--sweep"), nullptr, 10));
         } else if (a == "--eval") {
@@ -195,10 +445,21 @@ int main(int argc, char** argv) {
             cfg.env_metal_path = need_val("--env-metal");
         } else if (a == "--obs-shape") {
             std::string shp = need_val("--obs-shape");
-            if (!parse_obs_shape(shp, cfg.obs_c, cfg.obs_h, cfg.obs_w)) {
+            if (!parse_triple_u32(shp, cfg.obs_c, cfg.obs_h, cfg.obs_w, false)) {
                 std::fprintf(stderr, "Invalid --obs-shape '%s' (expected C,H,W e.g. 3,12,12)\n", shp.c_str());
                 return 1;
             }
+        } else if (a == "--entity-obs") {
+            std::string eshp = need_val("--entity-obs");
+            if (!parse_triple_u32(eshp, cfg.entity_ego, cfg.entity_max, cfg.entity_dim, true)) {
+                std::fprintf(stderr, "Invalid --entity-obs '%s' (expected EGO,MAX_ENT,ENT_DIM e.g. 8,8,8 or 0,0,0)\n", eshp.c_str());
+                return 1;
+            }
+            cfg.entity_obs_explicit = true;
+        } else if (a == "--entity-embed") {
+            cfg.entity_embed = static_cast<uint32_t>(std::strtoul(need_val("--entity-embed"), nullptr, 10));
+        } else if (a == "--entity-heads") {
+            cfg.entity_heads = static_cast<uint32_t>(std::strtoul(need_val("--entity-heads"), nullptr, 10));
         } else if (a == "--backend") {
             std::string bname = need_val("--backend");
             cfg.backend_explicit = true;
@@ -264,6 +525,8 @@ int main(int argc, char** argv) {
             cfg.kl_ref_path = need_val("--kl-ref");
         } else if (a == "--kl-coef") {
             cfg.kl_coef = std::strtof(need_val("--kl-coef"), nullptr);
+        } else if (a == "--target-kl") {
+            cfg.target_kl = std::strtof(need_val("--target-kl"), nullptr);
         } else if (a == "--curriculum") {
             cfg.curriculum_metric = need_val("--curriculum");
         } else if (a == "--curr-target") {
@@ -292,6 +555,10 @@ int main(int argc, char** argv) {
             cfg.seed = static_cast<uint64_t>(std::strtoull(need_val("--seed"), nullptr, 10));
         } else if (a == "--save") {
             cfg.save_path = need_val("--save");
+        } else if (a == "--save-best") {
+            cfg.save_best_path = need_val("--save-best");
+        } else if (a == "--log") {
+            cfg.log_path = need_val("--log");
         } else if (a == "--load") {
             cfg.load_path = need_val("--load");
         } else if (a == "--export-infer") {
@@ -310,6 +577,10 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "Unknown option: %s (try --help)\n", a.c_str());
             return 1;
         }
+    }
+
+    if (!init_env_name.empty()) {
+        return scaffold_env_plugin(init_env_name, init_env_c11);
     }
 
     mp::MetalCtx ctx;

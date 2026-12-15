@@ -1350,6 +1350,7 @@ kernel void obs_rms_update_f16(
     uint tg_size [[threads_per_threadgroup]]
 ) {
     if (d >= p.obs_dim) return;
+    if (p.skip_from > 0u && d >= p.skip_from) return;
     threadgroup float sn[256];
     threadgroup float sm[256];
     threadgroup float sm2[256];
@@ -1403,6 +1404,7 @@ kernel void obs_rms_update_f32(
     uint tg_size [[threads_per_threadgroup]]
 ) {
     if (d >= p.obs_dim) return;
+    if (p.skip_from > 0u && d >= p.skip_from) return;
     threadgroup float sn[256];
     threadgroup float sm[256];
     threadgroup float sm2[256];
@@ -2222,4 +2224,519 @@ kernel void critic_boot_rollout_f32(
     float val = simd_sum(acc) + b_critic[0];
     if (p.use_symlog != 0u) val = mp_symexp(val);
     if (lane == 0u) out_val[b] = val;
+}
+
+// ============================================================================
+// Permutation-Invariant Entity Multi-Head Cross-Attention + Masked Mean Pool
+// Supports arbitrary active entity counts (0..MAX_ENTITIES) with presence mask
+// stored in the last feature of each entity slot (ent[e, ent_dim-1] > 0.5).
+// FlashAttention-style register-only softmax (zero attention matrix in DRAM!).
+// ============================================================================
+kernel void entity_unpack_obs(
+    device const float*   obs      [[buffer(0)]], // [N, obs_stride]
+    device float*         ego_in   [[buffer(1)]], // [N, ego_pad]
+    device float*         ent_in   [[buffer(2)]], // [N * K, ent_pad]
+    device uint8_t*       ent_mask [[buffer(3)]], // [N * K]
+    constant EntityParams& p       [[buffer(4)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint total = p.N * p.max_entities;
+    if (tid >= total) return;
+    uint n = tid / p.max_entities;
+    uint e = tid - n * p.max_entities;
+    device const float* row = obs + (size_t)n * p.obs_stride;
+
+    if (e == 0u) {
+        device float* edst = ego_in + (size_t)n * p.ego_pad;
+        for (uint d = 0u; d < p.ego_dim; ++d) edst[d] = row[d];
+        for (uint d = p.ego_dim; d < p.ego_pad; ++d) edst[d] = 0.0f;
+    }
+
+    device const float* esrc = row + p.ego_dim + e * p.ent_dim;
+    device float* dst = ent_in + (size_t)tid * p.ent_pad;
+    for (uint d = 0u; d < p.ent_dim; ++d) dst[d] = esrc[d];
+    for (uint d = p.ent_dim; d < p.ent_pad; ++d) dst[d] = 0.0f;
+    ent_mask[tid] = (esrc[p.ent_dim - 1u] > 0.5f) ? 1u : 0u;
+}
+
+kernel void entity_unpack_obs_f16(
+    device const half*    obs      [[buffer(0)]], // [N, obs_stride]
+    device half*          ego_in   [[buffer(1)]], // [N, ego_pad]
+    device half*          ent_in   [[buffer(2)]], // [N * K, ent_pad]
+    device uint8_t*       ent_mask [[buffer(3)]], // [N * K]
+    constant EntityParams& p       [[buffer(4)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint total = p.N * p.max_entities;
+    if (tid >= total) return;
+    uint n = tid / p.max_entities;
+    uint e = tid - n * p.max_entities;
+    device const half* row = obs + (size_t)n * p.obs_stride;
+
+    if (e == 0u) {
+        device half* edst = ego_in + (size_t)n * p.ego_pad;
+        for (uint d = 0u; d < p.ego_dim; ++d) edst[d] = row[d];
+        for (uint d = p.ego_dim; d < p.ego_pad; ++d) edst[d] = half(0.0h);
+    }
+
+    device const half* esrc = row + p.ego_dim + e * p.ent_dim;
+    device half* dst = ent_in + (size_t)tid * p.ent_pad;
+    for (uint d = 0u; d < p.ent_dim; ++d) dst[d] = esrc[d];
+    for (uint d = p.ent_dim; d < p.ent_pad; ++d) dst[d] = half(0.0h);
+    ent_mask[tid] = (float(esrc[p.ent_dim - 1u]) > 0.5f) ? 1u : 0u;
+}
+
+// Coalesced 4-wide SIMD-shuffle Entity Multi-Head Cross-Attention + Masked Mean Pool
+// 1 thread = 4 contiguous channels (float4 / half4) -> 128-byte coalesced cacheline bursts,
+// zero threadgroup barriers, zero register spills! (Requires head_dim in {4, 8, 16, 32}.)
+static inline float mp_sub_simd_sum(float v, uint dh4) {
+    if (dh4 >= 2u) v += simd_shuffle_xor(v, 1u);
+    if (dh4 >= 4u) v += simd_shuffle_xor(v, 2u);
+    if (dh4 >= 8u) v += simd_shuffle_xor(v, 4u);
+    return v;
+}
+
+kernel void entity_mha_fwd(
+    device const float*   ego_in   [[buffer(0)]], // [N, ego_pad]
+    device const float*   ent_h    [[buffer(1)]], // [N * K, D_m]
+    device const float*   Q_raw    [[buffer(2)]], // [N, D_m]
+    device const float*   b_q      [[buffer(3)]], // [D_m]
+    device const float*   KV_raw   [[buffer(4)]], // [N * K, 2 * D_m]
+    device const float*   b_kv     [[buffer(5)]], // [2 * D_m]
+    device const uint8_t* ent_mask [[buffer(6)]], // [N * K]
+    device float*         enc_in   [[buffer(7)]], // [N, enc_in_pad]
+    constant EntityParams& p       [[buffer(8)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint Dm  = p.embed_dim;
+    uint Dm4 = Dm >> 2u;
+    uint total = p.N * Dm4;
+    if (tid >= total) return;
+    uint n    = tid / Dm4;
+    uint col4 = tid - n * Dm4;
+    uint col  = col4 << 2u;
+    uint dh4  = p.head_dim >> 2u;
+    uint K    = p.max_entities;
+    uint kv4  = Dm4 << 1u;
+
+    device float* out_n = enc_in + (size_t)n * p.enc_in_pad;
+    if (col4 == 0u) {
+        device const float* erow = ego_in + (size_t)n * p.ego_pad;
+        for (uint d = 0u; d < p.ego_dim; ++d) out_n[d] = erow[d];
+        uint enc_in_dim = p.ego_dim + 2u * Dm;
+        for (uint d = enc_in_dim; d < p.enc_in_pad; ++d) out_n[d] = 0.0f;
+    }
+
+    device const float4* Q4  = (device const float4*)Q_raw;
+    device const float4* bq4 = (device const float4*)b_q;
+    device const float4* KV4 = (device const float4*)KV_raw;
+    device const float4* bk4 = (device const float4*)b_kv;
+    device const float4* EH4 = (device const float4*)ent_h;
+
+    float4 q4  = Q4[(size_t)n * Dm4 + col4] + bq4[col4];
+    float4 bkv_k = bk4[col4];
+    float4 bkv_v = bk4[Dm4 + col4];
+
+    float attn[MAX_ENTITIES];
+    float max_s = -1e30f;
+    uint active = 0u;
+    size_t ek0 = (size_t)n * K;
+    for (uint e = 0u; e < K; ++e) {
+        if (ent_mask[ek0 + e] != 0u) {
+            float4 k4 = KV4[(ek0 + e) * kv4 + col4] + bkv_k;
+            float s = mp_sub_simd_sum(dot(q4, k4), dh4) * p.inv_sqrt_dh;
+            attn[e] = s;
+            if (s > max_s) max_s = s;
+            active++;
+        } else {
+            attn[e] = -1e30f;
+        }
+    }
+
+    if (active > 0u) {
+        float sum_e = 0.0f;
+        for (uint e = 0u; e < K; ++e) {
+            if (ent_mask[ek0 + e] != 0u) {
+                float w = exp(attn[e] - max_s);
+                attn[e] = w;
+                sum_e += w;
+            } else {
+                attn[e] = 0.0f;
+            }
+        }
+        float inv_s = 1.0f / max(sum_e, 1e-20f);
+        for (uint e = 0u; e < K; ++e) attn[e] *= inv_s;
+    } else {
+        for (uint e = 0u; e < K; ++e) attn[e] = 0.0f;
+    }
+
+    float inv_cnt = (active > 0u) ? (1.0f / float(active)) : 0.0f;
+    float4 ctx4 = float4(0.0f);
+    float4 pool4 = float4(0.0f);
+    for (uint e = 0u; e < K; ++e) {
+        if (ent_mask[ek0 + e] != 0u) {
+            float4 v4 = KV4[(ek0 + e) * kv4 + Dm4 + col4] + bkv_v;
+            ctx4  += attn[e] * v4;
+            pool4 += EH4[(ek0 + e) * Dm4 + col4];
+        }
+    }
+    pool4 *= inv_cnt;
+    device float* dst_ctx  = out_n + p.ego_dim + col;
+    device float* dst_pool = out_n + p.ego_dim + Dm + col;
+    dst_ctx[0] = ctx4.x; dst_ctx[1] = ctx4.y; dst_ctx[2] = ctx4.z; dst_ctx[3] = ctx4.w;
+    dst_pool[0] = pool4.x; dst_pool[1] = pool4.y; dst_pool[2] = pool4.z; dst_pool[3] = pool4.w;
+}
+
+kernel void entity_mha_fwd_f16(
+    device const half*    ego_in   [[buffer(0)]],
+    device const half*    ent_h    [[buffer(1)]],
+    device const half*    Q_raw    [[buffer(2)]],
+    device const float*   b_q      [[buffer(3)]],
+    device const half*    KV_raw   [[buffer(4)]],
+    device const float*   b_kv     [[buffer(5)]],
+    device const uint8_t* ent_mask [[buffer(6)]],
+    device half*          enc_in   [[buffer(7)]],
+    constant EntityParams& p       [[buffer(8)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint Dm  = p.embed_dim;
+    uint Dm4 = Dm >> 2u;
+    uint total = p.N * Dm4;
+    if (tid >= total) return;
+    uint n    = tid / Dm4;
+    uint col4 = tid - n * Dm4;
+    uint col  = col4 << 2u;
+    uint dh4  = p.head_dim >> 2u;
+    uint K    = p.max_entities;
+    uint kv4  = Dm4 << 1u;
+
+    device half* out_n = enc_in + (size_t)n * p.enc_in_pad;
+    if (col4 == 0u) {
+        device const half* erow = ego_in + (size_t)n * p.ego_pad;
+        for (uint d = 0u; d < p.ego_dim; ++d) out_n[d] = erow[d];
+        uint enc_in_dim = p.ego_dim + 2u * Dm;
+        for (uint d = enc_in_dim; d < p.enc_in_pad; ++d) out_n[d] = half(0.0h);
+    }
+
+    device const half4*  Q4  = (device const half4*)Q_raw;
+    device const float4* bq4 = (device const float4*)b_q;
+    device const half4*  KV4 = (device const half4*)KV_raw;
+    device const float4* bk4 = (device const float4*)b_kv;
+    device const half4*  EH4 = (device const half4*)ent_h;
+
+    float4 q4    = float4(Q4[(size_t)n * Dm4 + col4]) + bq4[col4];
+    float4 bkv_k = bk4[col4];
+    float4 bkv_v = bk4[Dm4 + col4];
+
+    float attn[MAX_ENTITIES];
+    float max_s = -1e30f;
+    uint active = 0u;
+    size_t ek0 = (size_t)n * K;
+    for (uint e = 0u; e < K; ++e) {
+        if (ent_mask[ek0 + e] != 0u) {
+            float4 k4 = float4(KV4[(ek0 + e) * kv4 + col4]) + bkv_k;
+            float s = mp_sub_simd_sum(dot(q4, k4), dh4) * p.inv_sqrt_dh;
+            attn[e] = s;
+            if (s > max_s) max_s = s;
+            active++;
+        } else {
+            attn[e] = -1e30f;
+        }
+    }
+
+    if (active > 0u) {
+        float sum_e = 0.0f;
+        for (uint e = 0u; e < K; ++e) {
+            if (ent_mask[ek0 + e] != 0u) {
+                float w = exp(attn[e] - max_s);
+                attn[e] = w;
+                sum_e += w;
+            } else {
+                attn[e] = 0.0f;
+            }
+        }
+        float inv_s = 1.0f / max(sum_e, 1e-20f);
+        for (uint e = 0u; e < K; ++e) attn[e] *= inv_s;
+    } else {
+        for (uint e = 0u; e < K; ++e) attn[e] = 0.0f;
+    }
+
+    float inv_cnt = (active > 0u) ? (1.0f / float(active)) : 0.0f;
+    float4 ctx4 = float4(0.0f);
+    float4 pool4 = float4(0.0f);
+    for (uint e = 0u; e < K; ++e) {
+        if (ent_mask[ek0 + e] != 0u) {
+            float4 v4 = float4(KV4[(ek0 + e) * kv4 + Dm4 + col4]) + bkv_v;
+            ctx4  += attn[e] * v4;
+            pool4 += float4(EH4[(ek0 + e) * Dm4 + col4]);
+        }
+    }
+    half4 hctx  = half4(ctx4);
+    half4 hpool = half4(pool4 * inv_cnt);
+    device half* dst_ctx  = out_n + p.ego_dim + col;
+    device half* dst_pool = out_n + p.ego_dim + Dm + col;
+    dst_ctx[0] = hctx.x; dst_ctx[1] = hctx.y; dst_ctx[2] = hctx.z; dst_ctx[3] = hctx.w;
+    dst_pool[0] = hpool.x; dst_pool[1] = hpool.y; dst_pool[2] = hpool.z; dst_pool[3] = hpool.w;
+}
+
+kernel void entity_mha_bwd(
+    device const float*   d_enc_in [[buffer(0)]], // [N, enc_in_pad]
+    device const float*   Q_raw    [[buffer(1)]], // [N, D_m]
+    device const float*   b_q      [[buffer(2)]], // [D_m]
+    device const float*   KV_raw   [[buffer(3)]], // [N * K, 2 * D_m]
+    device const float*   b_kv     [[buffer(4)]], // [2 * D_m]
+    device const uint8_t* ent_mask [[buffer(5)]], // [N * K]
+    device float*         d_Q      [[buffer(6)]], // [N, D_m]
+    device float*         d_KV     [[buffer(7)]], // [N * K, 2 * D_m]
+    device float*         d_ent_h  [[buffer(8)]], // [N * K, D_m]
+    constant EntityParams& p       [[buffer(9)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint Dm  = p.embed_dim;
+    uint Dm4 = Dm >> 2u;
+    uint total = p.N * Dm4;
+    if (tid >= total) return;
+    uint n    = tid / Dm4;
+    uint col4 = tid - n * Dm4;
+    uint col  = col4 << 2u;
+    uint dh4  = p.head_dim >> 2u;
+    uint K    = p.max_entities;
+    uint kv4  = Dm4 << 1u;
+
+    device const float4* Q4   = (device const float4*)Q_raw;
+    device const float4* bq4  = (device const float4*)b_q;
+    device const float4* KV4  = (device const float4*)KV_raw;
+    device const float4* bk4  = (device const float4*)b_kv;
+    device float4*       dQ4  = (device float4*)d_Q;
+    device float4*       dKV4 = (device float4*)d_KV;
+    device float4*       dEH4 = (device float4*)d_ent_h;
+
+    device const float* d_in_n = d_enc_in + (size_t)n * p.enc_in_pad;
+    float4 q4    = Q4[(size_t)n * Dm4 + col4] + bq4[col4];
+    float4 dc4   = float4(d_in_n[p.ego_dim + col + 0u], d_in_n[p.ego_dim + col + 1u],
+                          d_in_n[p.ego_dim + col + 2u], d_in_n[p.ego_dim + col + 3u]);
+    float4 dp4   = float4(d_in_n[p.ego_dim + Dm + col + 0u], d_in_n[p.ego_dim + Dm + col + 1u],
+                          d_in_n[p.ego_dim + Dm + col + 2u], d_in_n[p.ego_dim + Dm + col + 3u]);
+    float4 bkv_k = bk4[col4];
+    float4 bkv_v = bk4[Dm4 + col4];
+
+    float attn[MAX_ENTITIES];
+    float d_attn[MAX_ENTITIES];
+    float max_s = -1e30f;
+    uint active = 0u;
+    size_t ek0 = (size_t)n * K;
+    for (uint e = 0u; e < K; ++e) {
+        if (ent_mask[ek0 + e] != 0u) {
+            float4 k4 = KV4[(ek0 + e) * kv4 + col4] + bkv_k;
+            float s = mp_sub_simd_sum(dot(q4, k4), dh4) * p.inv_sqrt_dh;
+            attn[e] = s;
+            if (s > max_s) max_s = s;
+            active++;
+        } else {
+            attn[e] = -1e30f;
+        }
+    }
+
+    float s_dot = 0.0f;
+    if (active > 0u) {
+        float sum_e = 0.0f;
+        for (uint e = 0u; e < K; ++e) {
+            if (ent_mask[ek0 + e] != 0u) {
+                float w = exp(attn[e] - max_s);
+                attn[e] = w;
+                sum_e += w;
+            } else {
+                attn[e] = 0.0f;
+            }
+        }
+        float inv_s = 1.0f / max(sum_e, 1e-20f);
+        for (uint e = 0u; e < K; ++e) attn[e] *= inv_s;
+
+        for (uint e = 0u; e < K; ++e) {
+            if (ent_mask[ek0 + e] != 0u) {
+                float4 v4 = KV4[(ek0 + e) * kv4 + Dm4 + col4] + bkv_v;
+                float da = mp_sub_simd_sum(dot(dc4, v4), dh4);
+                d_attn[e] = da;
+                s_dot += attn[e] * da;
+            } else {
+                d_attn[e] = 0.0f;
+            }
+        }
+    } else {
+        for (uint e = 0u; e < K; ++e) { attn[e] = 0.0f; d_attn[e] = 0.0f; }
+    }
+
+    float inv_cnt = (active > 0u) ? (1.0f / float(active)) : 0.0f;
+    float4 dp_scaled = dp4 * inv_cnt;
+    float4 dq4 = float4(0.0f);
+    for (uint e = 0u; e < K; ++e) {
+        size_t ek = ek0 + e;
+        if (ent_mask[ek] != 0u) {
+            float ds = attn[e] * (d_attn[e] - s_dot) * p.inv_sqrt_dh;
+            float4 k4 = KV4[ek * kv4 + col4] + bkv_k;
+            dq4 += ds * k4;
+            dKV4[ek * kv4 + col4]       = ds * q4;
+            dKV4[ek * kv4 + Dm4 + col4] = attn[e] * dc4;
+            dEH4[ek * Dm4 + col4]       = dp_scaled;
+        } else {
+            dKV4[ek * kv4 + col4]       = float4(0.0f);
+            dKV4[ek * kv4 + Dm4 + col4] = float4(0.0f);
+            dEH4[ek * Dm4 + col4]       = float4(0.0f);
+        }
+    }
+    dQ4[(size_t)n * Dm4 + col4] = dq4;
+}
+
+kernel void entity_mha_bwd_f16(
+    device const half*    d_enc_in [[buffer(0)]],
+    device const half*    Q_raw    [[buffer(1)]],
+    device const float*   b_q      [[buffer(2)]],
+    device const half*    KV_raw   [[buffer(3)]],
+    device const float*   b_kv     [[buffer(4)]],
+    device const uint8_t* ent_mask [[buffer(5)]],
+    device half*          d_Q      [[buffer(6)]],
+    device half*          d_KV     [[buffer(7)]],
+    device half*          d_ent_h  [[buffer(8)]],
+    constant EntityParams& p       [[buffer(9)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint Dm  = p.embed_dim;
+    uint Dm4 = Dm >> 2u;
+    uint total = p.N * Dm4;
+    if (tid >= total) return;
+    uint n    = tid / Dm4;
+    uint col4 = tid - n * Dm4;
+    uint col  = col4 << 2u;
+    uint dh4  = p.head_dim >> 2u;
+    uint K    = p.max_entities;
+    uint kv4  = Dm4 << 1u;
+
+    device const half4*  Q4   = (device const half4*)Q_raw;
+    device const float4* bq4  = (device const float4*)b_q;
+    device const half4*  KV4  = (device const half4*)KV_raw;
+    device const float4* bk4  = (device const float4*)b_kv;
+    device half4*        dQ4  = (device half4*)d_Q;
+    device half4*        dKV4 = (device half4*)d_KV;
+    device half4*        dEH4 = (device half4*)d_ent_h;
+
+    device const half* d_in_n = d_enc_in + (size_t)n * p.enc_in_pad;
+    float4 q4    = float4(Q4[(size_t)n * Dm4 + col4]) + bq4[col4];
+    float4 dc4   = float4(float(d_in_n[p.ego_dim + col + 0u]), float(d_in_n[p.ego_dim + col + 1u]),
+                          float(d_in_n[p.ego_dim + col + 2u]), float(d_in_n[p.ego_dim + col + 3u]));
+    float4 dp4   = float4(float(d_in_n[p.ego_dim + Dm + col + 0u]), float(d_in_n[p.ego_dim + Dm + col + 1u]),
+                          float(d_in_n[p.ego_dim + Dm + col + 2u]), float(d_in_n[p.ego_dim + Dm + col + 3u]));
+    float4 bkv_k = bk4[col4];
+    float4 bkv_v = bk4[Dm4 + col4];
+
+    float attn[MAX_ENTITIES];
+    float d_attn[MAX_ENTITIES];
+    float max_s = -1e30f;
+    uint active = 0u;
+    size_t ek0 = (size_t)n * K;
+    for (uint e = 0u; e < K; ++e) {
+        if (ent_mask[ek0 + e] != 0u) {
+            float4 k4 = float4(KV4[(ek0 + e) * kv4 + col4]) + bkv_k;
+            float s = mp_sub_simd_sum(dot(q4, k4), dh4) * p.inv_sqrt_dh;
+            attn[e] = s;
+            if (s > max_s) max_s = s;
+            active++;
+        } else {
+            attn[e] = -1e30f;
+        }
+    }
+
+    float s_dot = 0.0f;
+    if (active > 0u) {
+        float sum_e = 0.0f;
+        for (uint e = 0u; e < K; ++e) {
+            if (ent_mask[ek0 + e] != 0u) {
+                float w = exp(attn[e] - max_s);
+                attn[e] = w;
+                sum_e += w;
+            } else {
+                attn[e] = 0.0f;
+            }
+        }
+        float inv_s = 1.0f / max(sum_e, 1e-20f);
+        for (uint e = 0u; e < K; ++e) attn[e] *= inv_s;
+
+        for (uint e = 0u; e < K; ++e) {
+            if (ent_mask[ek0 + e] != 0u) {
+                float4 v4 = float4(KV4[(ek0 + e) * kv4 + Dm4 + col4]) + bkv_v;
+                float da = mp_sub_simd_sum(dot(dc4, v4), dh4);
+                d_attn[e] = da;
+                s_dot += attn[e] * da;
+            } else {
+                d_attn[e] = 0.0f;
+            }
+        }
+    } else {
+        for (uint e = 0u; e < K; ++e) { attn[e] = 0.0f; d_attn[e] = 0.0f; }
+    }
+
+    float inv_cnt = (active > 0u) ? (1.0f / float(active)) : 0.0f;
+    half4 dp_scaled = half4(dp4 * inv_cnt);
+    float4 dq4 = float4(0.0f);
+    for (uint e = 0u; e < K; ++e) {
+        size_t ek = ek0 + e;
+        if (ent_mask[ek] != 0u) {
+            float ds = attn[e] * (d_attn[e] - s_dot) * p.inv_sqrt_dh;
+            float4 k4 = float4(KV4[ek * kv4 + col4]) + bkv_k;
+            dq4 += ds * k4;
+            dKV4[ek * kv4 + col4]       = half4(ds * q4);
+            dKV4[ek * kv4 + Dm4 + col4] = half4(attn[e] * dc4);
+            dEH4[ek * Dm4 + col4]       = dp_scaled;
+        } else {
+            dKV4[ek * kv4 + col4]       = half4(0.0h);
+            dKV4[ek * kv4 + Dm4 + col4] = half4(0.0h);
+            dEH4[ek * Dm4 + col4]       = half4(0.0h);
+        }
+    }
+    dQ4[(size_t)n * Dm4 + col4] = half4(dq4);
+}
+
+kernel void entity_repack_dobs(
+    device const float*   d_enc_in [[buffer(0)]], // [N, enc_in_pad]
+    device const float*   d_ego_q  [[buffer(1)]], // [N, ego_pad]
+    device const float*   d_ent_in [[buffer(2)]], // [N * K, ent_pad]
+    device float*         d_obs    [[buffer(3)]], // [N, obs_stride]
+    constant EntityParams& p       [[buffer(4)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint total = p.N * p.max_entities;
+    if (tid >= total) return;
+    uint n = tid / p.max_entities;
+    uint e = tid - n * p.max_entities;
+    device float* dst = d_obs + (size_t)n * p.obs_stride;
+    if (e == 0u) {
+        device const float* de1 = d_enc_in + (size_t)n * p.enc_in_pad;
+        device const float* de2 = d_ego_q  + (size_t)n * p.ego_pad;
+        for (uint d = 0u; d < p.ego_dim; ++d) dst[d] = de1[d] + de2[d];
+    }
+    device const float* src_e = d_ent_in + (size_t)tid * p.ent_pad;
+    device float* dst_e = dst + p.ego_dim + e * p.ent_dim;
+    for (uint d = 0u; d < p.ent_dim; ++d) dst_e[d] = src_e[d];
+}
+
+kernel void entity_repack_dobs_f16(
+    device const half*    d_enc_in [[buffer(0)]],
+    device const half*    d_ego_q  [[buffer(1)]],
+    device const half*    d_ent_in [[buffer(2)]],
+    device half*          d_obs    [[buffer(3)]],
+    constant EntityParams& p       [[buffer(4)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint total = p.N * p.max_entities;
+    if (tid >= total) return;
+    uint n = tid / p.max_entities;
+    uint e = tid - n * p.max_entities;
+    device half* dst = d_obs + (size_t)n * p.obs_stride;
+    if (e == 0u) {
+        device const half* de1 = d_enc_in + (size_t)n * p.enc_in_pad;
+        device const half* de2 = d_ego_q  + (size_t)n * p.ego_pad;
+        for (uint d = 0u; d < p.ego_dim; ++d) dst[d] = half(float(de1[d]) + float(de2[d]));
+    }
+    device const half* src_e = d_ent_in + (size_t)tid * p.ent_pad;
+    device half* dst_e = dst + p.ego_dim + e * p.ent_dim;
+    for (uint d = 0u; d < p.ent_dim; ++d) dst_e[d] = src_e[d];
 }
