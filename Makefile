@@ -3,8 +3,8 @@ CXX      := clang++
 CXXFLAGS := -O3 -std=c++20 -fobjc-arc -Wall -Wextra -fno-exceptions
 LDFLAGS  := -framework Metal -framework MetalPerformanceShaders -framework Foundation -framework Accelerate
 
-SRCS     := src/main.mm src/network.mm src/ppo.mm src/protein.mm src/dashboard.mm src/tests.mm
-HDRS     := src/arena.hpp src/metal_ctx.hpp src/dist.hpp src/replay_inspector.hpp shaders/common.h envs/puffer_env.h envs/plugin_abi.h envs/squared.h envs/snake.h envs/breakout.h
+SRCS     := src/main.mm src/network.mm src/ppo.mm src/td3.mm src/protein.mm src/dashboard.mm src/tests.mm
+HDRS     := src/arena.hpp src/metal_ctx.hpp src/dist.hpp src/rnd.hpp src/td3.hpp src/replay_inspector.hpp shaders/common.h shaders/physics2d.h envs/puffer_env.h envs/plugin_abi.h envs/squared.h envs/snake.h envs/breakout.h
 SHADERS  := shaders/puffernet.metal shaders/ppo.metal shaders/envs.metal
 OBJS     := $(SRCS:.mm=.o)
 
@@ -21,10 +21,13 @@ metalpuffer: $(OBJS)
 src/%.o: src/%.mm $(HDRS)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-examples: examples/ocean_coop_gather.dylib
+examples: examples/ocean_coop_gather.dylib examples/shm_bridge.dylib
 
 examples/ocean_coop_gather.dylib: examples/ocean_coop_gather.c envs/plugin_abi.h envs/puffer_env.h shaders/common.h
 	$(CC) -O3 -shared -fPIC -Wall -Wextra -I. examples/ocean_coop_gather.c -o $@
+
+examples/shm_bridge.dylib: examples/shm_bridge.c envs/plugin_abi.h envs/puffer_env.h shaders/common.h
+	$(CC) -O3 -shared -fPIC -Wall -Wextra -I. examples/shm_bridge.c -o $@
 
 ifneq ($(strip $(XC_METAL)),)
 shaders: default.metallib

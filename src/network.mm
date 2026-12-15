@@ -75,6 +75,8 @@ static void register_param_layout(
     Tensor& W_c1, Tensor& b_c1,
     Tensor& W_c2, Tensor& b_c2,
     Tensor& W_ent, Tensor& b_ent,
+    Tensor& W_sa_qkv, Tensor& b_sa_qkv,
+    Tensor& W_sa_out, Tensor& b_sa_out,
     Tensor& W_q, Tensor& b_q,
     Tensor& W_kv, Tensor& b_kv,
     Tensor& W_enc, Tensor& b_enc,
@@ -95,6 +97,12 @@ static void register_param_layout(
     if (entity.enabled()) {
         arena.reg(W_ent, {entity.embed_dim, entity.ent_pad()});
         arena.reg(b_ent, {entity.embed_dim});
+        if (entity.self_attn) {
+            arena.reg(W_sa_qkv, {3u * entity.embed_dim, entity.embed_dim});
+            arena.reg(b_sa_qkv, {3u * entity.embed_dim});
+            arena.reg(W_sa_out, {entity.embed_dim,      entity.embed_dim});
+            arena.reg(b_sa_out, {entity.embed_dim});
+        }
         arena.reg(W_q,   {entity.embed_dim, entity.ego_pad()});
         arena.reg(b_q,   {entity.embed_dim});
         arena.reg(W_kv,  {2u * entity.embed_dim, entity.embed_dim});
@@ -336,11 +344,13 @@ void PufferNet::init(
 
     // 1. Master FP32 weights (Shared for ckpt/export) + Private GPU grads/opt/weights_f16
     register_param_layout(weights_arena, conv, entity, enc_in_pad, critic_obs_pad, H, L, blk_out, O, LS,
-                          W_c1, b_c1, W_c2, b_c2, W_ent, b_ent, W_q, b_q, W_kv, b_kv,
+                          W_c1, b_c1, W_c2, b_c2, W_ent, b_ent, W_sa_qkv, b_sa_qkv, W_sa_out, b_sa_out,
+                          W_q, b_q, W_kv, b_kv,
                           W_enc, b_enc, layers, W_actor, b_actor, log_std,
                           W_c_fc1, b_c_fc1, W_c_fc2, b_c_fc2, W_critic, b_critic);
     register_param_layout(grads_arena, conv, entity, enc_in_pad, critic_obs_pad, H, L, blk_out, O, LS,
-                          dW_c1, db_c1, dW_c2, db_c2, dW_ent, db_ent, dW_q, db_q, dW_kv, db_kv,
+                          dW_c1, db_c1, dW_c2, db_c2, dW_ent, db_ent, dW_sa_qkv, db_sa_qkv, dW_sa_out, db_sa_out,
+                          dW_q, db_q, dW_kv, db_kv,
                           dW_enc, db_enc, d_layers, dW_actor, db_actor, d_log_std,
                           dW_c_fc1, db_c_fc1, dW_c_fc2, db_c_fc2, dW_critic, db_critic);
 
@@ -413,6 +423,12 @@ void PufferNet::init(
             act_arena.reg(r_ent_mask, {BK},                                sizeof(uint8_t));
             act_arena.reg(r_ent_u,    {BK,        entity.embed_dim},       act_elem);
             act_arena.reg(r_ent_h,    {BK,        entity.embed_dim},       act_elem);
+            if (entity.self_attn) {
+                act_arena.reg(r_sa_qkv, {BK, 3u * entity.embed_dim}, act_elem);
+                act_arena.reg(r_sa_ctx, {BK,      entity.embed_dim}, act_elem);
+                act_arena.reg(r_sa_out, {BK,      entity.embed_dim}, act_elem);
+                act_arena.reg(r_ent_h1, {BK,      entity.embed_dim}, act_elem);
+            }
             act_arena.reg(r_q_raw,    {rollout_B, entity.embed_dim},       act_elem);
             act_arena.reg(r_kv_raw,   {BK,        2u * entity.embed_dim},  act_elem);
             act_arena.reg(r_enc_in,   {rollout_B, enc_in_pad},             act_elem);
@@ -454,6 +470,14 @@ void PufferNet::init(
             act_arena.reg(t_ent_mask, {NK},                              sizeof(uint8_t));
             act_arena.reg(t_ent_u,    {NK,      entity.embed_dim},       act_elem);
             act_arena.reg(t_ent_h,    {NK,      entity.embed_dim},       act_elem);
+            if (entity.self_attn) {
+                act_arena.reg(t_sa_qkv,   {NK, 3u * entity.embed_dim}, act_elem);
+                act_arena.reg(t_sa_ctx,   {NK,      entity.embed_dim}, act_elem);
+                act_arena.reg(t_sa_out,   {NK,      entity.embed_dim}, act_elem);
+                act_arena.reg(t_ent_h1,   {NK,      entity.embed_dim}, act_elem);
+                act_arena.reg(t_d_sa_ctx, {NK,      entity.embed_dim}, act_elem);
+                act_arena.reg(t_d_sa_qkv, {NK, 3u * entity.embed_dim}, act_elem);
+            }
             act_arena.reg(t_q_raw,    {train_N, entity.embed_dim},       act_elem);
             act_arena.reg(t_kv_raw,   {NK,      2u * entity.embed_dim},  act_elem);
             act_arena.reg(t_d_q,      {train_N, entity.embed_dim},       act_elem);
@@ -484,7 +508,7 @@ void PufferNet::init(
         act_arena.reg(t_d_prev,      {train_N, H},                            act_elem);
         act_arena.reg(t_d_blk_proj,  {train_N, blk_out},                      act_elem);
         act_arena.reg(t_db_seq,      {train_MB, blk_out},                     sizeof(float));
-        uint32_t db_cols = std::max({blk_out, actor_out_pad, conv.c1, conv.c2, entity.enabled() ? (2u * entity.embed_dim) : 0u});
+        uint32_t db_cols = std::max({blk_out, actor_out_pad, conv.c1, conv.c2, entity.enabled() ? (3u * entity.embed_dim) : 0u});
         act_arena.reg(t_db_partials, {32u, db_cols},                          sizeof(float));
         if (use_fp16) {
             act_arena.reg(t_dw_partials,    {2097152u},                       sizeof(float));
@@ -565,6 +589,9 @@ void PufferNet::init(
     pso_heads_train_fwd    = ctx.pso("heads_train_fwd_f16");
     pso_heads_train_dx     = ctx.pso("heads_train_dx_f16");
     pso_ent_unpack         = ctx.pso(use_fp16 ? "entity_unpack_obs_f16"       : "entity_unpack_obs");
+    pso_ent_sa_fwd         = ctx.pso(use_fp16 ? "entity_self_attn_fwd_f16"    : "entity_self_attn_fwd");
+    pso_ent_sa_res         = ctx.pso(use_fp16 ? "entity_sa_res_add_f16"       : "entity_sa_res_add");
+    pso_ent_sa_bwd         = ctx.pso(use_fp16 ? "entity_self_attn_bwd_f16"    : "entity_self_attn_bwd");
     pso_ent_mha_fwd        = ctx.pso(use_fp16 ? "entity_mha_fwd_f16"          : "entity_mha_fwd");
     pso_ent_mha_bwd        = ctx.pso(use_fp16 ? "entity_mha_bwd_f16"          : "entity_mha_bwd");
     pso_ent_repack_dobs    = ctx.pso(use_fp16 ? "entity_repack_dobs_f16"      : "entity_repack_dobs");
@@ -598,6 +625,12 @@ void PufferNet::init(
         if (entity.enabled()) {
             const uint32_t Dm = entity.embed_dim;
             m_W_ent  = make_mps_matrix(w_buf, active_weight_offset(W_ent), Dm,      entity.ent_pad(), act_dt);
+            if (entity.self_attn) {
+                m_W_sa_qkv  = make_mps_matrix(w_buf, active_weight_offset(W_sa_qkv), 3u * Dm, Dm, act_dt);
+                m_W_sa_out  = make_mps_matrix(w_buf, active_weight_offset(W_sa_out), Dm,      Dm, act_dt);
+                m_dW_sa_qkv = make_mps_matrix(dW_sa_qkv, 3u * Dm, Dm, 0, MPSDataTypeFloat32);
+                m_dW_sa_out = make_mps_matrix(dW_sa_out, Dm,      Dm, 0, MPSDataTypeFloat32);
+            }
             m_W_q    = make_mps_matrix(w_buf, active_weight_offset(W_q),   Dm,      entity.ego_pad(), act_dt);
             m_W_kv   = make_mps_matrix(w_buf, active_weight_offset(W_kv),  2u * Dm, Dm,               act_dt);
             m_dW_ent = make_mps_matrix(dW_ent, Dm,      entity.ent_pad(), 0, MPSDataTypeFloat32);
@@ -644,6 +677,14 @@ void PufferNet::init(
             const uint32_t BK = rollout_B * entity.max_entities;
             const uint32_t Dm = entity.embed_dim;
             gemm_r_ent = make_mps_gemm(ctx.device, false, true, BK,        Dm,      entity.ent_pad(), 1.0, 0.0);
+            if (entity.self_attn) {
+                gemm_r_sa_qkv = make_mps_gemm(ctx.device, false, true, BK, 3u * Dm, Dm, 1.0, 0.0);
+                gemm_r_sa_out = make_mps_gemm(ctx.device, false, true, BK, Dm,      Dm, 1.0, 0.0);
+                m_r_sa_qkv = make_mps_matrix(r_sa_qkv, BK, 3u * Dm, 0, act_dt);
+                m_r_sa_ctx = make_mps_matrix(r_sa_ctx, BK, Dm,      0, act_dt);
+                m_r_sa_out = make_mps_matrix(r_sa_out, BK, Dm,      0, act_dt);
+                m_r_ent_h1 = make_mps_matrix(r_ent_h1, BK, Dm,      0, act_dt);
+            }
             gemm_r_q   = make_mps_gemm(ctx.device, false, true, rollout_B, Dm,      entity.ego_pad(), 1.0, 0.0);
             gemm_r_kv  = make_mps_gemm(ctx.device, false, true, BK,        2u * Dm, Dm,               1.0, 0.0);
             m_r_ego_in = make_mps_matrix(r_ego_in, rollout_B, entity.ego_pad(), 0, act_dt);
@@ -683,6 +724,20 @@ void PufferNet::init(
             const uint32_t NK = train_N * entity.max_entities;
             const uint32_t Dm = entity.embed_dim;
             gemm_t_ent_fwd    = make_mps_gemm(ctx.device, false, true,  NK,      Dm,               entity.ent_pad(), 1.0,      0.0);
+            if (entity.self_attn) {
+                gemm_t_sa_qkv_fwd    = make_mps_gemm(ctx.device, false, true,  NK,      3u * Dm, Dm,      1.0,      0.0);
+                gemm_t_sa_out_fwd    = make_mps_gemm(ctx.device, false, true,  NK,      Dm,      Dm,      1.0,      0.0);
+                gemm_t_sa_out_dW     = make_mps_gemm(ctx.device, true,  false, Dm,      Dm,      NK,      dW_alpha, 0.0);
+                gemm_t_sa_out_dX     = make_mps_gemm(ctx.device, false, false, NK,      Dm,      Dm,      1.0,      0.0);
+                gemm_t_sa_qkv_dW     = make_mps_gemm(ctx.device, true,  false, 3u * Dm, Dm,      NK,      dW_alpha, 0.0);
+                gemm_t_sa_qkv_dX_acc = make_mps_gemm(ctx.device, false, false, NK,      Dm,      3u * Dm, 1.0,      1.0);
+                m_t_sa_qkv   = make_mps_matrix(t_sa_qkv,   NK, 3u * Dm, 0, act_dt);
+                m_t_sa_ctx   = make_mps_matrix(t_sa_ctx,   NK, Dm,      0, act_dt);
+                m_t_sa_out   = make_mps_matrix(t_sa_out,   NK, Dm,      0, act_dt);
+                m_t_ent_h1   = make_mps_matrix(t_ent_h1,   NK, Dm,      0, act_dt);
+                m_t_d_sa_ctx = make_mps_matrix(t_d_sa_ctx, NK, Dm,      0, act_dt);
+                m_t_d_sa_qkv = make_mps_matrix(t_d_sa_qkv, NK, 3u * Dm, 0, act_dt);
+            }
             gemm_t_q_fwd      = make_mps_gemm(ctx.device, false, true,  train_N, Dm,               entity.ego_pad(), 1.0,      0.0);
             gemm_t_kv_fwd     = make_mps_gemm(ctx.device, false, true,  NK,      2u * Dm,          Dm,               1.0,      0.0);
             gemm_t_q_dW       = make_mps_gemm(ctx.device, true,  false, Dm,      entity.ego_pad(), train_N,          dW_alpha, 0.0);
@@ -871,6 +926,12 @@ void PufferNet::init_weights_orthogonal(uint64_t seed) {
         const uint32_t Dm = entity.embed_dim;
         fill_orthogonal_ptr(W_ent.host_ptr, Dm,      entity.ent_dim, entity.ent_pad(), std::sqrt(2.0), &rng);
         std::memset(b_ent.host_ptr, 0, b_ent.byte_size());
+        if (entity.self_attn) {
+            fill_orthogonal_ptr(W_sa_qkv.host_ptr, 3u * Dm, Dm, Dm, 1.0, &rng);
+            std::memset(b_sa_qkv.host_ptr, 0, b_sa_qkv.byte_size());
+            fill_orthogonal_ptr(W_sa_out.host_ptr, Dm,      Dm, Dm, 0.5, &rng);
+            std::memset(b_sa_out.host_ptr, 0, b_sa_out.byte_size());
+        }
         fill_orthogonal_ptr(W_q.host_ptr,   Dm,      entity.ego_dim, entity.ego_pad(), 1.0,            &rng);
         std::memset(b_q.host_ptr,   0, b_q.byte_size());
         fill_orthogonal_ptr(W_kv.host_ptr,  2u * Dm, Dm,             Dm,               1.0,            &rng);
@@ -1056,6 +1117,35 @@ const Tensor* PufferNet::encode_rollout_body(
                                    r_ent_h.buf, r_ent_h.offset_bytes,
                                    r_ent_h.buf, r_ent_h.offset_bytes,
                                    BK, Dm, entity.ent_pad(), 0u);
+            const Tensor& r_eh = entity.self_attn ? r_ent_h1 : r_ent_h;
+            if (entity.self_attn) {
+                dispatch_sgm_linear(enc, pso_sgm_linear,
+                                    r_ent_h.buf, r_ent_h.offset_bytes,
+                                    w_buf, active_weight_offset(W_sa_qkv),
+                                    b_sa_qkv.buf, b_sa_qkv.offset_bytes,
+                                    r_sa_qkv.buf, r_sa_qkv.offset_bytes,
+                                    BK, 3u * Dm, Dm, 0u);
+                [enc setBuffer:r_sa_qkv.buf   offset:r_sa_qkv.offset_bytes   atIndex:0];
+                [enc setBuffer:b_sa_qkv.buf   offset:b_sa_qkv.offset_bytes   atIndex:1];
+                [enc setBuffer:r_ent_mask.buf offset:r_ent_mask.offset_bytes atIndex:2];
+                [enc setBuffer:r_sa_ctx.buf   offset:r_sa_ctx.offset_bytes   atIndex:3];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:4];
+                dispatch_groups(enc, pso_ent_sa_fwd, (B * entity.num_heads + 7u) / 8u, 256u);
+
+                dispatch_sgm_linear(enc, pso_sgm_linear,
+                                    r_sa_ctx.buf, r_sa_ctx.offset_bytes,
+                                    w_buf, active_weight_offset(W_sa_out),
+                                    b_sa_out.buf, b_sa_out.offset_bytes,
+                                    r_sa_out.buf, r_sa_out.offset_bytes,
+                                    BK, Dm, Dm, 0u);
+                [enc setBuffer:r_ent_h.buf    offset:r_ent_h.offset_bytes    atIndex:0];
+                [enc setBuffer:r_sa_out.buf   offset:r_sa_out.offset_bytes   atIndex:1];
+                [enc setBuffer:b_sa_out.buf   offset:b_sa_out.offset_bytes   atIndex:2];
+                [enc setBuffer:r_ent_mask.buf offset:r_ent_mask.offset_bytes atIndex:3];
+                [enc setBuffer:r_ent_h1.buf   offset:r_ent_h1.offset_bytes   atIndex:4];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:5];
+                dispatch_1d(enc, pso_ent_sa_res, BK * (Dm >> 2u));
+            }
             dispatch_sgm_linear(enc, pso_sgm_linear,
                                 r_ego_in.buf, r_ego_in.offset_bytes,
                                 w_buf, active_weight_offset(W_q),
@@ -1063,14 +1153,14 @@ const Tensor* PufferNet::encode_rollout_body(
                                 r_q_raw.buf, r_q_raw.offset_bytes,
                                 B, Dm, entity.ego_pad(), 0u);
             dispatch_sgm_linear(enc, pso_sgm_linear,
-                                r_ent_h.buf, r_ent_h.offset_bytes,
+                                r_eh.buf, r_eh.offset_bytes,
                                 w_buf, active_weight_offset(W_kv),
                                 b_kv.buf, b_kv.offset_bytes,
                                 r_kv_raw.buf, r_kv_raw.offset_bytes,
                                 BK, 2u * Dm, Dm, 0u);
 
             [enc setBuffer:r_ego_in.buf   offset:r_ego_in.offset_bytes   atIndex:0];
-            [enc setBuffer:r_ent_h.buf    offset:r_ent_h.offset_bytes    atIndex:1];
+            [enc setBuffer:r_eh.buf       offset:r_eh.offset_bytes       atIndex:1];
             [enc setBuffer:r_q_raw.buf    offset:r_q_raw.offset_bytes    atIndex:2];
             [enc setBuffer:b_q.buf        offset:b_q.offset_bytes        atIndex:3];
             [enc setBuffer:r_kv_raw.buf   offset:r_kv_raw.offset_bytes   atIndex:4];
@@ -1197,12 +1287,39 @@ const Tensor* PufferNet::encode_rollout_body(
             dispatch_2d(enc, pso_bias_silu_fwd, Dm, BK, tx, ty);
             [enc endEncoding];
         }
+        if (entity.self_attn) {
+            [gemm_r_sa_qkv encodeToCommandBuffer:cmd leftMatrix:m_r_ent_h rightMatrix:m_W_sa_qkv resultMatrix:m_r_sa_qkv];
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                [enc setBuffer:r_sa_qkv.buf   offset:r_sa_qkv.offset_bytes   atIndex:0];
+                [enc setBuffer:b_sa_qkv.buf   offset:b_sa_qkv.offset_bytes   atIndex:1];
+                [enc setBuffer:r_ent_mask.buf offset:r_ent_mask.offset_bytes atIndex:2];
+                [enc setBuffer:r_sa_ctx.buf   offset:r_sa_ctx.offset_bytes   atIndex:3];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:4];
+                dispatch_groups(enc, pso_ent_sa_fwd, (B * entity.num_heads + 7u) / 8u, 256u);
+                [enc endEncoding];
+            }
+            [gemm_r_sa_out encodeToCommandBuffer:cmd leftMatrix:m_r_sa_ctx rightMatrix:m_W_sa_out resultMatrix:m_r_sa_out];
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                [enc setBuffer:r_ent_h.buf    offset:r_ent_h.offset_bytes    atIndex:0];
+                [enc setBuffer:r_sa_out.buf   offset:r_sa_out.offset_bytes   atIndex:1];
+                [enc setBuffer:b_sa_out.buf   offset:b_sa_out.offset_bytes   atIndex:2];
+                [enc setBuffer:r_ent_mask.buf offset:r_ent_mask.offset_bytes atIndex:3];
+                [enc setBuffer:r_ent_h1.buf   offset:r_ent_h1.offset_bytes   atIndex:4];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:5];
+                dispatch_1d(enc, pso_ent_sa_res, BK * (Dm >> 2u));
+                [enc endEncoding];
+            }
+        }
+        const Tensor& r_eh = entity.self_attn ? r_ent_h1 : r_ent_h;
+        MPSMatrix*    m_eh = entity.self_attn ? m_r_ent_h1 : m_r_ent_h;
         [gemm_r_q  encodeToCommandBuffer:cmd leftMatrix:m_r_ego_in rightMatrix:m_W_q  resultMatrix:m_r_q_raw];
-        [gemm_r_kv encodeToCommandBuffer:cmd leftMatrix:m_r_ent_h  rightMatrix:m_W_kv resultMatrix:m_r_kv_raw];
+        [gemm_r_kv encodeToCommandBuffer:cmd leftMatrix:m_eh       rightMatrix:m_W_kv resultMatrix:m_r_kv_raw];
         {
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             [enc setBuffer:r_ego_in.buf   offset:r_ego_in.offset_bytes   atIndex:0];
-            [enc setBuffer:r_ent_h.buf    offset:r_ent_h.offset_bytes    atIndex:1];
+            [enc setBuffer:r_eh.buf       offset:r_eh.offset_bytes       atIndex:1];
             [enc setBuffer:r_q_raw.buf    offset:r_q_raw.offset_bytes    atIndex:2];
             [enc setBuffer:b_q.buf        offset:b_q.offset_bytes        atIndex:3];
             [enc setBuffer:r_kv_raw.buf   offset:r_kv_raw.offset_bytes   atIndex:4];
@@ -1594,6 +1711,35 @@ void PufferNet::encode_train_forward(
                                    t_ent_h.buf, t_ent_h.offset_bytes,
                                    t_ent_u.buf, t_ent_u.offset_bytes,
                                    NK, Dm, entity.ent_pad(), 1u);
+            const Tensor& t_eh = entity.self_attn ? t_ent_h1 : t_ent_h;
+            if (entity.self_attn) {
+                dispatch_sgm_linear(enc, pso_sgm_linear,
+                                    t_ent_h.buf, t_ent_h.offset_bytes,
+                                    w_buf, active_weight_offset(W_sa_qkv),
+                                    b_sa_qkv.buf, b_sa_qkv.offset_bytes,
+                                    t_sa_qkv.buf, t_sa_qkv.offset_bytes,
+                                    NK, 3u * Dm, Dm, 0u);
+                [enc setBuffer:t_sa_qkv.buf   offset:t_sa_qkv.offset_bytes   atIndex:0];
+                [enc setBuffer:b_sa_qkv.buf   offset:b_sa_qkv.offset_bytes   atIndex:1];
+                [enc setBuffer:t_ent_mask.buf offset:t_ent_mask.offset_bytes atIndex:2];
+                [enc setBuffer:t_sa_ctx.buf   offset:t_sa_ctx.offset_bytes   atIndex:3];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:4];
+                dispatch_groups(enc, pso_ent_sa_fwd, (N * entity.num_heads + 7u) / 8u, 256u);
+
+                dispatch_sgm_linear(enc, pso_sgm_linear,
+                                    t_sa_ctx.buf, t_sa_ctx.offset_bytes,
+                                    w_buf, active_weight_offset(W_sa_out),
+                                    b_sa_out.buf, b_sa_out.offset_bytes,
+                                    t_sa_out.buf, t_sa_out.offset_bytes,
+                                    NK, Dm, Dm, 0u);
+                [enc setBuffer:t_ent_h.buf    offset:t_ent_h.offset_bytes    atIndex:0];
+                [enc setBuffer:t_sa_out.buf   offset:t_sa_out.offset_bytes   atIndex:1];
+                [enc setBuffer:b_sa_out.buf   offset:b_sa_out.offset_bytes   atIndex:2];
+                [enc setBuffer:t_ent_mask.buf offset:t_ent_mask.offset_bytes atIndex:3];
+                [enc setBuffer:t_ent_h1.buf   offset:t_ent_h1.offset_bytes   atIndex:4];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:5];
+                dispatch_1d(enc, pso_ent_sa_res, NK * (Dm >> 2u));
+            }
             dispatch_sgm_linear(enc, pso_sgm_linear,
                                 t_ego_in.buf, t_ego_in.offset_bytes,
                                 w_buf, active_weight_offset(W_q),
@@ -1601,14 +1747,14 @@ void PufferNet::encode_train_forward(
                                 t_q_raw.buf, t_q_raw.offset_bytes,
                                 N, Dm, entity.ego_pad(), 0u);
             dispatch_sgm_linear(enc, pso_sgm_linear,
-                                t_ent_h.buf, t_ent_h.offset_bytes,
+                                t_eh.buf, t_eh.offset_bytes,
                                 w_buf, active_weight_offset(W_kv),
                                 b_kv.buf, b_kv.offset_bytes,
                                 t_kv_raw.buf, t_kv_raw.offset_bytes,
                                 NK, 2u * Dm, Dm, 0u);
 
             [enc setBuffer:t_ego_in.buf   offset:t_ego_in.offset_bytes   atIndex:0];
-            [enc setBuffer:t_ent_h.buf    offset:t_ent_h.offset_bytes    atIndex:1];
+            [enc setBuffer:t_eh.buf       offset:t_eh.offset_bytes       atIndex:1];
             [enc setBuffer:t_q_raw.buf    offset:t_q_raw.offset_bytes    atIndex:2];
             [enc setBuffer:b_q.buf        offset:b_q.offset_bytes        atIndex:3];
             [enc setBuffer:t_kv_raw.buf   offset:t_kv_raw.offset_bytes   atIndex:4];
@@ -1824,12 +1970,39 @@ void PufferNet::encode_train_forward(
             dispatch_2d(enc, pso_bias_silu_fwd, Dm, NK, tx, ty);
             [enc endEncoding];
         }
+        if (entity.self_attn) {
+            [gemm_t_sa_qkv_fwd encodeToCommandBuffer:cmd leftMatrix:m_t_ent_h rightMatrix:m_W_sa_qkv resultMatrix:m_t_sa_qkv];
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                [enc setBuffer:t_sa_qkv.buf   offset:t_sa_qkv.offset_bytes   atIndex:0];
+                [enc setBuffer:b_sa_qkv.buf   offset:b_sa_qkv.offset_bytes   atIndex:1];
+                [enc setBuffer:t_ent_mask.buf offset:t_ent_mask.offset_bytes atIndex:2];
+                [enc setBuffer:t_sa_ctx.buf   offset:t_sa_ctx.offset_bytes   atIndex:3];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:4];
+                dispatch_groups(enc, pso_ent_sa_fwd, (N * entity.num_heads + 7u) / 8u, 256u);
+                [enc endEncoding];
+            }
+            [gemm_t_sa_out_fwd encodeToCommandBuffer:cmd leftMatrix:m_t_sa_ctx rightMatrix:m_W_sa_out resultMatrix:m_t_sa_out];
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                [enc setBuffer:t_ent_h.buf    offset:t_ent_h.offset_bytes    atIndex:0];
+                [enc setBuffer:t_sa_out.buf   offset:t_sa_out.offset_bytes   atIndex:1];
+                [enc setBuffer:b_sa_out.buf   offset:b_sa_out.offset_bytes   atIndex:2];
+                [enc setBuffer:t_ent_mask.buf offset:t_ent_mask.offset_bytes atIndex:3];
+                [enc setBuffer:t_ent_h1.buf   offset:t_ent_h1.offset_bytes   atIndex:4];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:5];
+                dispatch_1d(enc, pso_ent_sa_res, NK * (Dm >> 2u));
+                [enc endEncoding];
+            }
+        }
+        const Tensor& t_eh = entity.self_attn ? t_ent_h1 : t_ent_h;
+        MPSMatrix*    m_eh = entity.self_attn ? m_t_ent_h1 : m_t_ent_h;
         [gemm_t_q_fwd  encodeToCommandBuffer:cmd leftMatrix:m_t_ego_in rightMatrix:m_W_q  resultMatrix:m_t_q_raw];
-        [gemm_t_kv_fwd encodeToCommandBuffer:cmd leftMatrix:m_t_ent_h  rightMatrix:m_W_kv resultMatrix:m_t_kv_raw];
+        [gemm_t_kv_fwd encodeToCommandBuffer:cmd leftMatrix:m_eh       rightMatrix:m_W_kv resultMatrix:m_t_kv_raw];
         {
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             [enc setBuffer:t_ego_in.buf   offset:t_ego_in.offset_bytes   atIndex:0];
-            [enc setBuffer:t_ent_h.buf    offset:t_ent_h.offset_bytes    atIndex:1];
+            [enc setBuffer:t_eh.buf       offset:t_eh.offset_bytes       atIndex:1];
             [enc setBuffer:t_q_raw.buf    offset:t_q_raw.offset_bytes    atIndex:2];
             [enc setBuffer:b_q.buf        offset:b_q.offset_bytes        atIndex:3];
             [enc setBuffer:t_kv_raw.buf   offset:t_kv_raw.offset_bytes   atIndex:4];
@@ -2209,22 +2382,70 @@ void PufferNet::encode_train_backward(
             [enc setBytes:&ep length:sizeof(ep) atIndex:9];
             dispatch_1d(enc, pso_ent_mha_bwd, N * (Dm >> 2u));
 
+            const Tensor& t_eh = entity.self_attn ? t_ent_h1 : t_ent_h;
             dispatch_sgm_dw_db(enc, pso_sgm_dw_db, pso_sgm_dw_db64, pso_sgm_dw_red,
                                t_d_q, t_ego_in, dW_q, db_q,
                                t_dw_partials, t_db_sk_partials,
                                Dm, entity.ego_pad(), N, Dm, 1u, db_scale);
             dispatch_sgm_dw_db(enc, pso_sgm_dw_db, pso_sgm_dw_db64, pso_sgm_dw_red,
-                               t_d_kv, t_ent_h, dW_kv, db_kv,
+                               t_d_kv, t_eh, dW_kv, db_kv,
                                t_dw_partials, t_db_sk_partials,
                                2u * Dm, Dm, NK, 2u * Dm, 1u, db_scale);
-            dispatch_sgm_dx(enc, pso_sgm_dx,
-                            t_d_kv.buf, t_d_kv.offset_bytes,
-                            w_buf, active_weight_offset(W_kv),
-                            t_d_ent_h.buf, t_d_ent_h.offset_bytes,
-                            t_ent_u.buf, t_ent_u.offset_bytes,
-                            b_ent.buf, b_ent.offset_bytes,
-                            t_d_ent_u.buf, t_d_ent_u.offset_bytes,
-                            NK, Dm, 2u * Dm, 2u * Dm, 3u);
+            if (entity.self_attn) {
+                // Accumulate d_E1 = d_ent_h(pool) + d_kv @ W_kv (mode=1)
+                dispatch_sgm_dx(enc, pso_sgm_dx,
+                                t_d_kv.buf, t_d_kv.offset_bytes,
+                                w_buf, active_weight_offset(W_kv),
+                                t_d_ent_h.buf, t_d_ent_h.offset_bytes,
+                                t_d_ent_h.buf, t_d_ent_h.offset_bytes,
+                                b_ent.buf, b_ent.offset_bytes,
+                                t_d_ent_h.buf, t_d_ent_h.offset_bytes,
+                                NK, Dm, 2u * Dm, 2u * Dm, 1u);
+                // Residual self-attention out proj bwd: dW_sa_out, db_sa_out, d_sa_ctx
+                dispatch_sgm_dw_db(enc, pso_sgm_dw_db, pso_sgm_dw_db64, pso_sgm_dw_red,
+                                   t_d_ent_h, t_sa_ctx, dW_sa_out, db_sa_out,
+                                   t_dw_partials, t_db_sk_partials,
+                                   Dm, Dm, NK, Dm, 1u, db_scale);
+                dispatch_sgm_dx(enc, pso_sgm_dx,
+                                t_d_ent_h.buf, t_d_ent_h.offset_bytes,
+                                w_buf, active_weight_offset(W_sa_out),
+                                t_d_sa_ctx.buf, t_d_sa_ctx.offset_bytes,
+                                t_d_sa_ctx.buf, t_d_sa_ctx.offset_bytes,
+                                b_sa_out.buf, b_sa_out.offset_bytes,
+                                t_d_sa_ctx.buf, t_d_sa_ctx.offset_bytes,
+                                NK, Dm, Dm, Dm, 0u);
+                // Self-attention bwd -> t_d_sa_qkv
+                [enc setBuffer:t_d_sa_ctx.buf offset:t_d_sa_ctx.offset_bytes atIndex:0];
+                [enc setBuffer:t_sa_qkv.buf   offset:t_sa_qkv.offset_bytes   atIndex:1];
+                [enc setBuffer:b_sa_qkv.buf   offset:b_sa_qkv.offset_bytes   atIndex:2];
+                [enc setBuffer:t_ent_mask.buf offset:t_ent_mask.offset_bytes atIndex:3];
+                [enc setBuffer:t_d_sa_qkv.buf offset:t_d_sa_qkv.offset_bytes atIndex:4];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:5];
+                uint32_t sa_sgs = (K <= 16u) ? 4u : 1u;
+                dispatch_groups(enc, pso_ent_sa_bwd, (N * entity.num_heads + sa_sgs - 1u) / sa_sgs, sa_sgs * 32u);
+                // QKV proj bwd + fused residual d_E1 + SiLU'(u_ent) -> t_d_ent_u (mode=3!)
+                dispatch_sgm_dw_db(enc, pso_sgm_dw_db, pso_sgm_dw_db64, pso_sgm_dw_red,
+                                   t_d_sa_qkv, t_ent_h, dW_sa_qkv, db_sa_qkv,
+                                   t_dw_partials, t_db_sk_partials,
+                                   3u * Dm, Dm, NK, 3u * Dm, 1u, db_scale);
+                dispatch_sgm_dx(enc, pso_sgm_dx,
+                                t_d_sa_qkv.buf, t_d_sa_qkv.offset_bytes,
+                                w_buf, active_weight_offset(W_sa_qkv),
+                                t_d_ent_h.buf, t_d_ent_h.offset_bytes,
+                                t_ent_u.buf, t_ent_u.offset_bytes,
+                                b_ent.buf, b_ent.offset_bytes,
+                                t_d_ent_u.buf, t_d_ent_u.offset_bytes,
+                                NK, Dm, 3u * Dm, 3u * Dm, 3u);
+            } else {
+                dispatch_sgm_dx(enc, pso_sgm_dx,
+                                t_d_kv.buf, t_d_kv.offset_bytes,
+                                w_buf, active_weight_offset(W_kv),
+                                t_d_ent_h.buf, t_d_ent_h.offset_bytes,
+                                t_ent_u.buf, t_ent_u.offset_bytes,
+                                b_ent.buf, b_ent.offset_bytes,
+                                t_d_ent_u.buf, t_d_ent_u.offset_bytes,
+                                NK, Dm, 2u * Dm, 2u * Dm, 3u);
+            }
             dispatch_sgm_dw_db(enc, pso_sgm_dw_db, pso_sgm_dw_db64, pso_sgm_dw_red,
                                t_d_ent_u, t_ent_in, dW_ent, db_ent,
                                t_dw_partials, t_db_sk_partials,
@@ -2670,9 +2891,37 @@ void PufferNet::encode_train_backward(
                                          t_d_kv, t_db_partials, db_kv, NK, 2u * Dm, 2u * Dm, db_scale);
             [enc endEncoding];
         }
+        MPSMatrix* m_eh = entity.self_attn ? m_t_ent_h1 : m_t_ent_h;
         [gemm_t_q_dW      encodeToCommandBuffer:cmd leftMatrix:m_t_d_q  rightMatrix:m_t_ego_in resultMatrix:m_dW_q];
-        [gemm_t_kv_dW     encodeToCommandBuffer:cmd leftMatrix:m_t_d_kv rightMatrix:m_t_ent_h  resultMatrix:m_dW_kv];
+        [gemm_t_kv_dW     encodeToCommandBuffer:cmd leftMatrix:m_t_d_kv rightMatrix:m_eh       resultMatrix:m_dW_kv];
         [gemm_t_kv_dX_acc encodeToCommandBuffer:cmd leftMatrix:m_t_d_kv rightMatrix:m_W_kv     resultMatrix:m_t_d_ent_h];
+        if (entity.self_attn) {
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                encode_coalesced_bias_reduce(enc, pso_reduce_bias_p1, pso_reduce_bias_p2,
+                                             t_d_ent_h, t_db_partials, db_sa_out, NK, Dm, Dm, db_scale);
+                [enc endEncoding];
+            }
+            [gemm_t_sa_out_dW encodeToCommandBuffer:cmd leftMatrix:m_t_d_ent_h rightMatrix:m_t_sa_ctx resultMatrix:m_dW_sa_out];
+            [gemm_t_sa_out_dX encodeToCommandBuffer:cmd leftMatrix:m_t_d_ent_h rightMatrix:m_W_sa_out resultMatrix:m_t_d_sa_ctx];
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                [enc setBuffer:t_d_sa_ctx.buf offset:t_d_sa_ctx.offset_bytes atIndex:0];
+                [enc setBuffer:t_sa_qkv.buf   offset:t_sa_qkv.offset_bytes   atIndex:1];
+                [enc setBuffer:b_sa_qkv.buf   offset:b_sa_qkv.offset_bytes   atIndex:2];
+                [enc setBuffer:t_ent_mask.buf offset:t_ent_mask.offset_bytes atIndex:3];
+                [enc setBuffer:t_d_sa_qkv.buf offset:t_d_sa_qkv.offset_bytes atIndex:4];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:5];
+                uint32_t sa_sgs = (K <= 16u) ? 4u : 1u;
+                dispatch_groups(enc, pso_ent_sa_bwd, (N * entity.num_heads + sa_sgs - 1u) / sa_sgs, sa_sgs * 32u);
+
+                encode_coalesced_bias_reduce(enc, pso_reduce_bias_p1, pso_reduce_bias_p2,
+                                             t_d_sa_qkv, t_db_partials, db_sa_qkv, NK, 3u * Dm, 3u * Dm, db_scale);
+                [enc endEncoding];
+            }
+            [gemm_t_sa_qkv_dW     encodeToCommandBuffer:cmd leftMatrix:m_t_d_sa_qkv rightMatrix:m_t_ent_h  resultMatrix:m_dW_sa_qkv];
+            [gemm_t_sa_qkv_dX_acc encodeToCommandBuffer:cmd leftMatrix:m_t_d_sa_qkv rightMatrix:m_W_sa_qkv resultMatrix:m_t_d_ent_h];
+        }
         {
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             const uint32_t gw_dm = use_fp16 ? (Dm >> 2u) : Dm;
@@ -2734,8 +2983,10 @@ static bool read_checkpoint_header(FILE* f, CheckpointHeader& hdr) {
     uint32_t mv[2] = {0u, 0u};
     if (std::fread(mv, sizeof(uint32_t), 2, f) != 2 || mv[0] != 0x4D505546u) return false;
     std::fseek(f, 0, SEEK_SET);
-    if (mv[1] == 8u) {
-        return std::fread(&hdr, sizeof(hdr), 1, f) == 1;
+    if (mv[1] == 8u || mv[1] == 9u) {
+        bool ok = (std::fread(&hdr, sizeof(hdr), 1, f) == 1);
+        if (ok && mv[1] == 8u) hdr.entity_self_attn = 0u;
+        return ok;
     } else if (mv[1] == 7u) {
         CheckpointHeaderV7 v7{};
         if (std::fread(&v7, sizeof(v7), 1, f) != 1) return false;
@@ -2780,31 +3031,32 @@ bool PufferNet::save_checkpoint(const std::string& path) const {
         return false;
     }
     CheckpointHeader hdr{};
-    hdr.magic           = 0x4D505546u;
-    hdr.version         = 8u;
-    hdr.obs_dim         = obs_dim;
-    hdr.obs_dim_pad     = obs_dim_pad;
-    hdr.critic_obs_dim  = critic_obs_dim;
-    hdr.hidden_size     = hidden_size;
-    hdr.num_layers      = num_layers;
-    hdr.arch_type       = arch_type;
-    hdr.action_type     = act_spec.action_type;
-    hdr.action_branches = act_spec.action_branches;
+    hdr.magic            = 0x4D505546u;
+    hdr.version          = 9u;
+    hdr.obs_dim          = obs_dim;
+    hdr.obs_dim_pad      = obs_dim_pad;
+    hdr.critic_obs_dim   = critic_obs_dim;
+    hdr.hidden_size      = hidden_size;
+    hdr.num_layers       = num_layers;
+    hdr.arch_type        = arch_type;
+    hdr.action_type      = act_spec.action_type;
+    hdr.action_branches  = act_spec.action_branches;
     for (uint32_t i = 0; i < MAX_ACT_BRANCHES; ++i) hdr.branch_sizes[i] = act_spec.branch_sizes[i];
-    hdr.actor_out_dim   = actor_out_dim;
-    hdr.use_obs_rms     = has_obs_rms ? 1u : 0u;
-    hdr.use_symlog      = use_symlog ? 1u : 0u;
-    hdr.conv_c_in       = conv.c_in;
-    hdr.conv_h_in       = conv.h_in;
-    hdr.conv_w_in       = conv.w_in;
-    hdr.conv_c1         = conv.c1;
-    hdr.conv_c2         = conv.c2;
-    hdr.entity_ego      = entity.ego_dim;
-    hdr.entity_max      = entity.max_entities;
-    hdr.entity_dim      = entity.ent_dim;
-    hdr.entity_embed    = entity.embed_dim;
-    hdr.entity_heads    = entity.num_heads;
-    hdr.weights_bytes   = static_cast<uint64_t>(weights_arena.total_bytes);
+    hdr.actor_out_dim    = actor_out_dim;
+    hdr.use_obs_rms      = has_obs_rms ? 1u : 0u;
+    hdr.use_symlog       = use_symlog ? 1u : 0u;
+    hdr.conv_c_in        = conv.c_in;
+    hdr.conv_h_in        = conv.h_in;
+    hdr.conv_w_in        = conv.w_in;
+    hdr.conv_c1          = conv.c1;
+    hdr.conv_c2          = conv.c2;
+    hdr.entity_ego       = entity.ego_dim;
+    hdr.entity_max       = entity.max_entities;
+    hdr.entity_dim       = entity.ent_dim;
+    hdr.entity_embed     = entity.embed_dim;
+    hdr.entity_heads     = entity.num_heads;
+    hdr.entity_self_attn = entity.self_attn ? 1u : 0u;
+    hdr.weights_bytes    = static_cast<uint64_t>(weights_arena.total_bytes);
 
     bool ok = (std::fwrite(&hdr, sizeof(hdr), 1, f) == 1) &&
               (std::fwrite(weights_arena.buf.contents, 1, weights_arena.total_bytes, f) == weights_arena.total_bytes);
@@ -2842,7 +3094,8 @@ bool PufferNet::load_checkpoint(const std::string& path) {
               hdr.conv_c1 == conv.c1 && hdr.conv_c2 == conv.c2 &&
               hdr.entity_ego == entity.ego_dim && hdr.entity_max == entity.max_entities &&
               hdr.entity_dim == entity.ent_dim && hdr.entity_embed == entity.embed_dim &&
-              hdr.entity_heads == entity.num_heads;
+              hdr.entity_heads == entity.num_heads &&
+              hdr.entity_self_attn == (entity.self_attn ? 1u : 0u);
     if (ok && !mp_is_continuous(act_spec.action_type)) {
         for (uint32_t i = 0; i < act_spec.action_branches; ++i) {
             if (hdr.branch_sizes[i] != act_spec.branch_sizes[i]) ok = false;

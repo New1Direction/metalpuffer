@@ -205,6 +205,7 @@ struct EntitySpec {
     uint32_t embed_dim    = 0;
     uint32_t num_heads    = 0;
     uint32_t enc_in_dim   = 0;
+    bool     self_attn    = false;
 
     bool enabled() const { return ego_dim > 0u && max_entities > 0u && ent_dim >= 2u && embed_dim > 0u && num_heads > 0u; }
     uint32_t ego_pad() const { return (ego_dim + 3u) & ~3u; }
@@ -212,7 +213,7 @@ struct EntitySpec {
     uint32_t head_dim() const { return (num_heads > 0u) ? (embed_dim / num_heads) : 0u; }
 
     static EntitySpec make(uint32_t obs_dim, uint32_t ego, uint32_t max_ent, uint32_t edim,
-                           uint32_t emb = 64u, uint32_t heads = 4u) {
+                           uint32_t emb = 64u, uint32_t heads = 4u, bool self_attn_ = false) {
         EntitySpec s{};
         if (ego == 0u || max_ent == 0u || edim < 2u) {
             s.enc_in_dim = obs_dim;
@@ -235,6 +236,7 @@ struct EntitySpec {
         s.embed_dim    = dm;
         s.num_heads    = nh;
         s.enc_in_dim   = ego + 2u * dm;
+        s.self_attn    = self_attn_;
         return s;
     }
 
@@ -242,7 +244,7 @@ struct EntitySpec {
         if (!enabled()) return "none";
         return "entity(ego=" + std::to_string(ego_dim) + ",K=" + std::to_string(max_entities) +
                "x" + std::to_string(ent_dim) + ",d=" + std::to_string(embed_dim) +
-               ",h=" + std::to_string(num_heads) + ")";
+               ",h=" + std::to_string(num_heads) + (self_attn ? ",self-attn" : "") + ")";
     }
 };
 
@@ -326,6 +328,21 @@ struct EngineConfig {
     uint32_t    entity_dim         = 0;
     uint32_t    entity_embed       = 64;
     uint32_t    entity_heads       = 4;
+    bool        entity_self_attn   = false;
+    // Intrinsic Curiosity (GPU Random Network Distillation)
+    float       rnd_coef           = 0.0f;
+    float       rnd_lr             = 1e-3f;
+    // Algorithm selection ("ppo" or off-policy GPU "td3")
+    std::string algo               = "ppo";
+    uint32_t    replay_size        = 262144;
+    uint32_t    td3_batch_size     = 1024;
+    uint32_t    td3_updates_per_step = 2;
+    uint32_t    td3_policy_delay   = 2;
+    uint32_t    td3_warmup_steps   = 8192;
+    float       td3_tau            = 0.02f;
+    float       td3_explore_noise  = 0.15f;
+    float       td3_policy_noise   = 0.2f;
+    float       td3_noise_clip     = 0.5f;
     bool        self_play          = false;
     uint32_t    sp_pool_size       = 12;
     uint32_t    sp_snapshot_every  = 15;
@@ -506,15 +523,29 @@ struct MetalCtx {
         return (slash == std::string::npos) ? "." : buf.substr(0, slash);
     }
 
-    static std::string strip_common_include(const std::string& src) {
+    static std::string strip_common_include(const std::string& src, const std::string& sdir = "") {
         std::string out;
-        out.reserve(src.size());
+        out.reserve(src.size() + 1024);
         std::istringstream iss(src);
         std::string line;
+        bool inlined_p2 = false;
         while (std::getline(iss, line)) {
             if (line.find("#include \"common.h\"") != std::string::npos ||
                 line.find("#include \"../shaders/common.h\"") != std::string::npos) {
                 out += "// [inlined common.h]\n";
+            } else if (!sdir.empty() &&
+                       (line.find("#include \"physics2d.h\"") != std::string::npos ||
+                        line.find("#include \"shaders/physics2d.h\"") != std::string::npos ||
+                        line.find("#include \"../shaders/physics2d.h\"") != std::string::npos)) {
+                if (!inlined_p2) {
+                    std::string p2 = read_text_file(sdir + "/physics2d.h");
+                    if (!p2.empty()) {
+                        out += "// [inlined physics2d.h]\n" + p2 + "\n";
+                        inlined_p2 = true;
+                    } else {
+                        out += line + "\n";
+                    }
+                }
             } else {
                 out += line;
                 out += '\n';
@@ -663,6 +694,9 @@ struct MetalCtx {
             "sgm_64x64_dx_f16", "sgm_splitk_dw_db_f16", "sgm_64x64_dw_db_f16", "sgm_splitk_dw_reduce",
             "heads_train_fwd_f16", "heads_train_dx_f16",
             "entity_unpack_obs", "entity_unpack_obs_f16",
+            "entity_self_attn_fwd", "entity_self_attn_fwd_f16",
+            "entity_sa_res_add", "entity_sa_res_add_f16",
+            "entity_self_attn_bwd", "entity_self_attn_bwd_f16",
             "entity_mha_fwd", "entity_mha_fwd_f16",
             "entity_mha_bwd", "entity_mha_bwd_f16",
             "entity_repack_dobs", "entity_repack_dobs_f16",
@@ -679,7 +713,12 @@ struct MetalCtx {
             "gather_minibatch_obs", "gather_minibatch_obs_f16", "gather_minibatch_obs_f32_to_f16",
             "gather_minibatch_scalars", "gather_minibatch_h0", "gather_minibatch_h0_f16",
             "gather_minibatch_masks", "copy_u8",
-            "adv_stats_p1", "adv_stats_p2",
+            "adv_stats_p1", "adv_stats_perm_p1", "adv_stats_p2",
+            "flash_ppo_train_h64_f16", "flash_ppo_reduce",
+            "rnd_mse_err_and_grad_f16", "rnd_rms_p1", "rnd_rms_p2", "rnd_apply_bonus",
+            "td3_actor_explore_f16", "td3_replay_push_f16", "td3_replay_sample_f16",
+            "td3_target_sa_pack_f16", "td3_critic_loss_grad_f16",
+            "td3_actor_sa_pack_f16", "td3_actor_grad_from_dsa_f16", "td3_polyak_update_f16",
             "ppo_loss_grad_p1", "ppo_loss_grad_p1_f16",
             "bc_loss_grad_p1", "bc_loss_grad_p1_f16",
             "ppo_loss_metrics_finalize",
@@ -987,7 +1026,7 @@ struct GpuMetalPlugin {
             "    if (mask_base) mask_base[(size_t)env_id * p.actor_out_dim + idx] = legal;\n"
             "}\n\n";
 
-        std::string full_src = preamble + MetalCtx::strip_common_include(user_src);
+        std::string full_src = preamble + MetalCtx::strip_common_include(user_src, sdir);
 
         MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
         if (@available(macOS 15.0, *)) {
@@ -1117,6 +1156,7 @@ struct CheckpointHeader {
     uint32_t entity_dim;
     uint32_t entity_embed;
     uint32_t entity_heads;
+    uint32_t entity_self_attn; // v9+: 1 if entity self-attention transformer layer is enabled
     uint64_t weights_bytes;
 };
 
@@ -1168,7 +1208,7 @@ struct PufferNet {
 
     // Master FP32 parameter tensors
     Tensor       W_c1, b_c1, W_c2, b_c2; // registered only when conv.enabled()
-    Tensor       W_ent, b_ent, W_q, b_q, W_kv, b_kv; // registered only when entity.enabled()
+    Tensor       W_ent, b_ent, W_sa_qkv, b_sa_qkv, W_sa_out, b_sa_out, W_q, b_q, W_kv, b_kv; // registered only when entity.enabled()
     Tensor       W_enc, b_enc;
     LayerWeights layers[MAX_LAYERS];
     Tensor       W_actor, b_actor;
@@ -1178,7 +1218,7 @@ struct PufferNet {
 
     // FP32 gradient tensors (identical layout in grads_arena)
     Tensor       dW_c1, db_c1, dW_c2, db_c2;
-    Tensor       dW_ent, db_ent, dW_q, db_q, dW_kv, db_kv;
+    Tensor       dW_ent, db_ent, dW_sa_qkv, db_sa_qkv, dW_sa_out, db_sa_out, dW_q, db_q, dW_kv, db_kv;
     Tensor       dW_enc, db_enc;
     LayerWeights d_layers[MAX_LAYERS];
     Tensor       dW_actor, db_actor;
@@ -1201,7 +1241,11 @@ struct PufferNet {
     Tensor r_ent_in;     // [rollout_B * K, ent_pad] (entity only)
     Tensor r_ent_mask;   // [rollout_B * K] uint8 (entity only)
     Tensor r_ent_u;      // [rollout_B * K, D_m] (entity only, FP32)
-    Tensor r_ent_h;      // [rollout_B * K, D_m] (entity only)
+    Tensor r_ent_h;      // [rollout_B * K, D_m] (entity only: E_0)
+    Tensor r_sa_qkv;     // [rollout_B * K, 3 * D_m] (entity self-attn)
+    Tensor r_sa_ctx;     // [rollout_B * K, D_m] (entity self-attn)
+    Tensor r_sa_out;     // [rollout_B * K, D_m] (entity self-attn)
+    Tensor r_ent_h1;     // [rollout_B * K, D_m] (entity self-attn: E_1)
     Tensor r_q_raw;      // [rollout_B, D_m] (entity only)
     Tensor r_kv_raw;     // [rollout_B * K, 2 * D_m] (entity only)
     Tensor r_enc_in;     // [rollout_B, enc_in_pad] (conv or entity)
@@ -1222,7 +1266,13 @@ struct PufferNet {
     Tensor t_ent_in;                      // [train_N * K, ent_pad] (entity only)
     Tensor t_ent_mask;                    // [train_N * K] uint8 (entity only)
     Tensor t_ent_u;                       // [train_N * K, D_m] (entity only)
-    Tensor t_ent_h;                       // [train_N * K, D_m] (entity only)
+    Tensor t_ent_h;                       // [train_N * K, D_m] (entity only: E_0)
+    Tensor t_sa_qkv;                      // [train_N * K, 3 * D_m] (entity self-attn)
+    Tensor t_sa_ctx;                      // [train_N * K, D_m] (entity self-attn)
+    Tensor t_sa_out;                      // [train_N * K, D_m] (entity self-attn)
+    Tensor t_ent_h1;                      // [train_N * K, D_m] (entity self-attn: E_1)
+    Tensor t_d_sa_ctx;                    // [train_N * K, D_m] (entity self-attn bwd)
+    Tensor t_d_sa_qkv;                    // [train_N * K, 3 * D_m] (entity self-attn bwd)
     Tensor t_q_raw;                       // [train_N, D_m] (entity only)
     Tensor t_kv_raw;                      // [train_N * K, 2 * D_m] (entity only)
     Tensor t_d_q;                         // [train_N, D_m] (entity bwd)
@@ -1265,9 +1315,13 @@ struct PufferNet {
     MPSMatrix* m_dW_c1    = nil;
     MPSMatrix* m_dW_c2    = nil;
     MPSMatrix* m_W_ent    = nil;
+    MPSMatrix* m_W_sa_qkv = nil;
+    MPSMatrix* m_W_sa_out = nil;
     MPSMatrix* m_W_q      = nil;
     MPSMatrix* m_W_kv     = nil;
     MPSMatrix* m_dW_ent   = nil;
+    MPSMatrix* m_dW_sa_qkv = nil;
+    MPSMatrix* m_dW_sa_out = nil;
     MPSMatrix* m_dW_q     = nil;
     MPSMatrix* m_dW_kv    = nil;
     MPSMatrix* m_W_enc    = nil;
@@ -1284,13 +1338,15 @@ struct PufferNet {
     MPSMatrix* m_dW_c_fc2  = nil;
     MPSMatrix* m_dW_critic = nil;
 
-    MPSMatrixMultiplication* gemm_r_ent   = nil;
-    MPSMatrixMultiplication* gemm_r_q     = nil;
-    MPSMatrixMultiplication* gemm_r_kv    = nil;
-    MPSMatrixMultiplication* gemm_r_enc   = nil;
-    MPSMatrixMultiplication* gemm_r_blk   = nil;
-    MPSMatrixMultiplication* gemm_r_c_fc1 = nil;
-    MPSMatrixMultiplication* gemm_r_c_fc2 = nil;
+    MPSMatrixMultiplication* gemm_r_ent    = nil;
+    MPSMatrixMultiplication* gemm_r_sa_qkv = nil;
+    MPSMatrixMultiplication* gemm_r_sa_out = nil;
+    MPSMatrixMultiplication* gemm_r_q      = nil;
+    MPSMatrixMultiplication* gemm_r_kv     = nil;
+    MPSMatrixMultiplication* gemm_r_enc    = nil;
+    MPSMatrixMultiplication* gemm_r_blk    = nil;
+    MPSMatrixMultiplication* gemm_r_c_fc1  = nil;
+    MPSMatrixMultiplication* gemm_r_c_fc2  = nil;
 
     MPSMatrix* m_r_obs_work   = nil;
     MPSMatrix* m_r_c_obs_work = nil;
@@ -1302,6 +1358,10 @@ struct PufferNet {
     MPSMatrix* m_r_ent_in     = nil;
     MPSMatrix* m_r_ent_u      = nil;
     MPSMatrix* m_r_ent_h      = nil;
+    MPSMatrix* m_r_sa_qkv     = nil;
+    MPSMatrix* m_r_sa_ctx     = nil;
+    MPSMatrix* m_r_sa_out     = nil;
+    MPSMatrix* m_r_ent_h1     = nil;
     MPSMatrix* m_r_q_raw      = nil;
     MPSMatrix* m_r_kv_raw     = nil;
     MPSMatrix* m_r_enc_in     = nil;
@@ -1311,6 +1371,12 @@ struct PufferNet {
     MPSMatrix* m_r_blk_proj   = nil;
 
     MPSMatrixMultiplication* gemm_t_ent_fwd       = nil;
+    MPSMatrixMultiplication* gemm_t_sa_qkv_fwd    = nil;
+    MPSMatrixMultiplication* gemm_t_sa_out_fwd    = nil;
+    MPSMatrixMultiplication* gemm_t_sa_out_dW     = nil;
+    MPSMatrixMultiplication* gemm_t_sa_out_dX     = nil;
+    MPSMatrixMultiplication* gemm_t_sa_qkv_dW     = nil;
+    MPSMatrixMultiplication* gemm_t_sa_qkv_dX_acc = nil;
     MPSMatrixMultiplication* gemm_t_q_fwd         = nil;
     MPSMatrixMultiplication* gemm_t_kv_fwd        = nil;
     MPSMatrixMultiplication* gemm_t_q_dW          = nil;
@@ -1356,6 +1422,12 @@ struct PufferNet {
     MPSMatrix* m_t_ent_in     = nil;
     MPSMatrix* m_t_ent_u      = nil;
     MPSMatrix* m_t_ent_h      = nil;
+    MPSMatrix* m_t_sa_qkv     = nil;
+    MPSMatrix* m_t_sa_ctx     = nil;
+    MPSMatrix* m_t_sa_out     = nil;
+    MPSMatrix* m_t_ent_h1     = nil;
+    MPSMatrix* m_t_d_sa_ctx   = nil;
+    MPSMatrix* m_t_d_sa_qkv   = nil;
     MPSMatrix* m_t_q_raw      = nil;
     MPSMatrix* m_t_kv_raw     = nil;
     MPSMatrix* m_t_d_q        = nil;
@@ -1424,6 +1496,9 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_heads_train_fwd    = nil;
     id<MTLComputePipelineState> pso_heads_train_dx     = nil;
     id<MTLComputePipelineState> pso_ent_unpack         = nil;
+    id<MTLComputePipelineState> pso_ent_sa_fwd         = nil;
+    id<MTLComputePipelineState> pso_ent_sa_res         = nil;
+    id<MTLComputePipelineState> pso_ent_sa_bwd         = nil;
     id<MTLComputePipelineState> pso_ent_mha_fwd        = nil;
     id<MTLComputePipelineState> pso_ent_mha_bwd        = nil;
     id<MTLComputePipelineState> pso_ent_repack_dobs    = nil;
@@ -1494,6 +1569,12 @@ struct PufferNet {
     bool can_fused_mlp_rollout() const {
         return use_fp16 && is_mlp() && !conv.enabled() && !entity.enabled() &&
                (hidden_size == 64u || hidden_size == 128u) && num_layers <= MAX_LAYERS;
+    }
+
+    // "FlashPPO" SRAM-Fused Training Mega-Kernel eligibility (H=64, L=1, obs_dim_pad<=64, O<=12, shared critic)
+    bool can_flash_ppo() const {
+        return use_fp16 && is_mlp() && !conv.enabled() && !entity.enabled() && !has_critic_obs() &&
+               hidden_size == 64u && num_layers == 1u && obs_dim_pad <= 64u && actor_out_dim <= 12u;
     }
 
     void encode_rollout_mlp_fused_sample(

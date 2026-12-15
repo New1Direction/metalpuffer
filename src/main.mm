@@ -1,4 +1,5 @@
 #include "metal_ctx.hpp"
+#include "td3.hpp"
 
 #include <sys/sysctl.h>
 #include <cstdio>
@@ -275,8 +276,8 @@ static void print_usage() {
         "metalpuffer — Native Apple Silicon Metal RL Engine (C11 + Obj-C++ + MSL)\n\n"
         "Usage: ./metalpuffer [options]\n\n"
         "Modes:\n"
-        "  --test-grad             Run central finite-difference fp64 gradcheck (all spaces, Conv2D, EntityAttn, CTDE, KL, BC)\n"
-        "  --test-env              Run CPU/GPU env parity (1000 steps) + raw SPS microbench\n"
+        "  --test-grad             Run fp64 gradcheck (all spaces, Conv2D, Entity+SelfAttn, FlashPPO, RND, FastTD3, CTDE, KL, BC)\n"
+        "  --test-env              Run CPU/GPU env & physics2d.h parity + raw SPS microbench\n"
         "  --compile-shaders       Validate Metal shader & compute pipeline compilation\n"
         "  --init-env <name>       Scaffold a drop-in pure-GPU .metal (default) or C11 .c (--c11) env plugin\n"
         "  --sweep <trials>        Run Protein-lite Pareto hyperparameter sweeper\n"
@@ -285,14 +286,25 @@ static void print_usage() {
         "  --convert <in> <out>    Convert checkpoint to standalone inference file (.json or .mpw)\n\n"
         "Environment & Plugin Options:\n"
         "  --env <name>            squared | snake | breakout (default: squared)\n"
-        "  --env-lib <path.dylib>  Load drop-in C11 zero-copy UMA plugin (ABI v3: CTDE, masks, render, metrics)\n"
-        "  --env-metal <path.mtl>  Runtime-compile drop-in pure-GPU Metal environment plugin\n"
+        "  --env-lib <path.dylib>  Load drop-in C11 zero-copy UMA plugin (ABI v3; includes examples/shm_bridge.dylib)\n"
+        "  --env-metal <path.mtl>  Runtime-compile drop-in pure-GPU Metal plugin (supports #include \"physics2d.h\")\n"
         "  --backend <mode>        gpu | cpu (default: gpu; auto-set by --env-lib / --env-metal)\n\n"
-        "Model, Hard-Task RL, Curriculum & Multi-Agent Options:\n"
+        "Model, Hard-Task RL, Curiosity, Off-Policy TD3 & Multi-Agent Options:\n"
+        "  --algo <name>           ppo (default; auto-enables SRAM FlashPPO when H=64 L=1) | td3 (GPU FastTD3)\n"
         "  --obs-shape <C,H,W>     Enable 2-layer MPS-GEMM/SRAM-tiled Conv2D encoder on leading C*H*W obs\n"
-        "  --entity-obs <E,K,D>    Enable permutation-invariant Entity Multi-Head Cross-Attention (ego,max_ent,ent_dim; 0,0,0 disables)\n"
+        "  --entity-obs <E,K,D>    Enable permutation-invariant Entity Multi-Head Attention (ego,max_ent,ent_dim; 0,0,0 disables)\n"
+        "  --entity-self-attn      Add masked Entity-to-Entity Multi-Head Self-Attention Transformer block before cross-attn\n"
         "  --entity-embed <Dm>     Entity attention embedding dim (default: 64)\n"
         "  --entity-heads <nH>     Entity attention head count (default: 4)\n"
+        "  --rnd-coef <float>      Native GPU Random Network Distillation (RND) intrinsic curiosity bonus weight (default: 0.0)\n"
+        "  --rnd-lr <float>        RND predictor learning rate (default: 1e-3)\n"
+        "  --replay-size <N>       FastTD3 static GPU-Private circular replay buffer capacity (default: 262144)\n"
+        "  --batch-size <N>        FastTD3 minibatch size (default: 1024)\n"
+        "  --tau <float>           FastTD3 Polyak EMA target update rate (default: 0.02)\n"
+        "  --explore-noise <f>     FastTD3 Gaussian rollout exploration noise std (default: 0.15)\n"
+        "  --policy-noise <f>      FastTD3 target policy smoothing noise std (default: 0.2)\n"
+        "  --td3-updates <U>       FastTD3 gradient updates per rollout step (default: 2)\n"
+        "  --td3-warmup <N>        FastTD3 uniform random warmup transitions before updates (default: 8192)\n"
         "  --obs-rms               Enable online GPU Welford observation normalization\n"
         "  --symlog                Enable scale-invariant DreamerV3-style symlog value critic\n"
         "  --squash-actions        Use bounded tanh-squashed Gaussian with exact Jacobian for continuous envs\n"
@@ -372,7 +384,8 @@ static int convert_checkpoint_to_infer(const mp::MetalCtx& ctx, const std::strin
                                          hdr.conv_c2 > 0u ? hdr.conv_c2 : 32u);
     mp::EntitySpec es = mp::EntitySpec::make(hdr.obs_dim, hdr.entity_ego, hdr.entity_max, hdr.entity_dim,
                                              hdr.entity_embed > 0u ? hdr.entity_embed : 64u,
-                                             hdr.entity_heads > 0u ? hdr.entity_heads : 4u);
+                                             hdr.entity_heads > 0u ? hdr.entity_heads : 4u,
+                                             hdr.entity_self_attn != 0u);
     mp::PufferNet net;
     net.init(ctx, hdr.obs_dim, hdr.hidden_size, hdr.num_layers, as, 0u, 0u, 0u, 0ULL, false, false, cs, hdr.use_symlog != 0u, hdr.critic_obs_dim, hdr.arch_type, false, es);
     if (!net.load_checkpoint(ckpt_path)) return 1;
@@ -467,6 +480,32 @@ int main(int argc, char** argv) {
             cfg.entity_embed = static_cast<uint32_t>(std::strtoul(need_val("--entity-embed"), nullptr, 10));
         } else if (a == "--entity-heads") {
             cfg.entity_heads = static_cast<uint32_t>(std::strtoul(need_val("--entity-heads"), nullptr, 10));
+        } else if (a == "--entity-self-attn") {
+            cfg.entity_self_attn = true;
+        } else if (a == "--rnd-coef") {
+            cfg.rnd_coef = std::strtof(need_val("--rnd-coef"), nullptr);
+        } else if (a == "--rnd-lr") {
+            cfg.rnd_lr = std::strtof(need_val("--rnd-lr"), nullptr);
+        } else if (a == "--algo") {
+            cfg.algo = need_val("--algo");
+            if (cfg.algo != "ppo" && cfg.algo != "td3") {
+                std::fprintf(stderr, "Unknown --algo '%s' (expected: ppo, td3)\n", cfg.algo.c_str());
+                return 1;
+            }
+        } else if (a == "--replay-size") {
+            cfg.replay_size = static_cast<uint32_t>(std::strtoul(need_val("--replay-size"), nullptr, 10));
+        } else if (a == "--batch-size") {
+            cfg.td3_batch_size = static_cast<uint32_t>(std::strtoul(need_val("--batch-size"), nullptr, 10));
+        } else if (a == "--tau") {
+            cfg.td3_tau = std::strtof(need_val("--tau"), nullptr);
+        } else if (a == "--explore-noise") {
+            cfg.td3_explore_noise = std::strtof(need_val("--explore-noise"), nullptr);
+        } else if (a == "--policy-noise") {
+            cfg.td3_policy_noise = std::strtof(need_val("--policy-noise"), nullptr);
+        } else if (a == "--td3-updates") {
+            cfg.td3_updates_per_step = static_cast<uint32_t>(std::strtoul(need_val("--td3-updates"), nullptr, 10));
+        } else if (a == "--td3-warmup") {
+            cfg.td3_warmup_steps = static_cast<uint32_t>(std::strtoul(need_val("--td3-warmup"), nullptr, 10));
         } else if (a == "--backend") {
             std::string bname = need_val("--backend");
             cfg.backend_explicit = true;
@@ -655,6 +694,10 @@ int main(int argc, char** argv) {
         return er.success ? 0 : 1;
     }
 
+    if (cfg.algo == "td3") {
+        mp::TrainResult res = mp::run_td3_training(ctx, cfg);
+        return res.success ? 0 : 1;
+    }
     mp::TrainResult res = mp::run_ppo_training(ctx, cfg);
     const auto& m = res.final_metrics;
     std::printf("\n[metalpuffer] Finished %s (%s): steps=%llu | time=%.2fs | Total SPS=%.0f | "

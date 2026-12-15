@@ -1,5 +1,6 @@
 #include "metal_ctx.hpp"
 #include "dist.hpp"
+#include "rnd.hpp"
 #include "replay_inspector.hpp"
 #include "../envs/squared.h"
 #include "../envs/snake.h"
@@ -431,7 +432,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     const uint32_t   ent_dim      = cfg.entity_obs_explicit ? cfg.entity_dim : espec.entity_dim;
     const EntitySpec entity_spec  = conv_spec.enabled()
         ? EntitySpec::make(obs_dim, 0u, 0u, 0u)
-        : EntitySpec::make(obs_dim, ent_ego, ent_max, ent_dim, cfg.entity_embed, cfg.entity_heads);
+        : EntitySpec::make(obs_dim, ent_ego, ent_max, ent_dim, cfg.entity_embed, cfg.entity_heads, cfg.entity_self_attn);
 
     const bool use_kl_ref = (!cfg.kl_ref_path.empty() && cfg.kl_coef > 0.0f);
     const bool use_curr   = !cfg.curriculum_metric.empty();
@@ -446,9 +447,10 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
 
     if (!cfg.quiet && (espec.type == EnvType::PluginCpu || espec.type == EnvType::PluginGpu ||
                        conv_spec.enabled() || entity_spec.enabled() || has_mask || has_cobs || cfg.use_symlog ||
-                       self_play || multi_pol || use_kl_ref || use_curr || cfg.target_kl > 0.0f || cfg.arch_type == ARCH_MLP)) {
+                       self_play || multi_pol || use_kl_ref || use_curr || cfg.target_kl > 0.0f ||
+                       cfg.rnd_coef > 0.0f || cfg.arch_type == ARCH_MLP)) {
         const std::string fe_desc = entity_spec.enabled() ? entity_spec.describe() : conv_spec.describe();
-        std::printf("[metalpuffer] Env '%s': arch=%s(L=%u,H=%u) | obs=%u%s (%s) | action=%s%s | agents/env=%u | obs_rms=%s | symlog=%s%s%s%s%s\n",
+        std::printf("[metalpuffer] Env '%s': arch=%s(L=%u,H=%u) | obs=%u%s (%s) | action=%s%s | agents/env=%u | obs_rms=%s | symlog=%s%s%s%s%s%s\n",
                     espec.name.c_str(),
                     (cfg.arch_type == ARCH_MLP) ? "mlp" : "mingru", L, H,
                     obs_dim,
@@ -460,7 +462,8 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     self_play ? " | SELF-PLAY LEAGUE" : (multi_pol ? (" | CO-EVOLVE x" + std::to_string(num_pols)).c_str() : ""),
                     use_kl_ref ? (" | KL-REF=" + std::to_string(cfg.kl_coef)).c_str() : "",
                     use_curr ? (" | CURR=" + cfg.curriculum_metric).c_str() : "",
-                    (cfg.target_kl > 0.0f) ? (" | TARGET-KL=" + std::to_string(cfg.target_kl)).c_str() : "");
+                    (cfg.target_kl > 0.0f) ? (" | TARGET-KL=" + std::to_string(cfg.target_kl)).c_str() : "",
+                    (cfg.rnd_coef > 0.0f) ? (" | RND=" + std::to_string(cfg.rnd_coef)).c_str() : "");
     }
 
     // 1. Initialize Learner PufferNet(s) + Optional Frozen Opponent / KL Reference (GPU-Private Arenas!)
@@ -503,7 +506,8 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             ref_arch = rhdr.arch_type;
             ref_ent = EntitySpec::make(rhdr.obs_dim, rhdr.entity_ego, rhdr.entity_max, rhdr.entity_dim,
                                        rhdr.entity_embed > 0u ? rhdr.entity_embed : 64u,
-                                       rhdr.entity_heads > 0u ? rhdr.entity_heads : 4u);
+                                       rhdr.entity_heads > 0u ? rhdr.entity_heads : 4u,
+                                       rhdr.entity_self_attn != 0u);
         }
         ref_net.init(ctx, obs_dim, H, L, act_spec, 0u, T, MB, cfg.seed + 555ULL, use_fp16, false, conv_spec, net.use_symlog, 0u, ref_arch, true, ref_ent);
         if (!ref_net.load_checkpoint(cfg.kl_ref_path)) {
@@ -633,7 +637,10 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     id<MTLComputePipelineState> pso_g_h0        = ctx.pso(use_fp16 ? "gather_minibatch_h0_f16" : "gather_minibatch_h0");
     id<MTLComputePipelineState> pso_g_masks     = ctx.pso("gather_minibatch_masks");
     id<MTLComputePipelineState> pso_adv_p1      = ctx.pso("adv_stats_p1");
+    id<MTLComputePipelineState> pso_adv_perm_p1 = ctx.pso("adv_stats_perm_p1");
     id<MTLComputePipelineState> pso_adv_p2      = ctx.pso("adv_stats_p2");
+    id<MTLComputePipelineState> pso_flash_ppo   = ctx.pso("flash_ppo_train_h64_f16");
+    id<MTLComputePipelineState> pso_flash_red   = ctx.pso("flash_ppo_reduce");
     id<MTLComputePipelineState> pso_ppo_p1      = ctx.pso(use_fp16 ? "ppo_loss_grad_p1_f16" : "ppo_loss_grad_p1");
     id<MTLComputePipelineState> pso_ppo_fin     = ctx.pso("ppo_loss_metrics_finalize");
     id<MTLComputePipelineState> pso_norm_p1     = ctx.pso("grad_norm_sq_p1");
@@ -1306,9 +1313,27 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         }
     };
 
+    RndModule rnd;
+    if (cfg.rnd_coef > 0.0f) {
+        rnd.init(ctx, obs_dim, T * B, rank_seed + 1337ULL, true);
+    }
+
     auto encode_gae = [&](id<MTLCommandBuffer> cmd, uint32_t slot_idx) {
         RolloutSlot& sl = slots[slot_idx];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        if (rnd.enabled) {
+            rnd.encode_step_and_update(
+                enc,
+                sl.obs.buf, sl.obs.offset_bytes + step_obs_bytes,
+                gpu_obs_f16,
+                use_rms,
+                nets[0].rms_mean.buf, nets[0].rms_mean.offset_bytes,
+                nets[0].rms_inv_std.buf, nets[0].rms_inv_std.offset_bytes,
+                sl.rewards.buf, sl.rewards.offset_bytes,
+                T * B,
+                cfg.rnd_coef, cfg.rnd_lr
+            );
+        }
         GaeParams gp{T, B, cfg.gamma, cfg.gae_lambda};
         [enc setBuffer:sl.rewards.buf    offset:sl.rewards.offset_bytes    atIndex:0];
         [enc setBuffer:sl.values.buf     offset:sl.values.offset_bytes     atIndex:1];
@@ -1364,6 +1389,113 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             pp.grad_scale      = ppo_grad_scale;
             pp.kl_coef         = apply_kl ? cfg.kl_coef : 0.0f;
             for (uint32_t i = 0; i < MAX_ACT_BRANCHES; ++i) pp.branch_sizes[i] = act_spec.branch_sizes[i];
+
+            // "FlashPPO" SRAM-Fused Training Mega-Kernel Fast Path (H=64, L=1, obs_dim_pad<=64, O<=12)
+            // Runs ALL epochs x minibatches + AdamW + obs_rms in ONE single encoder with ZERO activation DRAM!
+            if (gpu_obs_f16 && pnet.can_flash_ppo() && !apply_kl) {
+                const uint32_t slice_stride = padded_params + 8u;
+                const uint32_t max_sl = static_cast<uint32_t>(pnet.t_dw_partials.numel / slice_stride);
+                const uint32_t num_slices = std::max(1u, std::min({40u, (N_mb + 31u) / 32u, max_sl}));
+                const uint32_t is_contig = (cfg.num_minibatches == 1u && !self_play && !multi_pol) ? 1u : 0u;
+
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                for (uint32_t e = 0; e < cfg.update_epochs; ++e) {
+                    const size_t perm_off = perm_t.offset_bytes + (static_cast<size_t>(pol) * cfg.update_epochs + e) * B_train * sizeof(uint32_t);
+                    for (uint32_t mbi = 0; mbi < cfg.num_minibatches; ++mbi) {
+                        adam_steps[pol] += 1ULL;
+                        const uint32_t m_idx = pol * total_updates_per_iter + e * cfg.num_minibatches + mbi;
+                        const size_t metrics_off = met_t.offset_bytes + static_cast<size_t>(m_idx) * sizeof(PpoMetricsBuf);
+
+                        FlashPpoParams fp{};
+                        fp.T             = T;
+                        fp.B_total       = B;
+                        fp.MB            = MB;
+                        fp.mb_offset     = mbi * MB;
+                        fp.obs_dim       = obs_dim;
+                        fp.obs_dim_pad   = obs_dim_pad;
+                        fp.use_obs_rms   = use_rms ? 1u : 0u;
+                        fp.contiguous    = is_contig;
+                        fp.num_slices    = num_slices;
+                        fp.padded_params = padded_params;
+                        fp.w_enc_off     = static_cast<uint32_t>(pnet.W_enc.offset_bytes           >> 2u);
+                        fp.b_enc_off     = static_cast<uint32_t>(pnet.b_enc.offset_bytes           >> 2u);
+                        fp.w_blk_off     = static_cast<uint32_t>(pnet.layers[0].W_blk.offset_bytes >> 2u);
+                        fp.b_blk_off     = static_cast<uint32_t>(pnet.layers[0].b_blk.offset_bytes >> 2u);
+                        fp.w_act_off     = static_cast<uint32_t>(pnet.W_actor.offset_bytes         >> 2u);
+                        fp.b_act_off     = static_cast<uint32_t>(pnet.b_actor.offset_bytes         >> 2u);
+                        fp.w_crt_off     = static_cast<uint32_t>(pnet.W_critic.offset_bytes        >> 2u);
+                        fp.b_crt_off     = static_cast<uint32_t>(pnet.b_critic.offset_bytes        >> 2u);
+                        fp.log_std_off   = static_cast<uint32_t>(pnet.log_std.offset_bytes         >> 2u);
+
+                        // 1. Direct advantage stats (zero gather!)
+                        [enc setBuffer:sl.advantages.buf offset:sl.advantages.offset_bytes atIndex:0];
+                        [enc setBuffer:perm_t.buf        offset:perm_off                   atIndex:1];
+                        [enc setBuffer:adv_partials.buf  offset:adv_partials.offset_bytes  atIndex:2];
+                        [enc setBytes:&fp length:sizeof(fp) atIndex:3];
+                        dispatch_groups(enc, pso_adv_perm_p1, 64u, 256u);
+
+                        [enc setBuffer:adv_partials.buf offset:adv_partials.offset_bytes atIndex:0];
+                        [enc setBuffer:met_t.buf        offset:metrics_off               atIndex:1];
+                        [enc setBytes:&pp length:sizeof(pp) atIndex:2];
+                        dispatch_groups(enc, pso_adv_p2, 1u, 64u);
+
+                        // 2. SRAM-Fused Forward + PPO Clipped Loss + Backward Mega-Kernel!
+                        [enc setBuffer:sl.obs.buf                 offset:sl.obs.offset_bytes                 atIndex:0];
+                        [enc setBuffer:sl.actions.buf             offset:sl.actions.offset_bytes             atIndex:1];
+                        [enc setBuffer:sl.logprobs.buf            offset:sl.logprobs.offset_bytes            atIndex:2];
+                        [enc setBuffer:sl.values.buf              offset:sl.values.offset_bytes              atIndex:3];
+                        [enc setBuffer:sl.advantages.buf          offset:sl.advantages.offset_bytes          atIndex:4];
+                        [enc setBuffer:sl.returns.buf             offset:sl.returns.offset_bytes             atIndex:5];
+                        [enc setBuffer:sl.masks.buf               offset:sl.masks.offset_bytes               atIndex:6];
+                        [enc setBuffer:perm_t.buf                 offset:perm_off                           atIndex:7];
+                        [enc setBuffer:pnet.weights_f16_arena.buf offset:0                                  atIndex:8];
+                        [enc setBuffer:pnet.weights_arena.buf     offset:0                                  atIndex:9];
+                        [enc setBuffer:pnet.rms_mean.buf          offset:pnet.rms_mean.offset_bytes         atIndex:10];
+                        [enc setBuffer:pnet.rms_inv_std.buf       offset:pnet.rms_inv_std.offset_bytes      atIndex:11];
+                        [enc setBuffer:met_t.buf                  offset:metrics_off                        atIndex:12];
+                        [enc setBuffer:pnet.t_dw_partials.buf     offset:pnet.t_dw_partials.offset_bytes    atIndex:13];
+                        [enc setBytes:&fp length:sizeof(fp) atIndex:14];
+                        [enc setBytes:&pp length:sizeof(pp) atIndex:15];
+                        dispatch_groups(enc, pso_flash_ppo, num_slices, 256u);
+
+                        // 3. Slice Reduction -> grads_arena + PpoMetricsBuf
+                        [enc setBuffer:pnet.t_dw_partials.buf offset:pnet.t_dw_partials.offset_bytes atIndex:0];
+                        [enc setBuffer:pnet.grads_arena.buf   offset:0                               atIndex:1];
+                        [enc setBuffer:met_t.buf              offset:metrics_off                     atIndex:2];
+                        [enc setBytes:&fp length:sizeof(fp) atIndex:3];
+                        [enc setBytes:&pp length:sizeof(pp) atIndex:4];
+                        dispatch_1d(enc, pso_flash_red, padded_params + 1u, 256u);
+
+                        // 4. Global L2 Grad Clip + AdamW + FP16 Weight Sync (in the SAME encoder!)
+                        const float beta1 = 0.9f, beta2 = 0.999f;
+                        const float bc1_inv = static_cast<float>(1.0 / (1.0 - std::pow(static_cast<double>(beta1), static_cast<double>(adam_steps[pol]))));
+                        const float bc2_inv = static_cast<float>(1.0 / (1.0 - std::pow(static_cast<double>(beta2), static_cast<double>(adam_steps[pol]))));
+                        const AdamWParams ap{
+                            padded_params, 128u, cur_lr, beta1, beta2, 1e-5f,
+                            cfg.weight_decay, cfg.max_grad_norm, bc1_inv, bc2_inv
+                        };
+                        [enc setBuffer:pnet.grads_arena.buf offset:0 atIndex:0];
+                        [enc setBuffer:norm_partials.buf    offset:norm_partials.offset_bytes atIndex:1];
+                        [enc setBytes:&ap length:sizeof(ap) atIndex:2];
+                        dispatch_groups(enc, pso_norm_p1, 128u, 256u);
+
+                        [enc setBuffer:pnet.weights_arena.buf     offset:0 atIndex:0];
+                        [enc setBuffer:pnet.weights_f16_arena.buf offset:0 atIndex:1];
+                        [enc setBuffer:pnet.grads_arena.buf       offset:0 atIndex:2];
+                        [enc setBuffer:pnet.opt_m_arena.buf       offset:0 atIndex:3];
+                        [enc setBuffer:pnet.opt_v_arena.buf       offset:0 atIndex:4];
+                        [enc setBuffer:norm_partials.buf          offset:norm_partials.offset_bytes atIndex:5];
+                        [enc setBuffer:met_t.buf                  offset:metrics_off atIndex:6];
+                        [enc setBytes:&ap length:sizeof(ap) atIndex:7];
+                        dispatch_1d(enc, pso_adamw, padded_params, 256u);
+                    }
+                }
+                if (use_rms) {
+                    pnet.encode_obs_rms_update(enc, sl.obs.buf, sl.obs.offset_bytes, T * B, true);
+                }
+                [enc endEncoding];
+                continue;
+            }
 
             if (contiguous_mb) {
                 id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
@@ -2183,7 +2315,7 @@ bool run_bc_training(const MetalCtx& ctx, const EngineConfig& cfg) {
     const ConvSpec conv_spec = ConvSpec::make(obs_dim, cfg.obs_c, cfg.obs_h, cfg.obs_w);
     const EntitySpec entity_spec = conv_spec.enabled()
         ? EntitySpec::make(obs_dim, 0u, 0u, 0u)
-        : EntitySpec::make(obs_dim, cfg.entity_ego, cfg.entity_max, cfg.entity_dim, cfg.entity_embed, cfg.entity_heads);
+        : EntitySpec::make(obs_dim, cfg.entity_ego, cfg.entity_max, cfg.entity_dim, cfg.entity_embed, cfg.entity_heads, cfg.entity_self_attn);
 
     PufferNet net;
     net.init(ctx, obs_dim, H, L, as, 0u, T, MB, cfg.seed, use_fp16, false, conv_spec, cfg.use_symlog, 0u, cfg.arch_type, true, entity_spec);
@@ -2404,7 +2536,8 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                                               hdr.conv_c2 > 0u ? hdr.conv_c2 : 32u);
     const EntitySpec entity_spec = EntitySpec::make(hdr.obs_dim, hdr.entity_ego, hdr.entity_max, hdr.entity_dim,
                                                     hdr.entity_embed > 0u ? hdr.entity_embed : 64u,
-                                                    hdr.entity_heads > 0u ? hdr.entity_heads : 4u);
+                                                    hdr.entity_heads > 0u ? hdr.entity_heads : 4u,
+                                                    hdr.entity_self_attn != 0u);
     const bool has_frontend = conv_spec.enabled() || entity_spec.enabled();
     const bool h2h      = (espec.agents_per_env == 2u) && (cfg.self_play || !cfg.eval_opp_path.empty());
     const bool has_mask = espec.has_action_mask;
@@ -2457,7 +2590,8 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                                       ohdr.conv_c1 > 0u ? ohdr.conv_c1 : 16u, ohdr.conv_c2 > 0u ? ohdr.conv_c2 : 32u);
             opp_entity = EntitySpec::make(ohdr.obs_dim, ohdr.entity_ego, ohdr.entity_max, ohdr.entity_dim,
                                           ohdr.entity_embed > 0u ? ohdr.entity_embed : 64u,
-                                          ohdr.entity_heads > 0u ? ohdr.entity_heads : 4u);
+                                          ohdr.entity_heads > 0u ? ohdr.entity_heads : 4u,
+                                          ohdr.entity_self_attn != 0u);
         }
         opp_net.init(ctx, obs_dim, opp_H, opp_L, act_spec, B_half, 0u, 0u, cfg.seed + 7777ULL, use_fp16, false, opp_conv, opp_symlog, opp_cobs, opp_arch, true, opp_entity);
         if (!cfg.eval_opp_path.empty()) {

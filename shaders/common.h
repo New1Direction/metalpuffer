@@ -241,6 +241,57 @@ typedef struct {
 } FusedRolloutParams;
 
 typedef struct {
+    uint32_t T;
+    uint32_t B_total;
+    uint32_t MB;
+    uint32_t mb_offset;
+    uint32_t obs_dim;
+    uint32_t obs_dim_pad;
+    uint32_t use_obs_rms;
+    uint32_t contiguous;     // 1 = sample i directly, 0 = perm[mb_offset + mb]
+    uint32_t num_slices;     // persistent TG count
+    uint32_t padded_params;  // padded_param_count() of weights_arena / grads_arena
+    uint32_t w_enc_off;      // element offsets (offset_bytes >> 2)
+    uint32_t b_enc_off;
+    uint32_t w_blk_off;
+    uint32_t b_blk_off;
+    uint32_t w_act_off;
+    uint32_t b_act_off;
+    uint32_t w_crt_off;
+    uint32_t b_crt_off;
+    uint32_t log_std_off;
+    uint32_t pad0;
+} FlashPpoParams;
+
+typedef struct {
+    uint32_t N;
+    uint32_t out_dim;
+    float    rnd_coef;
+    float    clip_val;
+} RndParams;
+
+typedef struct {
+    uint32_t N;
+    uint32_t B;
+    uint32_t obs_dim;
+    uint32_t obs_dim_pad;
+    uint32_t act_dim;
+    uint32_t sa_pad;
+    uint32_t replay_cap;
+    uint32_t write_pos;
+    uint32_t cur_size;
+    float    gamma;
+    float    tau;
+    float    explore_noise;
+    float    policy_noise;
+    float    noise_clip;
+    float    inv_batch;
+    uint32_t use_obs_rms;
+    uint32_t seed_step;
+    float    pre_act_reg; // pre-tanh L2 action regularization (prevents bang-bang tanh saturation)
+} Td3Params;
+
+typedef struct {
     uint32_t N;
     uint32_t C_in;
     uint32_t H_in;
