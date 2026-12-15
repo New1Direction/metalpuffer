@@ -148,6 +148,8 @@ typedef struct {
 typedef struct {
     uint32_t N;
     uint32_t D;
+    uint32_t D_stride;
+    float    scale;
 } BiasActParams;
 
 typedef struct {
@@ -163,16 +165,20 @@ typedef struct {
 
 typedef struct {
     uint32_t B;
+    uint32_t H;
     uint32_t A;
     uint32_t step_seed_lo;
     uint32_t step_seed_hi;
+    uint32_t pad0;
 } SampleParams;
 
 typedef struct {
     uint32_t num_envs;
     uint32_t obs_dim;
+    uint32_t obs_dim_pad;
     uint32_t seed_lo;
     uint32_t seed_hi;
+    uint32_t pad0;
 } EnvKernelParams;
 
 typedef struct {
@@ -187,6 +193,7 @@ typedef struct {
     uint32_t B_total;
     uint32_t MB;
     uint32_t obs_dim;
+    uint32_t obs_dim_pad;
     uint32_t H;
     uint32_t L;
     uint32_t mb_offset;
@@ -195,10 +202,12 @@ typedef struct {
 typedef struct {
     uint32_t N;
     uint32_t A;
+    uint32_t A_pad;
+    uint32_t normalize_adv;
     float    clip_coef;
     float    vf_coef;
     float    ent_coef;
-    uint32_t normalize_adv;
+    float    grad_scale;
 } PpoLossParams;
 
 typedef struct {

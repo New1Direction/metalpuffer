@@ -51,6 +51,7 @@ static void print_usage() {
         "  --ent-coef <float>      Entropy bonus coefficient (default: 0.01)\n"
         "  --max-grad-norm <float> Global L2 gradient clip norm (default: 0.5)\n"
         "  --wd <float>            AdamW weight decay (default: 0.0)\n"
+        "  --fp16 / --fp32         Mixed-precision FP16 (default) or pure FP32 mode\n"
         "  --no-anneal             Disable linear LR annealing\n"
         "  --async                 Enable 1-epoch CleanBa double-buffered overlap\n"
         "  --seed <u64>            Random seed (default: 42)\n"
@@ -139,6 +140,10 @@ int main(int argc, char** argv) {
             cfg.max_grad_norm = std::strtof(need_val("--max-grad-norm"), nullptr);
         } else if (a == "--wd") {
             cfg.weight_decay = std::strtof(need_val("--wd"), nullptr);
+        } else if (a == "--fp16") {
+            cfg.use_fp16 = true;
+        } else if (a == "--fp32") {
+            cfg.use_fp16 = false;
         } else if (a == "--no-anneal") {
             cfg.anneal_lr = false;
         } else if (a == "--async") {

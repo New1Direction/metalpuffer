@@ -77,6 +77,7 @@ struct EngineConfig {
     float       ent_coef         = 0.01f;
     float       max_grad_norm    = 0.5f;
     float       weight_decay     = 0.0f;
+    bool        use_fp16         = true; // Mixed-precision FP16 activations/GEMMs + FP32 master weights/PPO
     bool        anneal_lr        = true;
     bool        async_mode       = false;
     bool        no_tui           = false;
@@ -125,19 +126,32 @@ struct RuntimeMetrics {
 };
 
 // ============================================================================
-// Pre-allocated MPS GEMM & Matrix Helpers (Zero allocations in hot loop)
+// Pre-allocated MPS GEMM & Matrix Helpers (FP32 & Mixed-Precision FP16)
 // ============================================================================
-inline MPSMatrix* make_mps_matrix(id<MTLBuffer> buf, size_t offset_bytes, uint32_t rows, uint32_t cols) {
+inline MPSMatrix* make_mps_matrix_dt(
+    id<MTLBuffer> buf,
+    size_t offset_bytes,
+    uint32_t rows,
+    uint32_t cols,
+    size_t row_bytes,
+    MPSDataType dt
+) {
     MPSMatrixDescriptor* desc = [MPSMatrixDescriptor
         matrixDescriptorWithRows:rows
                          columns:cols
-                        rowBytes:static_cast<NSUInteger>(cols) * sizeof(float)
-                        dataType:MPSDataTypeFloat32];
+                        rowBytes:row_bytes
+                        dataType:dt];
     return [[MPSMatrix alloc] initWithBuffer:buf offset:offset_bytes descriptor:desc];
 }
 
-inline MPSMatrix* make_mps_matrix(const Tensor& t, uint32_t rows, uint32_t cols, size_t extra_offset_bytes = 0) {
-    return make_mps_matrix(t.buf, t.offset_bytes + extra_offset_bytes, rows, cols);
+inline MPSMatrix* make_mps_matrix(id<MTLBuffer> buf, size_t offset_bytes, uint32_t rows, uint32_t cols, MPSDataType dt = MPSDataTypeFloat32) {
+    size_t esz = (dt == MPSDataTypeFloat16) ? sizeof(uint16_t) : sizeof(float);
+    return make_mps_matrix_dt(buf, offset_bytes, rows, cols, static_cast<size_t>(cols) * esz, dt);
+}
+
+inline MPSMatrix* make_mps_matrix(const Tensor& t, uint32_t rows, uint32_t cols, size_t extra_offset_bytes = 0, MPSDataType dt = MPSDataTypeFloat32) {
+    size_t esz = (dt == MPSDataTypeFloat16) ? sizeof(uint16_t) : sizeof(float);
+    return make_mps_matrix_dt(t.buf, t.offset_bytes + extra_offset_bytes, rows, cols, static_cast<size_t>(cols) * esz, dt);
 }
 
 inline MPSMatrixMultiplication* make_mps_gemm(
@@ -164,10 +178,10 @@ inline MPSMatrixMultiplication* make_mps_gemm(
 // Metal Context: Device, Command Queue, Metallib / Dual Fast+Precise Shader Build
 // ============================================================================
 struct MetalCtx {
-    id<MTLDevice>       device      = nil;
-    id<MTLCommandQueue> queue       = nil;
-    id<MTLLibrary>      lib_nn      = nil;
-    id<MTLLibrary>      lib_env     = nil;
+    id<MTLDevice>       device  = nil;
+    id<MTLCommandQueue> queue   = nil;
+    id<MTLLibrary>      lib_nn  = nil;
+    id<MTLLibrary>      lib_env = nil;
     std::string         device_name;
     uint64_t            unified_mem_bytes = 0;
     bool                loaded_from_metallib = false;
@@ -220,7 +234,6 @@ struct MetalCtx {
             return false;
         }
 
-        // Try loading precompiled default.metallib first (CWD or executable directory)
         std::string edir = exe_dir();
         const std::vector<std::string> lib_candidates = {
             "default.metallib",
@@ -240,8 +253,6 @@ struct MetalCtx {
             }
         }
 
-        // Fallback: runtime-compile shaders/*.metal via Metal.framework compiler
-        // Neural/PPO kernels use fast hardware transcendentals; Env physics uses strict IEEE precise math for 0-ULP CPU parity
         if (!lib_nn) {
             const std::vector<std::string> shader_dirs = {
                 "shaders",
@@ -307,22 +318,32 @@ struct MetalCtx {
         }
 
         const char* env_kernels[] = {
-            "copy_f32",
+            "copy_f32", "copy_f16",
             "env_squared_init", "env_squared_step",
             "env_snake_init", "env_snake_step",
             "env_breakout_init", "env_breakout_step",
+            "env_squared_init_f16", "env_squared_step_f16",
+            "env_snake_init_f16", "env_snake_step_f16",
+            "env_breakout_init_f16", "env_breakout_step_f16",
         };
         const char* nn_kernels[] = {
+            "cast_f32_to_f16", "cast_obs_f32_to_f16_pad",
             "bias_silu_fwd", "bias_silu_bwd",
+            "bias_silu_fwd_f16", "bias_silu_bwd_f16",
             "bias_add_inplace", "add_scalar_bias_out",
-            "reduce_bias_p1", "reduce_bias_p2",
-            "mingru_highway_step_fwd", "mingru_highway_scan_fwd", "mingru_highway_scan_bwd",
-            "policy_rng_init", "sample_categorical_rollout",
+            "reduce_bias_p1", "reduce_bias_p1_f16", "reduce_bias_p2",
+            "mingru_highway_step_fwd", "mingru_highway_step_fwd_f16",
+            "mingru_highway_scan_fwd", "mingru_highway_scan_bwd",
+            "mingru_highway_scan_fwd_f16", "mingru_highway_scan_bwd_f16",
+            "policy_rng_init",
+            "heads_sample_rollout_f16", "critic_boot_rollout_f16",
+            "heads_sample_rollout_f32", "critic_boot_rollout_f32",
             "gae_compute",
-            "gather_minibatch_obs", "gather_minibatch_scalars", "gather_minibatch_h0",
+            "gather_minibatch_obs", "gather_minibatch_obs_f16", "gather_minibatch_obs_f32_to_f16",
+            "gather_minibatch_scalars", "gather_minibatch_h0", "gather_minibatch_h0_f16",
             "adv_stats_p1", "adv_stats_p2",
-            "ppo_loss_grad_p1", "ppo_loss_metrics_finalize",
-            "grad_norm_sq_p1", "adamw_fused_clip_step",
+            "ppo_loss_grad_p1", "ppo_loss_grad_p1_f16", "ppo_loss_metrics_finalize",
+            "grad_norm_sq_p1", "adamw_fused_clip_step", "adamw_fused_clip_step_f16",
         };
 
         auto compile_list = [&](id<MTLLibrary> lib, const char** names, size_t count) -> bool {
@@ -392,7 +413,7 @@ inline void dispatch_groups_2d(id<MTLComputeCommandEncoder> enc, id<MTLComputePi
 }
 
 // ============================================================================
-// PufferNet Interface (Fused [W_mg; W_gate] -> W_blk [3*H, H], implemented in src/network.mm)
+// PufferNet Interface (Supports FP32 and Mixed-Precision FP16 on Apple Silicon)
 // ============================================================================
 struct LayerWeights {
     Tensor W_blk; // [3*H, H] = [W_z; W_h; W_gate]
@@ -401,65 +422,68 @@ struct LayerWeights {
 
 struct PufferNet {
     uint32_t obs_dim      = 0;
+    uint32_t obs_dim_pad  = 0; // multiple of 4 for vectorized FP16 MPS
     uint32_t hidden_size  = 0;
     uint32_t num_layers   = 0;
     uint32_t num_actions  = 0;
+    uint32_t A_pad        = 0; // multiple of 4 for FP16 d_logits
     uint32_t rollout_B    = 0;
     uint32_t train_T      = 0;
     uint32_t train_MB     = 0;
     uint32_t train_N      = 0;
+    bool     use_fp16     = true;
     bool     need_input_grad = false;
 
-    // 5 static UMA arenas owned by PufferNet
+    // Static UMA arenas (weights_f16 mirrors weights_arena 1:1 at half offset)
     Arena weights_arena;
+    Arena weights_f16_arena;
     Arena grads_arena;
     Arena opt_m_arena;
     Arena opt_v_arena;
     Arena act_arena;
 
-    // Parameter tensors (views into weights_arena)
+    // Master FP32 parameter tensors (views into weights_arena)
     Tensor       W_enc, b_enc;
     LayerWeights layers[MAX_LAYERS];
     Tensor       W_actor, b_actor;
     Tensor       W_critic, b_critic;
 
-    // Gradient tensors (identical layout in grads_arena)
+    // FP32 gradient tensors (identical layout in grads_arena)
     Tensor       dW_enc, db_enc;
     LayerWeights d_layers[MAX_LAYERS];
     Tensor       dW_actor, db_actor;
     Tensor       dW_critic, db_critic;
 
-    // Rollout scratch activations (in act_arena)
-    Tensor r_enc_pre;    // [rollout_B, H]
-    Tensor r_buf_a;      // [rollout_B, H]
-    Tensor r_buf_b;      // [rollout_B, H]
-    Tensor r_blk_proj;   // [rollout_B, 3*H]
-    Tensor r_raw_logits; // [rollout_B, A]
-    Tensor r_raw_values; // [rollout_B, 1]
+    // Rollout scratch activations (half when use_fp16, else float)
+    Tensor r_obs_f16;  // [rollout_B, obs_dim_pad] half (for CPU backend fp32->fp16 cast)
+    Tensor r_enc_pre;  // [rollout_B, H]
+    Tensor r_buf_a;    // [rollout_B, H]
+    Tensor r_buf_b;    // [rollout_B, H]
+    Tensor r_blk_proj; // [rollout_B, 3*H]
 
-    // Training activations & backward scratch (in act_arena)
-    Tensor t_obs;                         // [train_N, obs_dim]
+    // Training activations & backward scratch (act_elem = 2 in FP16, 4 in FP32)
+    Tensor t_obs;                         // [train_N, obs_dim_pad]
     Tensor t_h0[MAX_LAYERS];              // [train_MB, H] views inside t_h0_all
     Tensor t_h0_all;                      // [L, train_MB, H]
     Tensor t_enc_u;                       // [train_N, H]
     Tensor t_layer_in[MAX_LAYERS + 1];    // [train_N, H]
     Tensor t_blk_proj[MAX_LAYERS];        // [train_N, 3*H]
     Tensor t_mg_out[MAX_LAYERS];          // [train_N, H]
-    Tensor t_logits;                      // [train_N, A]
-    Tensor t_values;                      // [train_N, 1]
+    Tensor t_logits;                      // [train_N, A] (always FP32)
+    Tensor t_values;                      // [train_N, 1] (always FP32)
 
-    Tensor t_d_logits;                    // [train_N, A]
-    Tensor t_d_values;                    // [train_N, 1]
-    Tensor t_d_cur;                       // [train_N, H]
-    Tensor t_d_prev;                      // [train_N, H]
-    Tensor t_d_blk_proj;                  // [train_N, 3*H]
-    Tensor t_db_seq;                      // [train_MB, 3*H] temporal-reduced block bias grads
-    Tensor t_db_partials;                 // [32, 3*H] coalesced 2-stage bias reduction scratch
-    Tensor t_d_h0_all;                    // [L, train_MB, H]
-    Tensor t_d_enc_u;                     // [train_N, H]
-    Tensor t_d_obs;                       // [train_N, obs_dim] (when need_input_grad)
+    Tensor t_d_logits;                    // [train_N, use_fp16 ? A_pad : A] (act_elem)
+    Tensor t_d_values;                    // [train_N, use_fp16 ? 2 : 1]     (act_elem)
+    Tensor t_d_cur;                       // [train_N, H]                    (act_elem)
+    Tensor t_d_prev;                      // [train_N, H]                    (act_elem)
+    Tensor t_d_blk_proj;                  // [train_N, 3*H]                  (act_elem)
+    Tensor t_db_seq;                      // [train_MB, 3*H]                 (always FP32)
+    Tensor t_db_partials;                 // [32, max(3*H, A)]               (always FP32)
+    Tensor t_d_h0_all;                    // [L, train_MB, H]                (always FP32)
+    Tensor t_d_enc_u;                     // [train_N, H]                    (act_elem)
+    Tensor t_d_obs;                       // [train_N, obs_dim_pad]          (act_elem)
 
-    // Pre-allocated MPSMatrix views & MPSMatrixMultiplication kernels
+    // Pre-allocated MPSMatrix views (use FP16 weight shadow when use_fp16, FP32 grads always!)
     MPSMatrix* m_W_enc    = nil;
     MPSMatrix* m_W_blk[MAX_LAYERS] = {};
     MPSMatrix* m_W_actor  = nil;
@@ -470,33 +494,30 @@ struct PufferNet {
     MPSMatrix* m_dW_actor  = nil;
     MPSMatrix* m_dW_critic = nil;
 
-    // Rollout MPS ops & matrices (fused: 1 block GEMM per layer!)
-    MPSMatrixMultiplication* gemm_r_enc    = nil;
-    MPSMatrixMultiplication* gemm_r_blk    = nil;
-    MPSMatrixMultiplication* gemm_r_actor  = nil;
-    MPSMatrixMultiplication* gemm_r_critic = nil;
+    // Rollout MPS ops & matrices (Actor & Critic replaced by fused simdgroup rollout kernels!)
+    MPSMatrixMultiplication* gemm_r_enc = nil;
+    MPSMatrixMultiplication* gemm_r_blk = nil;
 
-    MPSMatrix* m_r_enc_pre    = nil;
-    MPSMatrix* m_r_buf_a      = nil;
-    MPSMatrix* m_r_buf_b      = nil;
-    MPSMatrix* m_r_blk_proj   = nil;
-    MPSMatrix* m_r_raw_logits = nil;
-    MPSMatrix* m_r_raw_values = nil;
+    MPSMatrix* m_r_obs_f16  = nil;
+    MPSMatrix* m_r_enc_pre  = nil;
+    MPSMatrix* m_r_buf_a    = nil;
+    MPSMatrix* m_r_buf_b    = nil;
+    MPSMatrix* m_r_blk_proj = nil;
 
     // Training MPS ops & matrices
-    MPSMatrixMultiplication* gemm_t_enc_fwd      = nil;
-    MPSMatrixMultiplication* gemm_t_blk_fwd      = nil;
-    MPSMatrixMultiplication* gemm_t_actor_fwd    = nil;
-    MPSMatrixMultiplication* gemm_t_critic_fwd   = nil;
+    MPSMatrixMultiplication* gemm_t_enc_fwd       = nil;
+    MPSMatrixMultiplication* gemm_t_blk_fwd       = nil;
+    MPSMatrixMultiplication* gemm_t_actor_fwd     = nil;
+    MPSMatrixMultiplication* gemm_t_critic_fwd    = nil;
 
-    MPSMatrixMultiplication* gemm_t_actor_dW     = nil;
-    MPSMatrixMultiplication* gemm_t_actor_dX     = nil;
-    MPSMatrixMultiplication* gemm_t_critic_dW    = nil;
-    MPSMatrixMultiplication* gemm_t_critic_dX_acc = nil; // beta = 1.0
-    MPSMatrixMultiplication* gemm_t_blk_dW       = nil;
-    MPSMatrixMultiplication* gemm_t_blk_dX_acc   = nil;  // beta = 1.0 (single fused accumulate!)
-    MPSMatrixMultiplication* gemm_t_enc_dW       = nil;
-    MPSMatrixMultiplication* gemm_t_enc_dX       = nil;
+    MPSMatrixMultiplication* gemm_t_actor_dW      = nil;
+    MPSMatrixMultiplication* gemm_t_actor_dX      = nil;
+    MPSMatrixMultiplication* gemm_t_critic_dW     = nil;
+    MPSMatrixMultiplication* gemm_t_critic_dX_acc = nil;
+    MPSMatrixMultiplication* gemm_t_blk_dW        = nil;
+    MPSMatrixMultiplication* gemm_t_blk_dX_acc    = nil;
+    MPSMatrixMultiplication* gemm_t_enc_dW        = nil;
+    MPSMatrixMultiplication* gemm_t_enc_dX        = nil;
 
     MPSMatrix* m_t_obs        = nil;
     MPSMatrix* m_t_enc_u      = nil;
@@ -513,14 +534,18 @@ struct PufferNet {
     MPSMatrix* m_t_d_obs      = nil;
 
     // Cached PSOs
-    id<MTLComputePipelineState> pso_bias_silu_fwd     = nil;
-    id<MTLComputePipelineState> pso_bias_silu_bwd     = nil;
-    id<MTLComputePipelineState> pso_bias_add          = nil;
-    id<MTLComputePipelineState> pso_reduce_bias_p1    = nil;
-    id<MTLComputePipelineState> pso_reduce_bias_p2    = nil;
-    id<MTLComputePipelineState> pso_blk_step_fwd      = nil;
-    id<MTLComputePipelineState> pso_blk_scan_fwd      = nil;
-    id<MTLComputePipelineState> pso_blk_scan_bwd      = nil;
+    id<MTLComputePipelineState> pso_cast_f32_to_f16 = nil;
+    id<MTLComputePipelineState> pso_bias_silu_fwd   = nil;
+    id<MTLComputePipelineState> pso_bias_silu_bwd   = nil;
+    id<MTLComputePipelineState> pso_bias_add        = nil;
+    id<MTLComputePipelineState> pso_reduce_bias_p1  = nil;
+    id<MTLComputePipelineState> pso_reduce_bias_p1_f32 = nil;
+    id<MTLComputePipelineState> pso_reduce_bias_p2  = nil;
+    id<MTLComputePipelineState> pso_blk_step_fwd    = nil;
+    id<MTLComputePipelineState> pso_blk_scan_fwd    = nil;
+    id<MTLComputePipelineState> pso_blk_scan_bwd    = nil;
+    id<MTLComputePipelineState> pso_heads_sample    = nil;
+    id<MTLComputePipelineState> pso_critic_boot     = nil;
 
     void init(
         const MetalCtx& ctx,
@@ -532,12 +557,15 @@ struct PufferNet {
         uint32_t train_T_,
         uint32_t train_MB_,
         uint64_t seed,
+        bool use_fp16_ = true,
         bool need_input_grad_ = false
     );
 
     void init_weights_orthogonal(uint64_t seed);
+    void sync_weights_to_fp16(const MetalCtx& ctx) const;
 
-    void encode_rollout_step(
+    // Encodes Encoder + L*(MinGRU+Highway) for rollout batch `rollout_B` and returns pointer to final hidden Tensor.
+    const Tensor* encode_rollout_body(
         id<MTLCommandBuffer> cmd,
         MPSMatrix* obs_mat,
         id<MTLBuffer> done_buf, size_t done_offset,
@@ -545,23 +573,41 @@ struct PufferNet {
         id<MTLBuffer> h_out_buf, size_t h_out_base_offset
     ) const;
 
-    void encode_train_forward(
-        id<MTLCommandBuffer> cmd,
-        const Tensor& mb_dones
+    // Convenience: encodes fused Actor+Critic heads + PCG32 sample inside an existing compute encoder
+    void encode_rollout_heads_sample(
+        id<MTLComputeCommandEncoder> enc,
+        const Tensor* x_final,
+        id<MTLBuffer> rng_buf, size_t rng_offset,
+        id<MTLBuffer> act_buf, size_t act_offset,
+        id<MTLBuffer> lp_buf,  size_t lp_offset,
+        id<MTLBuffer> val_buf, size_t val_offset
     ) const;
 
-    void encode_train_backward(
-        id<MTLCommandBuffer> cmd,
-        const Tensor& mb_dones
+    // Convenience: encodes fused Critic bootstrap head inside an existing compute encoder
+    void encode_rollout_critic_boot(
+        id<MTLComputeCommandEncoder> enc,
+        const Tensor* x_final,
+        id<MTLBuffer> out_val_buf, size_t out_val_offset
     ) const;
+
+    void encode_train_forward(id<MTLCommandBuffer> cmd, const Tensor& mb_dones) const;
+    void encode_train_backward(id<MTLCommandBuffer> cmd, const Tensor& mb_dones) const;
 
     bool save_checkpoint(const std::string& path) const;
     bool load_checkpoint(const std::string& path);
 
+    inline id<MTLBuffer> active_weights_buf() const {
+        return use_fp16 ? weights_f16_arena.buf : weights_arena.buf;
+    }
+    inline size_t active_weight_offset(const Tensor& w) const {
+        return use_fp16 ? (w.offset_bytes >> 1u) : w.offset_bytes;
+    }
+
     size_t logical_param_count() const { return weights_arena.logical_elems; }
     uint32_t padded_param_count() const { return static_cast<uint32_t>(weights_arena.padded_f32_count()); }
     double total_arena_mb() const {
-        return weights_arena.mb() + grads_arena.mb() + opt_m_arena.mb() + opt_v_arena.mb() + act_arena.mb();
+        return weights_arena.mb() + (use_fp16 ? weights_f16_arena.mb() : 0.0) +
+               grads_arena.mb() + opt_m_arena.mb() + opt_v_arena.mb() + act_arena.mb();
     }
 };
 

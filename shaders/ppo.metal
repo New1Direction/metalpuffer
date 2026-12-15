@@ -1,16 +1,15 @@
 #include "common.h"
 
 // ============================================================================
-// Fused Generalized Advantage Estimation (GAE)
-// 1 thread per env b in [0, B-1], backward over t = T-1..0
+// Fused Generalized Advantage Estimation (GAE) — Always FP32
 // ============================================================================
 kernel void gae_compute(
-    device const float* rewards    [[buffer(0)]], // [T, B]
-    device const float* values     [[buffer(1)]], // [T, B]
-    device const float* dones      [[buffer(2)]], // [T+1, B]
-    device const float* last_value [[buffer(3)]], // [B]
-    device float*       advantages [[buffer(4)]], // [T, B]
-    device float*       returns    [[buffer(5)]], // [T, B]
+    device const float* rewards    [[buffer(0)]],
+    device const float* values     [[buffer(1)]],
+    device const float* dones      [[buffer(2)]],
+    device const float* last_value [[buffer(3)]],
+    device float*       advantages [[buffer(4)]],
+    device float*       returns    [[buffer(5)]],
     constant GaeParams& p          [[buffer(6)]],
     uint b [[thread_position_in_grid]]
 ) {
@@ -34,23 +33,58 @@ kernel void gae_compute(
 }
 
 // ============================================================================
-// Sequence-Preserving Minibatch Gather (Contiguous [T, MB, ...] slices)
+// Sequence-Preserving Minibatch Gather (FP32, FP16, and FP32->FP16 Padded)
 // ============================================================================
 kernel void gather_minibatch_obs(
-    device const float*    obs_src [[buffer(0)]], // [T+1, B_total, obs_dim]
-    device const uint32_t* perm    [[buffer(1)]], // [B_total]
-    device float*          obs_dst [[buffer(2)]], // [T, MB, obs_dim]
+    device const float*    obs_src [[buffer(0)]],
+    device const uint32_t* perm    [[buffer(1)]],
+    device float*          obs_dst [[buffer(2)]],
     constant GatherParams& p       [[buffer(3)]],
     uint tid [[thread_position_in_grid]]
 ) {
-    uint total = p.T * p.MB * p.obs_dim;
+    uint total = p.T * p.MB * p.obs_dim_pad;
     if (tid >= total) return;
-    uint d = tid % p.obs_dim;
-    uint tmp = tid / p.obs_dim;
+    uint d = tid % p.obs_dim_pad;
+    uint tmp = tid / p.obs_dim_pad;
     uint mb = tmp % p.MB;
     uint t = tmp / p.MB;
     uint src_b = perm[p.mb_offset + mb];
-    obs_dst[tid] = obs_src[(t * p.B_total + src_b) * p.obs_dim + d];
+    obs_dst[tid] = (d < p.obs_dim) ? obs_src[(t * p.B_total + src_b) * p.obs_dim + d] : 0.0f;
+}
+
+kernel void gather_minibatch_obs_f16(
+    device const half4*    obs_src [[buffer(0)]], // [T+1, B_total, obs_dim_pad/4]
+    device const uint32_t* perm    [[buffer(1)]],
+    device half4*          obs_dst [[buffer(2)]], // [T, MB, obs_dim_pad/4]
+    constant GatherParams& p       [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint D4 = p.obs_dim_pad >> 2u;
+    uint total = p.T * p.MB * D4;
+    if (tid >= total) return;
+    uint d4 = tid % D4;
+    uint tmp = tid / D4;
+    uint mb = tmp % p.MB;
+    uint t = tmp / p.MB;
+    uint src_b = perm[p.mb_offset + mb];
+    obs_dst[tid] = obs_src[(t * p.B_total + src_b) * D4 + d4];
+}
+
+kernel void gather_minibatch_obs_f32_to_f16(
+    device const float*    obs_src [[buffer(0)]], // [T+1, B_total, obs_dim]
+    device const uint32_t* perm    [[buffer(1)]],
+    device half*           obs_dst [[buffer(2)]], // [T, MB, obs_dim_pad]
+    constant GatherParams& p       [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint total = p.T * p.MB * p.obs_dim_pad;
+    if (tid >= total) return;
+    uint d = tid % p.obs_dim_pad;
+    uint tmp = tid / p.obs_dim_pad;
+    uint mb = tmp % p.MB;
+    uint t = tmp / p.MB;
+    uint src_b = perm[p.mb_offset + mb];
+    obs_dst[tid] = (d < p.obs_dim) ? half(obs_src[(t * p.B_total + src_b) * p.obs_dim + d]) : half(0.0h);
 }
 
 kernel void gather_minibatch_scalars(
@@ -85,9 +119,9 @@ kernel void gather_minibatch_scalars(
 }
 
 kernel void gather_minibatch_h0(
-    device const float*    h0_src [[buffer(0)]], // [L, B_total, H]
-    device const uint32_t* perm   [[buffer(1)]], // [B_total]
-    device float*          h0_dst [[buffer(2)]], // [L, MB, H]
+    device const float*    h0_src [[buffer(0)]],
+    device const uint32_t* perm   [[buffer(1)]],
+    device float*          h0_dst [[buffer(2)]],
     constant GatherParams& p      [[buffer(3)]],
     uint tid [[thread_position_in_grid]]
 ) {
@@ -101,9 +135,26 @@ kernel void gather_minibatch_h0(
     h0_dst[tid] = h0_src[(l * p.B_total + src_b) * p.H + h];
 }
 
+kernel void gather_minibatch_h0_f16(
+    device const half4*    h0_src [[buffer(0)]], // [L, B_total, H/4]
+    device const uint32_t* perm   [[buffer(1)]],
+    device half4*          h0_dst [[buffer(2)]], // [L, MB, H/4]
+    constant GatherParams& p      [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint H4 = p.H >> 2u;
+    uint total = p.L * p.MB * H4;
+    if (tid >= total) return;
+    uint h4 = tid % H4;
+    uint tmp = tid / H4;
+    uint mb = tmp % p.MB;
+    uint l = tmp / p.MB;
+    uint src_b = perm[p.mb_offset + mb];
+    h0_dst[tid] = h0_src[(l * p.B_total + src_b) * H4 + h4];
+}
+
 // ============================================================================
-// Parallel Welford Advantage Normalization (Mean & Inv-Std)
-// Fixed 64 threadgroups x 256 threads
+// Parallel Welford Advantage Normalization (Mean & Inv-Std) — Always FP32
 // ============================================================================
 struct WelfordTriplet {
     float n;
@@ -124,9 +175,9 @@ static inline WelfordTriplet welford_merge(WelfordTriplet a, WelfordTriplet b) {
 }
 
 kernel void adv_stats_p1(
-    device const float*    adv      [[buffer(0)]],
-    device float*          partials [[buffer(1)]], // [64 * 3]
-    constant PpoLossParams& p       [[buffer(2)]],
+    device const float*     adv      [[buffer(0)]],
+    device float*           partials [[buffer(1)]],
+    constant PpoLossParams& p        [[buffer(2)]],
     uint gid [[threadgroup_position_in_grid]],
     uint lid [[thread_position_in_threadgroup]],
     uint num_groups [[threadgroups_per_grid]],
@@ -171,9 +222,8 @@ kernel void adv_stats_p1(
     }
 }
 
-// 1 threadgroup of 64 threads
 kernel void adv_stats_p2(
-    device const float*     partials [[buffer(0)]], // [64 * 3]
+    device const float*     partials [[buffer(0)]],
     device PpoMetricsBuf*   metrics  [[buffer(1)]],
     constant PpoLossParams& p        [[buffer(2)]],
     uint lid [[thread_position_in_threadgroup]]
@@ -212,22 +262,21 @@ kernel void adv_stats_p2(
 }
 
 // ============================================================================
-// Fused PPO Clipped Loss + Exact Analytical Gradients (d_logits, d_values)
-// Fixed 128 threadgroups x 256 threads
+// Fused PPO Clipped Loss + Analytical Gradients (FP32 & O(1)-Scaled FP16)
 // ============================================================================
 kernel void ppo_loss_grad_p1(
-    device const float*     logits       [[buffer(0)]],  // [N, A]
-    device const float*     values       [[buffer(1)]],  // [N]
-    device const int32_t*   actions      [[buffer(2)]],  // [N]
-    device const float*     old_logprobs [[buffer(3)]],  // [N]
-    device const float*     old_values   [[buffer(4)]],  // [N]
-    device const float*     advantages   [[buffer(5)]],  // [N]
-    device const float*     returns      [[buffer(6)]],  // [N]
-    device const PpoMetricsBuf* metrics  [[buffer(7)]],
-    device float*           d_logits     [[buffer(8)]],  // [N, A]
-    device float*           d_values     [[buffer(9)]],  // [N]
-    device float*           partial_m    [[buffer(10)]], // [128 * 5]
-    constant PpoLossParams& p            [[buffer(11)]],
+    device const float*         logits       [[buffer(0)]],
+    device const float*         values       [[buffer(1)]],
+    device const int32_t*       actions      [[buffer(2)]],
+    device const float*         old_logprobs [[buffer(3)]],
+    device const float*         old_values   [[buffer(4)]],
+    device const float*         advantages   [[buffer(5)]],
+    device const float*         returns      [[buffer(6)]],
+    device const PpoMetricsBuf* metrics      [[buffer(7)]],
+    device float*               d_logits     [[buffer(8)]],
+    device float*               d_values     [[buffer(9)]],
+    device float*               partial_m    [[buffer(10)]],
+    constant PpoLossParams&     p            [[buffer(11)]],
     uint gid [[threadgroup_position_in_grid]],
     uint lid [[thread_position_in_threadgroup]],
     uint num_groups [[threadgroups_per_grid]],
@@ -239,15 +288,11 @@ kernel void ppo_loss_grad_p1(
     threadgroup float s_kl[256];
     threadgroup float s_cf[256];
 
-    float acc_pg = 0.0f;
-    float acc_vf = 0.0f;
-    float acc_ent = 0.0f;
-    float acc_kl = 0.0f;
-    float acc_cf = 0.0f;
+    float acc_pg = 0.0f, acc_vf = 0.0f, acc_ent = 0.0f, acc_kl = 0.0f, acc_cf = 0.0f;
 
     uint N = p.N;
     uint A = p.A;
-    float inv_N = 1.0f / (float)N;
+    float gscale = p.grad_scale; // 1/N for FP32
     float clip_c = p.clip_coef;
     float vf_c = p.vf_coef;
     float ent_c = p.ent_coef;
@@ -265,9 +310,7 @@ kernel void ppo_loss_grad_p1(
             if (v > max_l) max_l = v;
         }
         float sum_e = 0.0f;
-        for (uint a = 0u; a < A; ++a) {
-            sum_e += exp(ls[a] - max_l);
-        }
+        for (uint a = 0u; a < A; ++a) sum_e += exp(ls[a] - max_l);
         float lse = max_l + log(sum_e);
 
         float probs[16];
@@ -284,8 +327,7 @@ kernel void ppo_loss_grad_p1(
         uint act = (uint)actions[i];
         float new_lp = logps[act];
         float log_ratio = new_lp - old_logprobs[i];
-        float log_ratio_clamped = clamp(log_ratio, -20.0f, 20.0f);
-        float ratio = exp(log_ratio_clamped);
+        float ratio = exp(clamp(log_ratio, -20.0f, 20.0f));
         float approx_kl = (ratio - 1.0f) - log_ratio;
         float clipfrac = (fabs(ratio - 1.0f) > clip_c) ? 1.0f : 0.0f;
 
@@ -300,10 +342,9 @@ kernel void ppo_loss_grad_p1(
         for (uint a = 0u; a < A; ++a) {
             float ind = (a == act) ? 1.0f : 0.0f;
             float dl = g_logp * (ind - probs[a]) + ent_c * probs[a] * (logps[a] + ent);
-            d_logits[base + a] = dl * inv_N;
+            d_logits[base + a] = dl * gscale;
         }
 
-        // Clipped Value Loss: 0.5 * max((v - ret)^2, (v_clipped - ret)^2)
         float val = values[i];
         float old_v = old_values[i];
         float ret = returns[i];
@@ -316,7 +357,7 @@ kernel void ppo_loss_grad_p1(
 
         float vf_loss = 0.5f * ((v_is_clipped && v_loss_clipped > v_loss_unclipped) ? v_loss_clipped : v_loss_unclipped);
         float dv      = (v_is_clipped && v_loss_clipped > v_loss_unclipped) ? 0.0f : (vf_c * v_diff);
-        d_values[i] = dv * inv_N;
+        d_values[i] = dv * gscale;
 
         acc_pg += pg_loss;
         acc_vf += vf_loss;
@@ -325,13 +366,8 @@ kernel void ppo_loss_grad_p1(
         acc_cf += clipfrac;
     }
 
-    s_pg[lid] = acc_pg;
-    s_vf[lid] = acc_vf;
-    s_ent[lid] = acc_ent;
-    s_kl[lid] = acc_kl;
-    s_cf[lid] = acc_cf;
+    s_pg[lid] = acc_pg; s_vf[lid] = acc_vf; s_ent[lid] = acc_ent; s_kl[lid] = acc_kl; s_cf[lid] = acc_cf;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-
     for (uint s = tg_size >> 1u; s > 0u; s >>= 1u) {
         if (lid < s) {
             s_pg[lid]  += s_pg[lid + s];
@@ -342,7 +378,6 @@ kernel void ppo_loss_grad_p1(
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-
     if (lid == 0u) {
         partial_m[gid * 5u + 0u] = s_pg[0];
         partial_m[gid * 5u + 1u] = s_vf[0];
@@ -352,9 +387,139 @@ kernel void ppo_loss_grad_p1(
     }
 }
 
-// 1 threadgroup of 128 threads
+// FP16 Mixed-Precision PPO Loss: computes everything in FP32, writes O(1)-scaled half gradients
+// (d_logits_f16 padded to A_pad, d_values_f16 stride 2 halfs = 4B) — zero FP16 subnormal underflow!
+kernel void ppo_loss_grad_p1_f16(
+    device const float*         logits       [[buffer(0)]],
+    device const float*         values       [[buffer(1)]],
+    device const int32_t*       actions      [[buffer(2)]],
+    device const float*         old_logprobs [[buffer(3)]],
+    device const float*         old_values   [[buffer(4)]],
+    device const float*         advantages   [[buffer(5)]],
+    device const float*         returns      [[buffer(6)]],
+    device const PpoMetricsBuf* metrics      [[buffer(7)]],
+    device half*                d_logits_f16 [[buffer(8)]],  // [N, A_pad]
+    device half*                d_values_f16 [[buffer(9)]],  // [N, 2] (rowBytes=4)
+    device float*               partial_m    [[buffer(10)]],
+    constant PpoLossParams&     p            [[buffer(11)]],
+    uint gid [[threadgroup_position_in_grid]],
+    uint lid [[thread_position_in_threadgroup]],
+    uint num_groups [[threadgroups_per_grid]],
+    uint tg_size [[threads_per_threadgroup]]
+) {
+    threadgroup float s_pg[256];
+    threadgroup float s_vf[256];
+    threadgroup float s_ent[256];
+    threadgroup float s_kl[256];
+    threadgroup float s_cf[256];
+
+    float acc_pg = 0.0f, acc_vf = 0.0f, acc_ent = 0.0f, acc_kl = 0.0f, acc_cf = 0.0f;
+
+    uint N = p.N;
+    uint A = p.A;
+    uint A_pad = p.A_pad;
+    float gscale = p.grad_scale; // 1.0f in O(1)-scaled FP16 mode!
+    float clip_c = p.clip_coef;
+    float vf_c = p.vf_coef;
+    float ent_c = p.ent_coef;
+    float adv_mean = metrics->adv_mean;
+    float adv_inv_std = metrics->adv_inv_std;
+
+    uint stride = num_groups * tg_size;
+    for (uint i = gid * tg_size + lid; i < N; i += stride) {
+        uint base = i * A;
+        float ls[16];
+        float max_l = -1e30f;
+        for (uint a = 0u; a < A; ++a) {
+            float v = logits[base + a];
+            ls[a] = v;
+            if (v > max_l) max_l = v;
+        }
+        float sum_e = 0.0f;
+        for (uint a = 0u; a < A; ++a) sum_e += exp(ls[a] - max_l);
+        float lse = max_l + log(sum_e);
+
+        float probs[16];
+        float logps[16];
+        float ent = 0.0f;
+        for (uint a = 0u; a < A; ++a) {
+            float lp = ls[a] - lse;
+            float pr = exp(lp);
+            logps[a] = lp;
+            probs[a] = pr;
+            ent -= pr * lp;
+        }
+
+        uint act = (uint)actions[i];
+        float new_lp = logps[act];
+        float log_ratio = new_lp - old_logprobs[i];
+        float ratio = exp(clamp(log_ratio, -20.0f, 20.0f));
+        float approx_kl = (ratio - 1.0f) - log_ratio;
+        float clipfrac = (fabs(ratio - 1.0f) > clip_c) ? 1.0f : 0.0f;
+
+        float adv = (advantages[i] - adv_mean) * adv_inv_std;
+        float pg1 = -adv * ratio;
+        bool pg_is_clipped = fabs(ratio - 1.0f) > clip_c;
+        float ratio_clipped = clamp(ratio, 1.0f - clip_c, 1.0f + clip_c);
+        float pg2 = -adv * ratio_clipped;
+        float pg_loss = (pg_is_clipped && pg2 > pg1) ? pg2 : pg1;
+        float g_logp  = (pg_is_clipped && pg2 > pg1) ? 0.0f : (-adv * ratio);
+
+        uint out_base = i * A_pad;
+        for (uint a = 0u; a < A; ++a) {
+            float ind = (a == act) ? 1.0f : 0.0f;
+            float dl = g_logp * (ind - probs[a]) + ent_c * probs[a] * (logps[a] + ent);
+            d_logits_f16[out_base + a] = half(dl * gscale);
+        }
+        for (uint a = A; a < A_pad; ++a) {
+            d_logits_f16[out_base + a] = half(0.0h);
+        }
+
+        float val = values[i];
+        float old_v = old_values[i];
+        float ret = returns[i];
+        float v_diff = val - ret;
+        float v_loss_unclipped = v_diff * v_diff;
+        bool v_is_clipped = fabs(val - old_v) > clip_c;
+        float v_clipped = old_v + clamp(val - old_v, -clip_c, clip_c);
+        float v_diff_clipped = v_clipped - ret;
+        float v_loss_clipped = v_diff_clipped * v_diff_clipped;
+
+        float vf_loss = 0.5f * ((v_is_clipped && v_loss_clipped > v_loss_unclipped) ? v_loss_clipped : v_loss_unclipped);
+        float dv      = (v_is_clipped && v_loss_clipped > v_loss_unclipped) ? 0.0f : (vf_c * v_diff);
+        d_values_f16[i * 2u]      = half(dv * gscale);
+        d_values_f16[i * 2u + 1u] = half(0.0h);
+
+        acc_pg += pg_loss;
+        acc_vf += vf_loss;
+        acc_ent += ent;
+        acc_kl += approx_kl;
+        acc_cf += clipfrac;
+    }
+
+    s_pg[lid] = acc_pg; s_vf[lid] = acc_vf; s_ent[lid] = acc_ent; s_kl[lid] = acc_kl; s_cf[lid] = acc_cf;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = tg_size >> 1u; s > 0u; s >>= 1u) {
+        if (lid < s) {
+            s_pg[lid]  += s_pg[lid + s];
+            s_vf[lid]  += s_vf[lid + s];
+            s_ent[lid] += s_ent[lid + s];
+            s_kl[lid]  += s_kl[lid + s];
+            s_cf[lid]  += s_cf[lid + s];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lid == 0u) {
+        partial_m[gid * 5u + 0u] = s_pg[0];
+        partial_m[gid * 5u + 1u] = s_vf[0];
+        partial_m[gid * 5u + 2u] = s_ent[0];
+        partial_m[gid * 5u + 3u] = s_kl[0];
+        partial_m[gid * 5u + 4u] = s_cf[0];
+    }
+}
+
 kernel void ppo_loss_metrics_finalize(
-    device const float*     partial_m [[buffer(0)]], // [128 * 5]
+    device const float*     partial_m [[buffer(0)]],
     device PpoMetricsBuf*   metrics   [[buffer(1)]],
     constant PpoLossParams& p         [[buffer(2)]],
     uint lid [[thread_position_in_threadgroup]]
@@ -396,10 +561,9 @@ kernel void ppo_loss_metrics_finalize(
 // ============================================================================
 // Global L2 Gradient Norm Reduction + Single-Kernel Fused Clip & AdamW
 // ============================================================================
-// Fixed 128 threadgroups x 256 threads
 kernel void grad_norm_sq_p1(
     device const float*   grads        [[buffer(0)]],
-    device float*         partial_norm [[buffer(1)]], // [128]
+    device float*         partial_norm [[buffer(1)]],
     constant AdamWParams& p            [[buffer(2)]],
     uint gid [[threadgroup_position_in_grid]],
     uint lid [[thread_position_in_threadgroup]],
@@ -424,14 +588,12 @@ kernel void grad_norm_sq_p1(
     }
 }
 
-// Single-kernel AdamW over flat contiguous [weights, grads, opt_m, opt_v]
-// Fuses final 128-element L2 norm reduction + global grad clip + AdamW + zero-grad
 kernel void adamw_fused_clip_step(
     device float*         weights      [[buffer(0)]],
     device float*         grads        [[buffer(1)]],
     device float*         opt_m        [[buffer(2)]],
     device float*         opt_v        [[buffer(3)]],
-    device const float*   partial_norm [[buffer(4)]], // [128]
+    device const float*   partial_norm [[buffer(4)]],
     device PpoMetricsBuf* metrics      [[buffer(5)]],
     constant AdamWParams& p            [[buffer(6)]],
     uint gid [[threadgroup_position_in_grid]],
@@ -439,9 +601,7 @@ kernel void adamw_fused_clip_step(
     uint tg_size [[threads_per_threadgroup]]
 ) {
     threadgroup float snorm[128];
-    if (lid < 128u) {
-        snorm[lid] = partial_norm[lid];
-    }
+    if (lid < 128u) snorm[lid] = partial_norm[lid];
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint s = 64u; s > 0u; s >>= 1u) {
         if (lid < s) snorm[lid] += snorm[lid + s];
@@ -470,5 +630,53 @@ kernel void adamw_fused_clip_step(
     float w = weights[idx];
     w = w * (1.0f - p.lr * p.weight_decay) - p.lr * m_hat / (sqrt(v_hat) + p.eps);
     weights[idx] = w;
+    grads[idx] = 0.0f;
+}
+
+// Mixed-precision AdamW: updates FP32 master weights + writes FP16 shadow inline (zero extra kernel!)
+kernel void adamw_fused_clip_step_f16(
+    device float*         weights      [[buffer(0)]],
+    device half*          weights_f16  [[buffer(1)]],
+    device float*         grads        [[buffer(2)]],
+    device float*         opt_m        [[buffer(3)]],
+    device float*         opt_v        [[buffer(4)]],
+    device const float*   partial_norm [[buffer(5)]],
+    device PpoMetricsBuf* metrics      [[buffer(6)]],
+    constant AdamWParams& p            [[buffer(7)]],
+    uint gid [[threadgroup_position_in_grid]],
+    uint lid [[thread_position_in_threadgroup]],
+    uint tg_size [[threads_per_threadgroup]]
+) {
+    threadgroup float snorm[128];
+    if (lid < 128u) snorm[lid] = partial_norm[lid];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 64u; s > 0u; s >>= 1u) {
+        if (lid < s) snorm[lid] += snorm[lid + s];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    float grad_norm = sqrt(snorm[0]);
+    float clip_scale = (grad_norm > p.max_grad_norm)
+        ? (p.max_grad_norm / (grad_norm + 1e-6f))
+        : 1.0f;
+
+    if (gid == 0u && lid == 0u && metrics) {
+        metrics->grad_norm = grad_norm;
+    }
+
+    uint idx = gid * tg_size + lid;
+    if (idx >= p.total_params) return;
+
+    float g = grads[idx] * clip_scale;
+    float m = p.beta1 * opt_m[idx] + (1.0f - p.beta1) * g;
+    float v = p.beta2 * opt_v[idx] + (1.0f - p.beta2) * g * g;
+    opt_m[idx] = m;
+    opt_v[idx] = v;
+
+    float m_hat = m * p.bc1_inv;
+    float v_hat = v * p.bc2_inv;
+    float w = weights[idx];
+    w = w * (1.0f - p.lr * p.weight_decay) - p.lr * m_hat / (sqrt(v_hat) + p.eps);
+    weights[idx] = w;
+    weights_f16[idx] = half(w);
     grads[idx] = 0.0f;
 }

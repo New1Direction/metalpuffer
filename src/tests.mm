@@ -146,17 +146,21 @@ struct GradCheckRow {
     size_t      count;
     double      max_abs;
     double      max_rel;
+    double      rel_l2;
 };
 
 static GradCheckRow check_tensor_fd(
     const char* name,
     const float* gpu_grad,
     std::vector<double>& cpu_param,
-    const CpuFp64Net& ref
+    const CpuFp64Net& ref,
+    double grad_mul = 1.0
 ) {
     const double eps = 1e-4;
     double max_abs = 0.0;
     double max_rel = 0.0;
+    double diff_sq = 0.0;
+    double ref_sq  = 0.0;
     for (size_t i = 0; i < cpu_param.size(); ++i) {
         double orig = cpu_param[i];
         cpu_param[i] = orig + eps;
@@ -166,24 +170,23 @@ static GradCheckRow check_tensor_fd(
         cpu_param[i] = orig;
 
         double num_g = (lp - lm) / (2.0 * eps);
-        double gpu_g = static_cast<double>(gpu_grad[i]);
+        double gpu_g = static_cast<double>(gpu_grad[i]) * grad_mul;
         double diff  = std::fabs(gpu_g - num_g);
         double denom = std::max({std::fabs(gpu_g), std::fabs(num_g), 1e-4});
         double rel   = diff / denom;
         if (diff > max_abs) max_abs = diff;
         if (rel  > max_rel) max_rel = rel;
+        diff_sq += diff * diff;
+        ref_sq  += num_g * num_g;
     }
-    return {name, cpu_param.size(), max_abs, max_rel};
+    double rel_l2 = std::sqrt(diff_sq) / std::max(std::sqrt(ref_sq), 1e-8);
+    return {name, cpu_param.size(), max_abs, max_rel, rel_l2};
 }
 
-} // namespace
-
-// ============================================================================
-// Gate 2: Numerical Gradient Verification (fp64 Central Finite Differences)
-// ============================================================================
-int run_grad_tests(const MetalCtx& ctx) {
+static bool run_single_gradcheck(const MetalCtx& ctx, bool use_fp16, double rel_thresh) {
     std::printf("\n====================================================================\n");
-    std::printf("  METALPUFFER NUMERICAL GRADCHECK (Central FD eps=1e-4 in CPU fp64)\n");
+    std::printf("  METALPUFFER GRADCHECK [%s] (Central FD eps=1e-4 in CPU fp64)\n",
+                use_fp16 ? "FP16 Mixed-Precision (O(1) scaled)" : "FP32 Full Precision");
     std::printf("  Architecture: Linear + SiLU + 2x(MinGRU T=16 w/ done resets + Highway) + PPO Loss\n");
     std::printf("====================================================================\n");
 
@@ -196,11 +199,12 @@ int run_grad_tests(const MetalCtx& ctx) {
     const uint32_t N       = T * B;
 
     PufferNet net;
-    net.init(ctx, obs_dim, H, L, A, 0u, T, B, 2026ULL, true);
+    net.init(ctx, obs_dim, H, L, A, 0u, T, B, 2026ULL, use_fp16, !use_fp16);
 
-    // Auxiliary rollout buffers for PPO loss test
     Arena aux;
-    Tensor t_act, t_old_lp, t_old_val, t_dones, t_adv, t_ret, t_partials, t_metrics;
+    Tensor t_obs_f32, t_h0_f32, t_act, t_old_lp, t_old_val, t_dones, t_adv, t_ret, t_partials, t_metrics;
+    aux.reg(t_obs_f32,  {N, obs_dim});
+    aux.reg(t_h0_f32,   {L, B, H});
     aux.reg(t_act,      {N}, sizeof(int32_t));
     aux.reg(t_old_lp,   {N});
     aux.reg(t_old_val,  {N});
@@ -211,24 +215,45 @@ int run_grad_tests(const MetalCtx& ctx) {
     aux.reg_bytes(t_metrics, sizeof(PpoMetricsBuf));
     aux.finalize(ctx.device, "gradcheck_aux");
 
-    // Populate inputs & mid-sequence done resets
     Pcg32 rng;
     pcg32_seed(&rng, 987654321ULL, 111ULL);
     auto rand_sym = [&]() -> float { return pcg32_uniform(&rng) * 2.0f - 1.0f; };
 
-    for (size_t i = 0; i < net.t_obs.numel; ++i)    net.t_obs.host_ptr[i]    = rand_sym() * 0.8f;
-    for (size_t i = 0; i < net.t_h0_all.numel; ++i) net.t_h0_all.host_ptr[i] = rand_sym() * 0.5f;
+    for (size_t i = 0; i < t_obs_f32.numel; ++i) t_obs_f32.host_ptr[i] = rand_sym() * 0.8f;
+    for (size_t i = 0; i < t_h0_f32.numel; ++i)  t_h0_f32.host_ptr[i]  = rand_sym() * 0.5f;
 
-    // Make actor/critic weights non-tiny so all paths carry rich gradient signal
-    for (size_t i = 0; i < net.W_actor.numel; ++i) net.W_actor.host_ptr[i] = rand_sym() * 0.4f;
-    for (size_t i = 0; i < net.b_actor.numel; ++i) net.b_actor.host_ptr[i] = rand_sym() * 0.2f;
+    for (size_t i = 0; i < net.W_actor.numel; ++i)  net.W_actor.host_ptr[i]  = rand_sym() * 0.4f;
+    for (size_t i = 0; i < net.b_actor.numel; ++i)  net.b_actor.host_ptr[i]  = rand_sym() * 0.2f;
     for (size_t i = 0; i < net.b_critic.numel; ++i) net.b_critic.host_ptr[i] = rand_sym() * 0.2f;
-    for (size_t i = 0; i < net.b_enc.numel; ++i) net.b_enc.host_ptr[i] = rand_sym() * 0.2f;
+    for (size_t i = 0; i < net.b_enc.numel; ++i)    net.b_enc.host_ptr[i]    = rand_sym() * 0.2f;
     for (uint32_t l = 0; l < L; ++l) {
         for (size_t i = 0; i < net.layers[l].b_blk.numel; ++i) net.layers[l].b_blk.host_ptr[i] = rand_sym() * 0.25f;
     }
 
-    // Inject mid-sequence done=1 resets across sequences and timesteps
+    if (use_fp16) {
+        net.sync_weights_to_fp16(ctx);
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            uint32_t oc = static_cast<uint32_t>(t_obs_f32.numel);
+            [enc setBuffer:t_obs_f32.buf offset:t_obs_f32.offset_bytes atIndex:0];
+            [enc setBuffer:net.t_obs.buf offset:net.t_obs.offset_bytes atIndex:1];
+            [enc setBytes:&oc length:sizeof(oc) atIndex:2];
+            dispatch_1d(enc, ctx.pso("cast_f32_to_f16"), oc);
+            uint32_t hc = static_cast<uint32_t>(t_h0_f32.numel);
+            [enc setBuffer:t_h0_f32.buf     offset:t_h0_f32.offset_bytes     atIndex:0];
+            [enc setBuffer:net.t_h0_all.buf offset:net.t_h0_all.offset_bytes atIndex:1];
+            [enc setBytes:&hc length:sizeof(hc) atIndex:2];
+            dispatch_1d(enc, ctx.pso("cast_f32_to_f16"), hc);
+            [enc endEncoding];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+        }
+    } else {
+        std::memcpy(net.t_obs.host_ptr, t_obs_f32.host_ptr, t_obs_f32.byte_size());
+        std::memcpy(net.t_h0_all.host_ptr, t_h0_f32.host_ptr, t_h0_f32.byte_size());
+    }
+
     for (uint32_t i = 0; i < N; ++i) t_dones.host_ptr[i] = 0.0f;
     t_dones.host_ptr[0u * B + 1u]  = 1.0f;
     t_dones.host_ptr[5u * B + 0u]  = 1.0f;
@@ -242,8 +267,6 @@ int run_grad_tests(const MetalCtx& ctx) {
         t_ret.host_ptr[i]  = rand_sym() * 1.5f;
     }
 
-    // Copy parameters to CPU fp64 reference and run 1 forward pass to set old_lp/old_val
-    // well clear of non-differentiable clipping kinks (exercising BOTH clipped & unclipped branches)
     CpuFp64Net ref{};
     ref.obs_dim = obs_dim; ref.H = H; ref.L = L; ref.A = A; ref.T = T; ref.B = B; ref.N = N;
     ref.clip_coef = 0.2; ref.vf_coef = 0.5; ref.ent_coef = 0.02;
@@ -264,8 +287,8 @@ int run_grad_tests(const MetalCtx& ctx) {
     ref.b_actor  = copy_f32_to_f64(net.b_actor);
     ref.W_critic = copy_f32_to_f64(net.W_critic);
     ref.b_critic = copy_f32_to_f64(net.b_critic);
-    ref.obs      = copy_f32_to_f64(net.t_obs);
-    ref.h0_all   = copy_f32_to_f64(net.t_h0_all);
+    ref.obs      = copy_f32_to_f64(t_obs_f32);
+    ref.h0_all   = copy_f32_to_f64(t_h0_f32);
     ref.dones    = copy_f32_to_f64(t_dones);
     ref.actions.assign(t_act.i32_ptr(), t_act.i32_ptr() + N);
     ref.adv      = copy_f32_to_f64(t_adv);
@@ -276,14 +299,12 @@ int run_grad_tests(const MetalCtx& ctx) {
     std::vector<double> init_logits, init_values;
     (void)ref.forward_loss(&init_logits, &init_values);
 
-    // Choose old_lp / old_val with deliberate offsets (some inside clip zone, some strictly outside)
     for (uint32_t i = 0; i < N; ++i) {
         double max_l = -1e30;
         for (uint32_t a = 0; a < A; ++a) max_l = std::max(max_l, init_logits[i * A + a]);
         double se = 0.0;
         for (uint32_t a = 0; a < A; ++a) se += std::exp(init_logits[i * A + a] - max_l);
         double cur_lp = init_logits[i * A + static_cast<uint32_t>(ref.actions[i])] - (max_l + std::log(se));
-        // Offset by +/-0.05 (inside clip) or +/-0.35 (outside clip, far from +/-0.182 boundary)
         double lp_off = ((i % 4u) == 0u) ? 0.35 : (((i % 4u) == 1u) ? -0.35 : 0.05);
         t_old_lp.host_ptr[i] = static_cast<float>(cur_lp - lp_off);
         ref.old_lp[i] = static_cast<double>(t_old_lp.host_ptr[i]);
@@ -293,17 +314,16 @@ int run_grad_tests(const MetalCtx& ctx) {
         ref.old_val[i] = static_cast<double>(t_old_val.host_ptr[i]);
     }
 
-    // Set adv_mean=0, adv_inv_std=1 (normalize_adv = 0)
     PpoMetricsBuf* mb = t_metrics.ptr<PpoMetricsBuf>();
     mb->adv_mean = 0.0f;
     mb->adv_inv_std = 1.0f;
 
-    // Run GPU forward + PPO loss + GPU backward
     @autoreleasepool {
         id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
         net.encode_train_forward(cmd, t_dones);
         {
-            const PpoLossParams pp{N, A, 0.2f, 0.5f, 0.02f, 0u};
+            const float gs = use_fp16 ? 1.0f : (1.0f / static_cast<float>(N));
+            const PpoLossParams pp{N, A, net.A_pad, 0u, 0.2f, 0.5f, 0.02f, gs};
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             [enc setBuffer:net.t_logits.buf   offset:net.t_logits.offset_bytes   atIndex:0];
             [enc setBuffer:net.t_values.buf   offset:net.t_values.offset_bytes   atIndex:1];
@@ -317,7 +337,7 @@ int run_grad_tests(const MetalCtx& ctx) {
             [enc setBuffer:net.t_d_values.buf offset:net.t_d_values.offset_bytes atIndex:9];
             [enc setBuffer:t_partials.buf     offset:t_partials.offset_bytes     atIndex:10];
             [enc setBytes:&pp length:sizeof(pp) atIndex:11];
-            dispatch_groups(enc, ctx.pso("ppo_loss_grad_p1"), 128u, 256u);
+            dispatch_groups(enc, ctx.pso(use_fp16 ? "ppo_loss_grad_p1_f16" : "ppo_loss_grad_p1"), 128u, 256u);
 
             [enc setBuffer:t_partials.buf offset:t_partials.offset_bytes atIndex:0];
             [enc setBuffer:t_metrics.buf  offset:t_metrics.offset_bytes  atIndex:1];
@@ -334,13 +354,12 @@ int run_grad_tests(const MetalCtx& ctx) {
     double gpu_loss = static_cast<double>(mb->pg_loss) - 0.02 * static_cast<double>(mb->ent_loss)
                     + 0.5 * static_cast<double>(mb->vf_loss);
     double fwd_diff = std::fabs(cpu_loss - gpu_loss);
-    std::printf("Forward Loss Parity: CPU fp64 = %.8f | GPU fp32 = %.8f | |diff| = %.3e\n\n",
+    std::printf("Forward Loss Parity: CPU fp64 = %.8f | GPU = %.8f | |diff| = %.3e\n\n",
                 cpu_loss, gpu_loss, fwd_diff);
 
-    // Check EVERY element of EVERY parameter tensor + h0 + obs
     std::vector<GradCheckRow> rows;
-    rows.push_back(check_tensor_fd("W_enc",      net.dW_enc.host_ptr,             ref.W_enc,     ref));
-    rows.push_back(check_tensor_fd("b_enc",      net.db_enc.host_ptr,             ref.b_enc,     ref));
+    rows.push_back(check_tensor_fd("W_enc",      net.dW_enc.host_ptr,    ref.W_enc,    ref));
+    rows.push_back(check_tensor_fd("b_enc",      net.db_enc.host_ptr,    ref.b_enc,    ref));
     for (uint32_t l = 0; l < L; ++l) {
         char n1[32], n2[32];
         std::snprintf(n1, sizeof(n1), "L%u.W_blk(MG+HW)", l);
@@ -348,28 +367,47 @@ int run_grad_tests(const MetalCtx& ctx) {
         rows.push_back(check_tensor_fd(n1, net.d_layers[l].W_blk.host_ptr, ref.W_blk[l], ref));
         rows.push_back(check_tensor_fd(n2, net.d_layers[l].b_blk.host_ptr, ref.b_blk[l], ref));
     }
-    rows.push_back(check_tensor_fd("W_actor",    net.dW_actor.host_ptr,           ref.W_actor,   ref));
-    rows.push_back(check_tensor_fd("b_actor",    net.db_actor.host_ptr,           ref.b_actor,   ref));
-    rows.push_back(check_tensor_fd("W_critic",   net.dW_critic.host_ptr,          ref.W_critic,  ref));
-    rows.push_back(check_tensor_fd("b_critic",   net.db_critic.host_ptr,          ref.b_critic,  ref));
-    rows.push_back(check_tensor_fd("d_h0 (T=16)",net.t_d_h0_all.host_ptr,         ref.h0_all,    ref));
-    rows.push_back(check_tensor_fd("d_obs",      net.t_d_obs.host_ptr,            ref.obs,       ref));
-
-    std::printf("%-16s %8s %14s %14s %8s\n", "Tensor", "Elems", "MaxAbsErr", "MaxRelErr", "Status");
-    std::printf("--------------------------------------------------------------------\n");
-    double worst_rel = 0.0;
-    bool all_pass = (fwd_diff < 1e-4);
-    for (const auto& r : rows) {
-        bool ok = (r.max_rel < 1e-3);
-        if (!ok) all_pass = false;
-        worst_rel = std::max(worst_rel, r.max_rel);
-        std::printf("%-16s %8zu %14.3e %14.3e %8s\n",
-                    r.name.c_str(), r.count, r.max_abs, r.max_rel, ok ? "PASS" : "FAIL");
+    rows.push_back(check_tensor_fd("W_actor",    net.dW_actor.host_ptr,  ref.W_actor,  ref));
+    rows.push_back(check_tensor_fd("b_actor",    net.db_actor.host_ptr,  ref.b_actor,  ref));
+    rows.push_back(check_tensor_fd("W_critic",   net.dW_critic.host_ptr, ref.W_critic, ref));
+    rows.push_back(check_tensor_fd("b_critic",   net.db_critic.host_ptr, ref.b_critic, ref));
+    rows.push_back(check_tensor_fd("d_h0 (T=16)",net.t_d_h0_all.host_ptr,ref.h0_all,   ref,
+                                   use_fp16 ? (1.0 / static_cast<double>(N)) : 1.0));
+    if (!use_fp16) {
+        rows.push_back(check_tensor_fd("d_obs",  net.t_d_obs.host_ptr,   ref.obs,      ref));
     }
-    std::printf("--------------------------------------------------------------------\n");
-    std::printf("Overall Gradcheck: %s (worst max_rel_err = %.3e, threshold < 1.000e-03)\n\n",
-                all_pass ? "PASS" : "FAIL", worst_rel);
-    return all_pass ? 0 : 1;
+
+    std::printf("%-16s %8s %12s %12s %12s %8s\n", "Tensor", "Elems", "MaxAbsErr", "MaxRelErr", "RelL2Err", "Status");
+    std::printf("------------------------------------------------------------------------\n");
+    double worst_metric = 0.0;
+    bool all_pass = (fwd_diff < (use_fp16 ? 5e-3 : 1e-4));
+    for (const auto& r : rows) {
+        double metric = use_fp16 ? r.rel_l2 : r.max_rel;
+        bool ok = use_fp16 ? (r.rel_l2 < rel_thresh && r.max_abs < 1e-4) : (r.max_rel < rel_thresh);
+        if (!ok) all_pass = false;
+        worst_metric = std::max(worst_metric, metric);
+        std::printf("%-16s %8zu %12.3e %12.3e %12.3e %8s\n",
+                    r.name.c_str(), r.count, r.max_abs, r.max_rel, r.rel_l2, ok ? "PASS" : "FAIL");
+    }
+    std::printf("------------------------------------------------------------------------\n");
+    std::printf("Gradcheck [%s]: %s (worst %s = %.3e, threshold < %.3e)\n",
+                use_fp16 ? "FP16" : "FP32",
+                all_pass ? "PASS" : "FAIL",
+                use_fp16 ? "rel_l2_err" : "max_rel_err",
+                worst_metric, rel_thresh);
+    return all_pass;
+}
+
+} // namespace
+
+// ============================================================================
+// Gate 2: Numerical Gradient Verification (FP32 exact + FP16 Mixed-Precision)
+// ============================================================================
+int run_grad_tests(const MetalCtx& ctx) {
+    bool ok32 = run_single_gradcheck(ctx, false, 1e-3);
+    bool ok16 = run_single_gradcheck(ctx, true,  5e-3);
+    std::printf("\n");
+    return (ok32 && ok16) ? 0 : 1;
 }
 
 // ============================================================================
@@ -418,7 +456,8 @@ static bool verify_env_parity(const MetalCtx& ctx, EnvType env_type) {
     @autoreleasepool {
         id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-        EnvKernelParams ep{N, sp.obs_dim, static_cast<uint32_t>(SEED & 0xFFFFFFFFu), static_cast<uint32_t>(SEED >> 32)};
+        EnvKernelParams ep{N, sp.obs_dim, (sp.obs_dim + 3u) & ~3u,
+                           static_cast<uint32_t>(SEED & 0xFFFFFFFFu), static_cast<uint32_t>(SEED >> 32), 0u};
         [enc setBuffer:g_states.buf offset:g_states.offset_bytes atIndex:0];
         [enc setBuffer:g_obs.buf    offset:g_obs.offset_bytes    atIndex:1];
         [enc setBytes:&ep length:sizeof(ep) atIndex:2];
@@ -459,7 +498,7 @@ static bool verify_env_parity(const MetalCtx& ctx, EnvType env_type) {
         @autoreleasepool {
             id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            EnvKernelParams ep{N, sp.obs_dim, 0u, 0u};
+            EnvKernelParams ep{N, sp.obs_dim, (sp.obs_dim + 3u) & ~3u, 0u, 0u, 0u};
             [enc setBuffer:g_states.buf offset:g_states.offset_bytes atIndex:0];
             [enc setBuffer:g_act.buf    offset:g_act.offset_bytes    atIndex:1];
             [enc setBuffer:g_obs.buf    offset:g_obs.offset_bytes    atIndex:2];
@@ -591,7 +630,7 @@ static void bench_raw_env(const MetalCtx& ctx, EnvType env_type) {
         @autoreleasepool {
             id<MTLCommandBuffer> initCmd = [ctx.queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [initCmd computeCommandEncoder];
-            EnvKernelParams ep{N, sp.obs_dim, 42u, 0u};
+            EnvKernelParams ep{N, sp.obs_dim, (sp.obs_dim + 3u) & ~3u, 42u, 0u, 0u};
             [enc setBuffer:states.buf offset:states.offset_bytes atIndex:0];
             [enc setBuffer:obs.buf    offset:obs.offset_bytes    atIndex:1];
             [enc setBytes:&ep length:sizeof(ep) atIndex:2];
@@ -605,7 +644,7 @@ static void bench_raw_env(const MetalCtx& ctx, EnvType env_type) {
         @autoreleasepool {
             id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            EnvKernelParams ep{N, sp.obs_dim, 0u, 0u};
+            EnvKernelParams ep{N, sp.obs_dim, (sp.obs_dim + 3u) & ~3u, 0u, 0u, 0u};
             [enc setBuffer:states.buf offset:states.offset_bytes atIndex:0];
             [enc setBuffer:act.buf    offset:act.offset_bytes    atIndex:1];
             [enc setBuffer:obs.buf    offset:obs.offset_bytes    atIndex:2];
@@ -647,11 +686,10 @@ int run_env_tests(const MetalCtx& ctx) {
     return ok ? 0 : 1;
 }
 
-int run_profile_bench(const MetalCtx& ctx) {
-    // Micro-profile every GPU sub-stage for Breakout-sized workload: B=4096, T=32, MB=1024, N=32768, H=128, L=2
+static void profile_mode(const MetalCtx& ctx, bool use_fp16) {
     const uint32_t B = 4096u, T = 32u, MB = 1024u, N = T * MB, H = 128u, L = 2u, obs_dim = 37u, A = 3u;
     PufferNet net;
-    net.init(ctx, obs_dim, H, L, A, B, T, MB, 42ULL, false);
+    net.init(ctx, obs_dim, H, L, A, B, T, MB, 42ULL, use_fp16, false);
 
     Arena aux;
     Tensor dones, act, old_lp, old_val, adv, ret, partials, norm_p, metrics;
@@ -668,39 +706,37 @@ int run_profile_bench(const MetalCtx& ctx) {
     metrics.ptr<PpoMetricsBuf>()->adv_inv_std = 1.0f;
 
     auto measure = [&](const char* label, int iters, auto&& encode_fn) {
-        // Warmup
         @autoreleasepool {
             id<MTLCommandBuffer> c = [ctx.queue commandBuffer];
-            encode_fn(c);
-            [c commit];
-            [c waitUntilCompleted];
+            for (int w = 0; w < 3; ++w) encode_fn(c);
+            [c commit]; [c waitUntilCompleted];
         }
-        double sum_ms = 0.0;
-        for (int i = 0; i < iters; ++i) {
-            @autoreleasepool {
-                id<MTLCommandBuffer> c = [ctx.queue commandBuffer];
-                encode_fn(c);
-                [c commit];
-                [c waitUntilCompleted];
-                sum_ms += (c.GPUEndTime - c.GPUStartTime) * 1000.0;
-            }
+        double ms = 0.0;
+        @autoreleasepool {
+            id<MTLCommandBuffer> c = [ctx.queue commandBuffer];
+            for (int i = 0; i < iters; ++i) encode_fn(c);
+            [c commit]; [c waitUntilCompleted];
+            ms = ((c.GPUEndTime - c.GPUStartTime) * 1000.0) / iters;
         }
-        std::printf("  %-34s : %6.3f ms/call\n", label, sum_ms / iters);
+        std::printf("  %-36s : %6.3f ms/call\n", label, ms);
     };
 
-    std::printf("\n=== M4 GPU Per-Stage Micro-Profile (N=%u, MB=%u, T=%u, H=%u, L=%u) ===\n", N, MB, T, H, L);
+    const uint32_t gw_silu = use_fp16 ? (H >> 2u) : H;
+    const uint32_t gw_scan = use_fp16 ? (H >> 1u) : H;
+    std::printf("\n=== M4 GPU Per-Stage Profile [%s] (N=%u, MB=%u, T=%u, H=%u, L=%u) ===\n",
+                use_fp16 ? "FP16 Mixed" : "FP32 Full", N, MB, T, H, L);
     measure("Train Forward (total)", 10, [&](id<MTLCommandBuffer> c) { net.encode_train_forward(c, dones); });
-    measure("  fwd: Enc GEMM [32768x37->128]", 10, [&](id<MTLCommandBuffer> c) {
+    measure("  fwd: Enc GEMM [32768x40->128]", 10, [&](id<MTLCommandBuffer> c) {
         [net.gemm_t_enc_fwd encodeToCommandBuffer:c leftMatrix:net.m_t_obs rightMatrix:net.m_W_enc resultMatrix:net.m_t_enc_u];
     });
-    measure("  fwd: bias_silu_fwd (2D)", 10, [&](id<MTLCommandBuffer> c) {
+    measure("  fwd: bias_silu_fwd", 10, [&](id<MTLCommandBuffer> c) {
         id<MTLComputeCommandEncoder> e = [c computeCommandEncoder];
-        BiasActParams bp{N, H};
+        BiasActParams bp{N, H, H, 1.0f};
         [e setBuffer:net.t_enc_u.buf offset:net.t_enc_u.offset_bytes atIndex:0];
         [e setBuffer:net.b_enc.buf offset:net.b_enc.offset_bytes atIndex:1];
         [e setBuffer:net.t_layer_in[0].buf offset:net.t_layer_in[0].offset_bytes atIndex:2];
         [e setBytes:&bp length:sizeof(bp) atIndex:3];
-        dispatch_2d(e, net.pso_bias_silu_fwd, H, N, 32u, 8u);
+        dispatch_2d(e, net.pso_bias_silu_fwd, gw_silu, N, 32u, 8u);
         [e endEncoding];
     });
     measure("  fwd: Blk GEMM [32768x128->384]", 10, [&](id<MTLCommandBuffer> c) {
@@ -717,7 +753,7 @@ int run_profile_bench(const MetalCtx& ctx) {
         [e setBuffer:net.t_mg_out[0].buf offset:net.t_mg_out[0].offset_bytes atIndex:5];
         [e setBuffer:net.t_layer_in[1].buf offset:net.t_layer_in[1].offset_bytes atIndex:6];
         [e setBytes:&mp_p length:sizeof(mp_p) atIndex:7];
-        dispatch_2d(e, net.pso_blk_scan_fwd, H, MB, 32u, 8u);
+        dispatch_2d(e, net.pso_blk_scan_fwd, gw_scan, MB, 32u, 8u);
         [e endEncoding];
     });
     measure("Train Backward (total)", 10, [&](id<MTLCommandBuffer> c) { net.encode_train_backward(c, dones); });
@@ -736,21 +772,7 @@ int run_profile_bench(const MetalCtx& ctx) {
         [e setBuffer:net.t_d_h0_all.buf offset:net.t_d_h0_all.offset_bytes atIndex:9];
         [e setBuffer:net.t_db_seq.buf offset:net.t_db_seq.offset_bytes atIndex:10];
         [e setBytes:&mp_p length:sizeof(mp_p) atIndex:11];
-        dispatch_2d(e, net.pso_blk_scan_bwd, H, MB, 32u, 8u);
-        [e endEncoding];
-    });
-    measure("  bwd: coalesced db (MB=1024,D=384)", 10, [&](id<MTLCommandBuffer> c) {
-        id<MTLComputeCommandEncoder> e = [c computeCommandEncoder];
-        BiasActParams bp{MB, 3u * H};
-        uint32_t gx = (3u * H + 31u) / 32u;
-        [e setBuffer:net.t_db_seq.buf offset:net.t_db_seq.offset_bytes atIndex:0];
-        [e setBuffer:net.t_db_partials.buf offset:net.t_db_partials.offset_bytes atIndex:1];
-        [e setBytes:&bp length:sizeof(bp) atIndex:2];
-        dispatch_groups_2d(e, net.pso_reduce_bias_p1, gx, 32u, 32u, 8u);
-        [e setBuffer:net.t_db_partials.buf offset:net.t_db_partials.offset_bytes atIndex:0];
-        [e setBuffer:net.d_layers[0].b_blk.buf offset:net.d_layers[0].b_blk.offset_bytes atIndex:1];
-        [e setBytes:&bp length:sizeof(bp) atIndex:2];
-        dispatch_1d(e, net.pso_reduce_bias_p2, 3u * H, 64u);
+        dispatch_2d(e, net.pso_blk_scan_bwd, gw_scan, MB, 32u, 8u);
         [e endEncoding];
     });
     measure("  bwd: Blk dW GEMM [384x32768@128]", 10, [&](id<MTLCommandBuffer> c) {
@@ -759,28 +781,6 @@ int run_profile_bench(const MetalCtx& ctx) {
     measure("  bwd: Blk dX GEMM [32768x384@128]", 10, [&](id<MTLCommandBuffer> c) {
         [net.gemm_t_blk_dX_acc encodeToCommandBuffer:c leftMatrix:net.m_t_d_blk_proj rightMatrix:net.m_W_blk[0] resultMatrix:net.m_t_d_prev];
     });
-    measure("  bwd: PPO loss+grad+finalize", 10, [&](id<MTLCommandBuffer> c) {
-        const PpoLossParams pp{N, A, 0.2f, 0.5f, 0.01f, 0u};
-        id<MTLComputeCommandEncoder> e = [c computeCommandEncoder];
-        [e setBuffer:net.t_logits.buf offset:net.t_logits.offset_bytes atIndex:0];
-        [e setBuffer:net.t_values.buf offset:net.t_values.offset_bytes atIndex:1];
-        [e setBuffer:act.buf offset:act.offset_bytes atIndex:2];
-        [e setBuffer:old_lp.buf offset:old_lp.offset_bytes atIndex:3];
-        [e setBuffer:old_val.buf offset:old_val.offset_bytes atIndex:4];
-        [e setBuffer:adv.buf offset:adv.offset_bytes atIndex:5];
-        [e setBuffer:ret.buf offset:ret.offset_bytes atIndex:6];
-        [e setBuffer:metrics.buf offset:metrics.offset_bytes atIndex:7];
-        [e setBuffer:net.t_d_logits.buf offset:net.t_d_logits.offset_bytes atIndex:8];
-        [e setBuffer:net.t_d_values.buf offset:net.t_d_values.offset_bytes atIndex:9];
-        [e setBuffer:partials.buf offset:partials.offset_bytes atIndex:10];
-        [e setBytes:&pp length:sizeof(pp) atIndex:11];
-        dispatch_groups(e, ctx.pso("ppo_loss_grad_p1"), 128u, 256u);
-        [e setBuffer:partials.buf offset:partials.offset_bytes atIndex:0];
-        [e setBuffer:metrics.buf offset:metrics.offset_bytes atIndex:1];
-        [e setBytes:&pp length:sizeof(pp) atIndex:2];
-        dispatch_groups(e, ctx.pso("ppo_loss_metrics_finalize"), 1u, 128u);
-        [e endEncoding];
-    });
     measure("  opt: grad_norm + AdamW (single)", 10, [&](id<MTLCommandBuffer> c) {
         const AdamWParams ap{net.padded_param_count(), 128u, 3e-3f, 0.9f, 0.999f, 1e-5f, 0.0f, 0.5f, 10.0f, 1000.0f};
         id<MTLComputeCommandEncoder> e = [c computeCommandEncoder];
@@ -788,16 +788,33 @@ int run_profile_bench(const MetalCtx& ctx) {
         [e setBuffer:norm_p.buf offset:norm_p.offset_bytes atIndex:1];
         [e setBytes:&ap length:sizeof(ap) atIndex:2];
         dispatch_groups(e, ctx.pso("grad_norm_sq_p1"), 128u, 256u);
-        [e setBuffer:net.weights_arena.buf offset:0 atIndex:0];
-        [e setBuffer:net.grads_arena.buf offset:0 atIndex:1];
-        [e setBuffer:net.opt_m_arena.buf offset:0 atIndex:2];
-        [e setBuffer:net.opt_v_arena.buf offset:0 atIndex:3];
-        [e setBuffer:norm_p.buf offset:norm_p.offset_bytes atIndex:4];
-        [e setBuffer:metrics.buf offset:metrics.offset_bytes atIndex:5];
-        [e setBytes:&ap length:sizeof(ap) atIndex:6];
-        dispatch_1d(e, ctx.pso("adamw_fused_clip_step"), net.padded_param_count(), 256u);
+        if (use_fp16) {
+            [e setBuffer:net.weights_arena.buf offset:0 atIndex:0];
+            [e setBuffer:net.weights_f16_arena.buf offset:0 atIndex:1];
+            [e setBuffer:net.grads_arena.buf offset:0 atIndex:2];
+            [e setBuffer:net.opt_m_arena.buf offset:0 atIndex:3];
+            [e setBuffer:net.opt_v_arena.buf offset:0 atIndex:4];
+            [e setBuffer:norm_p.buf offset:norm_p.offset_bytes atIndex:5];
+            [e setBuffer:metrics.buf offset:metrics.offset_bytes atIndex:6];
+            [e setBytes:&ap length:sizeof(ap) atIndex:7];
+            dispatch_1d(e, ctx.pso("adamw_fused_clip_step_f16"), net.padded_param_count(), 256u);
+        } else {
+            [e setBuffer:net.weights_arena.buf offset:0 atIndex:0];
+            [e setBuffer:net.grads_arena.buf offset:0 atIndex:1];
+            [e setBuffer:net.opt_m_arena.buf offset:0 atIndex:2];
+            [e setBuffer:net.opt_v_arena.buf offset:0 atIndex:3];
+            [e setBuffer:norm_p.buf offset:norm_p.offset_bytes atIndex:4];
+            [e setBuffer:metrics.buf offset:metrics.offset_bytes atIndex:5];
+            [e setBytes:&ap length:sizeof(ap) atIndex:6];
+            dispatch_1d(e, ctx.pso("adamw_fused_clip_step"), net.padded_param_count(), 256u);
+        }
         [e endEncoding];
     });
+}
+
+int run_profile_bench(const MetalCtx& ctx) {
+    profile_mode(ctx, false);
+    profile_mode(ctx, true);
     std::printf("====================================================================\n\n");
     return 0;
 }
