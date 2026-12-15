@@ -1,23 +1,19 @@
-// Example drop-in C11 zero-copy UMA plugin for metalpuffer (--env-lib)
-// 2-Agent Cooperative "Ocean Co-op Gather" (agents_per_env = 2, MultiDiscrete [5, 2])
+// Example drop-in C11 zero-copy UMA plugin for metalpuffer (--env-lib, ABI v2)
+// 2-Agent Cooperative "Ocean Co-op Gather":
+//   - agents_per_env = 2, MultiDiscrete [move(5), grip(2)]
+//   - Action Masking: GRIP (branch 1, option 1) is masked illegal when out of cargo reach!
+//   - Custom Telemetry: streams live `rescue_rate` and `coop_grip` straight to TUI & --web!
 //
-// Two agents share one recurrent PufferNet policy and cooperate to grip a heavy
-// raft/cargo crate and haul it to a moving dock against ocean drift currents.
-// One agent gripping alone moves the heavy crate slowly; both gripping together
-// haul it 4x faster to the dock for a +3.0 team rescue bonus.
-//
-// Build:
-//   make examples
-// Train:
-//   ./metalpuffer --env-lib examples/ocean_coop_gather.dylib --num-envs 1024 --bptt 32 --obs-rms --total-steps 4000000 --save coop.ckpt --export-infer coop.json
-// Eval:
-//   ./metalpuffer --env-lib examples/ocean_coop_gather.dylib --eval coop.ckpt --episodes 500
+// Build: make examples
+// Train: ./metalpuffer --env-lib examples/ocean_coop_gather.dylib --num-envs 1024 --bptt 32 --obs-rms --symlog --total-steps 4000000 --save coop.ckpt --export-infer coop.json
+// Eval:  ./metalpuffer --env-lib examples/ocean_coop_gather.dylib --eval coop.ckpt --episodes 500
 
 #include "envs/plugin_abi.h"
 #include <math.h>
 
 #define COOP_OBS_DIM   18u
 #define COOP_MAX_STEP  128u
+#define COOP_ACTOR_OUT 7u // 5 + 2
 
 typedef struct {
     Pcg32    rng;
@@ -25,15 +21,14 @@ typedef struct {
     float    ay[2];
     uint8_t  grip[2];
     uint8_t  pad0[2];
-    float    cx, cy;      // heavy cargo position
-    float    dx, dy;      // dock target position
-    float    cur_x, cur_y;// gentle ocean current
+    float    cx, cy;
+    float    dx, dy;
+    float    cur_x, cur_y;
     uint32_t step;
+    uint32_t both_grip_steps;
     float    ep_return;
-    uint32_t pad1;
 } CoopEnvState;
 
-// Ensure even struct size so 2 agents share 1 CoopEnvState cleanly
 _Static_assert((sizeof(CoopEnvState) % 2u) == 0u, "CoopEnvState must be divisible by 2");
 
 static inline float clampf(float x, float lo, float hi) {
@@ -47,7 +42,6 @@ static inline float dist2d(float x0, float y0, float x1, float y1) {
 }
 
 static void coop_reset(CoopEnvState* s) {
-    // Spawn dock on one of the four edges
     uint32_t side = pcg32_bounded(&s->rng, 4u);
     float pos = pcg32_uniform(&s->rng) * 1.4f - 0.7f;
     if (side == 0u)      { s->dx = -0.82f; s->dy = pos; }
@@ -55,28 +49,26 @@ static void coop_reset(CoopEnvState* s) {
     else if (side == 2u) { s->dx = pos;    s->dy = -0.82f; }
     else                 { s->dx = pos;    s->dy =  0.82f; }
 
-    // Spawn cargo away from dock
     for (int tries = 0; tries < 8; ++tries) {
         s->cx = pcg32_uniform(&s->rng) * 1.2f - 0.6f;
         s->cy = pcg32_uniform(&s->rng) * 1.2f - 0.6f;
         if (dist2d(s->cx, s->cy, s->dx, s->dy) > 0.75f) break;
     }
 
-    // Spawn Pip (0) and Kit (1) at separate spots
     for (int a = 0; a < 2; ++a) {
         s->ax[a] = pcg32_uniform(&s->rng) * 1.5f - 0.75f;
         s->ay[a] = pcg32_uniform(&s->rng) * 1.5f - 0.75f;
         s->grip[a] = 0u;
     }
 
-    // Gentle per-episode ocean current
     s->cur_x = (pcg32_uniform(&s->rng) * 2.0f - 1.0f) * 0.012f;
     s->cur_y = (pcg32_uniform(&s->rng) * 2.0f - 1.0f) * 0.012f;
     s->step = 0u;
+    s->both_grip_steps = 0u;
     s->ep_return = 0.0f;
 }
 
-static void coop_write_obs(const CoopEnvState* s, float* obs_pair) {
+static void coop_write_obs_and_mask(const CoopEnvState* s, float* obs_pair, uint8_t* mask_pair) {
     float c2d_x = s->dx - s->cx;
     float c2d_y = s->dy - s->cy;
     float c_dist = dist2d(s->cx, s->cy, s->dx, s->dy);
@@ -104,6 +96,15 @@ static void coop_write_obs(const CoopEnvState* s, float* obs_pair) {
         o[15] = d_cargo;
         o[16] = c_dist;
         o[17] = sfrac;
+
+        if (mask_pair) {
+            uint8_t* m = mask_pair + (size_t)a * COOP_ACTOR_OUT;
+            // Branch 0 (Move): all 5 directions always legal
+            m[0] = 1u; m[1] = 1u; m[2] = 1u; m[3] = 1u; m[4] = 1u;
+            // Branch 1 (Grip): RELEASE always legal; GRIP only legal within reach of cargo
+            m[5] = 1u;
+            m[6] = (d_cargo < 0.28f) ? 1u : 0u;
+        }
     }
 }
 
@@ -114,21 +115,32 @@ MPPluginSpec mp_plugin_spec(void) {
     sp.obs_dim               = COOP_OBS_DIM;
     sp.action_type           = ACT_MULTIDISCRETE;
     sp.action_branches       = 2u;
-    sp.branch_sizes[0]       = 5u; // Move: STAY, UP, DOWN, LEFT, RIGHT
-    sp.branch_sizes[1]       = 2u; // Grip: RELEASE, GRIP
+    sp.branch_sizes[0]       = 5u;
+    sp.branch_sizes[1]       = 2u;
     for (uint32_t i = 2u; i < MAX_ACT_BRANCHES; ++i) sp.branch_sizes[i] = 0u;
     sp.agents_per_env        = 2u;
     sp.state_bytes_per_agent = sizeof(CoopEnvState) / 2u;
+    sp.has_action_mask       = 1u;
+    sp.obs_c                 = 0u;
+    sp.obs_h                 = 0u;
+    sp.obs_w                 = 0u;
+    sp.num_custom_metrics    = 2u;
+    sp.metric_names[0]       = "rescue_rate";
+    sp.metric_names[1]       = "coop_grip";
+    sp.metric_names[2]       = NULL;
+    sp.metric_names[3]       = NULL;
     return sp;
 }
 
-void mp_plugin_init(void* states, float* obs0, uint32_t num_agents, uint64_t seed) {
+void mp_plugin_init(void* states, float* obs0, uint8_t* mask0, uint32_t num_agents, uint64_t seed) {
     CoopEnvState* envs = (CoopEnvState*)states;
     uint32_t num_teams = num_agents / 2u;
     for (uint32_t t = 0; t < num_teams; ++t) {
         pcg32_seed(&envs[t].rng, seed + (uint64_t)t * 747796405ULL + 2891336453ULL, (uint64_t)t + 17ULL);
         coop_reset(&envs[t]);
-        coop_write_obs(&envs[t], obs0 + (size_t)(t * 2u) * COOP_OBS_DIM);
+        coop_write_obs_and_mask(&envs[t],
+                                obs0 + (size_t)(t * 2u) * COOP_OBS_DIM,
+                                mask0 ? (mask0 + (size_t)(t * 2u) * COOP_ACTOR_OUT) : NULL);
     }
 }
 
@@ -156,14 +168,13 @@ void mp_plugin_step(const PufferEnv* env, uint32_t start_agent, uint32_t count) 
             const int32_t* act = env->actions + (size_t)(a0 + k) * env->action_stride;
             mv[k]        = (act[0] >= 0 && act[0] < 5) ? act[0] : 0;
             want_grip[k] = (act[1] != 0) ? 1 : 0;
-            // Can grip if within reach of cargo
             float dc = dist2d(s->ax[k], s->ay[k], s->cx, s->cy);
             s->grip[k] = (want_grip[k] && dc < 0.28f) ? 1u : 0u;
         }
 
         uint32_t grippers = (uint32_t)s->grip[0] + (uint32_t)s->grip[1];
+        if (grippers == 2u) s->both_grip_steps += 1u;
 
-        // Cargo motion: heavy alone (0.016), fast together (0.065)
         float pull_x = 0.0f, pull_y = 0.0f;
         for (uint32_t k = 0; k < 2u; ++k) {
             if (s->grip[k]) {
@@ -175,7 +186,6 @@ void mp_plugin_step(const PufferEnv* env, uint32_t start_agent, uint32_t count) 
         s->cx = clampf(s->cx + pull_x * cargo_speed + s->cur_x, -0.95f, 0.95f);
         s->cy = clampf(s->cy + pull_y * cargo_speed + s->cur_y, -0.95f, 0.95f);
 
-        // Agent motion: grippers ride with cargo; free agents swim quickly
         for (uint32_t k = 0; k < 2u; ++k) {
             if (s->grip[k]) {
                 float off_x = (k == 0u) ? -0.10f : 0.10f;
@@ -200,7 +210,6 @@ void mp_plugin_step(const PufferEnv* env, uint32_t start_agent, uint32_t count) 
             trunc = 1u;
         }
 
-        // Small individual approach shaping when not yet gripping
         float rew_a[2];
         for (uint32_t k = 0; k < 2u; ++k) {
             float new_a2c = dist2d(s->ax[k], s->ay[k], s->cx, s->cy);
@@ -222,9 +231,13 @@ void mp_plugin_step(const PufferEnv* env, uint32_t start_agent, uint32_t count) 
         env->dones_f32[a1]   = done_f;
 
         if (done) {
-            puffer_record_episode(env->stats, s->ep_return, (float)s->step);
+            float rescue = term ? 1.0f : 0.0f;
+            float coop_frac = (s->step > 0u) ? ((float)s->both_grip_steps / (float)s->step) : 0.0f;
+            puffer_record_episode_m(env->stats, s->ep_return, (float)s->step, rescue, coop_frac, 0.0f, 0.0f);
             coop_reset(s);
         }
-        coop_write_obs(s, env->observations + (size_t)a0 * COOP_OBS_DIM);
+        coop_write_obs_and_mask(s,
+                                env->observations + (size_t)a0 * COOP_OBS_DIM,
+                                env->action_masks ? (env->action_masks + (size_t)a0 * COOP_ACTOR_OUT) : NULL);
     }
 }

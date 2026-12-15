@@ -1,15 +1,9 @@
 // metalpuffer — Zero-dependency Browser & Node.js ESM Inference Runtime for PufferNet
-// Matches shaders/puffernet.metal bit-for-bit in float32 (SiLU Encoder -> Lx[MinGRU + Highway] -> Actor/Critic)
-// Supports Discrete, MultiDiscrete, Continuous Gaussian, and exported obs_rms normalization.
+// Matches shaders/puffernet.metal bit-for-bit in float32:
+//   Optional obs_rms -> Optional 2-layer 3x3 Conv2D+SiLU (hybrid spatial+flat) ->
+//   SiLU Encoder -> Lx[MinGRU + Highway] -> Actor (Discrete/MultiDiscrete/Continuous + Action Masking) & Critic (Raw/Symlog)
 //
-// Usage (JSON):
-//   import { PufferNet } from './puffernet.js';
-//   const net = PufferNet.fromJSON(await fetch('./policy.json').then(r => r.json()));
-//   const state = net.createState();
-//   const { action, value } = net.step(obs, state, { deterministic: true });
-//
-// Usage (Binary .mpw):
-//   const net = PufferNet.fromMPW(await fetch('./policy.mpw').then(r => r.arrayBuffer()));
+// Supports v1 and v2 JSON (.json) and binary (.mpw) exported weights.
 
 const ACT_DISCRETE = 0;
 const ACT_MULTIDISCRETE = 1;
@@ -23,6 +17,12 @@ function clamp(x, lo, hi) {
   return x < lo ? lo : (x > hi ? hi : x);
 }
 
+function symexp(x) {
+  const ax = Math.min(Math.abs(x), 20.0);
+  const mag = Math.exp(ax) - 1.0;
+  return x < 0 ? -mag : mag;
+}
+
 function randn(rng) {
   let u1 = rng();
   if (u1 < 1e-7) u1 = 1e-7;
@@ -30,22 +30,56 @@ function randn(rng) {
   return Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(6.283185307179586 * u2);
 }
 
+function conv2d3x3Silu(x, W, b, out, C_in, H_in, W_in, C_out, H_out, W_out, stride) {
+  const hwIn = H_in * W_in;
+  const hwOut = H_out * W_out;
+  for (let oc = 0; oc < C_out; oc++) {
+    const ocOutBase = oc * hwOut;
+    const bVal = b[oc];
+    for (let oh = 0; oh < H_out; oh++) {
+      const ih0 = oh * stride - 1;
+      for (let ow = 0; ow < W_out; ow++) {
+        const iw0 = ow * stride - 1;
+        let acc = bVal;
+        for (let ic = 0; ic < C_in; ic++) {
+          const wBase = (oc * C_in + ic) * 9;
+          const cBase = ic * hwIn;
+          for (let kh = 0; kh < 3; kh++) {
+            const ih = ih0 + kh;
+            if (ih < 0 || ih >= H_in) continue;
+            const rowBase = cBase + ih * W_in;
+            for (let kw = 0; kw < 3; kw++) {
+              const iw = iw0 + kw;
+              if (iw < 0 || iw >= W_in) continue;
+              acc += x[rowBase + iw] * W[wBase + kh * 3 + kw];
+            }
+          }
+        }
+        out[ocOutBase + oh * W_out + ow] = acc * sigmoid(acc);
+      }
+    }
+  }
+}
+
 export class PufferNet {
   constructor(spec) {
     this.obsDim = spec.obsDim;
     this.hiddenSize = spec.hiddenSize;
     this.numLayers = spec.numLayers;
-    this.actionType = spec.actionType; // 0=discrete, 1=multidiscrete, 2=continuous
+    this.actionType = spec.actionType;
     this.actionBranches = spec.actionBranches;
     this.branchSizes = spec.branchSizes;
     this.actorOutDim = spec.actorOutDim;
     this.hasObsRms = Boolean(spec.hasObsRms);
+    this.useSymlog = Boolean(spec.useSymlog);
     this.rmsMean = spec.rmsMean || null;
     this.rmsInvStd = spec.rmsInvStd || null;
+    this.conv = spec.conv || null;
+    this.encInDim = this.conv ? (this.conv.c2 * this.conv.h2 * this.conv.w2 + this.conv.flatDim) : this.obsDim;
 
     this.W_enc = spec.W_enc;
     this.b_enc = spec.b_enc;
-    this.layers = spec.layers; // [{ W_blk: Float32Array, b_blk: Float32Array }]
+    this.layers = spec.layers;
     this.W_actor = spec.W_actor;
     this.b_actor = spec.b_actor;
     this.logStd = spec.logStd || null;
@@ -54,6 +88,9 @@ export class PufferNet {
 
     // Reusable zero-allocation scratch buffers
     this._obs = new Float32Array(this.obsDim);
+    this._c1Out = this.conv ? new Float32Array(this.conv.c1 * this.conv.h1 * this.conv.w1) : null;
+    this._c2Out = this.conv ? new Float32Array(this.conv.c2 * this.conv.h2 * this.conv.w2) : null;
+    this._encIn = this.conv ? new Float32Array(this.encInDim) : null;
     this._xA = new Float32Array(this.hiddenSize);
     this._xB = new Float32Array(this.hiddenSize);
     this._proj = new Float32Array(3 * this.hiddenSize);
@@ -61,12 +98,26 @@ export class PufferNet {
   }
 
   static fromJSON(obj) {
-    if (!obj || obj.format !== 'metalpuffer-infer-v1') {
+    if (!obj || (obj.format !== 'metalpuffer-infer-v1' && obj.format !== 'metalpuffer-infer-v2')) {
       throw new Error(`Unsupported PufferNet JSON format: ${obj && obj.format}`);
     }
     let actionType = ACT_DISCRETE;
     if (obj.action_type === 'multidiscrete') actionType = ACT_MULTIDISCRETE;
     else if (obj.action_type === 'continuous') actionType = ACT_CONTINUOUS;
+
+    let conv = null;
+    if (obj.conv && obj.conv.c_in > 0) {
+      conv = {
+        cIn: obj.conv.c_in, hIn: obj.conv.h_in, wIn: obj.conv.w_in,
+        c1: obj.conv.c1, h1: obj.conv.h1, w1: obj.conv.w1, s1: obj.conv.s1,
+        c2: obj.conv.c2, h2: obj.conv.h2, w2: obj.conv.w2, s2: obj.conv.s2,
+        flatDim: obj.conv.flat_dim || 0,
+        W_c1: Float32Array.from(obj.conv.W_c1),
+        b_c1: Float32Array.from(obj.conv.b_c1),
+        W_c2: Float32Array.from(obj.conv.W_c2),
+        b_c2: Float32Array.from(obj.conv.b_c2),
+      };
+    }
 
     const layers = obj.layers.map((l) => ({
       W_blk: Float32Array.from(l.W_blk),
@@ -82,8 +133,10 @@ export class PufferNet {
       branchSizes: Uint32Array.from(obj.branch_sizes),
       actorOutDim: obj.actor_out_dim,
       hasObsRms: obj.has_obs_rms && obj.obs_rms,
+      useSymlog: Boolean(obj.use_symlog),
       rmsMean: obj.has_obs_rms && obj.obs_rms ? Float32Array.from(obj.obs_rms.mean) : null,
       rmsInvStd: obj.has_obs_rms && obj.obs_rms ? Float32Array.from(obj.obs_rms.inv_std) : null,
+      conv,
       W_enc: Float32Array.from(obj.W_enc),
       b_enc: Float32Array.from(obj.b_enc),
       layers,
@@ -100,7 +153,7 @@ export class PufferNet {
     const dv = new DataView(ab);
     const magic = dv.getUint32(0, true);
     const version = dv.getUint32(4, true);
-    if (magic !== 0x3157504d || version !== 1) {
+    if (magic !== 0x3157504d || (version !== 1 && version !== 2)) {
       throw new Error(`Invalid .mpw header: magic=0x${magic.toString(16)} version=${version}`);
     }
     const obsDim = dv.getUint32(8, true);
@@ -113,7 +166,28 @@ export class PufferNet {
     const actorOutDim = dv.getUint32(60, true);
     const hasObsRms = dv.getUint32(64, true) !== 0;
 
+    let useSymlog = false;
+    let convMeta = null;
     let off = 68;
+    if (version >= 2) {
+      useSymlog = dv.getUint32(68, true) !== 0;
+      const cIn = dv.getUint32(72, true);
+      const hIn = dv.getUint32(76, true);
+      const wIn = dv.getUint32(80, true);
+      const c1 = dv.getUint32(84, true);
+      const c2 = dv.getUint32(88, true);
+      const s1 = dv.getUint32(92, true);
+      const s2 = dv.getUint32(96, true);
+      off = 100;
+      if (cIn > 0 && hIn > 0 && wIn > 0) {
+        const h1 = Math.floor((hIn - 1) / s1) + 1;
+        const w1 = Math.floor((wIn - 1) / s1) + 1;
+        const h2 = Math.floor((h1 - 1) / s2) + 1;
+        const w2 = Math.floor((w1 - 1) / s2) + 1;
+        convMeta = { cIn, hIn, wIn, c1, h1, w1, s1, c2, h2, w2, s2, flatDim: obsDim - cIn * hIn * wIn };
+      }
+    }
+
     const readF32 = (count) => {
       const out = new Float32Array(count);
       for (let i = 0; i < count; i++) {
@@ -125,7 +199,18 @@ export class PufferNet {
 
     const rmsMean = hasObsRms ? readF32(obsDim) : null;
     const rmsInvStd = hasObsRms ? readF32(obsDim) : null;
-    const W_enc = readF32(hiddenSize * obsDim);
+    let conv = null;
+    if (convMeta) {
+      conv = {
+        ...convMeta,
+        W_c1: readF32(convMeta.c1 * convMeta.cIn * 9),
+        b_c1: readF32(convMeta.c1),
+        W_c2: readF32(convMeta.c2 * convMeta.c1 * 9),
+        b_c2: readF32(convMeta.c2),
+      };
+    }
+    const encInDim = conv ? (conv.c2 * conv.h2 * conv.w2 + conv.flatDim) : obsDim;
+    const W_enc = readF32(hiddenSize * encInDim);
     const b_enc = readF32(hiddenSize);
     const layers = [];
     for (let l = 0; l < numLayers; l++) {
@@ -148,8 +233,10 @@ export class PufferNet {
       branchSizes,
       actorOutDim,
       hasObsRms,
+      useSymlog,
       rmsMean,
       rmsInvStd,
+      conv,
       W_enc,
       b_enc,
       layers,
@@ -171,11 +258,12 @@ export class PufferNet {
     };
   }
 
-  // Runs a single recurrent inference step and mutates `state.h` in place.
-  // opts: { done?: boolean, deterministic?: boolean, rng?: () => number }
+  // Runs one recurrent inference step and mutates `state.h` in place.
+  // opts: { done?: boolean, deterministic?: boolean, mask?: ArrayLike<number>, rng?: () => number }
   step(obs, state, opts = {}) {
     const done = Boolean(opts.done);
     const deterministic = opts.deterministic !== undefined ? Boolean(opts.deterministic) : true;
+    const mask = opts.mask || null;
     const rng = opts.rng || Math.random;
 
     const D = this.obsDim;
@@ -188,26 +276,38 @@ export class PufferNet {
     if (this.hasObsRms) {
       const m = this.rmsMean;
       const is = this.rmsInvStd;
-      for (let d = 0; d < D; d++) {
-        xObs[d] = clamp((obs[d] - m[d]) * is[d], -10.0, 10.0);
-      }
+      for (let d = 0; d < D; d++) xObs[d] = clamp((obs[d] - m[d]) * is[d], -10.0, 10.0);
     } else {
       for (let d = 0; d < D; d++) xObs[d] = obs[d];
     }
 
-    // 2. Encoder: SiLU(W_enc @ xObs + b_enc)
+    // 2. Optional 2-layer Spatial Conv2D + hybrid flat concat
+    let encVec = xObs;
+    const E = this.encInDim;
+    if (this.conv) {
+      const c = this.conv;
+      conv2d3x3Silu(xObs, c.W_c1, c.b_c1, this._c1Out, c.cIn, c.hIn, c.wIn, c.c1, c.h1, c.w1, c.s1);
+      conv2d3x3Silu(this._c1Out, c.W_c2, c.b_c2, this._c2Out, c.c1, c.h1, c.w1, c.c2, c.h2, c.w2, c.s2);
+      const convDim = this._c2Out.length;
+      const flatOff = c.cIn * c.hIn * c.wIn;
+      this._encIn.set(this._c2Out, 0);
+      for (let f = 0; f < c.flatDim; f++) this._encIn[convDim + f] = xObs[flatOff + f];
+      encVec = this._encIn;
+    }
+
+    // 3. Encoder: SiLU(W_enc @ encVec + b_enc)
     let xIn = this._xA;
     let xOut = this._xB;
     const W_enc = this.W_enc;
     const b_enc = this.b_enc;
     for (let h = 0; h < H; h++) {
       let acc = b_enc[h];
-      const row = h * D;
-      for (let d = 0; d < D; d++) acc += W_enc[row + d] * xObs[d];
+      const row = h * E;
+      for (let d = 0; d < E; d++) acc += W_enc[row + d] * encVec[d];
       xIn[h] = acc * sigmoid(acc);
     }
 
-    // 3. Stacked Fused [MinGRU + Highway] blocks
+    // 4. Stacked Fused [MinGRU + Highway] blocks
     const proj = this._proj;
     const threeH = 3 * H;
     for (let l = 0; l < L; l++) {
@@ -228,12 +328,10 @@ export class PufferNet {
         const g = sigmoid(proj[2 * H + h]);
         xOut[h] = g * hNew + (1.0 - g) * xIn[h];
       }
-      const tmp = xIn;
-      xIn = xOut;
-      xOut = tmp;
+      const tmp = xIn; xIn = xOut; xOut = tmp;
     }
 
-    // 4. Actor & Critic heads
+    // 5. Actor & Critic heads
     const head = this._head;
     const W_actor = this.W_actor;
     const b_actor = this.b_actor;
@@ -246,8 +344,9 @@ export class PufferNet {
     let value = this.b_critic[0];
     const W_critic = this.W_critic;
     for (let k = 0; k < H; k++) value += W_critic[k] * xIn[k];
+    if (this.useSymlog) value = symexp(value);
 
-    // 5. Decode action
+    // 6. Decode action (with optional Action Masking)
     if (this.actionType === ACT_CONTINUOUS) {
       const K = this.actionBranches;
       const actions = new Float32Array(K);
@@ -267,9 +366,17 @@ export class PufferNet {
     let off = 0;
     for (let br = 0; br < K; br++) {
       const bs = this.branchSizes[br];
-      let maxL = head[off];
+      let anyLegal = false;
+      if (mask) {
+        for (let a = 0; a < bs; a++) {
+          if (mask[off + a]) { anyLegal = true; break; }
+        }
+      }
+      const applyMask = Boolean(mask) && anyLegal;
+      let maxL = -Infinity;
       let best = 0;
-      for (let a = 1; a < bs; a++) {
+      for (let a = 0; a < bs; a++) {
+        if (applyMask && !mask[off + a]) continue;
         if (head[off + a] > maxL) {
           maxL = head[off + a];
           best = a;
@@ -279,16 +386,16 @@ export class PufferNet {
         actions[br] = best;
       } else {
         let sumE = 0.0;
-        for (let a = 0; a < bs; a++) sumE += Math.exp(head[off + a] - maxL);
+        for (let a = 0; a < bs; a++) {
+          if (!applyMask || mask[off + a]) sumE += Math.exp(head[off + a] - maxL);
+        }
         const u = rng() * sumE;
         let cdf = 0.0;
-        let chosen = bs - 1;
+        let chosen = best;
         for (let a = 0; a < bs; a++) {
+          if (applyMask && !mask[off + a]) continue;
           cdf += Math.exp(head[off + a] - maxL);
-          if (u < cdf) {
-            chosen = a;
-            break;
-          }
+          if (u < cdf) { chosen = a; break; }
         }
         actions[br] = chosen;
       }

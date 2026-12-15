@@ -19,7 +19,7 @@ using namespace metal;
 #endif
 
 // ============================================================================
-// Environment & Action Space Constants
+// Environment, Action Space & Telemetry Constants
 // ============================================================================
 #define ENV_SQUARED     0u
 #define ENV_SNAKE       1u
@@ -27,12 +27,13 @@ using namespace metal;
 #define ENV_PLUGIN_CPU  3u
 #define ENV_PLUGIN_GPU  4u
 
-#define ACT_DISCRETE      0u
-#define ACT_MULTIDISCRETE 1u
-#define ACT_CONTINUOUS    2u
-#define MAX_ACT_BRANCHES  8u
-#define MAX_ACT_HEAD_DIM  32u
-#define MAX_CONT_DIM      16u
+#define ACT_DISCRETE       0u
+#define ACT_MULTIDISCRETE  1u
+#define ACT_CONTINUOUS     2u
+#define MAX_ACT_BRANCHES   8u
+#define MAX_ACT_HEAD_DIM   32u
+#define MAX_CONT_DIM       16u
+#define MAX_CUSTOM_METRICS 4u
 
 #define SQUARED_GRID      11
 #define SQUARED_OBS_DIM   16u
@@ -138,7 +139,7 @@ typedef struct {
 } BreakoutState;
 
 // ============================================================================
-// Episode Stats Ring Buffer (Shared UMA)
+// Episode Stats Ring Buffer (Shared UMA, up to 4 custom plugin metrics)
 // ============================================================================
 typedef struct {
 #ifdef __METAL_VERSION__
@@ -146,9 +147,11 @@ typedef struct {
 #else
     uint32_t write_idx;
 #endif
-    uint32_t pad[3];
+    uint32_t num_metrics;
+    uint32_t pad[2];
     float    returns[STATS_RING_SIZE];
     float    lengths[STATS_RING_SIZE];
+    float    metrics[MAX_CUSTOM_METRICS][STATS_RING_SIZE];
 } EpisodeStatsBuf;
 
 // ============================================================================
@@ -160,6 +163,32 @@ typedef struct {
     uint32_t D_stride;
     float    scale;
 } BiasActParams;
+
+typedef struct {
+    uint32_t N;
+    uint32_t C_in;
+    uint32_t H_in;
+    uint32_t W_in;
+    uint32_t C_out;
+    uint32_t H_out;
+    uint32_t W_out;
+    uint32_t stride;
+    uint32_t in_sample_stride;  // elements per sample in input buffer (obs_dim_pad for Conv1, C1*H1*W1 for Conv2)
+    uint32_t write_pre;         // 1 in training (stores pre-SiLU), 0 in rollout
+    float    grad_scale;        // 1/N in FP16 dW/db, 1.0 in FP32
+    uint32_t split_n;           // N-chunks for tiled dW/db reduction
+} ConvParams;
+
+typedef struct {
+    uint32_t N;
+    uint32_t conv_dim;     // C2 * H2 * W2
+    uint32_t flat_dim;     // obs_dim - C_in*H_in*W_in
+    uint32_t flat_offset;  // C_in*H_in*W_in
+    uint32_t obs_stride;   // obs_dim_pad
+    uint32_t out_stride;   // enc_in_pad
+    uint32_t pad0;
+    uint32_t pad1;
+} PackConvParams;
 
 typedef struct {
     uint32_t T;
@@ -179,6 +208,8 @@ typedef struct {
     uint32_t action_type;      // ACT_DISCRETE, ACT_MULTIDISCRETE, ACT_CONTINUOUS
     uint32_t action_branches;  // 1 (discrete), K (multidiscrete), D (continuous)
     uint32_t deterministic;    // 0 = sample, 1 = argmax / mean (for --eval)
+    uint32_t use_action_mask;  // 0 or 1
+    uint32_t use_symlog;       // 0 or 1 (apply symexp to critic output)
     uint32_t step_seed_lo;
     uint32_t step_seed_hi;
     uint32_t branch_sizes[MAX_ACT_BRANCHES];
@@ -191,6 +222,8 @@ typedef struct {
     uint32_t seed_lo;
     uint32_t seed_hi;
     uint32_t action_stride; // 1 (discrete), K (multidiscrete), D (continuous)
+    uint32_t actor_out_dim; // stride for action_masks [num_envs, actor_out_dim]
+    uint32_t pad0;
 } EnvKernelParams;
 
 typedef struct {
@@ -211,8 +244,8 @@ typedef struct {
     uint32_t mb_offset;
     uint32_t action_stride;
     uint32_t use_obs_rms;
+    uint32_t actor_out_dim;
     uint32_t pad0;
-    uint32_t pad1;
 } GatherParams;
 
 typedef struct {
@@ -222,6 +255,8 @@ typedef struct {
     uint32_t normalize_adv;
     uint32_t action_type;
     uint32_t action_branches;
+    uint32_t use_action_mask;
+    uint32_t use_symlog;
     float    clip_coef;
     float    vf_coef;
     float    ent_coef;

@@ -4,7 +4,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sstream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -24,12 +26,24 @@ static int64_t sysctl_i64(const char* name) {
     return val;
 }
 
+static bool parse_obs_shape(const std::string& s, uint32_t& c, uint32_t& h, uint32_t& w) {
+    std::istringstream ss(s);
+    std::string tok;
+    std::vector<uint32_t> vals;
+    while (std::getline(ss, tok, ',')) {
+        if (!tok.empty()) vals.push_back(static_cast<uint32_t>(std::strtoul(tok.c_str(), nullptr, 10)));
+    }
+    if (vals.size() != 3 || vals[0] == 0 || vals[1] == 0 || vals[2] == 0) return false;
+    c = vals[0]; h = vals[1]; w = vals[2];
+    return true;
+}
+
 static void print_usage() {
     std::printf(
         "metalpuffer — Native Apple Silicon Metal RL Engine (C11 + Obj-C++ + MSL)\n\n"
         "Usage: ./metalpuffer [options]\n\n"
         "Modes:\n"
-        "  --test-grad             Run central finite-difference fp64 gradcheck (Discrete/MultiDiscrete/Continuous)\n"
+        "  --test-grad             Run central finite-difference fp64 gradcheck (all spaces, Conv2D, Mask, Symlog)\n"
         "  --test-env              Run CPU/GPU env parity (1000 steps) + raw SPS microbench\n"
         "  --compile-shaders       Validate Metal shader & compute pipeline compilation\n"
         "  --sweep <trials>        Run Protein-lite Pareto hyperparameter sweeper\n"
@@ -37,9 +51,17 @@ static void print_usage() {
         "  --convert <in> <out>    Convert checkpoint to standalone inference file (.json or .mpw)\n\n"
         "Environment & Plugin Options:\n"
         "  --env <name>            squared | snake | breakout (default: squared)\n"
-        "  --env-lib <path.dylib>  Load drop-in C11 zero-copy UMA plugin (single or multi-agent)\n"
+        "  --env-lib <path.dylib>  Load drop-in C11 zero-copy UMA plugin (single/multi-agent, masks, metrics)\n"
         "  --env-metal <path.mtl>  Runtime-compile drop-in pure-GPU Metal environment plugin\n"
         "  --backend <mode>        gpu | cpu (default: gpu; auto-set by --env-lib / --env-metal)\n\n"
+        "Model, Normalization & Self-Play Options:\n"
+        "  --obs-shape <C,H,W>     Enable 2-layer FP16/FP32 spatial Conv2D encoder on leading C*H*W obs\n"
+        "  --obs-rms               Enable online GPU Welford observation normalization\n"
+        "  --symlog                Enable scale-invariant DreamerV3-style symlog value critic\n"
+        "  --self-play             Enable PFSP frozen opponent league + live Elo for 2-agent envs\n"
+        "  --sp-pool <N>           Max opponent snapshots in self-play pool (default: 12)\n"
+        "  --sp-every <I>          Iterations between self-play snapshots (default: 15)\n"
+        "  --eval-opp <ckpt>       Head-to-head opponent checkpoint in --eval mode\n\n"
         "Training & Inference Options:\n"
         "  --num-envs <N>          Parallel agents/environments (default: 4096)\n"
         "  --bptt <T>              Rollout / BPTT sequence horizon (default: 16)\n"
@@ -57,12 +79,11 @@ static void print_usage() {
         "  --max-grad-norm <float> Global L2 gradient clip norm (default: 0.5)\n"
         "  --wd <float>            AdamW weight decay (default: 0.0)\n"
         "  --fp16 / --fp32         Mixed-precision FP16 (default) or pure FP32 mode\n"
-        "  --obs-rms               Enable online GPU Welford observation normalization\n"
         "  --no-anneal             Disable linear LR annealing\n"
         "  --async                 Enable 1-epoch CleanBa double-buffered overlap\n"
         "  --seed <u64>            Random seed (default: 42)\n"
-        "  --save <path>           Save binary weights (+ obs_rms) checkpoint on completion\n"
-        "  --load <path>           Load binary weights (+ obs_rms) checkpoint at startup\n"
+        "  --save <path>           Save binary weights (+ obs_rms/symlog/conv) checkpoint\n"
+        "  --load <path>           Load binary weights checkpoint at startup\n"
         "  --export-infer <path>   Export standalone runtime weights (.json for JS / .mpw for C11)\n"
         "  --episodes <N>          Episodes to run in --eval mode (default: 500)\n"
         "  --deterministic         Greedy argmax / Gaussian mean in --eval mode (default)\n"
@@ -76,7 +97,7 @@ static void print_usage() {
 static int convert_checkpoint_to_infer(const mp::MetalCtx& ctx, const std::string& ckpt_path, const std::string& out_path) {
     mp::CheckpointHeader hdr{};
     if (!mp::PufferNet::peek_checkpoint(ckpt_path, hdr)) {
-        std::fprintf(stderr, "[metalpuffer] ERROR: '%s' is not a valid v4 checkpoint\n", ckpt_path.c_str());
+        std::fprintf(stderr, "[metalpuffer] ERROR: '%s' is not a valid v5 checkpoint\n", ckpt_path.c_str());
         return 1;
     }
     mp::ActionSpec as{};
@@ -87,14 +108,17 @@ static int convert_checkpoint_to_infer(const mp::MetalCtx& ctx, const std::strin
     } else {
         as = mp::ActionSpec::continuous(hdr.action_branches);
     }
+    mp::ConvSpec cs = mp::ConvSpec::make(hdr.obs_dim, hdr.conv_c_in, hdr.conv_h_in, hdr.conv_w_in,
+                                         hdr.conv_c1 > 0u ? hdr.conv_c1 : 16u,
+                                         hdr.conv_c2 > 0u ? hdr.conv_c2 : 32u);
     mp::PufferNet net;
-    net.init(ctx, hdr.obs_dim, hdr.hidden_size, hdr.num_layers, as, 0u, 0u, 0u, 0ULL, false, false);
+    net.init(ctx, hdr.obs_dim, hdr.hidden_size, hdr.num_layers, as, 0u, 0u, 0u, 0ULL, false, false, cs, hdr.use_symlog != 0u);
     if (!net.load_checkpoint(ckpt_path)) return 1;
     if (!net.export_infer(out_path)) return 1;
-    std::printf("[metalpuffer] Converted '%s' -> '%s' (obs=%u, H=%u, L=%u, action=%s, obs_rms=%s)\n",
+    std::printf("[metalpuffer] Converted '%s' -> '%s' (obs=%u, enc=%s, H=%u, L=%u, action=%s, obs_rms=%s, symlog=%s)\n",
                 ckpt_path.c_str(), out_path.c_str(),
-                hdr.obs_dim, hdr.hidden_size, hdr.num_layers,
-                as.describe().c_str(), net.has_obs_rms ? "on" : "off");
+                hdr.obs_dim, cs.describe().c_str(), hdr.hidden_size, hdr.num_layers,
+                as.describe().c_str(), net.has_obs_rms ? "on" : "off", net.use_symlog ? "on" : "off");
     return 0;
 }
 
@@ -137,6 +161,8 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 cfg.load_path = argv[++i];
             }
+        } else if (a == "--eval-opp") {
+            cfg.eval_opp_path = need_val("--eval-opp");
         } else if (a == "--convert") {
             convert_only = true;
             cfg.load_path = need_val("--convert <ckpt>");
@@ -151,6 +177,12 @@ int main(int argc, char** argv) {
             cfg.env_lib_path = need_val("--env-lib");
         } else if (a == "--env-metal") {
             cfg.env_metal_path = need_val("--env-metal");
+        } else if (a == "--obs-shape") {
+            std::string shp = need_val("--obs-shape");
+            if (!parse_obs_shape(shp, cfg.obs_c, cfg.obs_h, cfg.obs_w)) {
+                std::fprintf(stderr, "Invalid --obs-shape '%s' (expected C,H,W e.g. 3,12,12)\n", shp.c_str());
+                return 1;
+            }
         } else if (a == "--backend") {
             std::string bname = need_val("--backend");
             cfg.backend_explicit = true;
@@ -196,6 +228,14 @@ int main(int argc, char** argv) {
             cfg.use_fp16 = false;
         } else if (a == "--obs-rms") {
             cfg.use_obs_rms = true;
+        } else if (a == "--symlog") {
+            cfg.use_symlog = true;
+        } else if (a == "--self-play") {
+            cfg.self_play = true;
+        } else if (a == "--sp-pool") {
+            cfg.sp_pool_size = static_cast<uint32_t>(std::strtoul(need_val("--sp-pool"), nullptr, 10));
+        } else if (a == "--sp-every") {
+            cfg.sp_snapshot_every = static_cast<uint32_t>(std::strtoul(need_val("--sp-every"), nullptr, 10));
         } else if (a == "--no-anneal") {
             cfg.anneal_lr = false;
         } else if (a == "--async") {
@@ -273,11 +313,18 @@ int main(int argc, char** argv) {
     mp::TrainResult res = mp::run_ppo_training(ctx, cfg);
     const auto& m = res.final_metrics;
     std::printf("\n[metalpuffer] Finished %s (%s): steps=%llu | time=%.2fs | Total SPS=%.0f | "
-                "final_ep_return=%.3f (peak=%.3f) | ep_len=%.1f | approx_kl=%.5f | NaNs=%s\n",
+                "final_ep_return=%.3f (peak=%.3f) | ep_len=%.1f | approx_kl=%.5f | NaNs=%s",
                 m.env_name.c_str(), m.backend_name.c_str(),
                 static_cast<unsigned long long>(m.total_steps),
                 m.elapsed_sec, m.total_sps,
                 m.ep_return, res.peak_ep_return, m.ep_length, m.approx_kl,
                 m.had_nan ? "YES" : "NO");
+    if (m.self_play_active) {
+        std::printf(" | Elo=%.0f (pool=%u)", m.elo, m.sp_pool_count);
+    }
+    for (uint32_t c = 0; c < m.num_custom_metrics; ++c) {
+        std::printf(" | %s=%.3f", m.custom_metric_names[c].c_str(), m.custom_metric_vals[c]);
+    }
+    std::printf("\n");
     return res.success ? 0 : 1;
 }

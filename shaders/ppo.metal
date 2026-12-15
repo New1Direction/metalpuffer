@@ -187,6 +187,33 @@ kernel void gather_minibatch_h0_f16(
     h0_dst[tid] = h0_src[(l * p.B_total + src_b) * H4 + h4];
 }
 
+kernel void gather_minibatch_masks(
+    device const uint8_t*  mask_src [[buffer(0)]],
+    device const uint32_t* perm     [[buffer(1)]],
+    device uint8_t*        mask_dst [[buffer(2)]],
+    constant GatherParams& p        [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint O = p.actor_out_dim;
+    uint total = p.T * p.MB * O;
+    if (tid >= total) return;
+    uint o   = tid % O;
+    uint tmp = tid / O;
+    uint mb  = tmp % p.MB;
+    uint t   = tmp / p.MB;
+    uint src_b = perm[p.mb_offset + mb];
+    mask_dst[tid] = mask_src[(t * p.B_total + src_b) * O + o];
+}
+
+kernel void copy_u8(
+    device const uint8_t* src   [[buffer(0)]],
+    device uint8_t*       dst   [[buffer(1)]],
+    constant uint32_t&    count [[buffer(2)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    if (tid < count) dst[tid] = src[tid];
+}
+
 // ============================================================================
 // Parallel Welford Advantage Normalization — Always FP32
 // ============================================================================
@@ -266,9 +293,13 @@ kernel void adv_stats_p2(
     }
 }
 
+static inline float mp_symlog(float x) {
+    return copysign(log(1.0f + fabs(x)), x);
+}
+
 // ============================================================================
 // Unified Fused PPO Clipped Loss + Exact Analytical Gradients
-// Supports Discrete, MultiDiscrete, and Continuous Diagonal Gaussian (with d_log_std!)
+// Supports Discrete, MultiDiscrete, Action Masking, Continuous Gaussian, and Symlog Critic
 // ============================================================================
 static inline void ppo_sample_eval(
     device const float*     logits,
@@ -279,6 +310,7 @@ static inline void ppo_sample_eval(
     device const float*     advantages,
     device const float*     returns,
     device const float*     log_std_buf,
+    device const uint8_t*   mb_masks,
     float                   adv_mean,
     float                   adv_inv_std,
     uint                    i,
@@ -342,6 +374,7 @@ static inline void ppo_sample_eval(
         device const int32_t* act_i = (device const int32_t*)actions_raw + i * K;
         float probs[MAX_ACT_HEAD_DIM];
         float logps[MAX_ACT_HEAD_DIM];
+        uint8_t legal_arr[MAX_ACT_HEAD_DIM];
         float br_ent[MAX_ACT_BRANCHES];
         float new_lp = 0.0f;
         float ent = 0.0f;
@@ -349,22 +382,41 @@ static inline void ppo_sample_eval(
         uint off = 0u;
         for (uint br = 0u; br < K; ++br) {
             uint bs = p.branch_sizes[br];
-            float max_l = logits[base + off];
-            for (uint a = 1u; a < bs; ++a) {
-                float v = logits[base + off + a];
-                if (v > max_l) max_l = v;
+            bool any_legal = false;
+            if (p.use_action_mask != 0u) {
+                for (uint a = 0u; a < bs; ++a) {
+                    if (mb_masks[base + off + a] != 0u) { any_legal = true; break; }
+                }
+            }
+            bool apply_mask = (p.use_action_mask != 0u) && any_legal;
+
+            float max_l = -1e30f;
+            for (uint a = 0u; a < bs; ++a) {
+                uint8_t lg = (!apply_mask || mb_masks[base + off + a] != 0u) ? 1u : 0u;
+                legal_arr[off + a] = lg;
+                if (lg != 0u) {
+                    float v = logits[base + off + a];
+                    if (v > max_l) max_l = v;
+                }
             }
             float sum_e = 0.0f;
-            for (uint a = 0u; a < bs; ++a) sum_e += exp(logits[base + off + a] - max_l);
+            for (uint a = 0u; a < bs; ++a) {
+                if (legal_arr[off + a] != 0u) sum_e += exp(logits[base + off + a] - max_l);
+            }
             float lse = max_l + log(sum_e);
 
             float eb = 0.0f;
             for (uint a = 0u; a < bs; ++a) {
-                float lp = logits[base + off + a] - lse;
-                float pr = exp(lp);
-                logps[off + a] = lp;
-                probs[off + a] = pr;
-                eb -= pr * lp;
+                if (legal_arr[off + a] != 0u) {
+                    float lp = logits[base + off + a] - lse;
+                    float pr = exp(lp);
+                    logps[off + a] = lp;
+                    probs[off + a] = pr;
+                    eb -= pr * lp;
+                } else {
+                    logps[off + a] = 0.0f;
+                    probs[off + a] = 0.0f;
+                }
             }
             br_ent[br] = eb;
             ent += eb;
@@ -389,18 +441,22 @@ static inline void ppo_sample_eval(
             uint chosen = (uint)act_i[br];
             float eb = br_ent[br];
             for (uint a = 0u; a < bs; ++a) {
-                float ind = (a == chosen) ? 1.0f : 0.0f;
-                d_out_f32[off + a] = g_logp * (ind - probs[off + a]) + ent_c * probs[off + a] * (logps[off + a] + eb);
+                if (legal_arr[off + a] != 0u) {
+                    float ind = (a == chosen) ? 1.0f : 0.0f;
+                    d_out_f32[off + a] = g_logp * (ind - probs[off + a]) + ent_c * probs[off + a] * (logps[off + a] + eb);
+                } else {
+                    d_out_f32[off + a] = 0.0f;
+                }
             }
             off += bs;
         }
         *out_pg = pg_loss; *out_ent = ent; *out_kl = approx_kl; *out_cf = clipfrac;
     }
 
-    // Clipped Value Loss
-    float val = values[i];
-    float old_v = old_values[i];
-    float ret = returns[i];
+    // Clipped Value Loss (Raw or Symlog Space)
+    float val   = values[i];
+    float old_v = (p.use_symlog != 0u) ? mp_symlog(old_values[i]) : old_values[i];
+    float ret   = (p.use_symlog != 0u) ? mp_symlog(returns[i])    : returns[i];
     float v_diff = val - ret;
     float v_loss_unclipped = v_diff * v_diff;
     bool v_is_clipped = fabs(val - old_v) > clip_c;
@@ -423,9 +479,10 @@ kernel void ppo_loss_grad_p1(
     device const PpoMetricsBuf* metrics      [[buffer(7)]],
     device float*               d_logits     [[buffer(8)]],
     device float*               d_values     [[buffer(9)]],
-    device float*               partial_m    [[buffer(10)]], // [128 * 21]: 5 metrics + 16 d_log_std
+    device float*               partial_m    [[buffer(10)]], // [128 * 21]
     device const float*         log_std      [[buffer(11)]],
     constant PpoLossParams&     p            [[buffer(12)]],
+    device const uint8_t*       mb_masks     [[buffer(13)]],
     uint gid [[threadgroup_position_in_grid]],
     uint lid [[thread_position_in_threadgroup]],
     uint num_groups [[threadgroups_per_grid]],
@@ -447,7 +504,7 @@ kernel void ppo_loss_grad_p1(
     for (uint i = gid * tg_size + lid; i < N; i += stride) {
         float d_head[MAX_ACT_HEAD_DIM];
         float dv, pg, vf, ent, kl, cf;
-        ppo_sample_eval(logits, values, actions, old_logprobs, old_values, advantages, returns, log_std,
+        ppo_sample_eval(logits, values, actions, old_logprobs, old_values, advantages, returns, log_std, mb_masks,
                         adv_mean, adv_inv_std, i, p, d_head, &dv, acc_dls, &pg, &vf, &ent, &kl, &cf);
         for (uint o = 0u; o < O; ++o) d_logits[i * O + o] = d_head[o] * gscale;
         d_values[i] = dv * gscale;
@@ -495,6 +552,7 @@ kernel void ppo_loss_grad_p1_f16(
     device float*               partial_m    [[buffer(10)]], // [128 * 21]
     device const float*         log_std      [[buffer(11)]],
     constant PpoLossParams&     p            [[buffer(12)]],
+    device const uint8_t*       mb_masks     [[buffer(13)]],
     uint gid [[threadgroup_position_in_grid]],
     uint lid [[thread_position_in_threadgroup]],
     uint num_groups [[threadgroups_per_grid]],
@@ -516,7 +574,7 @@ kernel void ppo_loss_grad_p1_f16(
     for (uint i = gid * tg_size + lid; i < N; i += stride) {
         float d_head[MAX_ACT_HEAD_DIM];
         float dv, pg, vf, ent, kl, cf;
-        ppo_sample_eval(logits, values, actions, old_logprobs, old_values, advantages, returns, log_std,
+        ppo_sample_eval(logits, values, actions, old_logprobs, old_values, advantages, returns, log_std, mb_masks,
                         adv_mean, adv_inv_std, i, p, d_head, &dv, acc_dls, &pg, &vf, &ent, &kl, &cf);
         uint out_base = i * O_pad;
         for (uint o = 0u; o < O; ++o)     d_logits_f16[out_base + o] = half(d_head[o] * gscale);

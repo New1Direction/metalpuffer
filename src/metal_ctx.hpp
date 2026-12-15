@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 #import <Foundation/Foundation.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -116,17 +117,6 @@ struct ActionSpec {
         return false;
     }
 
-    bool equals(const ActionSpec& o) const {
-        if (action_type != o.action_type || action_branches != o.action_branches || actor_out_dim != o.actor_out_dim)
-            return false;
-        if (action_type != ACT_CONTINUOUS) {
-            for (uint32_t i = 0; i < action_branches; ++i) {
-                if (branch_sizes[i] != o.branch_sizes[i]) return false;
-            }
-        }
-        return true;
-    }
-
     std::string describe() const {
         if (action_type == ACT_DISCRETE) return "discrete(" + std::to_string(branch_sizes[0]) + ")";
         if (action_type == ACT_CONTINUOUS) return "continuous(" + std::to_string(action_branches) + ")";
@@ -140,25 +130,88 @@ struct ActionSpec {
     }
 };
 
+// ============================================================================
+// Optional Spatial Conv2D Front-End Spec (Hybrid [C, H, W] + Trailing Scalars)
+// ============================================================================
+struct ConvSpec {
+    uint32_t c_in = 0, h_in = 0, w_in = 0;
+    uint32_t c1 = 0, h1 = 0, w1 = 0, s1 = 1;
+    uint32_t c2 = 0, h2 = 0, w2 = 0, s2 = 1;
+    uint32_t flat_dim   = 0;
+    uint32_t enc_in_dim = 0;
+
+    bool enabled() const { return c_in > 0u && h_in > 0u && w_in > 0u; }
+    uint32_t c1_out_elems() const { return c1 * h1 * w1; }
+    uint32_t c2_out_elems() const { return c2 * h2 * w2; }
+
+    static ConvSpec make(uint32_t obs_dim, uint32_t C, uint32_t H, uint32_t W,
+                         uint32_t c1_ch = 16u, uint32_t c2_ch = 32u) {
+        ConvSpec s{};
+        if (C == 0u || H == 0u || W == 0u) {
+            s.enc_in_dim = obs_dim;
+            return s;
+        }
+        if (C * H * W > obs_dim) {
+            std::fprintf(stderr, "[metalpuffer] WARNING: obs-shape %ux%ux%u=%u exceeds obs_dim=%u; disabling Conv2D\n",
+                         C, H, W, C * H * W, obs_dim);
+            s.enc_in_dim = obs_dim;
+            return s;
+        }
+        s.c_in = C; s.h_in = H; s.w_in = W;
+        s.c1 = c1_ch;
+        s.s1 = (std::min(H, W) >= 8u) ? 2u : 1u;
+        s.h1 = (H + 2u - 3u) / s.s1 + 1u;
+        s.w1 = (W + 2u - 3u) / s.s1 + 1u;
+        s.c2 = c2_ch;
+        s.s2 = (std::min(s.h1, s.w1) >= 4u) ? 2u : 1u;
+        s.h2 = (s.h1 + 2u - 3u) / s.s2 + 1u;
+        s.w2 = (s.w1 + 2u - 3u) / s.s2 + 1u;
+        s.flat_dim = obs_dim - C * H * W;
+        s.enc_in_dim = s.c2 * s.h2 * s.w2 + s.flat_dim;
+        return s;
+    }
+
+    std::string describe() const {
+        if (!enabled()) return "mlp";
+        return "conv2d(" + std::to_string(c_in) + "x" + std::to_string(h_in) + "x" + std::to_string(w_in) +
+               "->" + std::to_string(c1) + "x" + std::to_string(h1) + "x" + std::to_string(w1) +
+               "->" + std::to_string(c2) + "x" + std::to_string(h2) + "x" + std::to_string(w2) +
+               (flat_dim > 0 ? ("+" + std::to_string(flat_dim)) : "") + ")";
+    }
+};
+
 struct EnvSpec {
-    EnvType     type           = EnvType::Squared;
-    std::string name           = "squared";
-    uint32_t    obs_dim        = SQUARED_OBS_DIM;
-    ActionSpec  act_spec       = ActionSpec::discrete(SQUARED_ACTIONS);
-    size_t      state_bytes    = sizeof(SquaredState);
-    uint32_t    agents_per_env = 1;
+    EnvType     type               = EnvType::Squared;
+    std::string name               = "squared";
+    uint32_t    obs_dim            = SQUARED_OBS_DIM;
+    ActionSpec  act_spec           = ActionSpec::discrete(SQUARED_ACTIONS);
+    size_t      state_bytes        = sizeof(SquaredState);
+    uint32_t    agents_per_env     = 1;
+    bool        has_action_mask    = false;
+    uint32_t    obs_c              = 0;
+    uint32_t    obs_h              = 0;
+    uint32_t    obs_w              = 0;
+    uint32_t    num_custom_metrics = 0;
+    std::string custom_metric_names[MAX_CUSTOM_METRICS];
 };
 
 inline EnvSpec get_env_spec(EnvType t) {
+    EnvSpec s{};
     switch (t) {
         case EnvType::Squared:
-            return {EnvType::Squared, "squared", SQUARED_OBS_DIM, ActionSpec::discrete(SQUARED_ACTIONS), sizeof(SquaredState), 1u};
+            s.type = EnvType::Squared; s.name = "squared"; s.obs_dim = SQUARED_OBS_DIM;
+            s.act_spec = ActionSpec::discrete(SQUARED_ACTIONS); s.state_bytes = sizeof(SquaredState);
+            return s;
         case EnvType::Snake:
-            return {EnvType::Snake, "snake", SNAKE_OBS_DIM, ActionSpec::discrete(SNAKE_ACTIONS), sizeof(SnakeState), 1u};
+            s.type = EnvType::Snake; s.name = "snake"; s.obs_dim = SNAKE_OBS_DIM;
+            s.act_spec = ActionSpec::discrete(SNAKE_ACTIONS); s.state_bytes = sizeof(SnakeState);
+            return s;
         case EnvType::Breakout:
-            return {EnvType::Breakout, "breakout", BREAKOUT_OBS_DIM, ActionSpec::discrete(BREAKOUT_ACTIONS), sizeof(BreakoutState), 1u};
+            s.type = EnvType::Breakout; s.name = "breakout"; s.obs_dim = BREAKOUT_OBS_DIM;
+            s.act_spec = ActionSpec::discrete(BREAKOUT_ACTIONS); s.state_bytes = sizeof(BreakoutState);
+            return s;
         default:
-            return {EnvType::Squared, "squared", SQUARED_OBS_DIM, ActionSpec::discrete(SQUARED_ACTIONS), sizeof(SquaredState), 1u};
+            return s;
     }
 }
 
@@ -188,8 +241,15 @@ struct EngineConfig {
     float       ent_coef           = 0.01f;
     float       max_grad_norm      = 0.5f;
     float       weight_decay       = 0.0f;
-    bool        use_fp16           = true;  // Mixed-precision FP16 activations/GEMMs + FP32 master weights/PPO
-    bool        use_obs_rms        = false; // Online GPU Welford observation normalization
+    bool        use_fp16           = true;
+    bool        use_obs_rms        = false;
+    bool        use_symlog         = false;
+    uint32_t    obs_c              = 0;
+    uint32_t    obs_h              = 0;
+    uint32_t    obs_w              = 0;
+    bool        self_play          = false;
+    uint32_t    sp_pool_size       = 12;
+    uint32_t    sp_snapshot_every  = 15;
     bool        anneal_lr          = true;
     bool        async_mode         = false;
     bool        no_tui             = false;
@@ -204,6 +264,7 @@ struct EngineConfig {
     bool        eval_mode          = false;
     uint32_t    eval_episodes      = 500;
     bool        eval_deterministic = true;
+    std::string eval_opp_path;
 };
 
 struct RuntimeMetrics {
@@ -233,6 +294,15 @@ struct RuntimeMetrics {
     float grad_norm           = 0.0f;
     float lr                  = 0.0f;
     bool  had_nan             = false;
+
+    uint32_t    num_custom_metrics = 0;
+    std::string custom_metric_names[MAX_CUSTOM_METRICS];
+    float       custom_metric_vals[MAX_CUSTOM_METRICS] = {};
+
+    bool     self_play_active = false;
+    float    elo              = 1000.0f;
+    uint32_t sp_pool_count    = 0;
+    int32_t  sp_opp_id        = -1;
 
     std::string device_name;
     std::string env_name;
@@ -455,6 +525,17 @@ struct MetalCtx {
             "cast_f32_to_f16", "cast_obs_f32_to_f16_pad",
             "norm_obs_f16_to_f16", "norm_obs_f32_to_f32",
             "obs_rms_update_f16", "obs_rms_update_f32",
+            "conv2d_3x3_silu_fwd", "conv2d_3x3_silu_fwd_f16",
+            "conv2d_3x3_silu_fwd_tiled", "conv2d_3x3_silu_fwd_tiled_f16",
+            "silu_bwd_inplace", "silu_bwd_inplace_f16",
+            "conv2d_3x3_bwd_dx", "conv2d_3x3_bwd_dx_f16",
+            "conv2d_3x3_bwd_dx_tiled", "conv2d_3x3_bwd_dx_tiled_f16",
+            "conv2d_3x3_bwd_dw", "conv2d_3x3_bwd_dw_f16",
+            "conv2d_3x3_bwd_dw_part", "conv2d_3x3_bwd_dw_part_f16",
+            "conv2d_reduce_partials",
+            "conv2d_3x3_bwd_db", "conv2d_3x3_bwd_db_f16",
+            "pack_conv_flat", "pack_conv_flat_f16",
+            "unpack_conv_flat_bwd", "unpack_conv_flat_bwd_f16",
             "bias_silu_fwd", "bias_silu_bwd",
             "bias_silu_fwd_f16", "bias_silu_bwd_f16",
             "bias_add_inplace", "add_scalar_bias_out",
@@ -468,6 +549,7 @@ struct MetalCtx {
             "gae_compute",
             "gather_minibatch_obs", "gather_minibatch_obs_f16", "gather_minibatch_obs_f32_to_f16",
             "gather_minibatch_scalars", "gather_minibatch_h0", "gather_minibatch_h0_f16",
+            "gather_minibatch_masks", "copy_u8",
             "adv_stats_p1", "adv_stats_p2",
             "ppo_loss_grad_p1", "ppo_loss_grad_p1_f16", "ppo_loss_metrics_finalize",
             "grad_norm_sq_p1", "adamw_fused_clip_step", "adamw_fused_clip_step_f16",
@@ -509,7 +591,7 @@ struct MetalCtx {
 };
 
 // ============================================================================
-// Drop-in Environment Plugins: C11 Zero-Copy .dylib & Runtime-Compiled .metal
+// Drop-in Environment Plugins: C11 Zero-Copy .dylib (ABI v2) & Runtime .metal
 // ============================================================================
 struct CpuPlugin {
     void*              dl_handle = nullptr;
@@ -572,12 +654,20 @@ struct CpuPlugin {
             return false;
         }
 
-        env_spec.type           = EnvType::PluginCpu;
-        env_spec.name           = raw_spec.name ? raw_spec.name : "cpu_plugin";
-        env_spec.obs_dim        = raw_spec.obs_dim;
-        env_spec.act_spec       = as;
-        env_spec.state_bytes    = raw_spec.state_bytes_per_agent;
-        env_spec.agents_per_env = std::max(1u, raw_spec.agents_per_env);
+        env_spec.type               = EnvType::PluginCpu;
+        env_spec.name               = raw_spec.name ? raw_spec.name : "cpu_plugin";
+        env_spec.obs_dim            = raw_spec.obs_dim;
+        env_spec.act_spec           = as;
+        env_spec.state_bytes        = raw_spec.state_bytes_per_agent;
+        env_spec.agents_per_env     = std::max(1u, raw_spec.agents_per_env);
+        env_spec.has_action_mask    = (raw_spec.has_action_mask != 0u) && (as.action_type != ACT_CONTINUOUS);
+        env_spec.obs_c              = raw_spec.obs_c;
+        env_spec.obs_h              = raw_spec.obs_h;
+        env_spec.obs_w              = raw_spec.obs_w;
+        env_spec.num_custom_metrics = std::min(raw_spec.num_custom_metrics, MAX_CUSTOM_METRICS);
+        for (uint32_t k = 0; k < env_spec.num_custom_metrics; ++k) {
+            env_spec.custom_metric_names[k] = raw_spec.metric_names[k] ? raw_spec.metric_names[k] : ("m" + std::to_string(k));
+        }
         return true;
     }
 
@@ -605,11 +695,13 @@ struct GpuMetalPlugin {
             return false;
         }
 
-        // Parse // @mp_env key=val metadata header
         std::string ename = "gpu_plugin";
         uint32_t obs_dim = 0u;
         size_t state_bytes = 0u;
         uint32_t agents_per_env = 1u;
+        bool has_mask = false;
+        uint32_t obs_c = 0u, obs_h = 0u, obs_w = 0u;
+        std::vector<std::string> metric_names;
         std::string act_type_str = "discrete";
         uint32_t act_dim = 0u;
         std::vector<uint32_t> branches;
@@ -632,6 +724,7 @@ struct GpuMetalPlugin {
                 else if (k == "obs_dim")        obs_dim = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
                 else if (k == "state_bytes")    state_bytes = static_cast<size_t>(std::strtoull(v.c_str(), nullptr, 10));
                 else if (k == "agents_per_env") agents_per_env = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
+                else if (k == "action_mask")    has_mask = (v == "1" || v == "true");
                 else if (k == "action_type")    act_type_str = v;
                 else if (k == "action_dim")     act_dim = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
                 else if (k == "branches") {
@@ -639,6 +732,20 @@ struct GpuMetalPlugin {
                     std::string item;
                     while (std::getline(bss, item, ',')) {
                         if (!item.empty()) branches.push_back(static_cast<uint32_t>(std::strtoul(item.c_str(), nullptr, 10)));
+                    }
+                } else if (k == "obs_shape") {
+                    std::istringstream oss(v);
+                    std::string item;
+                    std::vector<uint32_t> dims;
+                    while (std::getline(oss, item, ',')) {
+                        if (!item.empty()) dims.push_back(static_cast<uint32_t>(std::strtoul(item.c_str(), nullptr, 10)));
+                    }
+                    if (dims.size() == 3) { obs_c = dims[0]; obs_h = dims[1]; obs_w = dims[2]; }
+                } else if (k == "metrics") {
+                    std::istringstream mss(v);
+                    std::string item;
+                    while (std::getline(mss, item, ',')) {
+                        if (!item.empty() && metric_names.size() < MAX_CUSTOM_METRICS) metric_names.push_back(item);
                     }
                 }
             }
@@ -682,6 +789,18 @@ struct GpuMetalPlugin {
             "        stats->returns[slot] = ep_ret;\n"
             "        stats->lengths[slot] = ep_len;\n"
             "    }\n"
+            "}\n"
+            "static inline void gpu_record_episode_m(device EpisodeStatsBuf* stats, float ep_ret, float ep_len,\n"
+            "                                        float m0, float m1, float m2, float m3) {\n"
+            "    if (stats) {\n"
+            "        uint32_t slot = atomic_fetch_add_explicit(&stats->write_idx, 1u, memory_order_relaxed) & STATS_RING_MASK;\n"
+            "        stats->returns[slot]    = ep_ret;\n"
+            "        stats->lengths[slot]    = ep_len;\n"
+            "        stats->metrics[0][slot] = m0;\n"
+            "        stats->metrics[1][slot] = m1;\n"
+            "        stats->metrics[2][slot] = m2;\n"
+            "        stats->metrics[3][slot] = m3;\n"
+            "    }\n"
             "}\n";
         if (obs_f16) {
             preamble += "#define MP_OBS_F16 1\n"
@@ -700,6 +819,9 @@ struct GpuMetalPlugin {
             "    for (uint32_t d = p.obs_dim; d < MP_OBS_STRIDE(p); ++d) {\n"
             "        obs_base[(size_t)env_id * MP_OBS_STRIDE(p) + d] = (mp_obs_t)0.0f;\n"
             "    }\n"
+            "}\n"
+            "static inline void mp_write_mask(device uint8_t* mask_base, uint32_t env_id, constant EnvKernelParams& p, uint32_t idx, uint8_t legal) {\n"
+            "    if (mask_base) mask_base[(size_t)env_id * p.actor_out_dim + idx] = legal;\n"
             "}\n\n";
 
         std::string full_src = preamble + MetalCtx::strip_common_include(user_src);
@@ -740,12 +862,18 @@ struct GpuMetalPlugin {
             return false;
         }
 
-        env_spec.type           = EnvType::PluginGpu;
-        env_spec.name           = ename;
-        env_spec.obs_dim        = obs_dim;
-        env_spec.act_spec       = as;
-        env_spec.state_bytes    = state_bytes;
-        env_spec.agents_per_env = std::max(1u, agents_per_env);
+        env_spec.type               = EnvType::PluginGpu;
+        env_spec.name               = ename;
+        env_spec.obs_dim            = obs_dim;
+        env_spec.act_spec           = as;
+        env_spec.state_bytes        = state_bytes;
+        env_spec.agents_per_env     = std::max(1u, agents_per_env);
+        env_spec.has_action_mask    = has_mask && (as.action_type != ACT_CONTINUOUS);
+        env_spec.obs_c              = obs_c;
+        env_spec.obs_h              = obs_h;
+        env_spec.obs_w              = obs_w;
+        env_spec.num_custom_metrics = static_cast<uint32_t>(metric_names.size());
+        for (size_t k = 0; k < metric_names.size(); ++k) env_spec.custom_metric_names[k] = metric_names[k];
         return true;
     }
 };
@@ -781,12 +909,19 @@ inline void dispatch_groups_2d(id<MTLComputeCommandEncoder> enc, id<MTLComputePi
         threadsPerThreadgroup:MTLSizeMake(tg_x, tg_y, 1)];
 }
 
+inline void dispatch_groups_3d(id<MTLComputeCommandEncoder> enc, id<MTLComputePipelineState> pso, uint32_t gx, uint32_t gy, uint32_t gz, uint32_t tg = 128u) {
+    if (gx == 0 || gy == 0 || gz == 0) return;
+    [enc setComputePipelineState:pso];
+    [enc dispatchThreadgroups:MTLSizeMake(gx, gy, gz)
+        threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+}
+
 // ============================================================================
-// Checkpoint Header (v4: supports ActionSpec + optional obs_rms stats)
+// Checkpoint Header (v5: supports ActionSpec + Conv2D + Symlog + obs_rms)
 // ============================================================================
 struct CheckpointHeader {
     uint32_t magic;            // 0x4D505546u ("MPUF")
-    uint32_t version;          // 4u
+    uint32_t version;          // 5u
     uint32_t obs_dim;
     uint32_t obs_dim_pad;
     uint32_t hidden_size;
@@ -796,11 +931,17 @@ struct CheckpointHeader {
     uint32_t branch_sizes[MAX_ACT_BRANCHES];
     uint32_t actor_out_dim;
     uint32_t use_obs_rms;
+    uint32_t use_symlog;
+    uint32_t conv_c_in;
+    uint32_t conv_h_in;
+    uint32_t conv_w_in;
+    uint32_t conv_c1;
+    uint32_t conv_c2;
     uint64_t weights_bytes;
 };
 
 // ============================================================================
-// PufferNet Interface (FP32 / Mixed-Precision FP16, Discrete/MultiDiscrete/Continuous, obs_rms)
+// PufferNet Interface (FP32/FP16, Optional Conv2D, MinGRU+Highway, Masking, Symlog)
 // ============================================================================
 struct LayerWeights {
     Tensor W_blk; // [3*H, H] = [W_z; W_h; W_gate]
@@ -809,21 +950,25 @@ struct LayerWeights {
 
 struct PufferNet {
     uint32_t   obs_dim         = 0;
-    uint32_t   obs_dim_pad     = 0; // multiple of 4 for vectorized FP16 MPS
+    uint32_t   obs_dim_pad     = 0;
+    ConvSpec   conv{};
+    uint32_t   enc_in_dim      = 0; // conv.enc_in_dim (== obs_dim when MLP)
+    uint32_t   enc_in_pad      = 0;
     uint32_t   hidden_size     = 0;
     uint32_t   num_layers      = 0;
     ActionSpec act_spec{};
     uint32_t   actor_out_dim   = 0;
-    uint32_t   actor_out_pad   = 0; // multiple of 4 for FP16 d_logits
+    uint32_t   actor_out_pad   = 0;
     uint32_t   rollout_B       = 0;
     uint32_t   train_T         = 0;
     uint32_t   train_MB        = 0;
     uint32_t   train_N         = 0;
     bool       use_fp16        = true;
     bool       has_obs_rms     = false;
+    bool       use_symlog      = false;
     bool       need_input_grad = false;
 
-    // Static UMA arenas (weights_f16 mirrors weights_arena 1:1 at half offset)
+    // Static UMA arenas
     Arena weights_arena;
     Arena weights_f16_arena;
     Arena grads_arena;
@@ -832,56 +977,66 @@ struct PufferNet {
     Arena act_arena;
     Arena obs_rms_arena;
 
-    // Master FP32 parameter tensors (views into weights_arena)
+    // Master FP32 parameter tensors
+    Tensor       W_c1, b_c1, W_c2, b_c2; // registered only when conv.enabled()
     Tensor       W_enc, b_enc;
     LayerWeights layers[MAX_LAYERS];
     Tensor       W_actor, b_actor;
-    Tensor       log_std; // [max(1, cont_dim)] (unused & zero-grad for discrete/multidiscrete)
+    Tensor       log_std;
     Tensor       W_critic, b_critic;
 
     // FP32 gradient tensors (identical layout in grads_arena)
+    Tensor       dW_c1, db_c1, dW_c2, db_c2;
     Tensor       dW_enc, db_enc;
     LayerWeights d_layers[MAX_LAYERS];
     Tensor       dW_actor, db_actor;
     Tensor       d_log_std;
     Tensor       dW_critic, db_critic;
 
-    // Online GPU Welford observation normalization state (always FP32, in obs_rms_arena)
-    Tensor       rms_count;   // [obs_dim]
-    Tensor       rms_mean;    // [obs_dim]
-    Tensor       rms_m2;      // [obs_dim]
-    Tensor       rms_inv_std; // [obs_dim] (initialized to 1.0f)
+    // Online GPU Welford obs_rms state
+    Tensor       rms_count, rms_mean, rms_m2, rms_inv_std;
 
-    // Rollout scratch activations (half when use_fp16, else float)
-    Tensor r_obs_work; // [rollout_B, obs_dim_pad] (for fp32->fp16 cast, obs_rms norm, or odd obs_dim pad)
+    // Rollout scratch activations
+    Tensor r_obs_work; // [rollout_B, obs_dim_pad]
+    Tensor r_c1_out;   // [rollout_B, c1*h1*w1] (conv only)
+    Tensor r_c2_out;   // [rollout_B, c2*h2*w2] (conv only)
+    Tensor r_enc_in;   // [rollout_B, enc_in_pad] (conv only)
     Tensor r_enc_pre;  // [rollout_B, H]
     Tensor r_buf_a;    // [rollout_B, H]
     Tensor r_buf_b;    // [rollout_B, H]
     Tensor r_blk_proj; // [rollout_B, 3*H]
 
-    // Training activations & backward scratch (act_elem = 2 in FP16, 4 in FP32)
+    // Training activations & backward scratch
     Tensor t_obs;                         // [train_N, obs_dim_pad]
-    Tensor t_h0[MAX_LAYERS];              // [train_MB, H] views inside t_h0_all
+    Tensor t_c1_pre, t_c1_out;            // [train_N, c1*h1*w1] (conv only)
+    Tensor t_c2_pre, t_c2_out;            // [train_N, c2*h2*w2] (conv only)
+    Tensor t_enc_in;                      // [train_N, enc_in_pad] (conv only)
+    Tensor t_h0[MAX_LAYERS];              // [train_MB, H]
     Tensor t_h0_all;                      // [L, train_MB, H]
     Tensor t_enc_u;                       // [train_N, H]
     Tensor t_layer_in[MAX_LAYERS + 1];    // [train_N, H]
     Tensor t_blk_proj[MAX_LAYERS];        // [train_N, 3*H]
     Tensor t_mg_out[MAX_LAYERS];          // [train_N, H]
-    Tensor t_logits;                      // [train_N, actor_out_dim] (always FP32)
-    Tensor t_values;                      // [train_N, 1]             (always FP32)
+    Tensor t_logits;                      // [train_N, actor_out_dim] (FP32)
+    Tensor t_values;                      // [train_N, 1]             (FP32)
 
-    Tensor t_d_logits;                    // [train_N, use_fp16 ? actor_out_pad : actor_out_dim] (act_elem)
-    Tensor t_d_values;                    // [train_N, use_fp16 ? 2 : 1]                         (act_elem)
-    Tensor t_d_cur;                       // [train_N, H]                                        (act_elem)
-    Tensor t_d_prev;                      // [train_N, H]                                        (act_elem)
-    Tensor t_d_blk_proj;                  // [train_N, 3*H]                                      (act_elem)
-    Tensor t_db_seq;                      // [train_MB, 3*H]                                     (always FP32)
-    Tensor t_db_partials;                 // [32, max(3*H, actor_out_pad)]                       (always FP32)
-    Tensor t_d_h0_all;                    // [L, train_MB, H]                                    (always FP32)
-    Tensor t_d_enc_u;                     // [train_N, H]                                        (act_elem)
-    Tensor t_d_obs;                       // [train_N, obs_dim_pad]                              (act_elem)
+    Tensor t_d_logits;
+    Tensor t_d_values;
+    Tensor t_d_cur;
+    Tensor t_d_prev;
+    Tensor t_d_blk_proj;
+    Tensor t_db_seq;
+    Tensor t_db_partials;
+    Tensor t_d_h0_all;
+    Tensor t_d_enc_u;
+    Tensor t_d_enc_in;                    // [train_N, enc_in_pad] (conv only)
+    Tensor t_d_c2;                        // [train_N, c2*h2*w2] (conv only, in-place)
+    Tensor t_d_c1;                        // [train_N, c1*h1*w1] (conv only, in-place)
+    Tensor t_conv_dw_part;                // [64, max_w_elems] (conv tiled bwd_dw partials)
+    Tensor t_conv_db_part;                // [64, max_b_elems] (conv tiled bwd_db partials)
+    Tensor t_d_obs;                       // [train_N, obs_dim_pad] (need_input_grad only)
 
-    // Pre-allocated MPSMatrix views
+    // Pre-allocated MPSMatrix views & ops
     MPSMatrix* m_W_enc    = nil;
     MPSMatrix* m_W_blk[MAX_LAYERS] = {};
     MPSMatrix* m_W_actor  = nil;
@@ -892,17 +1047,16 @@ struct PufferNet {
     MPSMatrix* m_dW_actor  = nil;
     MPSMatrix* m_dW_critic = nil;
 
-    // Rollout MPS ops & matrices
     MPSMatrixMultiplication* gemm_r_enc = nil;
     MPSMatrixMultiplication* gemm_r_blk = nil;
 
     MPSMatrix* m_r_obs_work = nil;
+    MPSMatrix* m_r_enc_in   = nil;
     MPSMatrix* m_r_enc_pre  = nil;
     MPSMatrix* m_r_buf_a    = nil;
     MPSMatrix* m_r_buf_b    = nil;
     MPSMatrix* m_r_blk_proj = nil;
 
-    // Training MPS ops & matrices
     MPSMatrixMultiplication* gemm_t_enc_fwd       = nil;
     MPSMatrixMultiplication* gemm_t_blk_fwd       = nil;
     MPSMatrixMultiplication* gemm_t_actor_fwd     = nil;
@@ -918,6 +1072,7 @@ struct PufferNet {
     MPSMatrixMultiplication* gemm_t_enc_dX        = nil;
 
     MPSMatrix* m_t_obs        = nil;
+    MPSMatrix* m_t_enc_in     = nil;
     MPSMatrix* m_t_enc_u      = nil;
     MPSMatrix* m_t_layer_in[MAX_LAYERS + 1] = {};
     MPSMatrix* m_t_blk_proj[MAX_LAYERS]     = {};
@@ -929,6 +1084,7 @@ struct PufferNet {
     MPSMatrix* m_t_d_prev     = nil;
     MPSMatrix* m_t_d_blk_proj = nil;
     MPSMatrix* m_t_d_enc_u    = nil;
+    MPSMatrix* m_t_d_enc_in   = nil;
     MPSMatrix* m_t_d_obs      = nil;
 
     // Cached PSOs
@@ -938,6 +1094,17 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_norm_obs_f32       = nil;
     id<MTLComputePipelineState> pso_obs_rms_f16        = nil;
     id<MTLComputePipelineState> pso_obs_rms_f32        = nil;
+    id<MTLComputePipelineState> pso_conv_fwd           = nil;
+    id<MTLComputePipelineState> pso_conv_fwd_tiled     = nil;
+    id<MTLComputePipelineState> pso_silu_bwd_inplace   = nil;
+    id<MTLComputePipelineState> pso_conv_bwd_dx        = nil;
+    id<MTLComputePipelineState> pso_conv_bwd_dx_tiled  = nil;
+    id<MTLComputePipelineState> pso_conv_bwd_dw        = nil;
+    id<MTLComputePipelineState> pso_conv_bwd_dw_part   = nil;
+    id<MTLComputePipelineState> pso_conv_reduce_part   = nil;
+    id<MTLComputePipelineState> pso_conv_bwd_db        = nil;
+    id<MTLComputePipelineState> pso_pack_conv_flat     = nil;
+    id<MTLComputePipelineState> pso_unpack_conv_bwd    = nil;
     id<MTLComputePipelineState> pso_bias_silu_fwd      = nil;
     id<MTLComputePipelineState> pso_bias_silu_bwd      = nil;
     id<MTLComputePipelineState> pso_bias_add           = nil;
@@ -961,11 +1128,14 @@ struct PufferNet {
         uint32_t train_MB_,
         uint64_t seed,
         bool use_fp16_ = true,
-        bool need_input_grad_ = false
+        bool need_input_grad_ = false,
+        const ConvSpec& conv_spec_ = ConvSpec{},
+        bool use_symlog_ = false
     );
 
     void init_weights_orthogonal(uint64_t seed);
     void sync_weights_to_fp16(const MetalCtx& ctx) const;
+    void encode_sync_weights_to_fp16(id<MTLComputeCommandEncoder> enc) const;
 
     void encode_obs_rms_update(
         id<MTLComputeCommandEncoder> enc,
@@ -975,6 +1145,7 @@ struct PufferNet {
 
     const Tensor* encode_rollout_body(
         id<MTLCommandBuffer> cmd,
+        id<MTLBuffer> obs_buf, size_t obs_offset, uint32_t obs_row_stride,
         MPSMatrix* obs_mat,
         id<MTLBuffer> done_buf, size_t done_offset,
         id<MTLBuffer> h_in_buf, size_t h_in_base_offset, size_t h_layer_stride_bytes,
@@ -984,10 +1155,12 @@ struct PufferNet {
     void encode_rollout_heads_sample(
         id<MTLComputeCommandEncoder> enc,
         const Tensor* x_final,
-        id<MTLBuffer> rng_buf, size_t rng_offset,
-        id<MTLBuffer> act_buf, size_t act_offset,
-        id<MTLBuffer> lp_buf,  size_t lp_offset,
-        id<MTLBuffer> val_buf, size_t val_offset,
+        id<MTLBuffer> rng_buf,  size_t rng_offset,
+        id<MTLBuffer> act_buf,  size_t act_offset,
+        id<MTLBuffer> lp_buf,   size_t lp_offset,
+        id<MTLBuffer> val_buf,  size_t val_offset,
+        id<MTLBuffer> mask_buf, size_t mask_offset,
+        bool use_action_mask = false,
         bool deterministic = false
     ) const;
 
@@ -1071,6 +1244,9 @@ struct EvalResult {
     double   min_return  = 0.0;
     double   max_return  = 0.0;
     double   mean_length = 0.0;
+    uint32_t num_custom_metrics = 0;
+    std::string custom_metric_names[MAX_CUSTOM_METRICS];
+    double   custom_metric_means[MAX_CUSTOM_METRICS] = {};
     bool     success     = false;
 };
 

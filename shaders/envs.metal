@@ -33,6 +33,19 @@ static inline void gpu_record_episode(device EpisodeStatsBuf* stats, float ep_re
     }
 }
 
+static inline void gpu_record_episode_m(device EpisodeStatsBuf* stats, float ep_ret, float ep_len,
+                                        float m0, float m1, float m2, float m3) {
+    if (stats) {
+        uint32_t slot = atomic_fetch_add_explicit(&stats->write_idx, 1u, memory_order_relaxed) & STATS_RING_MASK;
+        stats->returns[slot]    = ep_ret;
+        stats->lengths[slot]    = ep_len;
+        stats->metrics[0][slot] = m0;
+        stats->metrics[1][slot] = m1;
+        stats->metrics[2][slot] = m2;
+        stats->metrics[3][slot] = m3;
+    }
+}
+
 // ============================================================================
 // Environment 0: SQUARED (11x11 grid, perimeter target)
 // ============================================================================

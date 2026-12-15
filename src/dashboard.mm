@@ -98,6 +98,8 @@ static const char* kDashboardHtml = R"HTML(<!DOCTYPE html>
       <tr><td>Grad Norm</td><td id="sGn">0</td></tr>
       <tr><td>Learning Rate</td><td id="sLr">0</td></tr>
       <tr><td>Completed Episodes</td><td id="sEp">0</td></tr>
+      <tr id="rowElo" style="display:none"><td>Self-Play Elo</td><td id="sElo">1000</td></tr>
+      <tbody id="sCustom"></tbody>
     </table>
   </div>
 </div>
@@ -201,6 +203,14 @@ es.onmessage = (ev) => {
   document.getElementById('sGn').textContent   = d.gn.toFixed(3);
   document.getElementById('sLr').textContent   = d.lr.toExponential(2);
   document.getElementById('sEp').textContent   = d.episodes;
+  if (d.self_play) {
+    document.getElementById('rowElo').style.display = '';
+    document.getElementById('sElo').textContent = `${d.elo.toFixed(0)} (pool=${d.sp_pool}, vs=#${d.sp_opp})`;
+  }
+  if (d.custom && d.custom.length) {
+    document.getElementById('sCustom').innerHTML = d.custom.map(c =>
+      `<tr><td>${c.name}</td><td>${c.val.toFixed(3)}</td></tr>`).join('');
+  }
   document.getElementById('envTitle').textContent = `Env 0 Live View (${d.env})`;
   const tot = Math.max(0.01, d.r_ms + d.g_ms + d.t_ms + d.s_ms);
   document.getElementById('bRoll').style.width  = (100*d.r_ms/tot).toFixed(1) + '%';
@@ -248,7 +258,8 @@ static std::string build_snapshot_json(const RuntimeMetrics& m, const Env0Snapsh
         "\"params\":%zu,\"uma_mb\":%.2f,\"steps\":%llu,\"target_steps\":%llu,\"elapsed\":%.3f,"
         "\"sps\":%.1f,\"rsps\":%.1f,\"tsps\":%.1f,\"r_ms\":%.3f,\"g_ms\":%.3f,\"t_ms\":%.3f,\"s_ms\":%.3f,"
         "\"ep_ret\":%.4f,\"ep_len\":%.2f,\"episodes\":%llu,\"pg\":%.5f,\"vf\":%.5f,\"ent\":%.5f,"
-        "\"kl\":%.5f,\"cf\":%.5f,\"gn\":%.4f,\"lr\":%.6g,\"env0\":",
+        "\"kl\":%.5f,\"cf\":%.5f,\"gn\":%.4f,\"lr\":%.6g,"
+        "\"self_play\":%s,\"elo\":%.1f,\"sp_pool\":%u,\"sp_opp\":%d,\"custom\":[",
         m.device_name.c_str(), m.backend_name.c_str(), m.env_name.c_str(),
         m.num_envs, m.hidden_size, m.total_params, m.uma_mb,
         static_cast<unsigned long long>(m.total_steps),
@@ -256,8 +267,16 @@ static std::string build_snapshot_json(const RuntimeMetrics& m, const Env0Snapsh
         m.elapsed_sec, m.total_sps, m.rollout_sps, m.train_sps,
         m.rollout_ms, m.gae_ms, m.train_ms, m.sync_ms,
         m.ep_return, m.ep_length, static_cast<unsigned long long>(m.total_episodes),
-        m.policy_loss, m.value_loss, m.entropy, m.approx_kl, m.clipfrac, m.grad_norm, m.lr);
+        m.policy_loss, m.value_loss, m.entropy, m.approx_kl, m.clipfrac, m.grad_norm, m.lr,
+        m.self_play_active ? "true" : "false", m.elo, m.sp_pool_count, m.sp_opp_id);
     os << buf;
+    for (uint32_t c = 0; c < m.num_custom_metrics; ++c) {
+        if (c > 0) os << ',';
+        std::snprintf(buf, sizeof(buf), "{\"name\":\"%s\",\"val\":%.4f}",
+                      m.custom_metric_names[c].c_str(), m.custom_metric_vals[c]);
+        os << buf;
+    }
+    os << "],\"env0\":";
     if (e0.env == EnvType::Squared) {
         std::snprintf(buf, sizeof(buf),
             "{\"name\":\"squared\",\"ax\":%d,\"ay\":%d,\"tx\":%d,\"ty\":%d}}",
@@ -420,18 +439,35 @@ static void render_ansi_tui(const RuntimeMetrics& m, bool first_frame, uint32_t 
                 m.policy_loss, m.value_loss, m.entropy);
     std::printf("  approx_kl:  %8.5f  |  clipfrac:    %7.4f  |  grad_norm:%9.3f | lr=%.2e\n",
                 m.approx_kl, m.clipfrac, m.grad_norm, m.lr);
+    if (m.num_custom_metrics > 0u || m.self_play_active) {
+        std::printf("  ");
+        if (m.self_play_active) {
+            std::printf("elo: %.0f (pool=%u vs=#%d)  ", m.elo, m.sp_pool_count, m.sp_opp_id);
+        }
+        for (uint32_t c = 0; c < m.num_custom_metrics; ++c) {
+            std::printf("%s: %.3f  ", m.custom_metric_names[c].c_str(), m.custom_metric_vals[c]);
+        }
+        std::printf("\033[K\n");
+    }
     std::printf("==============================================================================\033[K\n");
     std::fflush(stdout);
 }
 
 static void render_log_line(const RuntimeMetrics& m) {
     std::printf("[%5u/%5u] steps=%8llu | sps=%9.0f (r=%.2f g=%.2f t=%.2f s=%.2f ms) | "
-                "ret=%7.3f len=%5.1f | pg=%7.4f vf=%7.4f ent=%.3f kl=%.4f cf=%.3f gn=%.2f lr=%.1e\n",
+                "ret=%7.3f len=%5.1f | pg=%7.4f vf=%7.4f ent=%.3f kl=%.4f cf=%.3f gn=%.2f lr=%.1e",
                 m.iteration, m.total_iterations,
                 static_cast<unsigned long long>(m.total_steps),
                 m.total_sps, m.rollout_ms, m.gae_ms, m.train_ms, m.sync_ms,
                 m.ep_return, m.ep_length,
                 m.policy_loss, m.value_loss, m.entropy, m.approx_kl, m.clipfrac, m.grad_norm, m.lr);
+    if (m.self_play_active) {
+        std::printf(" | elo=%.0f(p=%u,#%d)", m.elo, m.sp_pool_count, m.sp_opp_id);
+    }
+    for (uint32_t c = 0; c < m.num_custom_metrics; ++c) {
+        std::printf(" | %s=%.3f", m.custom_metric_names[c].c_str(), m.custom_metric_vals[c]);
+    }
+    std::printf("\n");
     std::fflush(stdout);
 }
 
