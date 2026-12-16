@@ -9,6 +9,7 @@ import json
 import sys
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 
 XP = Path(__file__).resolve().parents[1]
@@ -50,9 +51,20 @@ def metal_run(session: Path, kind: str, seed: int, sps: float, scores: list[floa
         evals_json(run_dir, sps, scores)
 
 
-def cuda_run(session: Path, kind: str, seed: int, sps: float, scores: list[float] | None = None) -> None:
-    run_dir = session / f"{kind}-s{seed}"
-    job_json(run_dir, "pufferlib", kind, seed, wall=ROLLOUTS * BATCH / sps + STARTUP + 1.0)
+def gpu_csv(run_dir: Path, wall: float) -> None:
+    """The board sampler's file as run_cuda.py writes it: 10 Hz from a second before launch to a second after exit."""
+    lines = ["# utc_offset_s=0 interval_ms=100 command=nvidia-smi",
+             "host_time,power.draw,memory.used,utilization.gpu,temperature.gpu,clocks.sm"]
+    lines += [f"{LAUNCH - 1.0 + k / 10:.6f},400.0,1500,90,70,2800" for k in range(int((wall + 2.0) * 10) + 1)]
+    (run_dir / "gpu.csv").write_text("\n".join(lines) + "\n")
+
+
+def cuda_run(session: Path, kind: str, seed: int, sps: float, scores: list[float] | None = None,
+             board: bool = True) -> None:
+    run_dir, wall = session / f"{kind}-s{seed}", ROLLOUTS * BATCH / sps + STARTUP + 1.0
+    job_json(run_dir, "pufferlib", kind, seed, wall=wall)
+    if board:
+        gpu_csv(run_dir, wall)
     steps = [i * BATCH for i in range(1, ROLLOUTS + 1)]
     log = run_dir / "logs" / "breakout" / f"{run_dir.name}.ini"
     log.parent.mkdir(parents=True)
@@ -67,6 +79,19 @@ def fill(session: Path, make, sps: float) -> None:
         make(session, "track_a", seed, sps * (1 + seed / 1000))
         for kind in ("defaults", "tuned"):
             make(session, kind, seed, sps * 0.9, [5.0, 25.0 + seed % 3, 60.0, 110.0 + seed])
+
+
+def power_capture(start: float, end: float, milliwatts: int) -> str:
+    """powermetrics text output from start to end in 250 ms samples, at a constant package power."""
+    from datetime import datetime
+    text, t = "Machine model: Mac16,10\n\n", start
+    while t < end:
+        stamp = datetime.fromtimestamp(int(t + 0.25)).astimezone().strftime("%a %b %e %H:%M:%S %Y %z")
+        text += (f"*** Sampled system activity ({stamp}) (250.00ms elapsed) ***\n\n"
+                 f"CPU Power: 0 mW\nGPU Power: {milliwatts} mW\nANE Power: 0 mW\n"
+                 f"Combined Power (CPU + GPU + ANE): {milliwatts} mW\n\n")
+        t += 0.25
+    return text
 
 
 class CompareTest(unittest.TestCase):
@@ -99,7 +124,28 @@ class CompareTest(unittest.TestCase):
         self.assertNotIn("pending", summary)
         for line in summary.splitlines():
             if line.startswith("| ") and not line.startswith("| Metric") and not line.startswith("| ---"):
-                self.assertRegex(line, r"\| (measured|calculated|pending) \|$", line)
+                self.assertRegex(line, r"\| (measured|calculated|estimated|pending) \|$", line)
+        board = [line for line in summary.splitlines() if "board energy" in line]
+        self.assertEqual(len(board), 3)  # one row per arm
+        self.assertTrue(all(line.endswith("| calculated |") for line in board), board)
+
+    def test_a_resource_missing_from_every_run_is_reported_pending_not_dropped(self) -> None:
+        fill(self.cuda, partial(cuda_run, board=False), 40e6)  # the board sampler failed throughout
+        summary = compare.summary_markdown(compare.analyse(self.metal, self.cuda, n_boot=200))
+        board = [line for line in summary.splitlines() if "board energy" in line]
+        self.assertEqual(len(board), 3)
+        self.assertTrue(all(line.endswith("| missing for all 4 runs | pending |") for line in board), board)
+
+    def test_a_power_capture_adds_estimated_package_energy(self) -> None:
+        capture = Path(self.tmp.name) / "power.txt"
+        capture.write_text(power_capture(LAUNCH - 5.0, LAUNCH + 30.0, 10_000))
+        got = compare.analyse(self.metal, None, n_boot=200, metal_power=capture)
+        per_run = got["metalpuffer"]["per_run_resources"]["defaults-s101"]
+        self.assertGreater(per_run["package_energy_j"], 0.0)
+        self.assertIn("estimated", got["metalpuffer"]["power_capture"]["label"])
+        rows = [line for line in compare.summary_markdown(got).splitlines() if "package energy" in line]
+        self.assertTrue(rows)
+        self.assertTrue(all(line.endswith("| estimated |") for line in rows))
 
     def test_the_analysis_is_strict_json(self) -> None:
         got = compare.analyse(self.metal, None, n_boot=200)

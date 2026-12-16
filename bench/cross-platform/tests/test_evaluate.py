@@ -7,6 +7,8 @@ Run from the repository root: python3 bench/cross-platform/tests/test_evaluate.p
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import stat
@@ -225,8 +227,10 @@ class MetalPufferConversionTest(unittest.TestCase):
     def test_evaluating_a_sealed_session_extends_its_seal(self) -> None:
         sums.write_sums(self.session)
         argv = ["evaluate", str(self.dir), "--evaluator", str(self.evaluator), "--metalpuffer", str(self.converter)]
-        with mock.patch.object(sys, "argv", argv):
+        printed = io.StringIO()
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(printed):
             evaluate.main()
+        self.assertIn("seal extended to the evaluations", printed.getvalue())
         self.assertEqual(sums.check_sums(self.session), [])
         self.assertIn("defaults-s101/evals.json", sums.read_sums(self.session))
 

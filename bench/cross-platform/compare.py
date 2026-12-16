@@ -27,9 +27,20 @@ XP = Path(__file__).resolve().parent
 sys.path.insert(0, str(XP))
 
 from analysis import comparisons, resources, runs  # noqa: E402
-from runner import jobs  # noqa: E402
+from runner import envinfo, jobs, powermetrics  # noqa: E402
 
 NAMES = {"metalpuffer": "MetalPuffer (M4)", "pufferlib": "PufferLib (RTX 5090)"}
+POWER_LABEL = ("estimated: CPU + GPU + ANE package power from Apple's energy model (powermetrics), which its "
+               "manual says must not be compared across devices")
+# Resource rows of summary.md: (key, what, format, label). Board power is measured by the card's sensors.
+RESOURCE_ROWS = (("peak_memory_bytes", "peak memory (GiB)", lambda x: f"{x / 2**30:.2f}", "measured"),
+                 ("cpu_use", "CPU use (cores)", lambda x: f"{x:.2f}", "measured"),
+                 ("package_j_per_m_steps", "package energy per million agent steps (J)", lambda x: f"{x:.1f}",
+                  "estimated"),
+                 ("board_j_per_m_steps", "board energy per million agent steps (J)", lambda x: f"{x:.1f}",
+                  "calculated"),
+                 ("peak_device_mib", "peak device memory (MiB)", lambda x: f"{x:.0f}", "measured"),
+                 ("mean_gpu_util", "GPU utilization (%)", lambda x: f"{x:.1f}", "measured"))
 PENDING = {"status": "pending", "reason": "this platform has not run yet"}
 
 
@@ -53,14 +64,15 @@ def _sustained(loaded: list[runs.Run]) -> dict | None:
     return {"steady_sps_in_order": rates, "last_over_first": last / first if first and last else None}
 
 
-def describe_side(session: Path, engine: str, n_boot: int, seed: int) -> tuple[dict, list[runs.Run]]:
+def describe_side(session: Path, engine: str, n_boot: int, seed: int,
+                  power: list[powermetrics.Sample] | None = None) -> tuple[dict, list[runs.Run]]:
     tracks = _tracks(session)
     loaded = runs.load_session(session, budget_for=lambda batch: jobs.budget_steps(tracks, batch))
     strays = sorted({r.engine for r in loaded.runs} - {engine})
     if strays:
         raise SystemExit(f"{session} holds {', '.join(strays)} runs, not only {engine} runs")
     per_run = {r.job_id: resources.cuda_resources(r, session / r.job_id) if engine == "pufferlib"
-               else resources.metal_resources(r) for r in loaded.runs}
+               else resources.metal_resources(r, power) for r in loaded.runs}
     kinds = sorted({r.kind for r in loaded.runs})
     side = {"status": "measured", "session": session.name, "interrupted": loaded.interrupted,
             "arms": comparisons.describe_engine(loaded.runs, n_boot, seed),
@@ -70,14 +82,22 @@ def describe_side(session: Path, engine: str, n_boot: int, seed: int) -> tuple[d
     return side, list(loaded.runs)
 
 
-def analyse(metal: Path | None, cuda: Path | None, n_boot: int = comparisons.N_BOOT, seed: int = 0) -> dict:
+def analyse(metal: Path | None, cuda: Path | None, n_boot: int = comparisons.N_BOOT, seed: int = 0,
+            metal_power: Path | None = None) -> dict:
     out: dict = {"n_boot": n_boot, "seed": seed}
     loaded: dict[str, list[runs.Run]] = {}
+    samples, capture = None, None
+    if metal_power is not None:
+        samples, info = powermetrics.read(metal_power)
+        capture = {"file": metal_power.name, "sha256": envinfo.sha256_file(metal_power), "label": POWER_LABEL, **info}
     for engine, session in (("metalpuffer", metal), ("pufferlib", cuda)):
         if session is None:
             out[engine], loaded[engine] = PENDING, []
         else:
-            out[engine], loaded[engine] = describe_side(session, engine, n_boot, seed)
+            out[engine], loaded[engine] = describe_side(session, engine, n_boot, seed,
+                                                        samples if engine == "metalpuffer" else None)
+    if capture is not None and out["metalpuffer"] is not PENDING:
+        out["metalpuffer"]["power_capture"] = capture
     out["comparison"] = comparisons.cross_engine(loaded["metalpuffer"], loaded["pufferlib"], n_boot, seed)
     return out
 
@@ -142,6 +162,14 @@ def _engine_rows(analysis: dict, engine: str) -> list[tuple[str, str, str]]:
             rows.append((f"{name}, {kind}: reached {t['threshold']:g}, Kaplan-Meier median time",
                          f"{t['reached']}/{t['n']}, median {'not reached' if median is None else f'{median:.1f} s'}",
                          "calculated"))
+    for kind, summary in side["resources"].items():
+        for key, what, fmt, label in RESOURCE_ROWS:
+            d = summary.get(key)
+            if d and d["n"]:
+                rows.append((f"{name}, {kind}: {what}", f"median {fmt(d['median'])}, IQR {fmt(d['q25'])} to "
+                             f"{fmt(d['q75'])}, n = {d['n']}, {d['missing']} without it", label))
+            elif d:
+                rows.append((f"{name}, {kind}: {what}", f"missing for all {d['missing']} runs", "pending"))
     sustained = side.get("sustained")
     if sustained and sustained["last_over_first"] is not None:
         rows.append((f"{name}: sustained block, last run's rate over the first's",
@@ -194,11 +222,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--metal", type=Path, help="the Metal confirmatory session directory")
     parser.add_argument("--cuda", type=Path, help="the CUDA session's confirmatory directory")
+    parser.add_argument("--metal-power", type=Path, help="the owner's powermetrics capture of the Metal session")
     parser.add_argument("--out", type=Path, default=XP / "results" / "confirmatory")
     parser.add_argument("--n-boot", type=int, default=comparisons.N_BOOT)
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
-    analysis = analyse(args.metal, args.cuda, args.n_boot, args.seed)
+    analysis = analyse(args.metal, args.cuda, args.n_boot, args.seed, args.metal_power)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "analysis.json").write_text(json.dumps(strict(analysis), indent=1, allow_nan=False) + "\n")
     (args.out / "summary.md").write_text(summary_markdown(analysis))

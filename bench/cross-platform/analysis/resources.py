@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from analysis import stats  # noqa: E402
 from analysis.runs import Run  # noqa: E402
-from runner import gpusampler  # noqa: E402
+from runner import gpusampler, powermetrics  # noqa: E402
 
 CUDA_KEYS = ("board_energy_j", "board_j_per_m_steps", "peak_device_mib", "mean_gpu_util", "max_temperature_c",
              "mean_sm_clock_mhz", "max_sample_gap_s")
@@ -52,14 +52,24 @@ def cuda_resources(run: Run, run_dir: Path) -> dict:
             "max_sample_gap_s": _finite(energy["max_gap_s"])}
 
 
-def metal_resources(run: Run) -> dict:
-    """Peak physical footprint (amendment 1) and CPU use. Energy needs powermetrics and is added when present."""
-    return {"peak_memory_bytes": run.peak_memory_bytes, "cpu_use": run.cpu_use}
+def metal_resources(run: Run, power: list[powermetrics.Sample] | None = None) -> dict:
+    """Peak physical footprint (amendment 1) and CPU use; with a powermetrics capture, package energy over the
+    run's window (None when the capture does not cover it)."""
+    out = {"peak_memory_bytes": run.peak_memory_bytes, "cpu_use": run.cpu_use}
+    if power is None:
+        return out
+    joules = powermetrics.energy(power, run.launch_wall, run.exit_wall)["joules"]
+    steps = run.log_points[-1][0] if run.log_points else 0
+    return {**out, "package_energy_j": joules,
+            "package_j_per_m_steps": joules / (steps / 1e6) if joules is not None and steps else None,
+            "mean_package_w": joules / (run.exit_wall - run.launch_wall) if joules is not None else None}
 
 
 def summarize(per_run: Sequence[dict]) -> dict:
-    """Each numeric key described over the runs that have it; "missing" counts the runs where it is None or NaN."""
-    keys = sorted({k for d in per_run for k, v in d.items() if isinstance(v, (int, float)) and not isinstance(v, bool)})
+    """Each numeric key described over the runs that have it; "missing" counts the runs where it is None or NaN.
+    A key that every run lacks is kept, with n = 0, so the report shows it as missing."""
+    keys = sorted({k for d in per_run for k, v in d.items()
+                   if v is None or (isinstance(v, (int, float)) and not isinstance(v, bool))})
     out = {}
     for key in keys:
         values, missing = stats.drop_missing([d.get(key) for d in per_run])

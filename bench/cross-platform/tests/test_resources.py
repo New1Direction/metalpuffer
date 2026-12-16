@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from analysis import resources  # noqa: E402
+from runner import powermetrics  # noqa: E402
 from test_comparisons import run  # noqa: E402
 
 FIELDS = ["power.draw", "memory.used", "utilization.gpu", "temperature.gpu", "clocks.sm"]
@@ -72,11 +73,26 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual((got["a"]["n"], got["a"]["missing"], got["a"]["mean"]), (2, 1, 2.0))
         self.assertEqual((got["b"]["n"], got["b"]["missing"], got["b"]["mean"]), (2, 1, 3.0))
 
+    def test_a_number_no_run_has_is_reported_missing_not_dropped(self) -> None:
+        got = resources.summarize([{"energy": None, "note": "x"}, {"energy": None}])
+        self.assertEqual(got, {"energy": {"n": 0, "missing": 2}})
+
     def test_metal_memory_and_cpu_come_from_the_runner(self) -> None:
         r = run("metalpuffer", "defaults", 101, wall=50.0)  # 2 s of CPU in 50 s
         got = resources.metal_resources(r)
         self.assertEqual(got["peak_memory_bytes"], r.peak_memory_bytes)
         self.assertAlmostEqual(got["cpu_use"], 2.0 / 50.0)
+
+    def test_metal_package_energy_covers_the_run_window_when_a_capture_exists(self) -> None:
+        r = run("metalpuffer", "defaults", 101, wall=50.0)  # 1000 to 1050, 1,000,000 steps
+        samples = [powermetrics.Sample(990.0 + 0.25 * k, 990.0 + 0.25 * (k + 1), 1.0, 9.0, 0.0, 10.0)
+                   for k in range(280)]  # 990 to 1060 at 10 W
+        got = resources.metal_resources(r, samples)
+        self.assertAlmostEqual(got["package_energy_j"], 500.0)
+        self.assertAlmostEqual(got["package_j_per_m_steps"], 500.0)
+        self.assertAlmostEqual(got["mean_package_w"], 10.0)
+        self.assertIsNone(resources.metal_resources(r, samples[:100])["package_energy_j"])  # ends at 1015
+        self.assertNotIn("package_energy_j", resources.metal_resources(r))  # no capture: not measured at all
 
 
 if __name__ == "__main__":
