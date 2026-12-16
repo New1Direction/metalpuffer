@@ -283,6 +283,46 @@ class TostTests(Case):
             stats.tost_welch([1.0, 1.0], [1.0, 1.0], -1.0, 1.0)
 
 
+class SummaryTostTests(Case):
+    # TostTests' scipy reference values again, now from each sample's mean, sample SD and size alone.
+    @staticmethod
+    def summary(xs):
+        return statistics.fmean(xs), statistics.stdev(xs), len(xs)
+
+    def test_known_values_from_summaries(self):
+        self.close(stats.tost_welch_summary(*self.summary(X), *self.summary(Y), -3.0, 3.0),
+                   {"diff": 2.8523809523809476, "ci": (1.5674423044684889, 4.137319600293406),
+                    "p_lower": 3.3662441875276194e-08, "p_upper": 0.4228067734636687, "p": 0.4228067734636687,
+                    "equivalent": False})
+        self.close(stats.tost_welch_summary(*self.summary(X), *self.summary(Y), -4.0, 4.5),
+                   {"p_lower": 2.1172823305727665e-09, "p_upper": 0.019164255450487944, "p": 0.019164255450487944,
+                    "equivalent": True})
+        self.close(stats.tost_welch_summary(*self.summary(X), *self.summary(Y), -4.0, 4.5, alpha=0.025)["ci"],
+                   (1.3013401689111936, 4.403421735850701))
+
+    def test_one_sample_with_no_spread(self):
+        # Matches tost_welch on the raw samples, whose code path is checked against scipy above.
+        constant = [5.0, 5.0, 5.0]
+        self.close(stats.tost_welch_summary(*self.summary(constant), *self.summary(Y), -1.0, 12.0),
+                   stats.tost_welch(constant, Y, -1.0, 12.0))
+
+    def test_summaries_are_validated(self):
+        mx, sx, nx = self.summary(X)
+        for args in [(mx, sx, 1), (mx, sx, 2.5), (mx, sx, True), (mx, -1.0, nx), (mx, math.nan, nx),
+                     (math.inf, sx, nx), (None, sx, nx), (mx, "1", nx)]:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                stats.tost_welch_summary(*args, *self.summary(Y), -1.0, 1.0)
+            with self.subTest(args=args, side="y"), self.assertRaises(ValueError):
+                stats.tost_welch_summary(*self.summary(Y), *args, -1.0, 1.0)
+        for low, high in [(0.0, 1.0), (1.0, -1.0), (math.nan, 1.0)]:
+            with self.subTest(low=low, high=high), self.assertRaises(ValueError):
+                stats.tost_welch_summary(mx, sx, nx, mx, sx, nx, low, high)
+        with self.assertRaises(ValueError):
+            stats.tost_welch_summary(mx, sx, nx, mx, sx, nx, -1.0, 1.0, alpha=0.5)
+        with self.assertRaisesRegex(ValueError, "standard error is 0"):
+            stats.tost_welch_summary(1.0, 0.0, 5, 1.0, 0.0, 5, -1.0, 1.0)
+
+
 class MannWhitneyTests(Case):
     def test_exact_without_ties(self):
         # scipy 1.18.1: stats.mannwhitneyu(x, y, method="exact")

@@ -415,11 +415,16 @@ def clopper_pearson_ci(k: int, n: int, alpha: float = 0.05) -> tuple[float, floa
 
 
 # ---------- two independent samples ----------
+def _welch_parts_of(mx: float, vx: float, nx: int, my: float, vy: float, ny: int) -> tuple[float, float, float]:
+    """(my - mx, its standard error, Welch-Satterthwaite df) from each sample's mean, variance (n - 1) and size."""
+    sx, sy = vx / nx, vy / ny
+    df = (sx + sy) ** 2 / (sx * sx / (nx - 1) + sy * sy / (ny - 1))
+    return my - mx, math.sqrt(sx + sy), df
+
+
 def _welch_parts(xs: list[float], ys: list[float]) -> tuple[float, float, float]:
     """(mean(y) - mean(x), its standard error, Welch-Satterthwaite df)."""
-    vx, vy = _var(xs) / len(xs), _var(ys) / len(ys)
-    df = (vx + vy) ** 2 / (vx * vx / (len(xs) - 1) + vy * vy / (len(ys) - 1))
-    return _mean(ys) - _mean(xs), math.sqrt(vx + vy), df
+    return _welch_parts_of(_mean(xs), _var(xs), len(xs), _mean(ys), _var(ys), len(ys))
 
 
 def welch_t(x: Floats, y: Floats) -> dict:
@@ -534,13 +539,42 @@ def tost_welch(x: Floats, y: Floats, low: float, high: float, alpha: float = 0.0
     equivalent = p < alpha, exactly when ci, the (1 - 2 alpha) Welch CI for diff, lies inside (low, high).
     Requires low < 0 < high, 0 < alpha < 0.5 and n >= 2 each; ValueError if both samples are constant."""
     xs, ys = _values(x, "x", 2), _values(y, "y", 2)
-    low, high = _number(low, "low"), _number(high, "high")
-    if not low < 0.0 < high:
-        raise ValueError(f"margins must satisfy low < 0 < high, got low={low}, high={high}")
+    low, high = _margins(low, high)
     alpha = _alpha(alpha, upper=0.5)
     if _is_constant(xs) and _is_constant(ys):
         raise ValueError("both samples are constant: the Welch standard error is 0")
-    diff, se, df = _welch_parts(xs, ys)
+    return _tost(*_welch_parts(xs, ys), low, high, alpha)
+
+
+def tost_welch_summary(mean_x: float, sd_x: float, n_x: int, mean_y: float, sd_y: float, n_y: int, low: float,
+                       high: float, alpha: float = 0.05) -> dict:
+    """tost_welch from each sample's mean, sample standard deviation (n - 1 divisor) and size, for when only those
+    are known. Same result and validation; n >= 2 and sd >= 0 each; ValueError if both standard deviations are 0."""
+    mx, vx, nx = _summary(mean_x, sd_x, n_x, "x")
+    my, vy, ny = _summary(mean_y, sd_y, n_y, "y")
+    low, high = _margins(low, high)
+    alpha = _alpha(alpha, upper=0.5)
+    if vx == 0.0 and vy == 0.0:
+        raise ValueError("both standard deviations are 0: the Welch standard error is 0")
+    return _tost(*_welch_parts_of(mx, vx, nx, my, vy, ny), low, high, alpha)
+
+
+def _margins(low: object, high: object) -> tuple[float, float]:
+    lo, hi = _number(low, "low"), _number(high, "high")
+    if not lo < 0.0 < hi:
+        raise ValueError(f"margins must satisfy low < 0 < high, got low={lo}, high={hi}")
+    return lo, hi
+
+
+def _summary(mean: object, sd: object, n: object, name: str) -> tuple[float, float, int]:
+    """(mean, variance, n) from a sample's mean, sample standard deviation and size, validated."""
+    m, s = _number(mean, f"{name} mean"), _number(sd, f"{name} sd")
+    if s < 0.0:
+        raise ValueError(f"{name} sd must be >= 0, got {sd!r}")
+    return m, s * s, _count(n, f"{name} n", 2)
+
+
+def _tost(diff: float, se: float, df: float, low: float, high: float, alpha: float) -> dict:
     p_lower, p_upper = _t_sf((diff - low) / se, df), t_cdf((diff - high) / se, df)
     half, p = t_ppf(1.0 - alpha, df) * se, max(p_lower, p_upper)
     return {"diff": diff, "ci": (diff - half, diff + half), "p_lower": p_lower, "p_upper": p_upper, "p": p,
