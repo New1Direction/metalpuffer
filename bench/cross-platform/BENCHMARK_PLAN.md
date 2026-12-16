@@ -404,3 +404,79 @@ one exploratory block is added on each platform:
   seeds at 512 would take well over 20 minutes.
 - **Analysis:** descriptive only. Each run's steady-state rate (section 8) is reported and charted, with the median at
   each size. Nothing is tested and nothing enters a Holm family. The block measures speed, not learning.
+
+### 5. 2026-12-16: native evaluation of the final checkpoints (sensitivity analysis)
+
+Made while the Metal confirmatory runs were training, before any of their checkpoints was evaluated and before any
+CUDA run.
+
+**Why.** The evaluator check (`runner/check_evaluator.py`, its rule fixed before it ran;
+`results/evaluator_check/20261216T145025Z-8f293a9/`) compared MetalPuffer's own GPU evaluation with the evaluator on
+two Track B checkpoints. Trial 10's MinGRU passed. Trial 08's MLP failed: MetalPuffer's own evaluation gave it a mean
+score of 15.98 and the evaluator 15.47, and the 90% interval of the difference, +0.22 to +0.80, does not lie inside
+the margin of ±0.77 (5% of the evaluator's mean). The diagnosis since then is development data:
+- **Not the policy code.** On 16,384 observations recorded by MetalPuffer's GPU evaluation, the evaluator's CPU
+  network chose the GPU's greedy action every time, and its sampling matched the GPU's action frequencies.
+- **Not the protocol or the build.** Playing as the GPU evaluation plays (64 envs × 200 episodes), seeding the envs as
+  the GPU seeds them, evaluating on the GPU in fp32 instead of fp16, and using the reference's strict build instead of
+  fma each leave the gap, or change it by less than the noise.
+- **Not the observations.** The Metal port rounds them to bf16, as breakout.cu does.
+- **What is left is the env's arithmetic.** The reference env calls the host's libm `sinf` and `cosf`, which are
+  almost always correctly rounded. The Metal port calls Metal's `precise::sin` and `precise::cos`, which are not on
+  about 46% of paddle angles, with errors up to 3 ulp, and breakout.cu on an NVIDIA GPU calls CUDA's. The launch
+  angle's sine alone differs by 1 ulp, so the two envs' trajectories part at the first launch. Given the same sin and
+  cos values, the port is bit-identical to the reference over 136M transitions.
+
+A trained policy may rely on details of the env it trained in, such as exact bounce angles. If it does, the evaluator
+scores each engine's policies away from home, by an amount that depends on how far that platform's arithmetic is from
+the host's. That could favour either engine. A native evaluation measures it directly.
+
+**What.**
+- **The primary analysis is unchanged.** Every score that sections 5 and 9 use still comes from the evaluator.
+- **Native evaluation.** The final checkpoint of every confirmatory Track C run of both engines (defaults and tuned,
+  60 per engine) is also played in its own engine's env, on its own platform's GPU: MetalPuffer's in the Metal port
+  on the Mac mini, PufferLib's in breakout.cu on the CUDA machine. The tool is the parity harness's `--mode native`
+  (`parity/native_eval.hpp`).
+  - The policy runs on the CPU through the evaluator's code. Actions come from the evaluator's sampler, random draws
+    and held-out launch coin flips. The protocol is the final-score protocol: 1,024 envs, seed 900002, one episode
+    each, step cap 36,000.
+  - In the same process and with the same draws, every env is also played in the reference env, so each native
+    episode has a paired reference episode. On the Mac this reference side must reproduce the evaluator's episodes
+    exactly, and the harness checks every reference episode's reward sum against the score upstream logged.
+  - Observations reach the policy in the format its engine trained on: fp16 for MetalPuffer, bf16 for PufferLib.
+- **Reported for each engine and arm,** descriptively, with 95% t intervals over runs:
+  - the mean native score;
+  - the native score minus the evaluator's score of the same checkpoint;
+  - the share of envs whose two copies never diverged, and the median step at which the others did.
+- **The final-score comparison** of section 9 (Welch's t test and TOST) is repeated on the native scores. It is
+  labelled a sensitivity analysis, its p values are unadjusted, and it enters no Holm family.
+- **If an arm's native-minus-evaluator difference has a 95% interval that excludes 0,** the report says so beside
+  every evaluator-based result for that engine, final scores and times to threshold alike.
+- **Curves and thresholds stay on the evaluator.** Playing every checkpoint natively would double the evaluation work
+  on each platform, the rented GPU included, and the final checkpoints are enough to measure the effect.
+- **The evaluator check's two checkpoints** are played natively as well, for the diagnosis, and reported as
+  development data.
+
+### 6. 2026-12-16: activity on the Mac during its confirmatory session
+
+Made during the session `confirmatory-20261216` (started 07:21:43 PST), before any of its checkpoints was evaluated
+and before any CUDA run.
+
+Section 7 asks for an idle machine. For the session's first 26 minutes it was not:
+- **07:26:34–07:47:40:** a diagnostic evaluation for amendment 5 ran on the CPU, one process at a time, at background
+  priority (`taskpolicy -b`, which keeps it on the efficiency cores).
+- **07:29–07:46:** short evaluator runs, compiles at `nice -n 19` and CPU tests of amendment 5's tool.
+- **About 07:46, during run 16** (a tuned run launched at 07:44:57): one test trained a tiny MetalPuffer policy on the
+  GPU, 4,096 agent steps in about a second. A test filter selected it by mistake.
+- **During some of this time:** a separate agent session building the Admiral port compiled at low priority and ran
+  CPU-only tests, with no GPU use. It was asked to stop at 07:47.
+- **Throughout:** the desktop session's own processes, including the window server and a web browser.
+
+MetalPuffer used about 1 s of CPU in each 163 s tuned run, so it hardly competes for the CPU. The possible channels
+are the shared GPU, memory bandwidth and heat.
+
+**Handling:**
+- The primary analysis keeps every run, as section 10 requires.
+- Runs 1–16 (launched before 07:47:40) are flagged in the data. Every Metal throughput and time-to-threshold result is
+  also reported without them, whichever way that moves it.
+- Run 16 is flagged on its own as well, for the GPU overlap.
