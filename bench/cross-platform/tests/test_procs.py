@@ -38,6 +38,19 @@ class RunTest(unittest.TestCase):
         self.assertLess(rec.launch_wall, rec.exit_wall)
         self.assertGreater(rec.max_rss_bytes, 64 << 20)
 
+    @unittest.skipUnless(sys.platform == "darwin", "the footprint comes from macOS's proc_pid_rusage")
+    def test_the_peak_footprint_counts_the_memory_a_process_touched(self) -> None:
+        code = "b = bytearray(300 << 20); b[::4096] = b'x' * len(b[::4096]); del b; c = bytearray(8)"
+        rec = procs.run([PY, "-c", code], self.dir, self.log, 30)
+        self.assertGreaterEqual(rec.peak_footprint_bytes, 300 << 20)  # a peak: the memory was freed before exit
+
+    @unittest.skipUnless(sys.platform == "darwin", "the footprint comes from macOS's proc_pid_rusage")
+    def test_a_killed_process_still_has_its_peak_footprint(self) -> None:
+        code = "import time; b = bytearray(200 << 20); b[::4096] = b'x' * len(b[::4096]); time.sleep(30)"
+        rec = procs.run([PY, "-c", code], self.dir, self.log, 2.0)
+        self.assertEqual(rec.killed_reason, "wall limit")
+        self.assertGreaterEqual(rec.peak_footprint_bytes, 200 << 20)
+
     def test_the_exit_status_and_both_output_streams_are_kept(self) -> None:
         code = "import sys; print('to stdout'); print('to stderr', file=sys.stderr); sys.exit(3)"
         rec = procs.run([PY, "-c", code], self.dir, self.log, 30)

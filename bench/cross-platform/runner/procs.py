@@ -4,14 +4,20 @@ Each run is a separate process. The runner records:
 - the host wall clock at launch and exit, in the same clock domain as file modification times;
 - the monotonic duration;
 - the exit status, and why the runner stopped it, if it did;
-- the process's own user and system CPU time and peak resident set, from wait4 for that child only.
+- the process's own user and system CPU time and peak resident set, from wait4 for that child only;
+- on macOS, the process's lifetime peak physical footprint, from the kernel. The resident set leaves out memory the
+  GPU driver maps for the process, so on Apple silicon it misses Metal buffers: a MetalPuffer run with 2.3 GiB of
+  buffers peaks at about 60 MiB resident. The footprint counts them.
 
 A watchdog thread enforces the wall limit and an optional guard (memory_guard below). It signals the child with
-os.kill and never waits on it, so only the main thread reaps the child, exactly once, in wait4.
+os.kill and never waits on it. The main thread waits for the child to exit without reaping it, reads its footprint,
+then reaps it, exactly once, in wait4. Until then its pid cannot be reused, so a late signal cannot reach another
+process.
 """
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -30,6 +36,12 @@ SWAP_UNITS = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30}
 
 Guard = Callable[[], "str | None"]
 
+# struct rusage_info_v4 (<sys/resource.h>): a 16-byte uuid, then 64-bit counters. ri_lifetime_max_phys_footprint is
+# the 29th counter.
+RUSAGE_INFO_V4 = 4
+RUSAGE_V4_COUNTERS = 35
+LIFETIME_MAX_PHYS_FOOTPRINT = 2 + 28  # index in 64-bit words, counting the uuid as two
+
 
 @dataclass(frozen=True)
 class RunRecord:
@@ -42,6 +54,7 @@ class RunRecord:
     user_cpu_s: float
     sys_cpu_s: float
     max_rss_bytes: int
+    peak_footprint_bytes: int | None  # macOS: lifetime peak physical footprint; None elsewhere
     timed_out: bool
     killed_reason: str | None  # WALL_LIMIT or a guard's reason; None when the process ended by itself
 
@@ -51,6 +64,16 @@ class RunRecord:
 
 def _max_rss_bytes(ru_maxrss: int) -> int:
     return ru_maxrss if sys.platform == "darwin" else ru_maxrss * 1024  # Linux reports kilobytes
+
+
+def darwin_peak_footprint(pid: int) -> int:
+    """The lifetime peak physical footprint of a process, live or exited but not yet reaped (macOS)."""
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    info = (ctypes.c_uint64 * (2 + RUSAGE_V4_COUNTERS))()
+    if libproc.proc_pid_rusage(ctypes.c_int(pid), ctypes.c_int(RUSAGE_INFO_V4), ctypes.byref(info)) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, f"proc_pid_rusage({pid}): {os.strerror(err)}")
+    return int(info[LIFETIME_MAX_PHYS_FOOTPRINT])
 
 
 def run(cmd: list[str], cwd: Path, log_path: Path, timeout_s: float, env: dict[str, str] | None = None,
@@ -83,6 +106,13 @@ def run(cmd: list[str], cwd: Path, log_path: Path, timeout_s: float, env: dict[s
 
         watcher = threading.Thread(target=watch, daemon=True)
         watcher.start()
+        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)  # exited, not yet reaped
+        footprint = None
+        if sys.platform == "darwin":
+            try:
+                footprint = darwin_peak_footprint(proc.pid)
+            except OSError as err:  # recorded as unknown; the child is still reaped and its run recorded
+                print(f"procs: peak footprint unavailable: {err}", file=sys.stderr)
         _, status, usage = os.wait4(proc.pid, 0)
         with lock:
             reaped.set()
@@ -93,7 +123,8 @@ def run(cmd: list[str], cwd: Path, log_path: Path, timeout_s: float, env: dict[s
     reason = reasons[0] if reasons else None
     return RunRecord(cmd=list(cmd), cwd=str(cwd), launch_wall=launch_wall, exit_wall=exit_wall, wall_s=wall_s,
                      returncode=proc.returncode, user_cpu_s=usage.ru_utime, sys_cpu_s=usage.ru_stime,
-                     max_rss_bytes=_max_rss_bytes(usage.ru_maxrss), timed_out=reason == WALL_LIMIT,
+                     max_rss_bytes=_max_rss_bytes(usage.ru_maxrss), peak_footprint_bytes=footprint,
+                     timed_out=reason == WALL_LIMIT,
                      killed_reason=reason)
 
 
