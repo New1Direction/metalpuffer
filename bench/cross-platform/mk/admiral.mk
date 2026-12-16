@@ -5,14 +5,17 @@
 # contracts by default (--fmad=true) and has its own sinf, cosf, hypotf and asinf, so a GPU can differ from it in
 # the last bits of a float.
 #
-# No Metal port is built: MetalPuffer's plugin contract cannot express Admiral's actions (15 multidiscrete branches
-# and 65 logits per team; shaders/common.h allows 8 branches and 32 logits).
+# The Metal port (examples/puffer_admiral.metal) is not a MetalPuffer plugin: the plugin contract cannot express
+# Admiral's actions (15 multidiscrete branches and 65 logits per team; shaders/common.h allows 8 branches and 32
+# logits). The same port also compiles as C++ (parity/admiral_metal_shim.h) and runs on the CPU, so its logic and
+# arithmetic order can be tested on any machine; that says nothing about Metal's math library or an Apple GPU.
 ADM_UPSTREAM := $(UPSTREAM)/ocean/admiral
 ADM_EMU_SRC := $(EMU)/ocean/admiral/admiral.cu
 ADM_CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -ffp-contract=off
 ADM_REF_INC := -Icuda/emu -Icuda/admiral_shim -I$(EMU) -I$(ADM_UPSTREAM) -I$(UPSTREAM)/src -Ireference
 ADM_REF_DEPS := reference/admiral_ref.cpp reference/admiral_ref.h reference/admiral_env_view.hpp $(ADM_EMU_SRC) \
 	$(ADM_UPSTREAM)/admiral.h cuda/emu/cuda_runtime.h cuda/admiral_shim/raylib.h
+ADM_PORT := ../../examples/puffer_admiral.metal
 
 $(ADM_EMU_SRC): $(ADM_UPSTREAM)/admiral.cu
 	@mkdir -p $(@D)
@@ -33,12 +36,31 @@ $(B)/admiral_ref_run: reference/admiral_ref_run.cpp reference/admiral_policy.h r
 		$(B)/admiral_ref_strict.o
 	$(CXX) $(ADM_CXXFLAGS) -Ireference $< $(B)/admiral_ref_strict.o -lm -o $@
 
-.PHONY: admiral test-admiral
+# The port compiled as C++ for the CPU.
+ADM_PORT_CPU_FLAGS := -std=c++17 -O2 -Wall -Wextra -Wno-attributes -fno-strict-aliasing -I../../examples -Iparity \
+	-Ireference
+ADM_PORT_CPU_DEPS := parity/admiral_metal_cpu_port.cpp parity/admiral_metal_cpu_port.h parity/admiral_metal_shim.h \
+	$(ADM_PORT) reference/admiral_ref.h
+
+$(B)/admiral_metal_cpu_port_strict.o: $(ADM_PORT_CPU_DEPS)
+	@mkdir -p $(B)
+	$(CXX) $(ADM_PORT_CPU_FLAGS) -ffp-contract=off -c $< -o $@
+
+$(B)/test_admiral_metal_math: tests/test_admiral_metal_math.cpp parity/admiral_metal_cpu_port.h \
+		$(B)/admiral_metal_cpu_port_strict.o
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Iparity $< $(B)/admiral_metal_cpu_port_strict.o -lm -o $@
+
+.PHONY: admiral admiral-port-cpu test-admiral test-admiral-port
 admiral: $(B)/test_admiral_ref $(B)/admiral_ref_run
+admiral-port-cpu: $(B)/test_admiral_metal_math
+
+test-admiral-port: admiral-port-cpu
+	./$(B)/test_admiral_metal_math
 
 # The unit test runs from bench/cross-platform; the run test calls the CLI from the repository root.
-test-admiral: admiral
+test-admiral: admiral admiral-port-cpu
 	./$(B)/test_admiral_ref
 	python3 tests/test_admiral_ref_run.py
+	$(MAKE) test-admiral-port
 
 test: test-admiral
