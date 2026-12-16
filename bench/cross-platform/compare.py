@@ -6,12 +6,14 @@ writes what RESULTS.md quotes. Needs no GPU and nothing outside the standard lib
 
 A side without a session is pending, and so is every comparison. The output is two files:
 - <out>/analysis.json: every number, in strict JSON;
-- <out>/summary.md: the tables, each row labelled measured, calculated or pending.
+- <out>/summary.md: the tables, each row labelled measured, calculated, estimated or pending.
 
 Labels:
 - measured: read from the runner, the engines' logs, the samplers or the evaluator, and summaries of those over runs;
-- calculated: derived across runs or engines (ratios, differences, tests, Kaplan-Meier and RMST estimates, energy);
-- pending: not run yet.
+- calculated: derived across runs or engines (ratios, differences, tests, Kaplan-Meier and RMST estimates, board
+  energy);
+- estimated: package energy on the Mac, which powermetrics estimates from Apple's energy model;
+- pending: not run yet, or missing from every run.
 """
 
 from __future__ import annotations
