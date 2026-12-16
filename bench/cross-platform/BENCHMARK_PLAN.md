@@ -234,7 +234,7 @@ runs, to expose throttling. The first and last runs are compared.
 | Time to threshold (Track C primary) | §5 | checkpoints, evaluator |
 | Final score | mean of 1,024 episodes of the final checkpoint, seed 900002 | evaluator |
 | Sample efficiency | agent steps at the first checkpoint reaching T | checkpoints, evaluator |
-| Peak memory | process peak resident set; CUDA device memory from `nvidia-smi` | runner |
+| Peak memory | Metal: lifetime peak physical footprint (amendment 1); CUDA: peak host resident set and peak device memory from `nvidia-smi` | runner, samplers |
 | CPU use | (user + system CPU time) / wall time | runner |
 | GPU use, power | Metal: `powermetrics`, run by the owner with sudo; CUDA: `nvidia-smi` sampled every 100 ms | samplers |
 | Energy | power integrated over each run's window: J per million agent steps, J to threshold | calculated |
@@ -301,4 +301,40 @@ where the primary thresholds sit cannot hide what happens above them.
 
 ## Amendments
 
-None yet.
+### 1. 2026-12-16: diverged policies, and peak memory on Metal
+
+Made after Metal Track B trials 01, 19 and 12 had run, and before any confirmatory run. Both changes apply to both
+engines.
+
+**Diverged policies.** Trial 12 (MinGRU 512 × 5, learning rate 0.0218) diverged:
+- its losses became NaN in its second iteration;
+- MetalPuffer stopped with exit status 1 after its third iteration, and saved a checkpoint with non-finite weights.
+
+The plan did not say how to score such a checkpoint. The evaluator would have sampled action 2 whenever the logits
+were NaN, giving a broken network a score. The runner stopped instead, because MetalPuffer had written `nan` into its
+JSON log. From now on:
+- **No score.** A checkpoint whose policy gives a non-finite logit for any decision it takes has no score. The
+  evaluator stops at the first such decision and reports it (exit status 3).
+- **Thresholds.** Such a checkpoint reaches no threshold. Earlier checkpoints of the same run keep their scores and
+  crossings.
+- **Track B.** A trial whose final checkpoint has no score ranks below every trial whose final checkpoint has one,
+  as a trial without a final score already did.
+- **Track C final score.** Each arm reports how many runs have no final score. The tests use the runs that have one.
+  A sensitivity analysis repeats them with those runs scored 0, and both are reported. Success rates and
+  time-to-threshold analyses include every run.
+
+The new evaluator was checked against the old one on a finite policy. Trial 01's final checkpoint scores 6.98046875
+under both, and every field of the result is identical except the evaluator's run time. The tuning session resumes
+with the corrected runner and evaluator, which evaluate trial 12 first. `session.json` records the code and binaries
+of each resume.
+
+**Peak memory on Metal.** On macOS the process resident set leaves out memory the GPU driver maps for a process, so it
+misses Metal buffers. One iteration of trial 12's configuration peaked at 0.058 GiB resident, but at 2.349 GiB of
+physical footprint. Peak memory is now measured as follows:
+- **Metal:** the process's lifetime peak physical footprint (`proc_pid_rusage`, `ri_lifetime_max_phys_footprint`),
+  read after the process exits and before it is reaped. In unified memory it covers both CPU and GPU allocations. The
+  resident set is still recorded.
+- **CUDA:** unchanged. The host resident set and the process's device memory are reported separately and as a sum,
+  the closest analogue of the footprint. Tables name which measure each number is.
+
+Trials 01, 19 and 12 ran before this change and have no footprint. Track B does not use memory.
