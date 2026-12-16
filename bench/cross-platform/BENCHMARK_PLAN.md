@@ -358,3 +358,27 @@ would be split across two sessions, perhaps on two different rented machines. So
   requires.
 - **Known risk.** If the tuned arm's network is large, its checkpoints may be too large to copy in full. Any change of
   procedure that this forces will be a further dated amendment, made before those runs are evaluated.
+
+### 3. 2026-12-16: how the analysis settles what section 9 leaves open
+
+Made before any confirmatory run, while writing `analysis/comparisons.py`, and before any data it will analyse existed.
+- **Direction.** Every comparison is of MetalPuffer against PufferLib. Differences and effect sizes are MetalPuffer
+  minus PufferLib, and the speedup ratio is MetalPuffer's mean over PufferLib's, so a ratio below 1 means PufferLib
+  is faster. Its interval is BCa: a two-sample jackknife for the acceleration, each engine's runs left out in turn
+  (as `scipy.stats.bootstrap`).
+- **One test enters each Holm family per comparison:**
+  1. Throughput: Welch's t test on Track A's steady-state SPS and on its end-to-end SPS (2 tests).
+  2. Time to threshold: the log-rank test, for defaults and tuned at each primary threshold (6 tests, as §9 says).
+  3. Final score: Welch's t test, for defaults and tuned (2 tests).
+
+  Mann–Whitney U, the KS test, Fisher's exact test, TOST and the effect sizes are reported beside them as supporting
+  analyses, with unadjusted p values, labelled as such.
+- **The RMST horizon.**
+  - A run's run time is from launch to exit, so τ is the shorter of the two arms' longest launch-to-exit times.
+  - A Kaplan–Meier curve that is still above 0 at its last observation is unknown past that point. When that point is
+    earlier than τ, τ stops there, and the report names the arm that set it (the rule of R's `survRM2`). A curve
+    that has reached 0 stays 0, so τ can pass its last observation.
+  - In the bootstrap, a resample's curve keeps its last value past its last observation. This affects only resamples
+    that lose their longest runs.
+- **Partial data.** A comparison for which one engine has no runs of that kind is reported as pending, with no p
+  value. The tests that do have data keep their places in their family's Holm correction.
