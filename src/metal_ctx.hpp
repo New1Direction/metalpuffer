@@ -474,6 +474,11 @@ inline MPSMatrix* make_mps_matrix(const Tensor& t, uint32_t rows, uint32_t cols,
     return make_mps_matrix_dt(t.buf, t.offset_bytes + extra_offset_bytes, rows, cols, static_cast<size_t>(cols) * esz, dt);
 }
 
+// Apple's fp16 MPS GEMM slows down 2.3-3.8x once its result has more than this many rows: [N x 128] x [128 x 384]
+// runs at 3.41 TFLOPS at N = 32,768 and 1.47 at N = 32,769 (measured on an M4, macOS 26.5;
+// bench/cross-platform/optimization/README.md).
+constexpr uint32_t kMpsFastRows = 32768u;
+
 inline MPSMatrixMultiplication* make_mps_gemm(
     id<MTLDevice> device,
     bool transA,
@@ -1281,6 +1286,9 @@ struct PufferNet {
 
     // Rollout scratch activations
     bool   conv_use_mps = false;
+    // MP_MPS_GEMM=1: the fp16 training passes take the MPS path that fp16 conv nets use, with MPS GEMMs for the
+    // layers instead of the SIMD-group kernels, for minibatches of at most kMpsFastRows samples. Off by default.
+    bool   mps_train    = false;
     Tensor r_obs_work;   // [rollout_B, obs_dim_pad]
     Tensor r_c_obs_work; // [rollout_B, critic_obs_pad] (CTDE critic only)
     Tensor r_c_u1, r_c_h1, r_c_u2, r_c_h2; // [rollout_B, H] (CTDE critic only)

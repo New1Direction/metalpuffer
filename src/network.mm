@@ -416,6 +416,19 @@ void PufferNet::init(
 
     // 2. Register activation arena
     conv_use_mps = conv.use_mps_gemm(train_N);
+    mps_train    = false;
+    if (std::getenv("MP_MPS_GEMM") != nullptr) {
+        // The forward and input-gradient products have one row per minibatch sample, so a larger minibatch would
+        // run them past MPS's fast range: those keep the SIMD-group kernels.
+        mps_train = use_fp16 && train_N <= kMpsFastRows;
+        if (mps_train)
+            std::printf("[metalpuffer] MP_MPS_GEMM: fp16 training products in MPS\n");
+        else if (use_fp16)
+            std::printf("[metalpuffer] MP_MPS_GEMM: minibatches of %u samples exceed %u, where MPS GEMMs slow down: "
+                        "keeping the SIMD-group kernels\n", train_N, kMpsFastRows);
+        else
+            std::printf("[metalpuffer] MP_MPS_GEMM: ignored, the training is not fp16\n");
+    }
     act_arena.reset();
     if (rollout_B > 0) {
         act_arena.reg(r_obs_work, {rollout_B, obs_dim_pad}, act_elem);
@@ -1673,7 +1686,7 @@ void PufferNet::encode_train_forward(
     const uint32_t gw_scan = use_fp16 ? (H >> 1u) : H;
 
     // ZERO-MPS SINGLE-ENCODER FP16 TRAINING FORWARD (Entity / non-MPS Conv2D / Plain -> Enc -> MLP/MinGRU -> CTDE -> FP32+Bias Heads)
-    if (use_fp16 && !(conv.enabled() && conv_use_mps)) {
+    if (use_fp16 && !(conv.enabled() && conv_use_mps) && !mps_train) {
         id<MTLComputeCommandEncoder> enc = prof_encoder(kprof, cmd, "fwd_in");
         id<MTLBuffer> w_buf = active_weights_buf();
 
@@ -2185,7 +2198,7 @@ void PufferNet::encode_train_backward(
 
     // ZERO-MPS ALL-SIMDGROUP SINGLE-ENCODER FP16 BACKWARD PASS
     // Fuses dW + db via Split-K (100% GPU saturation on tall-skinny RL matrices) AND dX + Accum + SiLU_bwd!
-    if (use_fp16 && !(conv.enabled() && conv_use_mps)) {
+    if (use_fp16 && !(conv.enabled() && conv_use_mps) && !mps_train) {
         id<MTLComputeCommandEncoder> enc = prof_encoder(kprof, cmd, "bwd_heads");
         id<MTLBuffer> w_buf = active_weights_buf();
         const size_t h0_layer_bytes = static_cast<size_t>(train_MB) * H * sizeof(float);
