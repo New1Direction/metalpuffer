@@ -1,0 +1,288 @@
+# Method
+
+[BENCHMARK_PLAN.md](BENCHMARK_PLAN.md) says what is measured and how it is analysed. This file says how each part
+was built, and how each part was checked. Every check named here is a test in `tests/` or a report in `results/`.
+
+## 1. The task
+
+### The ports
+
+PufferLib's Breakout exists in two versions that differ: `ocean/breakout/breakout.cu` for its GPU trainer and
+`breakout.h` for its CPU path ([compatibility.md](compatibility.md) §1). MetalPuffer's own Breakout is a smaller,
+different game. So the benchmark adds a new env, `examples/puffer_breakout.metal`: a MetalPuffer GPU env plugin that
+follows `breakout.cu` operation by operation. MetalPuffer's own Breakout is unchanged.
+
+The port keeps the CUDA source's:
+- geometry, collisions, paddle and ball speeds, ball acceleration and scoring;
+- lives (6 balls), terminals, and resets inside the frameskip loop;
+- launch coin flips: xorshift32, env i seeded with i + 1, whatever the run's seed;
+- observation normalisation and bf16 rounding;
+- an upstream defect: observation slots 8 and 9 are never written, so they read 0 (compatibility.md).
+
+`examples/puffer_squared.metal` ports `ocean/squared/squared.h` the same way, statement by statement, including
+glibc's `rand_r`, which PufferLib's Linux builds use. Each port names its upstream file and commit and carries
+PufferLib's MIT notice.
+
+Admiral, PufferLib's other native CUDA env with a known configuration, has a CPU reference (`reference/admiral_ref`)
+but no Metal port. As configured, neither engine can train it on a GPU env (compatibility.md §1).
+
+### The reference
+
+The reference compiles PufferLib's own source on the host CPU, unmodified:
+- `reference/pufferlib/` holds the upstream files at the pinned commit, byte for byte. Their SHA-256 hashes are in
+  `reference/MANIFEST.sha256`, and every build and every parity run checks them.
+- `reference/shim/` supplies just enough of `cuda_runtime.h`, `cuda_bf16.h` and `raylib.h` for `breakout.cu` to
+  compile as C on the CPU. Each kernel becomes a plain function, and every thread of a launch runs in index order.
+- `reference/breakout_ref.c` wraps the result in a small stepping API. `tests/test_breakout_ref.c` checks it
+  against values worked out by hand from the source.
+
+The reference is built twice:
+- with `-ffp-contract=off` (strict);
+- with `-ffp-contract=fast` (fma), which fuses multiply-adds as nvcc and the Metal compiler may.
+
+### Parity
+
+`parity/run_breakout_parity.py` runs the Breakout battery and writes `parity_report.json`, with every run's raw output,
+under `results/parity/breakout/<backend>/`. Each run starts from the same states as the reference.
+
+| Run | What it shows |
+|---|---|
+| trig | how accurate the device's `sin`/`cos` and the host's libm are, on 16,777,216 paddle angles across the range Breakout uses |
+| lockstep | the port and the reference step from identical states, every step. In matched runs, every value must be bit-identical |
+| edge | adversarial states, each stepped 3 or 16 times: brick corners, walls, paddle edges, lost balls, the last brick, random states |
+| free | each side runs its own trajectory. The battery reports the first divergence of every env, then tests statistical equivalence |
+
+Runs use four action policies: random, sticky, a ball tracker that keeps rallies long, and a mix of these.
+
+Runs come in two kinds:
+- **Matched** runs give the reference the device's `sin` and `cos` values, and flush subnormals to zero, as Apple
+  GPUs do. They test the logic. Every value must be bit-identical, and the battery fails otherwise.
+- **Natural** runs change nothing. They measure the real numeric difference, and the battery explains its source.
+
+Free-running natural runs are tested for statistical equivalence, with Welch TOST at a margin of ±2% of the
+reference mean, α = 0.05 and Holm's correction across all tests. The margin and α were declared in the driver before
+any run. The tests cover per-env reward, terminals, lives lost and paddle steps, and per-episode score and frames.
+
+`parity/run_squared_parity.py` runs the Squared battery. Squared has no floating point, so every value of every run
+must be bit-identical, including an exhaustive run over every agent cell, target cell, tick and action.
+`tests/test_squared_parity.py` also checks the harness itself: each of 11 deliberately broken plugins fails, with
+the field it breaks.
+
+**CUDA.** `cuda/breakout_parity_cuda.cu` runs the same battery against `breakout.cu` itself, compiled by nvcc for the
+GPU. Until it has run on an NVIDIA GPU, CUDA parity is pending. `run_cuda.sh` runs it before any training, and the
+session stops if it fails.
+
+To test the CUDA harness without a GPU, it is built against a host emulation of the CUDA runtime
+(`cuda/emu/`, `tests/test_cuda_emu.py`). That tests the tooling, and says nothing about any GPU.
+
+What parity shows and what it does not:
+- Matched runs show that the port computes what the pinned CUDA source computes, given the same floating-point
+  results.
+- Natural runs show how far the M4's arithmetic moves trajectories.
+- Neither says what an RTX 5090 computes. CUDA's `sinf` is a third implementation.
+
+## 2. Training runs
+
+### Commands
+
+`runner/jobs.py` builds every training command, from `configs/tracks.json`, and no other code builds one. So the
+plan, the runners, `verify.py` and the analysis agree on budgets, checkpoint spacing, seeds and order.
+- **Order:** the SHA-256 of "20261216:" plus the run's name.
+- **Budget:** the largest whole number of rollouts within 55,000,000 agent steps.
+- **Checkpoints:** every ⌈1,048,576 / batch⌉ rollouts, plus the final one.
+
+MetalPuffer gained one feature for the benchmark: `--save-every N`, for periodic checkpoints.
+`tests/test_save_every.py` shows that a checkpoint saved this way equals one from a run stopped at that step.
+
+### Measuring a process from outside
+
+`runner/procs.py` launches each run as its own process and records:
+- the host wall clock at launch and exit, which is the clock that file modification times use;
+- the exit status;
+- the process's own user and system CPU time and peak resident set, from `wait4`;
+- on macOS, its lifetime peak physical footprint, from the kernel, read before the process is reaped. The resident set
+  leaves out memory the GPU driver maps for the process, and the footprint counts it (plan, amendment 1).
+
+A watchdog enforces the wall limit and the memory guard:
+- **Wall limit:** 600 s for a Track B trial.
+- **Memory guard:** the run stops if swap grows by more than 2 GiB, or free disk falls below 2 GiB.
+
+The watchdog signals the child, but only the main thread reaps it, so a late signal cannot reach a reused pid.
+
+### Clocks
+
+Each engine's log gives (agent steps, seconds) pairs, and both engines wait for the GPU to finish before they write a
+pair:
+- MetalPuffer's `elapsed_s` starts just before its first iteration, so it includes shader compiles on first use.
+- PufferLib's `uptime` starts after setup. The time it spends capturing CUDA graphs is added to its start time, so it
+  is excluded. Each log entry follows a stream synchronisation in `rollout_finish` and after training
+  (`src/pufferl.cu`).
+
+PufferLib writes its metrics as bin means over at most `sweep.downsample` bins (100 here). The rates use bin
+differences, which a bin mean preserves when the rate is steady.
+
+Steady-state SPS is Δ steps / Δ time, from the first log point at or after 10% of the budget to the last. End-to-end
+SPS is the budget over the process's wall time.
+
+Time to threshold uses neither engine's clock. It is a checkpoint file's modification time minus the process launch
+time, so both sides are timed with the same host clock.
+
+### Sessions
+
+A session is one directory per run, plus `session.json`, which holds:
+- the binary's and the evaluator's SHA-256;
+- the configuration's hashes;
+- the order of runs and every resume.
+
+At the end, the runner seals the session with SHA256SUMS. Evaluating the session later extends the seal, but only
+after it checks every file the seal already lists. An interrupted run is set aside and rerun with the same seed, and
+both attempts are kept.
+
+## 3. Evaluation
+
+One independent evaluator (`eval/`) scores every policy of both engines. It does not trust either engine's own
+evaluation:
+- **Environment:** the reference, which is PufferLib's `breakout.cu` compiled verbatim.
+- **Policy code:** each engine's own CPU inference code.
+  - MetalPuffer: its runtime (`runtime/puffernet.h`), on a `.mpw` file converted from the checkpoint.
+  - PufferLib: its `src/puffercpu.c`, included unmodified.
+  - Both run the trainer's fp32 master weights. During training, the rollout runs with fp16 activations on Metal
+    and bf16 on CUDA.
+- **Protocol:** each env plays exactly one episode, so short episodes are not over-represented. Its launch coin
+  flips come from the evaluation seed, which no training run uses.
+- **Sampling:** actions are sampled from the softmax by inverse CDF. The random draw comes from a counter-based
+  generator keyed by (seed, env, step), so a policy and a seed always give the same episodes.
+- **Step cap:** an episode at 36,000 agent steps is truncated and flagged.
+- **Where:** one machine evaluates every confirmatory checkpoint of both engines, so the reference env's
+  arithmetic is identical for both.
+
+How the evaluator was checked (`tests/test_eval.py`, `eval/eval_logits.c`):
+- With all-zero weights, each engine's policy plays exactly like the uniform policy.
+- Each env's logits are bit-identical in any batch size. MetalPuffer's runtime rounds differently in its SIMD and
+  scalar paths, so the batch is padded to whole SIMD groups.
+- Each env plays exactly the number of episodes it is asked to.
+- A seed reproduces its episodes, and another seed does not.
+- The step cap and its flag work.
+- Uniform play scores like a random policy.
+- A checkpoint of the wrong size is rejected.
+- A policy with a NaN or infinite weight has no score: the evaluator stops at its first non-finite logit and reports
+  it (plan, amendment 1).
+
+In Track B, each trial's checkpoints are evaluated in step order, and evaluation stops after the batch in which one
+first reaches the tuning threshold. Then every checkpoint but two is deleted, after its SHA-256, size and time are
+recorded. The two kept are the final checkpoint and the first to reach the threshold.
+
+## 4. Tuning (Track B)
+
+`runner/search.py` draws each parameter of trial i from its own stream: a hash of (20261216, i, parameter name). So:
+- any machine reproduces a trial;
+- trial i of both engines tests the same point wherever their search spaces overlap;
+- widening one range changes no other draw.
+
+The spaces are PufferLib's own declared sweep ranges (`config/default.ini`), plus each engine's native extras
+(plan, Track B). `runner/select_tuned.py` ranks the trials by the plan's objective and writes the winner's
+configuration. Trial results are development data, and no confirmatory analysis reuses them.
+
+## 5. The CUDA side
+
+`run_cuda.sh` is one command that takes a bare Linux GPU machine to a sealed, portable archive. Every stage is
+recorded in `session.json`, and every stage can resume:
+
+| Stage | What it does |
+|---|---|
+| doctor | checks the driver, nvcc, clang, NCCL, and every library PufferLib links, by linking a trivial program against each. A library present under another name gets a linker alias, through `LIBRARY_PATH`. PufferLib's files are never edited |
+| fetch | clones PufferLib, checks out the pin, and checks every vendored file against `MANIFEST.sha256` |
+| build | runs PufferLib's own `./build.sh breakout --cu`, unmodified, and builds the evaluator |
+| parity | runs the CUDA battery. Training starts only if it passes |
+| tuning | runs Track B. Trials are evaluated on that machine's CPU, with the same evaluator source (plan, amendment 2) |
+| select | picks the tuned configuration |
+| confirmatory | runs every run in the planned order, under `nvidia-smi` sampling |
+| archive | writes SHA256SUMS, the records tarball, and the copy commands |
+
+PufferLib reads its configuration from `config/` and ignores unknown keys without a word. So before each run, the
+runner checks every override against the vendored `default.ini` and `breakout.ini`. After the run, it compares the
+configuration PufferLib wrote into its run log with what was asked for, and a mismatch stops the session.
+
+`nvidia-smi` samples the board every 100 ms and the processes on the GPU every second. The runner launches a run
+only after the first board sample has arrived, so the run's whole window is covered.
+
+## 6. Energy
+
+Each platform's power is measured in its own scope, and energy is never compared across platforms.
+
+| | Metal | CUDA |
+|---|---|---|
+| Source | `powermetrics`, run by the owner with sudo | `nvidia-smi` |
+| Scope | CPU, GPU and ANE package power | the board's power |
+| Nature | estimated from Apple's energy model. Its manual says these figures must not be compared across devices, so they are labelled estimated | measured by the board's sensors |
+| Sampling | each sample is the average over its own interval (about 250 ms) | 100 ms samples, integrated over time |
+
+The energy over a run's window is the sum of each sample's power times its overlap with the window.
+
+powermetrics stamps each sample only to the whole second. Its sample boundaries are therefore the cumulative printed
+intervals, plus an offset:
+- the offset is fitted per 600 samples, from where the stamps roll over to the next second;
+- it is interpolated between fits, which follows a drift of about 50 ppm between the printed intervals and the wall
+  clock.
+
+On a real 3,000-sample capture from this M4, this placed the samples to within 2.4 ms (`runner/powermetrics.py`).
+
+## 7. Statistics
+
+`analysis/stats.py` uses only the standard library, so anyone can run the analysis without installing anything.
+`tests/test_stats.py` checks each function against reference values computed with scipy 1.18.1 and statsmodels
+0.15.0, and names the call that produced each value. The functions it checks:
+- t and Welch tests;
+- Mann–Whitney U;
+- Kolmogorov–Smirnov;
+- Fisher's exact test;
+- Wilson intervals;
+- Kaplan–Meier and log-rank;
+- Holm's method;
+- permutation tests;
+- percentile and BCa bootstrap intervals, including a two-sample BCa for ratios.
+
+Bootstrap results are compared on the same replicates, or within Monte Carlo error.
+
+The tests also cover the cases the brief names:
+- **Ties:** values are compared after rounding to 9 decimals.
+- **Missing values:** nothing is dropped silently. Each analysis reports how many runs lack a value.
+- **Zero differences.**
+- **Constant samples:** an undefined statistic is reported as an error, never as a number.
+- **Too-small samples.**
+
+`analysis/comparisons.py` applies the plan's section 9 with amendment 3:
+- every comparison is unpaired, with the run as the unit;
+- Holm's correction runs within each of three families;
+- RMST horizons follow `survRM2`'s rule;
+- a comparison with data on one side only is pending.
+
+`compare.py` labels every number it writes measured, calculated, estimated or pending.
+
+## 8. Verification
+
+`verify.py` checks a session without trusting the machine that ran it:
+- **Sums:** every file matches SHA256SUMS, and none is missing or unlisted.
+- **Plan:** the session ran exactly the jobs, and the exact commands, that the committed configuration produces.
+- **Provenance (CUDA):** the pinned commit, every vendored file, the parity gate passed in exact matched mode, and
+  every run's resolved configuration.
+- **Re-evaluation:** checkpoints are drawn at random and evaluated again on this machine. For a Metal session, every
+  field but run time must match. For CUDA's Track B, every kept checkpoint is evaluated again, and the report says
+  whether the tuned trial would change.
+
+## 9. What the design cannot rule out
+
+- **Software and hardware are confounded.** Each engine runs only on its own platform. Every cross-engine result
+  compares two engines on two machines, and nothing here separates the two causes.
+- **Track A matches the workload, not the algorithm.** The optimizer, learning-rate schedule, reward clamping,
+  advantage normalisation, value clipping, GAE recomputation, MinGRU candidate, initialisation and precision all
+  differ (compatibility.md §2). Its learning results compare two algorithms.
+- **Evaluation numerics.** Policies train on their engine's GPU env and are evaluated on the CPU reference. Both
+  engines share that shift, but its size may differ between them.
+- **Track B on two machines.** PufferLib's trials are evaluated on the GPU machine's CPU (amendment 2). `verify.py`
+  measures the difference this makes, but cannot remove it.
+- **Tuning budget.** Both engines get 24 trials. PufferLib's defaults were tuned upstream with its own sweep, which
+  can run up to 1,200 runs. That advantage is real, and it is reported.
+- **Thresholds** were set from a pilot of MetalPuffer only, because PufferLib needs an NVIDIA GPU. A secondary ladder
+  up to the game's maximum is fixed so that PufferLib's results above them are still shown.
+- **One machine each.** Machine-to-machine variation within a model is not measured.
