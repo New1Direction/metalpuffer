@@ -1,0 +1,6 @@
+-Ireference
+-Ireference/shim
+-Ireference/pufferlib/src
+-Iparity
+-I../../src
+-Ibuild
