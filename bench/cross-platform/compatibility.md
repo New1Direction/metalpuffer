@@ -71,6 +71,15 @@ The parity harness is `parity/breakout_parity.mm`, sharing `parity/parity_core.h
 
   Discrete outcomes (rewards, bricks, lives, terminals) never differed on natural trajectories. Trajectories still diverge at the first launch, because the launch angle's sine differs by 1 ulp. After that the two runs are different samples from the same distribution, which the free-running equivalence tests check.
 - **CUDA.** None of this says what an NVIDIA GPU computes. CUDA's `sinf` is a third implementation, and nvcc makes its own contraction choices. `cuda/breakout_parity_cuda.cu` measures that on a GPU. Until it has run, CUDA parity is **pending**.
+- **Latest Metal battery (measured).** It ran on the M4 with `parity/run_breakout_parity.py --backend metal` at commit fe02822. Its report is `results/parity/breakout/metal/20261216T144129Z-fe02822/parity_report.json`.
+  - **Matched:** 136,314,880 transitions with matched `sin`/`cos` and flushed subnormals, all bit-identical: 69,206,016 in lockstep and 67,108,864 free-running.
+  - **Natural lockstep:** 33,554,432 transitions without that matching. No reward, brick, life or terminal differed; 1,044,394 transitions differed only in float values.
+  - **Free-running equivalence:** 22 tests of per-env and per-episode statistics, with margins of ±2% of the reference mean and Holm's correction across the 22:
+    - 11 were shown equivalent, and none was shown different;
+    - 11 were inconclusive: neither shown within ±2% nor shown different;
+    - 2 per-episode tests were not run, because the tracker policy finished fewer than 1,000 episodes (748 and 723).
+  - The counts and verdicts are the same as the battery at commit 41de49e.
+- **Env-only throughput (measured).** The battery's speed run steps 4,096 envs of the port with uniform random actions and no policy. It encodes 4,096 steps in one Metal command buffer, one dispatch per step. The median of 5 timed blocks was 381.8M transitions/s (1.15G frames/s). It then replays the timed steps one by one from the same start state; the final state was bit-identical. The CUDA harness has the same mode, using a CUDA graph per block; it is **pending** until it runs on a GPU.
 
 ### Squared
 

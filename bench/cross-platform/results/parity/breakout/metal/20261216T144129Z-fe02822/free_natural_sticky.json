@@ -1,0 +1,41 @@
+{
+ "tool": "breakout_parity",
+ "backend": "metal",
+ "mode": "free",
+ "reference_build": "fma",
+ "device": "Apple M4",
+ "obs": "fp16",
+ "policy": "sticky",
+ "envs": 4096,
+ "steps": 4096,
+ "seed": 1,
+ "edge_cases_per_kind": 8192,
+ "edge_steps": 3,
+ "reference_ftz": false,
+ "trig_substituted": false,
+ "result": {
+  "envs": 4096,
+  "steps": 4096,
+  "envs_never_diverged": 0,
+  "first_divergence_step": {
+   "min": 0,
+   "p10": 0,
+   "median": 0,
+   "p90": 0,
+   "max": 0
+  },
+  "reference_episodes": 58994,
+  "impl_episodes": 58997,
+  "reference_mean_score": 2.169068,
+  "impl_mean_score": 2.168127,
+  "reference_mean_frames": 821.476709,
+  "impl_mean_frames": 821.348136,
+  "first_divergence_field": {
+   "ball_x": 4096
+  },
+  "trig_arguments": 0,
+  "trig_override_misses": 0
+ },
+ "command": "bench/cross-platform/build/breakout_parity_fma --mode free --envs 4096 --steps 4096 --policy sticky",
+ "wall_seconds": 2.468
+}
