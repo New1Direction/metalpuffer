@@ -16,6 +16,7 @@
 //     exits with EXIT_NONFINITE
 #include "breakout_ref.h"
 #include "eval_policy.h"
+#include "eval_protocol.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -25,9 +26,6 @@
 #include <time.h>
 
 #define DEFAULT_ENVS 1024
-#define DEFAULT_MAX_STEPS 36000  // 108,000 frames at frameskip 3
-#define PUFFER_DEFAULT_HIDDEN 32
-#define PUFFER_DEFAULT_LAYERS 4
 #define EXIT_NONFINITE 3
 
 typedef struct {
@@ -69,8 +67,8 @@ static int self_test(void);
 static Options parse(int argc, char** argv) {
     if (argc == 2 && !strcmp(argv[1], "--self-test")) exit(self_test());
     Options o = {.policy = NULL, .ini_dir = "bench/cross-platform/reference/pufferlib/config", .episodes_csv = NULL,
-                 .envs = DEFAULT_ENVS, .episodes_per_env = 1, .max_steps = DEFAULT_MAX_STEPS, .stop_after = 0,
-                 .seed = 1, .popt = {PUFFER_DEFAULT_HIDDEN, PUFFER_DEFAULT_LAYERS}};
+                 .envs = DEFAULT_ENVS, .episodes_per_env = 1, .max_steps = EVAL_DEFAULT_MAX_STEPS, .stop_after = 0,
+                 .seed = 1, .popt = {EVAL_PUFFER_DEFAULT_HIDDEN, EVAL_PUFFER_DEFAULT_LAYERS}};
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
         if (i + 1 >= argc) usage();
@@ -89,39 +87,6 @@ static Options parse(int argc, char** argv) {
     }
     if (!o.policy) usage();
     return o;
-}
-
-static uint64_t mix64(uint64_t z) {  // splitmix64 finalizer
-    z += 0x9e3779b97f4a7c15ull;
-    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
-    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
-    return z ^ (z >> 31);
-}
-
-static double unit_draw(uint64_t seed, uint64_t env, uint64_t step) {
-    const uint64_t h = mix64(mix64(mix64(seed) ^ env) ^ step);
-    return (double)(h >> 11) * 0x1.0p-53;
-}
-
-static int logits_finite(const float* logits) {
-    for (int a = 0; a < EVAL_ACTIONS; a++) {
-        if (!isfinite(logits[a])) return 0;
-    }
-    return 1;
-}
-
-// Inverse CDF over softmax(logits), computed in double; a draw past the last bin picks the last action.
-static int sample_action(const float* logits, double u) {
-    double m = logits[0];
-    for (int a = 1; a < EVAL_ACTIONS; a++) m = logits[a] > m ? logits[a] : m;
-    double w[EVAL_ACTIONS], total = 0.0;
-    for (int a = 0; a < EVAL_ACTIONS; a++) total += (w[a] = exp((double)logits[a] - m));
-    double cum = 0.0;
-    for (int a = 0; a < EVAL_ACTIONS; a++) {
-        cum += w[a];
-        if (u * total < cum) return a;
-    }
-    return EVAL_ACTIONS - 1;
 }
 
 static int cmp_double(const void* a, const void* b) {
@@ -195,7 +160,7 @@ static int self_test(void) {
     const double p[EVAL_ACTIONS] = {1.0 / 6.0, 2.0 / 6.0, 3.0 / 6.0};
     const long draws = 1000000;
     long counts[EVAL_ACTIONS] = {0};
-    for (long k = 0; k < draws; k++) counts[sample_action(logits, unit_draw(11, 3, (uint64_t)k))]++;
+    for (long k = 0; k < draws; k++) counts[eval_sample_action(logits, eval_unit_draw(11, 3, (uint64_t)k))]++;
     for (int a = 0; a < EVAL_ACTIONS; a++) {
         const double se = sqrt(p[a] * (1.0 - p[a]) / (double)draws), f = (double)counts[a] / (double)draws;
         if (fabs(f - p[a]) > 5.0 * se) {
@@ -204,12 +169,13 @@ static int self_test(void) {
         }
     }
     const float tie[EVAL_ACTIONS] = {2.0f, 2.0f, 2.0f};
-    if (sample_action(tie, 0.0) != 0 || sample_action(tie, 0.999999) != 2 || sample_action(tie, 0.5) != 1) {
+    if (eval_sample_action(tie, 0.0) != 0 || eval_sample_action(tie, 0.999999) != 2 ||
+        eval_sample_action(tie, 0.5) != 1) {
         fprintf(stderr, "sampler: equal logits must split [0, 1) into thirds in action order\n");
         failures++;
     }
     const float huge[EVAL_ACTIONS] = {-1e30f, 80.0f, -80.0f};
-    if (sample_action(huge, 0.999999999) != 1) {
+    if (eval_sample_action(huge, 0.999999999) != 1) {
         fprintf(stderr, "sampler: a dominant logit must win\n");
         failures++;
     }
@@ -218,8 +184,8 @@ static int self_test(void) {
         fprintf(stderr, "quantile: type-7 interpolation is wrong\n");
         failures++;
     }
-    if (unit_draw(1, 2, 3) == unit_draw(1, 2, 4) || unit_draw(1, 2, 3) != unit_draw(1, 2, 3)) {
-        fprintf(stderr, "unit_draw: must be a pure function of its key\n");
+    if (eval_unit_draw(1, 2, 3) == eval_unit_draw(1, 2, 4) || eval_unit_draw(1, 2, 3) != eval_unit_draw(1, 2, 3)) {
+        fprintf(stderr, "eval_unit_draw: must be a pure function of its key\n");
         failures++;
     }
     printf("{\"self_test\": \"%s\", \"failures\": %d, \"sampler_counts\": [%ld, %ld, %ld]}\n",
@@ -247,8 +213,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < n; i++) {  // held-out launch coin flips: xorshift32 state from the eval seed (never 0)
         BrefState s;
         bref_get_state(i, &s);
-        uint32_t r = (uint32_t)mix64(mix64(o.seed ^ 0x5eed5eed5eed5eedull) ^ (uint64_t)i);
-        s.rng = r ? r : 1u;
+        s.rng = eval_env_rng(o.seed, (uint64_t)i);
         bref_set_state(i, &s);
     }
     bref_reset_all();
@@ -279,7 +244,7 @@ int main(int argc, char** argv) {
         }
         eval_policy_forward(pol, obs, first, logits);
         for (int i = 0; i < n; i++) {
-            if (active[i] && !logits_finite(logits + (size_t)i * EVAL_ACTIONS)) {
+            if (active[i] && !eval_logits_finite(logits + (size_t)i * EVAL_ACTIONS)) {
                 printf("{\"tool\": \"breakout_eval\", \"policy_kind\": \"%s\", \"policy\": \"%s\", "
                        "\"error\": \"nonfinite_logits\", \"env\": %d, \"env_step\": %llu, \"seed\": %llu}\n",
                        eval_policy_kind(pol), o.policy, i, (unsigned long long)env_step[i],
@@ -291,7 +256,8 @@ int main(int argc, char** argv) {
         }
         for (int i = 0; i < n; i++) {
             actions[i] = active[i]
-                ? (float)sample_action(logits + (size_t)i * EVAL_ACTIONS, unit_draw(o.seed, (uint64_t)i, env_step[i]))
+                ? (float)eval_sample_action(logits + (size_t)i * EVAL_ACTIONS,
+                                           eval_unit_draw(o.seed, (uint64_t)i, env_step[i]))
                 : 0.0f;
             env_step[i] += active[i];
         }

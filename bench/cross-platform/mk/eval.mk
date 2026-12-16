@@ -15,9 +15,9 @@ $(B)/eval_policy_mpw.o: eval/eval_policy_mpw.c eval/eval_policy.h ../../runtime/
 	@mkdir -p $(B)
 	$(CC) $(EVAL_CFLAGS) -I../../runtime -c $< -o $@
 
-$(B)/breakout_eval: eval/breakout_eval.c $(B)/eval_policy.o $(B)/eval_policy_puffer.o $(B)/eval_policy_mpw.o \
-		$(B)/breakout_ref_fma.o
-	$(CC) $(EVAL_CFLAGS) $^ -lm -o $@
+$(B)/breakout_eval: eval/breakout_eval.c eval/eval_protocol.h $(B)/eval_policy.o $(B)/eval_policy_puffer.o \
+		$(B)/eval_policy_mpw.o $(B)/breakout_ref_fma.o
+	$(CC) $(EVAL_CFLAGS) $(filter-out %.h,$^) -lm -o $@
 
 # Checks that each env's logits do not depend on the batch it is evaluated in (tests/test_eval.py runs it).
 $(B)/eval_logits: eval/eval_logits.c $(B)/eval_policy.o $(B)/eval_policy_puffer.o $(B)/eval_policy_mpw.o

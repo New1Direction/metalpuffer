@@ -11,7 +11,14 @@
 #define EVAL_OBS 118
 #define EVAL_ACTIONS 3
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct EvalPolicy EvalPolicy;
+
+#define EVAL_PUFFER_DEFAULT_HIDDEN 32  // breakout.ini's [policy] hidden_size and num_layers
+#define EVAL_PUFFER_DEFAULT_LAYERS 4
 
 typedef struct {
     int puffer_hidden;  // PufferLib's [policy] hidden_size and num_layers (breakout.ini: 32 and 4)
@@ -36,3 +43,7 @@ typedef struct MpwPolicy MpwPolicy;
 MpwPolicy* mpw_policy_open(const char* path, int n_envs, char* err, size_t err_len);
 void mpw_policy_forward(MpwPolicy* p, const float* obs, const uint8_t* first, float* logits);
 void mpw_policy_close(MpwPolicy* p);
+
+#ifdef __cplusplus
+}
+#endif
