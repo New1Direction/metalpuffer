@@ -141,17 +141,34 @@ def macos_swap_used() -> int:
     return parse_swap_used(out)
 
 
+def parse_meminfo_swap_used(meminfo: str) -> int:
+    """Bytes of swap in use, from Linux /proc/meminfo (SwapTotal - SwapFree, in kB)."""
+    fields = dict(re.findall(r"^(SwapTotal|SwapFree):\s+(\d+) kB", meminfo, re.M))
+    if len(fields) != 2:
+        raise ValueError("cannot read SwapTotal and SwapFree from /proc/meminfo")
+    return (int(fields["SwapTotal"]) - int(fields["SwapFree"])) * 1024
+
+
+def linux_swap_used() -> int:
+    return parse_meminfo_swap_used(Path("/proc/meminfo").read_text())
+
+
+def swap_reader() -> Callable[[], int]:
+    return macos_swap_used if sys.platform == "darwin" else linux_swap_used
+
+
 def memory_guard(max_swap_growth: int, min_free_disk: int, disk: Path,
-                 swap_used: Callable[[], int] = macos_swap_used,
+                 swap_used: Callable[[], int] | None = None,
                  free_disk: Callable[[], int] | None = None) -> Guard:
     """Objects when swap grows by more than max_swap_growth since the guard was made, or when free space on disk
     falls below min_free_disk. A run that pushes the machine into swap is not measuring the engine any more, and
     swap on a nearly full disk can fill it."""
-    baseline = swap_used()
+    read_swap = swap_used or swap_reader()
+    baseline = read_swap()
     read_free = free_disk or (lambda: shutil.disk_usage(disk).free)
 
     def check() -> str | None:
-        grown = swap_used() - baseline
+        grown = read_swap() - baseline
         if grown > max_swap_growth:
             return f"swap grew by {grown / (1 << 30):.2f} GiB during the run"
         free = read_free()

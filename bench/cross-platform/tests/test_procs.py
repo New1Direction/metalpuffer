@@ -18,6 +18,24 @@ from runner import procs  # noqa: E402
 PY = sys.executable
 
 
+class LinuxSwapTest(unittest.TestCase):
+    MEMINFO = "MemTotal:       65536000 kB\nSwapCached:            0 kB\nSwapTotal:       8388604 kB\nSwapFree:        8000000 kB\n"
+
+    def test_swap_in_use_is_total_minus_free_in_bytes(self) -> None:
+        self.assertEqual(procs.parse_meminfo_swap_used(self.MEMINFO), (8388604 - 8000000) * 1024)
+
+    def test_a_machine_without_swap_uses_none(self) -> None:
+        self.assertEqual(procs.parse_meminfo_swap_used("SwapTotal: 0 kB\nSwapFree: 0 kB\n"), 0)
+
+    def test_meminfo_without_swap_lines_is_an_error(self) -> None:
+        with self.assertRaises(ValueError):
+            procs.parse_meminfo_swap_used("MemTotal: 1 kB\n")
+
+    def test_the_platform_reader_matches_the_platform(self) -> None:
+        expected = procs.macos_swap_used if sys.platform == "darwin" else procs.linux_swap_used
+        self.assertIs(procs.swap_reader(), expected)
+
+
 class RunTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
