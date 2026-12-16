@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="442" viewBox="0 0 880 442" role="img" aria-labelledby="title desc">
+<title id="title">Evaluation return against environment steps</title>
+<desc id="desc">Learning curves by arm, x axis: million agent steps.</desc>
+<style>
+svg { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+.title { font-size: 15px; font-weight: 600; }
+.sub, .label { font-size: 12px; }
+.tick, .note { font-size: 11px; }
+.tick { font-variant-numeric: tabular-nums; }
+.grid, .axis { stroke-width: 1; }
+.ref { stroke-width: 1.5; stroke-dasharray: 6 4; fill: none; }
+.mean { stroke-width: 2; stroke-linecap: round; }
+.line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.band { fill-opacity: 0.12; stroke: none; }
+.bar { fill-opacity: 0.28; stroke: none; }
+.dot, .open { stroke-width: 2; }
+.faint { fill-opacity: 0.55; }
+.bg { fill: #ffffff; }
+.title, .label { fill: #191919; }
+.sub, .tick, .note { fill: #666666; }
+.grid { stroke: #e7e7e7; }
+.axis { stroke: #c2c2c2; }
+.ref { stroke: #666666; }
+.mean { stroke: #191919; }
+.dot { stroke: #ffffff; }
+.open { fill: #ffffff; }
+.line.s1, .open.s1 { stroke: #257de0; }
+.band.s1, .bar.s1, .dot.s1 { fill: #257de0; }
+.line.s2, .open.s2 { stroke: #f47230; }
+.band.s2, .bar.s2, .dot.s2 { fill: #f47230; }
+.line.neutral, .open.neutral { stroke: #666666; }
+.band.neutral, .bar.neutral, .dot.neutral { fill: #666666; }
+@media (prefers-color-scheme: dark) {
+.bg { fill: #191919; }
+.title, .label { fill: #efefef; }
+.sub, .tick, .note { fill: #9c9c9c; }
+.grid { stroke: #303030; }
+.axis { stroke: #474747; }
+.ref { stroke: #9c9c9c; }
+.mean { stroke: #efefef; }
+.dot { stroke: #191919; }
+.open { fill: #191919; }
+.line.s1, .open.s1 { stroke: #338ced; }
+.band.s1, .bar.s1, .dot.s1 { fill: #338ced; }
+.line.s2, .open.s2 { stroke: #e76624; }
+.band.s2, .bar.s2, .dot.s2 { fill: #e76624; }
+.line.neutral, .open.neutral { stroke: #9c9c9c; }
+.band.neutral, .bar.neutral, .dot.neutral { fill: #9c9c9c; }
+}
+</style>
+<rect class="bg" width="880" height="442"/>
+<text x="24" y="30" class="title" text-anchor="start">Evaluation return against environment steps</text>
+<text x="24" y="50" class="sub" text-anchor="start">Mean score of the checkpoints, with 95% bands</text>
+<line x1="24" y1="70" x2="42" y2="70" class="line s1"/>
+<text x="48" y="74" class="label" text-anchor="start">MetalPuffer · M4</text>
+<text x="177.52" y="74" class="label" text-anchor="start">PufferLib · RTX 5090: pending: not measured yet</text>
+<text x="70" y="96" class="label" text-anchor="start">Defaults</text>
+<line x1="70" y1="360" x2="426" y2="360" class="grid"/>
+<text x="64" y="364" class="tick" text-anchor="end">0</text>
+<line x1="70" y1="300" x2="426" y2="300" class="grid"/>
+<text x="64" y="304" class="tick" text-anchor="end">50</text>
+<line x1="70" y1="240" x2="426" y2="240" class="grid"/>
+<text x="64" y="244" class="tick" text-anchor="end">100</text>
+<line x1="70" y1="180" x2="426" y2="180" class="grid"/>
+<text x="64" y="184" class="tick" text-anchor="end">150</text>
+<line x1="70" y1="120" x2="426" y2="120" class="grid"/>
+<text x="64" y="124" class="tick" text-anchor="end">200</text>
+<text x="70" y="110" class="note" text-anchor="start">score</text>
+<line x1="70" y1="360" x2="426" y2="360" class="axis"/>
+<text x="70" y="375" class="tick" text-anchor="middle">0</text>
+<text x="188.67" y="375" class="tick" text-anchor="middle">20</text>
+<text x="307.33" y="375" class="tick" text-anchor="middle">40</text>
+<text x="426" y="375" class="tick" text-anchor="middle">60</text>
+<text x="248" y="393" class="note" text-anchor="middle">million agent steps</text>
+<clipPath id="steps-defaults"><rect x="70" y="120" width="356" height="240"/></clipPath>
+<g clip-path="url(#steps-defaults)">
+<path d="M76.22 352.29 L82.44 352.03 L88.66 351.93 L94.89 351.93 L101.11 351.96 L107.33 352.14 L113.55 352.3 L119.77 352.5 L125.99 352.71 L132.22 352.8 L138.44 352.86 L144.66 353.29 L150.88 353.2 L157.1 353.01 L163.32 353.65 L169.54 352.99 L175.77 353.04 L181.99 352.95 L188.21 352.38 L194.43 351.57 L200.65 351.42 L206.87 349.05 L213.1 348.15 L219.32 345.95 L225.54 343.39 L231.76 339.69 L237.98 336.26 L244.2 330.54 L250.42 327.48 L256.65 322.58 L262.87 319.53 L269.09 317.88 L275.31 310.61 L281.53 306.31 L287.75 311.54 L293.98 307.43 L300.2 304.06 L306.42 300.06 L312.64 291.63 L318.86 288.43 L325.08 280.39 L331.31 276.38 L337.53 271.35 L343.75 268.4 L349.97 264.73 L356.19 257.69 L362.41 253.67 L368.63 248.19 L374.86 242.92 L381.08 236.82 L387.3 232.25 L393.52 230.38 L396.24 230.05 L396.24 289.85 L393.52 290.15 L387.3 291.71 L381.08 293.84 L374.86 297.96 L368.63 301.44 L362.41 304.07 L356.19 307.82 L349.97 311.71 L343.75 314.17 L337.53 315.29 L331.31 318.34 L325.08 320.29 L318.86 323.15 L312.64 326.52 L306.42 330.38 L300.2 333.44 L293.98 336.47 L287.75 337.81 L281.53 337.57 L275.31 340.5 L269.09 341.9 L262.87 345.24 L256.65 347.4 L250.42 347.69 L244.2 347.97 L237.98 349.06 L231.76 350.05 L225.54 351.27 L219.32 351.92 L213.1 352.47 L206.87 352.86 L200.65 353.61 L194.43 353.75 L188.21 353.94 L181.99 354.16 L175.77 354.12 L169.54 354.28 L163.32 354.44 L157.1 354.28 L150.88 354.45 L144.66 354.1 L138.44 353.66 L132.22 353.38 L125.99 353.17 L119.77 352.89 L113.55 352.57 L107.33 352.41 L101.11 352.18 L94.89 352.17 L88.66 352.2 L82.44 352.25 L76.22 352.46 Z" class="band s1"/>
+<path d="M76.22 352.37 L82.44 352.14 L88.66 352.07 L94.89 352.05 L101.11 352.07 L107.33 352.27 L113.55 352.43 L119.77 352.7 L125.99 352.94 L132.22 353.09 L138.44 353.26 L144.66 353.69 L150.88 353.82 L157.1 353.65 L163.32 354.04 L169.54 353.63 L175.77 353.58 L181.99 353.55 L188.21 353.16 L194.43 352.66 L200.65 352.52 L206.87 350.96 L213.1 350.31 L219.32 348.94 L225.54 347.33 L231.76 344.87 L237.98 342.66 L244.2 339.26 L250.42 337.59 L256.65 334.99 L262.87 332.39 L269.09 329.89 L275.31 325.55 L281.53 321.94 L287.75 324.67 L293.98 321.95 L300.2 318.75 L306.42 315.22 L312.64 309.08 L318.86 305.79 L325.08 300.34 L331.31 297.36 L337.53 293.32 L343.75 291.29 L349.97 288.22 L356.19 282.76 L362.41 278.87 L368.63 274.82 L374.86 270.44 L381.08 265.33 L387.3 261.98 L393.52 260.26 L396.24 259.95" class="line s1"/>
+</g>
+<text x="500" y="96" class="label" text-anchor="start">Tuned (Track B)</text>
+<line x1="500" y1="360" x2="856" y2="360" class="grid"/>
+<text x="494" y="364" class="tick" text-anchor="end">0</text>
+<line x1="500" y1="300" x2="856" y2="300" class="grid"/>
+<text x="494" y="304" class="tick" text-anchor="end">50</text>
+<line x1="500" y1="240" x2="856" y2="240" class="grid"/>
+<text x="494" y="244" class="tick" text-anchor="end">100</text>
+<line x1="500" y1="180" x2="856" y2="180" class="grid"/>
+<text x="494" y="184" class="tick" text-anchor="end">150</text>
+<line x1="500" y1="120" x2="856" y2="120" class="grid"/>
+<text x="494" y="124" class="tick" text-anchor="end">200</text>
+<text x="500" y="110" class="note" text-anchor="start">score</text>
+<line x1="500" y1="360" x2="856" y2="360" class="axis"/>
+<text x="500" y="375" class="tick" text-anchor="middle">0</text>
+<text x="618.67" y="375" class="tick" text-anchor="middle">20</text>
+<text x="737.33" y="375" class="tick" text-anchor="middle">40</text>
+<text x="856" y="375" class="tick" text-anchor="middle">60</text>
+<text x="678" y="393" class="note" text-anchor="middle">million agent steps</text>
+<clipPath id="steps-tuned"><rect x="500" y="120" width="356" height="240"/></clipPath>
+<g clip-path="url(#steps-tuned)">
+<path d="M524.89 356.19 L549.77 351.6 L574.66 350.48 L599.54 349.58 L624.43 347.85 L649.32 342.39 L674.2 330.43 L699.09 315.11 L723.98 294.47 L748.86 264.32 L773.75 233.56 L798.63 205.22 L823.52 176.87 L823.52 204.77 L798.63 231.37 L773.75 257.8 L748.86 284.19 L723.98 306.35 L699.09 321.88 L674.2 334.57 L649.32 344.39 L624.43 348.97 L599.54 350.36 L574.66 351.04 L549.77 351.96 L524.89 356.45 Z" class="band s1"/>
+<path d="M524.89 356.32 L549.77 351.78 L574.66 350.76 L599.54 349.97 L624.43 348.41 L649.32 343.39 L674.2 332.5 L699.09 318.49 L723.98 300.41 L748.86 274.25 L773.75 245.68 L798.63 218.29 L823.52 190.82" class="line s1"/>
+</g>
+<text x="24" y="412" class="note" text-anchor="start">Line: mean evaluation score over the runs at each checkpoint step; band: its 95% t interval (calculated).</text>
+<text x="24" y="428" class="note" text-anchor="start">Scores: 256 episodes per checkpoint, eval seed 900001, the reference env on the CPU (measured). The CSV gives n at every point.</text>
+</svg>

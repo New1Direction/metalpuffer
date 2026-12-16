@@ -1,0 +1,182 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="436" viewBox="0 0 880 436" role="img" aria-labelledby="title desc">
+<title id="title">Training throughput</title>
+<desc id="desc">Strip plot of each run's steady-state training rate by arm and engine.</desc>
+<style>
+svg { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+.title { font-size: 15px; font-weight: 600; }
+.sub, .label { font-size: 12px; }
+.tick, .note { font-size: 11px; }
+.tick { font-variant-numeric: tabular-nums; }
+.grid, .axis { stroke-width: 1; }
+.ref { stroke-width: 1.5; stroke-dasharray: 6 4; fill: none; }
+.mean { stroke-width: 2; stroke-linecap: round; }
+.line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.band { fill-opacity: 0.12; stroke: none; }
+.bar { fill-opacity: 0.28; stroke: none; }
+.dot, .open { stroke-width: 2; }
+.faint { fill-opacity: 0.55; }
+.bg { fill: #ffffff; }
+.title, .label { fill: #191919; }
+.sub, .tick, .note { fill: #666666; }
+.grid { stroke: #e7e7e7; }
+.axis { stroke: #c2c2c2; }
+.ref { stroke: #666666; }
+.mean { stroke: #191919; }
+.dot { stroke: #ffffff; }
+.open { fill: #ffffff; }
+.line.s1, .open.s1 { stroke: #257de0; }
+.band.s1, .bar.s1, .dot.s1 { fill: #257de0; }
+.line.s2, .open.s2 { stroke: #f47230; }
+.band.s2, .bar.s2, .dot.s2 { fill: #f47230; }
+.line.neutral, .open.neutral { stroke: #666666; }
+.band.neutral, .bar.neutral, .dot.neutral { fill: #666666; }
+@media (prefers-color-scheme: dark) {
+.bg { fill: #191919; }
+.title, .label { fill: #efefef; }
+.sub, .tick, .note { fill: #9c9c9c; }
+.grid { stroke: #303030; }
+.axis { stroke: #474747; }
+.ref { stroke: #9c9c9c; }
+.mean { stroke: #efefef; }
+.dot { stroke: #191919; }
+.open { fill: #191919; }
+.line.s1, .open.s1 { stroke: #338ced; }
+.band.s1, .bar.s1, .dot.s1 { fill: #338ced; }
+.line.s2, .open.s2 { stroke: #e76624; }
+.band.s2, .bar.s2, .dot.s2 { fill: #e76624; }
+.line.neutral, .open.neutral { stroke: #9c9c9c; }
+.band.neutral, .bar.neutral, .dot.neutral { fill: #9c9c9c; }
+}
+</style>
+<rect class="bg" width="880" height="436"/>
+<text x="24" y="30" class="title" text-anchor="start">Training throughput</text>
+<text x="24" y="50" class="sub" text-anchor="start">Steady-state agent steps per second, per run</text>
+<circle cx="29" cy="70" r="4.5" class="dot s1"/>
+<text x="40" y="74" class="label" text-anchor="start">MetalPuffer · M4</text>
+<text x="169.52" y="74" class="label" text-anchor="start">PufferLib · RTX 5090: pending: not measured yet</text>
+<line x1="210" y1="354" x2="770" y2="354" class="axis"/>
+<line x1="210" y1="96" x2="210" y2="354" class="grid"/>
+<text x="210" y="369" class="tick" text-anchor="middle">0</text>
+<line x1="350" y1="96" x2="350" y2="354" class="grid"/>
+<text x="350" y="369" class="tick" text-anchor="middle">2</text>
+<line x1="490" y1="96" x2="490" y2="354" class="grid"/>
+<text x="490" y="369" class="tick" text-anchor="middle">4</text>
+<line x1="630" y1="96" x2="630" y2="354" class="grid"/>
+<text x="630" y="369" class="tick" text-anchor="middle">6</text>
+<line x1="770" y1="96" x2="770" y2="354" class="grid"/>
+<text x="770" y="369" class="tick" text-anchor="middle">8</text>
+<text x="490" y="387" class="note" text-anchor="middle">million agent steps per second, steady state</text>
+<text x="24" y="111" class="label" text-anchor="start">Track A: matched</text>
+<text x="38" y="136" class="note" text-anchor="start">MetalPuffer · M4</text>
+<g><title>MetalPuffer · M4, Track A: matched, seed 101: 5.550 M steps/s</title><circle cx="598.48" cy="126" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 102: 5.613 M steps/s</title><circle cx="602.93" cy="129" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 103: 5.586 M steps/s</title><circle cx="601.04" cy="132" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 104: 5.506 M steps/s</title><circle cx="595.44" cy="135" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 105: 5.437 M steps/s</title><circle cx="590.62" cy="138" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 106: 5.595 M steps/s</title><circle cx="601.63" cy="126" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 107: 5.610 M steps/s</title><circle cx="602.7" cy="129" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 108: 5.612 M steps/s</title><circle cx="602.85" cy="132" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 109: 5.539 M steps/s</title><circle cx="597.7" cy="135" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 110: 5.602 M steps/s</title><circle cx="602.17" cy="138" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 111: 5.604 M steps/s</title><circle cx="602.26" cy="126" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 112: 5.589 M steps/s</title><circle cx="601.2" cy="129" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 113: 5.590 M steps/s</title><circle cx="601.27" cy="132" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 114: 5.673 M steps/s</title><circle cx="607.11" cy="135" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 115: 5.600 M steps/s</title><circle cx="602" cy="138" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 116: 5.601 M steps/s</title><circle cx="602.08" cy="126" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 117: 5.634 M steps/s</title><circle cx="604.37" cy="129" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 118: 5.719 M steps/s</title><circle cx="610.36" cy="132" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 119: 5.648 M steps/s</title><circle cx="605.39" cy="135" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 120: 5.639 M steps/s</title><circle cx="604.7" cy="138" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 121: 5.682 M steps/s</title><circle cx="607.74" cy="126" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 122: 5.612 M steps/s</title><circle cx="602.86" cy="129" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 123: 5.595 M steps/s</title><circle cx="601.64" cy="132" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 124: 5.750 M steps/s</title><circle cx="612.47" cy="135" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 125: 5.732 M steps/s</title><circle cx="611.27" cy="138" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 126: 5.559 M steps/s</title><circle cx="599.1" cy="126" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 127: 5.707 M steps/s</title><circle cx="609.5" cy="129" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 128: 5.652 M steps/s</title><circle cx="605.64" cy="132" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 129: 5.610 M steps/s</title><circle cx="602.73" cy="135" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Track A: matched, seed 130: 5.582 M steps/s</title><circle cx="600.72" cy="138" r="4.5" class="dot faint s1"/></g>
+<rect x="601.29" y="127" width="3.42" height="10" rx="2" class="bar s1"/>
+<line x1="603" y1="124" x2="603" y2="140" class="mean"/>
+<text x="778" y="136" class="label" text-anchor="start">5.61 M/s</text>
+<text x="38" y="164" class="note" text-anchor="start">PufferLib · RTX 5090</text>
+<text x="218" y="164" class="note" text-anchor="start">pending: not measured yet</text>
+<text x="24" y="201" class="label" text-anchor="start">Defaults</text>
+<text x="38" y="226" class="note" text-anchor="start">MetalPuffer · M4</text>
+<g><title>MetalPuffer · M4, Defaults, seed 101: 1.063 M steps/s</title><circle cx="284.39" cy="216" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 102: 1.056 M steps/s</title><circle cx="283.95" cy="219" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 103: 1.038 M steps/s</title><circle cx="282.63" cy="222" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 104: 1.044 M steps/s</title><circle cx="283.07" cy="225" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 105: 1.062 M steps/s</title><circle cx="284.36" cy="228" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 106: 1.052 M steps/s</title><circle cx="283.63" cy="216" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 107: 1.047 M steps/s</title><circle cx="283.27" cy="219" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 108: 1.061 M steps/s</title><circle cx="284.26" cy="222" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 109: 1.056 M steps/s</title><circle cx="283.89" cy="225" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 110: 1.032 M steps/s</title><circle cx="282.27" cy="228" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 111: 1.046 M steps/s</title><circle cx="283.2" cy="216" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 112: 1.055 M steps/s</title><circle cx="283.86" cy="219" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 113: 1.045 M steps/s</title><circle cx="283.14" cy="222" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 114: 1.043 M steps/s</title><circle cx="283.01" cy="225" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 115: 1.031 M steps/s</title><circle cx="282.18" cy="228" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 116: 1.070 M steps/s</title><circle cx="284.91" cy="216" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 117: 1.065 M steps/s</title><circle cx="284.58" cy="219" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 118: 1.067 M steps/s</title><circle cx="284.71" cy="222" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 119: 1.058 M steps/s</title><circle cx="284.08" cy="225" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 120: 1.036 M steps/s</title><circle cx="282.55" cy="228" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 121: 1.033 M steps/s</title><circle cx="282.28" cy="216" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 122: 1.032 M steps/s</title><circle cx="282.22" cy="219" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 123: 1.029 M steps/s</title><circle cx="282" cy="222" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 124: 1.051 M steps/s</title><circle cx="283.57" cy="225" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 125: 1.040 M steps/s</title><circle cx="282.8" cy="228" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 126: 1.062 M steps/s</title><circle cx="284.37" cy="216" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 127: 1.072 M steps/s</title><circle cx="285.06" cy="219" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 128: 1.063 M steps/s</title><circle cx="284.4" cy="222" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 129: 1.064 M steps/s</title><circle cx="284.47" cy="225" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Defaults, seed 130: 1.043 M steps/s</title><circle cx="283.03" cy="228" r="4.5" class="dot faint s1"/></g>
+<rect x="283.2" y="217" width="1" height="10" rx="2" class="bar s1"/>
+<line x1="283.54" y1="214" x2="283.54" y2="230" class="mean"/>
+<text x="778" y="226" class="label" text-anchor="start">1.05 M/s</text>
+<text x="38" y="254" class="note" text-anchor="start">PufferLib · RTX 5090</text>
+<text x="218" y="254" class="note" text-anchor="start">pending: not measured yet</text>
+<text x="24" y="291" class="label" text-anchor="start">Tuned (Track B)</text>
+<text x="38" y="316" class="note" text-anchor="start">MetalPuffer · M4</text>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 101: 0.326 M steps/s</title><circle cx="232.79" cy="306" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 102: 0.326 M steps/s</title><circle cx="232.81" cy="309" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 103: 0.323 M steps/s</title><circle cx="232.58" cy="312" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 104: 0.326 M steps/s</title><circle cx="232.83" cy="315" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 105: 0.322 M steps/s</title><circle cx="232.54" cy="318" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 106: 0.328 M steps/s</title><circle cx="232.94" cy="306" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 107: 0.324 M steps/s</title><circle cx="232.69" cy="309" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 108: 0.329 M steps/s</title><circle cx="233.06" cy="312" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 109: 0.326 M steps/s</title><circle cx="232.81" cy="315" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 110: 0.329 M steps/s</title><circle cx="233.05" cy="318" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 111: 0.326 M steps/s</title><circle cx="232.84" cy="306" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 112: 0.330 M steps/s</title><circle cx="233.1" cy="309" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 113: 0.329 M steps/s</title><circle cx="233.06" cy="312" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 114: 0.324 M steps/s</title><circle cx="232.66" cy="315" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 115: 0.329 M steps/s</title><circle cx="233.01" cy="318" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 116: 0.328 M steps/s</title><circle cx="232.94" cy="306" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 117: 0.324 M steps/s</title><circle cx="232.68" cy="309" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 118: 0.334 M steps/s</title><circle cx="233.39" cy="312" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 119: 0.328 M steps/s</title><circle cx="232.93" cy="315" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 120: 0.326 M steps/s</title><circle cx="232.85" cy="318" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 121: 0.333 M steps/s</title><circle cx="233.28" cy="306" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 122: 0.327 M steps/s</title><circle cx="232.92" cy="309" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 123: 0.322 M steps/s</title><circle cx="232.56" cy="312" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 124: 0.329 M steps/s</title><circle cx="233.02" cy="315" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 125: 0.335 M steps/s</title><circle cx="233.46" cy="318" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 126: 0.326 M steps/s</title><circle cx="232.8" cy="306" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 127: 0.331 M steps/s</title><circle cx="233.17" cy="309" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 128: 0.324 M steps/s</title><circle cx="232.67" cy="312" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 129: 0.319 M steps/s</title><circle cx="232.35" cy="315" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, Tuned (Track B), seed 130: 0.324 M steps/s</title><circle cx="232.65" cy="318" r="4.5" class="dot faint s1"/></g>
+<rect x="232.79" y="307" width="1" height="10" rx="2" class="bar s1"/>
+<line x1="232.88" y1="304" x2="232.88" y2="320" class="mean"/>
+<text x="778" y="316" class="label" text-anchor="start">0.33 M/s</text>
+<text x="38" y="344" class="note" text-anchor="start">PufferLib · RTX 5090</text>
+<text x="218" y="344" class="note" text-anchor="start">pending: not measured yet</text>
+<text x="24" y="406" class="note" text-anchor="start">Dots: runs (measured). Bar: 95% t interval of the mean; line and figure: the mean (calculated).</text>
+<text x="24" y="422" class="note" text-anchor="start">Steady state: from the first log point at or after 10% of the budget to the last (BENCHMARK_PLAN.md section 8).</text>
+</svg>

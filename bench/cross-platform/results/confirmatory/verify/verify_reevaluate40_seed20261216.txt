@@ -1,0 +1,2 @@
+bench/cross-platform/runs/metal/confirmatory-20261216: ok
+exit 0
