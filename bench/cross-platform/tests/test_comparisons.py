@@ -14,13 +14,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from analysis import comparisons, stats  # noqa: E402
-from analysis.runs import Checkpoint, Run  # noqa: E402
+from analysis.runs import Checkpoint, Native, Run  # noqa: E402
 
 N_BOOT = 400  # small, so the tests stay fast; the report uses the plan's 20,000
 
 
 def run(engine: str, kind: str, seed: int, *, sps: float = 1e6, wall: float = 50.0, crossing: float | None = None,
-        final: float | None = 50.0, completed: bool = True) -> Run:
+        final: float | None = 50.0, completed: bool = True, native: Native | None = None) -> Run:
     """A run whose single checkpoint scores 100 at `crossing` seconds after launch, or 0 when crossing is None."""
     budget = 1_000_000
     points = ((100_000, 0.1 * budget / sps), (budget, budget / sps))
@@ -29,7 +29,13 @@ def run(engine: str, kind: str, seed: int, *, sps: float = 1e6, wall: float = 50
     return Run(job_id=f"{kind}-s{seed}", engine=engine, kind=kind, seed=seed, batch=1, budget_steps=budget,
                launch_wall=1000.0, exit_wall=1000.0 + wall, wall_s=wall, returncode=0 if completed else -9,
                killed_reason=None if completed else "wall limit", user_cpu_s=1.0, sys_cpu_s=1.0, max_rss_bytes=1,
-               peak_footprint_bytes=None, log_points=points, engine_metrics={}, checkpoints=cks, final_score=final)
+               peak_footprint_bytes=None, log_points=points, engine_metrics={}, checkpoints=cks, final_score=final,
+               native=native)
+
+
+def native(score: float | None, diverged: int = 1000, median_step: int = 3) -> Native:
+    """A native evaluation over 1,024 envs."""
+    return Native(score=score, reference_score=50.0, envs=1024, diverged=diverged, median_step=median_step)
 
 
 class ThroughputTest(unittest.TestCase):
@@ -107,6 +113,10 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual([t["p_holm"] for t in got], stats.holm([0.01, 0.04]) + [0.03])
         self.assertNotIn("p_holm", tests[0])  # the input is left as it was
 
+    def test_a_family_whose_tests_all_lack_a_p_value_is_left_unadjusted(self) -> None:
+        tests = [{"family": "pending", "p": None}, {"family": "pending", "p": None}, {"family": "f2", "p": 0.03}]
+        self.assertEqual([t["p_holm"] for t in comparisons.with_holm(tests)], [None, None, 0.03])
+
 
 class EngineSummaryTest(unittest.TestCase):
     def test_each_arm_is_described_on_its_own(self) -> None:
@@ -155,6 +165,54 @@ class CrossEngineTest(unittest.TestCase):
         tuned = [t for t in got["tests"] if t["name"].startswith("tuned")]
         self.assertEqual(len(tuned), 4)
         self.assertTrue(all(t["p"] is None and t["p_holm"] is None for t in tuned))
+
+
+class NativeTest(unittest.TestCase):
+    """Amendment 5: native scores are described per arm and compared as a sensitivity analysis, outside Holm."""
+
+    def test_an_arm_is_described_by_its_native_scores_and_their_difference_from_the_evaluator(self) -> None:
+        arm = [run("metalpuffer", "tuned", s, final=50.0 + s, native=native(48.0 + s, diverged=1000 + s,
+                                                                            median_step=3 + s))
+               for s in range(5)]
+        got = comparisons.describe_engine(arm, n_boot=N_BOOT)["tuned"]["native"]
+        self.assertEqual(got["n"], 5)
+        self.assertAlmostEqual(got["score"]["describe"]["mean"], 50.0)
+        self.assertAlmostEqual(got["minus_evaluator"]["describe"]["mean"], -2.0)
+        self.assertAlmostEqual(got["never_diverged_share"]["describe"]["mean"], 22 / 1024)
+        self.assertEqual(got["median_divergence_step"]["describe"]["median"], 5)
+
+    def test_an_arm_without_native_scores_has_none(self) -> None:
+        arm = [run("metalpuffer", "tuned", s) for s in range(3)]
+        self.assertIsNone(comparisons.describe_engine(arm, n_boot=N_BOOT)["tuned"]["native"])
+
+    def test_an_unscorable_native_evaluation_is_counted_as_missing(self) -> None:
+        arm = [run("metalpuffer", "tuned", s, native=native(48.0 + s)) for s in range(3)]
+        arm.append(run("metalpuffer", "tuned", 9, native=Native(None, None, None, None, None)))
+        got = comparisons.describe_engine(arm, n_boot=N_BOOT)["tuned"]["native"]
+        self.assertEqual((got["n"], got["score"]["missing"], got["minus_evaluator"]["missing"]), (4, 1, 1))
+
+    def both(self, cuda_native: bool = True) -> dict:
+        metal = [run("metalpuffer", kind, s, native=native(48.0 + s)) for kind in ("track_a", "defaults", "tuned")
+                 for s in range(5)]
+        cuda = [run("pufferlib", kind, s, native=native(50.0 + s) if cuda_native else None)
+                for kind in ("track_a", "defaults", "tuned") for s in range(5)]
+        return comparisons.cross_engine(metal, cuda, n_boot=N_BOOT)
+
+    def test_native_final_scores_are_compared_outside_the_holm_families(self) -> None:
+        got = self.both()
+        arms = got["native_final_score"]["arms"]
+        self.assertEqual(sorted(arms), ["defaults", "tuned"])
+        self.assertEqual(arms["tuned"]["n"], [5, 5])
+        self.assertAlmostEqual(arms["tuned"]["margin"], 0.05 * 52.0)  # 5% of PufferLib defaults' native mean
+        self.assertLess(arms["tuned"]["welch"]["p"], 0.2)
+        self.assertIn("sensitivity", got["native_final_score"]["label"])
+        self.assertEqual(len(got["tests"]), 10)
+        self.assertFalse(any("native" in t["name"] for t in got["tests"]))
+
+    def test_the_native_comparison_waits_for_native_scores_on_both_sides(self) -> None:
+        arms = self.both(cuda_native=False)["native_final_score"]["arms"]
+        self.assertEqual(arms["tuned"]["status"], "pending")
+        self.assertIn("PufferLib", arms["tuned"]["reason"])
 
 
 class PendingTest(unittest.TestCase):

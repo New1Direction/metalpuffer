@@ -55,6 +55,16 @@ def write_evals(run_dir: Path, scores: list[float | None], final: float | None =
     (run_dir / "evals.json").write_text(json.dumps({"checkpoints": cks, "final_eval": final_eval}))
 
 
+def write_native(run_dir: Path, native: float, reference: float, diverged: int, median_step: int | None,
+                 envs: int = 1024) -> None:
+    """native.json as runner/native_eval.py writes it, reduced to what the analysis reads."""
+    def side(mean: float) -> dict:
+        return {"episodes": envs, "score_mean": mean}
+    (run_dir / "native.json").write_text(json.dumps({
+        "report": {"result": {"reference": side(reference), "native": side(native)}},
+        "divergence": {"envs": envs, "diverged": diverged, "median_step": median_step}}))
+
+
 class MetalRunTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -107,6 +117,21 @@ class MetalRunTest(unittest.TestCase):
         run = self.load()
         self.assertEqual(run.final_score, 40.0)
         self.assertEqual([c.score for c in run.checkpoints], [5.0, 25.0, 60.0, 55.0, 120.0])
+
+    def test_a_native_evaluation_is_read_with_its_divergence(self) -> None:
+        write_native(self.dir, native=38.5, reference=40.0, diverged=1000, median_step=3)
+        native = self.load().native
+        self.assertEqual((native.score, native.reference_score), (38.5, 40.0))
+        self.assertEqual((native.envs, native.diverged, native.median_step), (1024, 1000, 3))
+
+    def test_a_run_without_a_native_evaluation_has_none(self) -> None:
+        self.assertIsNone(self.load().native)
+
+    def test_an_unscorable_native_evaluation_has_no_score(self) -> None:
+        (self.dir / "native.json").write_text(json.dumps({"report": {"error": "nonfinite_logits"},
+                                                          "divergence": None}))
+        native = self.load().native
+        self.assertEqual((native.score, native.reference_score, native.envs), (None, None, None))
 
     def test_a_checkpoint_without_a_score_never_reaches_a_threshold(self) -> None:
         write_evals(self.dir, [5.0, None, None], final=None)

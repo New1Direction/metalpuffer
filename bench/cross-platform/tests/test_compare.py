@@ -84,11 +84,26 @@ def cuda_run(session: Path, kind: str, seed: int, sps: float, scores: list[float
         evals_json(run_dir, sps, scores)
 
 
-def fill(session: Path, make, sps: float) -> None:
+def native_json(run_dir: Path, minus_evaluator: float) -> None:
+    """native.json as runner/native_eval.py writes it: the native score is the evaluator's final score plus
+    minus_evaluator, and 1,000 of the 1,024 envs diverged, at a median step of 3."""
+    final = json.loads((run_dir / "evals.json").read_text())["final_eval"]["result"]["score_mean"]
+    def side(mean: float) -> dict:
+        return {"episodes": 1024, "score_mean": mean}
+    (run_dir / "native.json").write_text(json.dumps({
+        "report": {"result": {"reference": side(final), "native": side(final + minus_evaluator)}},
+        "divergence": {"envs": 1024, "diverged": 1000, "median_step": 3}}))
+
+
+def fill(session: Path, make, sps: float, native_shift: float | None = 0.0) -> None:
+    """Four seeds of each arm; each Track C run has a native evaluation whose score is its evaluator's plus
+    native_shift, give or take 0.5 (none when native_shift is None)."""
     for seed in range(101, 105):
         make(session, "track_a", seed, sps * (1 + seed / 1000))
         for kind in ("defaults", "tuned"):
             make(session, kind, seed, sps * 0.9, [5.0, 25.0 + seed % 3, 60.0, 110.0 + seed])
+            if native_shift is not None:
+                native_json(session / f"{kind}-s{seed}", native_shift + (0.5 if seed % 2 else -0.5))
 
 
 def power_capture(start: float, end: float, milliwatts: int) -> str:
@@ -198,6 +213,89 @@ class CompareTest(unittest.TestCase):
         rows = (out / "model_size.csv").read_text().splitlines()[1:]
         self.assertEqual([r.split(",")[:3] for r in rows], [["metalpuffer", "32", "301"], ["metalpuffer", "32", "302"],
                                                              ["metalpuffer", "64", "301"], ["metalpuffer", "64", "302"]])
+
+    def test_native_evaluations_are_described_and_compared_as_a_sensitivity_analysis(self) -> None:
+        fill(self.cuda, cuda_run, 40e6)
+        got = compare.analyse(self.metal, self.cuda, n_boot=200)
+        native = got["metalpuffer"]["arms"]["tuned"]["native"]
+        self.assertEqual(native["n"], 4)
+        self.assertAlmostEqual(native["minus_evaluator"]["describe"]["mean"], 0.0)
+        self.assertIn("welch", got["comparison"]["native_final_score"]["arms"]["tuned"])
+        rows = compare.summary_markdown(got).splitlines()
+        compared = [r for r in rows if r.startswith("| tuned: native final score, MetalPuffer - PufferLib")]
+        self.assertEqual(len(compared), 1)
+        self.assertIn("unadjusted", compared[0])
+        self.assertTrue(compared[0].endswith("| calculated |"), compared)
+        for what, label in (("native final score", "measured"), ("native minus evaluator final score", "calculated"),
+                            ("share of envs never diverged", "measured"), ("median divergence step", "measured")):
+            row = [r for r in rows if r.startswith(f"| MetalPuffer (M4), tuned: {what} |")]
+            self.assertEqual(len(row), 1, what)
+            self.assertTrue(row[0].endswith(f"| {label} |"), row)
+
+    def test_native_evaluations_not_yet_run_are_pending(self) -> None:
+        metal = Path(self.tmp.name) / "metal-no-native"
+        fill(metal, metal_run, 20e6, native_shift=None)
+        rows = compare.summary_markdown(compare.analyse(metal, None, n_boot=200)).splitlines()
+        self.assertIn("| MetalPuffer (M4), tuned: native final score | pending | pending |", rows)
+        self.assertFalse(any(r.startswith("| MetalPuffer (M4), track_a: native") for r in rows))
+
+    def test_an_engine_whose_native_scores_differ_from_the_evaluator_is_marked_beside_its_evaluator_results(
+            self) -> None:
+        for seed in range(101, 105):  # only the tuned arm's native scores are lower
+            native_json(self.metal / f"tuned-s{seed}", -5.0 + (0.5 if seed % 2 else -0.5))
+        fill(self.cuda, cuda_run, 40e6)
+        rows = compare.summary_markdown(compare.analyse(self.metal, self.cuda, n_boot=200)).splitlines()
+        def marked(prefix: str) -> list[bool]:
+            found = [r for r in rows if r.startswith(prefix)]
+            self.assertTrue(found, prefix)
+            return ["amendment 5" in r and "tuned" in r.split("|")[2] for r in found]
+        self.assertEqual(marked("| MetalPuffer (M4), tuned: final score |"), [True])
+        self.assertEqual(marked("| MetalPuffer (M4), defaults: final score |"), [True])  # every arm of the engine
+        self.assertTrue(all(marked("| MetalPuffer (M4), defaults: reached")))
+        self.assertTrue(all(marked("| defaults T=")))  # and the comparisons that use its evaluator scores
+        self.assertTrue(all(marked("| defaults: final score, MetalPuffer - PufferLib")))
+        self.assertEqual(marked("| PufferLib (RTX 5090), tuned: final score |"), [False])
+        self.assertFalse(any(marked("| MetalPuffer (M4), track_a: steady_sps")))  # not evaluator-based
+        self.assertFalse(any(marked("| tuned: native final score, MetalPuffer - PufferLib")))
+
+    def flag(self, runs: list[str], gpu_overlap: list[str]) -> None:
+        (self.metal / "flagged_runs.json").write_text(json.dumps({"amendment": 6, "rule": "launched before the cutoff",
+                                                                  "runs": runs, "gpu_overlap": gpu_overlap}))
+
+    def test_flagged_runs_are_also_left_out_of_every_metal_throughput_and_timing_result(self) -> None:
+        for seed in (101, 102):  # the flagged runs are slower
+            for kind in ("track_a", "tuned"):
+                for path in sorted((self.metal / f"{kind}-s{seed}").iterdir(), reverse=True):
+                    path.unlink()
+                (self.metal / f"{kind}-s{seed}").rmdir()
+            metal_run(self.metal, "track_a", seed, 10e6)
+            metal_run(self.metal, "tuned", seed, 9e6, [5.0, 25.0, 60.0, 110.0 + seed])
+            native_json(self.metal / f"tuned-s{seed}", 0.5 if seed % 2 else -0.5)
+        self.flag(["track_a-s101", "track_a-s102", "tuned-s101", "tuned-s102"], ["tuned-s102"])
+        fill(self.cuda, cuda_run, 40e6)
+        got = compare.analyse(self.metal, self.cuda, n_boot=200)
+        flagged = got["metalpuffer"]["flagged"]
+        self.assertEqual((flagged["runs"], flagged["gpu_overlap"]), (["track_a-s101", "track_a-s102", "tuned-s101",
+                                                                      "tuned-s102"], ["tuned-s102"]))
+        kept = flagged["without"]["arms"]["track_a"]["rates"]["steady_sps"]["describe"]
+        self.assertEqual(kept["n"], 2)
+        self.assertAlmostEqual(kept["mean"], 20e6 * (1 + 103.5 / 1000), delta=1.0)
+        self.assertEqual(got["metalpuffer"]["arms"]["track_a"]["n"], 4)  # the primary analysis keeps every run
+        ratio = flagged["without"]["comparison"]["throughput"]["steady_sps"]["ratio_of_means"]
+        self.assertGreater(ratio, got["comparison"]["throughput"]["steady_sps"]["ratio_of_means"])
+        self.assertIn("time_to_threshold", flagged["without"]["comparison"])
+        self.assertNotIn("final_score", flagged["without"]["comparison"])
+        rows = [r for r in compare.summary_markdown(got).splitlines() if "without the 4 flagged runs" in r]
+        self.assertTrue(any(r.startswith("| MetalPuffer (M4), track_a: steady_sps") for r in rows), rows)
+        self.assertTrue(any(r.startswith("| Track A steady_sps: MetalPuffer / PufferLib") and "unadjusted" in r
+                            for r in rows), rows)
+        self.assertTrue(any(r.startswith("| tuned T=") for r in rows), rows)
+        self.assertFalse(any("final score" in r for r in rows), rows)
+
+    def test_a_flagged_run_that_is_not_in_the_session_is_refused(self) -> None:
+        self.flag(["track_a-s999"], [])
+        with self.assertRaisesRegex(SystemExit, "track_a-s999"):
+            compare.analyse(self.metal, None, n_boot=200)
 
     def test_the_analysis_is_strict_json(self) -> None:
         got = compare.analyse(self.metal, None, n_boot=200)

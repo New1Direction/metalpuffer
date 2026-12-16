@@ -23,7 +23,7 @@ import argparse
 import json
 import math
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 XP = Path(__file__).resolve().parent
@@ -57,6 +57,18 @@ TIMING_ROWS = (("rollout_ms", "rollout time per rollout (ms)", lambda x: f"{x:.2
                ("optimizer_samples_per_s", "optimizer samples per second", lambda x: f"{x / 1e6:.2f}M",
                 "calculated", "calculated"))
 TIMING_DETAIL = ("source", "rollout_parts")  # per-run detail kept in analysis.json, not summarized
+# Amendment 5's rows for each Track C arm: (key of the arm's "native" summary, what, label).
+NATIVE_ROWS = (("score", "native final score", "measured"),
+               ("minus_evaluator", "native minus evaluator final score", "calculated"),
+               ("never_diverged_share", "share of envs never diverged", "measured"),
+               ("median_divergence_step", "median divergence step", "measured"))
+SHORT_NAMES = {"metalpuffer": "MetalPuffer", "pufferlib": "PufferLib"}
+FLAGGED_FILE = "flagged_runs.json"  # amendments 6 and 7: the session's runs flagged for activity on the machine
+FLAGGED_LABEL = ("sensitivity analysis (amendments 6 and 7): the Metal throughput and time-to-threshold results without "
+                 "the flagged runs, p values unadjusted; also the package energy, which the amendments do not name but "
+                 "whose package power includes the activity")
+PACKAGE_KEYS = ("package_energy_j", "package_j_per_m_steps", "mean_package_w")
+Row = tuple[str, str, str]
 PENDING = {"status": "pending", "reason": "this platform has not run yet"}
 
 
@@ -85,6 +97,13 @@ def _load(session: Path) -> runs.Session:
     return runs.load_session(session, budget_for=lambda batch: jobs.budget_steps(tracks, batch))
 
 
+def _by_kind(per_run: dict[str, dict], loaded: Sequence[runs.Run], keep: Callable[[str], bool]) -> dict:
+    """For each kind of run, the summary over its runs of the per-run values whose keys keep accepts."""
+    return {kind: resources.summarize([{k: v for k, v in per_run[r.job_id].items() if keep(k)}
+                                       for r in loaded if r.kind == kind])
+            for kind in sorted({r.kind for r in loaded})}
+
+
 def describe_side(session: Path, engine: str, n_boot: int, seed: int,
                   power: list[powermetrics.Sample] | None = None) -> tuple[dict, list[runs.Run]]:
     loaded = _load(session)
@@ -94,14 +113,10 @@ def describe_side(session: Path, engine: str, n_boot: int, seed: int,
     per_run = {r.job_id: resources.cuda_resources(r, session / r.job_id) if engine == "pufferlib"
                else resources.metal_resources(r, power) for r in loaded.runs}
     per_run_timing = {r.job_id: timing.breakdown(r) for r in loaded.runs}
-    kinds = sorted({r.kind for r in loaded.runs})
     side = {"status": "measured", "session": session.name, "interrupted": loaded.interrupted,
             "arms": comparisons.describe_engine(loaded.runs, n_boot, seed),
-            "resources": {k: resources.summarize([per_run[r.job_id] for r in loaded.runs if r.kind == k])
-                          for k in kinds},
-            "timing": {k: resources.summarize([{key: v for key, v in per_run_timing[r.job_id].items()
-                                                if key not in TIMING_DETAIL}
-                                               for r in loaded.runs if r.kind == k]) for k in kinds},
+            "resources": _by_kind(per_run, loaded.runs, lambda k: True),
+            "timing": _by_kind(per_run_timing, loaded.runs, lambda k: k not in TIMING_DETAIL),
             "sustained": _sustained(list(loaded.runs)), "per_run_resources": per_run,
             "per_run_timing": per_run_timing}
     return side, list(loaded.runs)
@@ -124,7 +139,43 @@ def analyse(metal: Path | None, cuda: Path | None, n_boot: int = comparisons.N_B
     if capture is not None and out["metalpuffer"] is not PENDING:
         out["metalpuffer"]["power_capture"] = capture
     out["comparison"] = comparisons.cross_engine(loaded["metalpuffer"], loaded["pufferlib"], n_boot, seed)
+    flagged = _flagged(metal, loaded["metalpuffer"]) if metal is not None else None
+    if flagged is not None:
+        without = _without(set(flagged["runs"]), out["metalpuffer"], loaded, n_boot, seed)
+        out["metalpuffer"] = {**out["metalpuffer"], "flagged": {**flagged, "without": without}}
     return out
+
+
+def _flagged(session: Path, loaded: Sequence[runs.Run]) -> dict | None:
+    """The session's flagged runs (amendments 6 and 7), checked against the runs it holds; None when it flags
+    none."""
+    path = session / FLAGGED_FILE
+    if not path.exists():
+        return None
+    doc = json.loads(path.read_text())
+    flagged, overlap = list(doc["runs"]), list(doc.get("gpu_overlap", []))
+    absent = sorted(set(flagged) - {r.job_id for r in loaded})
+    if absent:
+        raise SystemExit(f"{path} flags runs that {session.name} does not hold: {', '.join(absent)}")
+    stray = sorted(set(overlap) - set(flagged))
+    if stray:
+        raise SystemExit(f"{path}: gpu_overlap names runs that are not flagged: {', '.join(stray)}")
+    return {"rule": doc["rule"], "runs": flagged, "gpu_overlap": overlap}
+
+
+def _without(flagged: set[str], side: dict, loaded: dict[str, list[runs.Run]], n_boot: int, seed: int) -> dict:
+    """Amendment 6: the Metal throughput and time-to-threshold results again, without the flagged runs, and the
+    package energy. The comparison keeps only those results; its p values are unadjusted."""
+    kept = [r for r in loaded["metalpuffer"] if r.job_id not in flagged]
+    comparison = comparisons.cross_engine(kept, loaded["pufferlib"], n_boot, seed)
+    if comparison["status"] == "calculated":
+        comparison = {k: comparison[k] for k in ("status", "a", "b", "throughput", "time_to_threshold")}
+    arms = {kind: {k: arm[k] for k in ("n", "completed", "rates", "thresholds")}
+            for kind, arm in comparisons.describe_engine(kept, n_boot, seed).items()}
+    return {"label": FLAGGED_LABEL, "n_kept": len(kept), "arms": arms,
+            "timing": _by_kind(side["per_run_timing"], kept, lambda k: k not in TIMING_DETAIL),
+            "resources": _by_kind(side["per_run_resources"], kept, lambda k: k in PACKAGE_KEYS),
+            "comparison": comparison}
 
 
 def draw_charts(metal: Path | None, cuda: Path | None, analysis: dict, out: Path, metal_sizes: Path | None = None,
@@ -187,41 +238,88 @@ def _described(label: str, summary: dict, fmt: Callable[[float], str], what: str
     return label, " ".join(value.split()), "measured"
 
 
-def _summary_rows(prefix: str, summary: dict, specs: tuple | list) -> list[tuple[str, str, str]]:
+def _summary_rows(prefix: str, summary: dict, specs: tuple | list, suffix: str = "") -> list[Row]:
     """One row per (key, what, format, label) in specs that the summary has: its median and IQR over the runs, or
     pending when every run lacks it."""
     rows = []
     for key, what, fmt, label in specs:
         d = summary.get(key)
         if d and d["n"]:
-            rows.append((f"{prefix}: {what}", f"median {fmt(d['median'])}, IQR {fmt(d['q25'])} to "
+            rows.append((f"{prefix}: {what}{suffix}", f"median {fmt(d['median'])}, IQR {fmt(d['q25'])} to "
                          f"{fmt(d['q75'])}, n = {d['n']}, {d['missing']} without it", label))
         elif d:
-            rows.append((f"{prefix}: {what}", f"missing for all {d['missing']} runs", "pending"))
+            rows.append((f"{prefix}: {what}{suffix}", f"missing for all {d['missing']} runs", "pending"))
     return rows
 
 
-def _engine_rows(analysis: dict, engine: str) -> list[tuple[str, str, str]]:
+def _rate_rows(prefix: str, arm: dict, suffix: str = "") -> list[Row]:
+    return [row for metric, summary in arm["rates"].items()
+            if (row := _described(f"{prefix}: {metric}{suffix}", summary, _rate, "without it"))]
+
+
+def _threshold_rows(prefix: str, arm: dict, note: str, suffix: str = "") -> list[Row]:
+    rows = []
+    for t in arm["thresholds"]:
+        median = t["km_median"]["median"]
+        rows.append((f"{prefix}: reached {t['threshold']:g}, Kaplan-Meier median time{suffix}",
+                     f"{t['reached']}/{t['n']}, median {'not reached' if median is None else f'{median:.1f} s'}"
+                     f"{note}", "calculated"))
+    return rows
+
+
+def _native_rows(prefix: str, native: dict | None) -> list[Row]:
+    """Amendment 5's rows for one Track C arm, or a pending row while it has no native evaluation."""
+    if native is None:
+        return [(f"{prefix}: native final score", "pending", "pending")]
+    rows = []
+    for key, what, label in NATIVE_ROWS:
+        row = _described(f"{prefix}: {what}", native[key], _num, "without it")
+        rows.append((row[0], row[1], label) if row
+                    else (f"{prefix}: {what}", f"missing for all {native[key]['missing']} runs", "pending"))
+    return rows
+
+
+def _native_marks(analysis: dict) -> dict[str, str]:
+    """Amendment 5: for each engine with an arm whose native minus evaluator final score has a 95% interval that
+    excludes 0, the note that goes beside every evaluator-based result of that engine."""
+    marks = {}
+    for engine, short in SHORT_NAMES.items():
+        side = analysis[engine]
+        if side["status"] == "pending":
+            continue
+        arms = []
+        for kind, arm in side["arms"].items():
+            ci = (arm.get("native") or {}).get("minus_evaluator", {}).get("mean_ci95")
+            if isinstance(ci, (list, tuple)) and (ci[0] > 0 or ci[1] < 0):
+                arms.append(kind)
+        if arms:
+            marks[engine] = (f"; amendment 5: {short} {' and '.join(arms)} native scores differ from the evaluator's "
+                             f"(95% interval excludes 0)")
+    return marks
+
+
+def _timing_specs(engine: str) -> list[tuple]:
+    return [(key, what, fmt, metal if engine == "metalpuffer" else puffer)
+            for key, what, fmt, metal, puffer in TIMING_ROWS]
+
+
+def _engine_rows(analysis: dict, engine: str, marks: dict[str, str]) -> list[Row]:
     side, name = analysis[engine], NAMES[engine]
     if side["status"] == "pending":
         return [(f"{name}: every measurement", "pending", "pending")]
+    note = marks.get(engine, "")
     rows = []
     for kind, arm in side["arms"].items():
-        rows += [row for metric, summary in arm["rates"].items()
-                 if (row := _described(f"{name}, {kind}: {metric}", summary, _rate, "without it"))]
+        rows += _rate_rows(f"{name}, {kind}", arm)
         if final := _described(f"{name}, {kind}: final score", arm["final_score"], _num, "without a score"):
-            rows.append(final)
-        for t in arm["thresholds"]:
-            median = t["km_median"]["median"]
-            rows.append((f"{name}, {kind}: reached {t['threshold']:g}, Kaplan-Meier median time",
-                         f"{t['reached']}/{t['n']}, median {'not reached' if median is None else f'{median:.1f} s'}",
-                         "calculated"))
+            rows.append((final[0], final[1] + note, final[2]))
+        rows += _threshold_rows(f"{name}, {kind}", arm, note)
+        if kind in comparisons.ARMS:
+            rows += _native_rows(f"{name}, {kind}", arm.get("native"))
     for kind, summary in side["resources"].items():
         rows += _summary_rows(f"{name}, {kind}", summary, RESOURCE_ROWS)
-    labelled = [(key, what, fmt, metal if engine == "metalpuffer" else puffer)
-                for key, what, fmt, metal, puffer in TIMING_ROWS]
     for kind, summary in side.get("timing", {}).items():
-        rows += _summary_rows(f"{name}, {kind}", summary, labelled)
+        rows += _summary_rows(f"{name}, {kind}", summary, _timing_specs(engine))
     sustained = side.get("sustained")
     if sustained and sustained["last_over_first"] is not None:
         rows.append((f"{name}: sustained block, last run's rate over the first's",
@@ -229,43 +327,108 @@ def _engine_rows(analysis: dict, engine: str) -> list[tuple[str, str, str]]:
     return rows
 
 
-def _comparison_rows(analysis: dict) -> list[tuple[str, str, str]]:
-    comparison = analysis["comparison"]
-    if comparison["status"] == "pending":
-        return [("MetalPuffer against PufferLib: every comparison", "pending", "pending")]
+PText = Callable[[str, dict], str]  # (the test's name in "tests", its result) -> how its p value is shown
+
+
+def _throughput_rows(throughput: dict, p_text: PText, suffix: str = "") -> list[Row]:
     rows = []
-    for metric, c in comparison["throughput"].items():
+    for metric, c in throughput.items():
         if "ratio_of_means" in c:
-            rows.append((f"Track A {metric}: MetalPuffer / PufferLib (BCa 95%)",
+            rows.append((f"Track A {metric}: MetalPuffer / PufferLib (BCa 95%){suffix}",
                          f"{c['ratio_of_means']:.3f} {_interval(c['ratio_ci95'], lambda x: f'{x:.3f}')}, "
-                         f"Welch {_p(c['welch'])}, {_holm(analysis, f'track_a {metric} (Welch)')}", "calculated"))
+                         f"Welch {p_text(f'track_a {metric} (Welch)', c['welch'])}", "calculated"))
         else:
-            rows.append((f"Track A {metric}: MetalPuffer / PufferLib", "pending", "pending"))
-    for arm, by_t in comparison["time_to_threshold"].items():
+            rows.append((f"Track A {metric}: MetalPuffer / PufferLib{suffix}", "pending", "pending"))
+    return rows
+
+
+def _rmst_rows(time_to_threshold: dict, p_text: PText, note: str, suffix: str = "") -> list[Row]:
+    rows = []
+    for arm, by_t in time_to_threshold.items():
         if "status" in by_t:
-            rows.append((f"{arm}: time to threshold", "pending", "pending"))
+            rows.append((f"{arm}: time to threshold{suffix}", "pending", "pending"))
             continue
         for t, c in by_t.items():
             r = c["rmst"]
-            rows.append((f"{arm} T={t:g}: RMST MetalPuffer - PufferLib up to {r['tau']:.1f} s",
+            rows.append((f"{arm} T={t:g}: RMST MetalPuffer - PufferLib up to {r['tau']:.1f} s{suffix}",
                          f"{r['diff']:+.2f} s {_interval(r['diff_ci95'], lambda x: f'{x:+.2f}')}, log-rank "
-                         f"{_p(c['logrank'])}, {_holm(analysis, f'{arm} T={t:g} (log-rank)')}", "calculated"))
-    for arm, c in comparison["final_score"].items():
+                         f"{p_text(f'{arm} T={t:g} (log-rank)', c['logrank'])}{note}", "calculated"))
+    return rows
+
+
+def _final_rows(analysis: dict, note: str) -> list[Row]:
+    rows = []
+    for arm, c in analysis["comparison"]["final_score"].items():
         if "welch" not in c:
             rows.append((f"{arm}: final score, MetalPuffer - PufferLib", "pending", "pending"))
             continue
-        tost = c["tost"]
         rows.append((f"{arm}: final score, MetalPuffer - PufferLib (TOST margin +-{c['margin']:.3g})",
                      f"{c['a']['mean'] - c['b']['mean']:+.4g}, Welch {_p(c['welch'])}, "
-                     f"{_holm(analysis, f'{arm} (Welch)')}, TOST {_p(tost)}", "calculated"))
+                     f"{_holm(analysis, f'{arm} (Welch)')}, TOST {_p(c['tost'])}{note}", "calculated"))
     return rows
+
+
+def _native_comparison_rows(native: dict | None) -> list[Row]:
+    """Amendment 5's sensitivity analysis: the final-score comparison on native scores, p values unadjusted."""
+    rows = []
+    for arm, c in (native or {}).get("arms", {}).items():
+        if "welch" not in c:
+            rows.append((f"{arm}: native final score, MetalPuffer - PufferLib", "pending", "pending"))
+            continue
+        rows.append((f"{arm}: native final score, MetalPuffer - PufferLib (sensitivity analysis, TOST margin "
+                     f"+-{c['margin']:.3g})", f"{c['a']['mean'] - c['b']['mean']:+.4g}, Welch {_p(c['welch'])} "
+                     f"unadjusted, TOST {_p(c['tost'])} unadjusted", "calculated"))
+    return rows
+
+
+def _comparison_rows(analysis: dict, marks: dict[str, str]) -> list[Row]:
+    comparison = analysis["comparison"]
+    if comparison["status"] == "pending":
+        return [("MetalPuffer against PufferLib: every comparison", "pending", "pending")]
+    note = "".join(marks.values())
+
+    def holm(name: str, test: dict) -> str:
+        return f"{_p(test)}, {_holm(analysis, name)}"
+
+    return [*_throughput_rows(comparison["throughput"], holm),
+            *_rmst_rows(comparison["time_to_threshold"], holm, note), *_final_rows(analysis, note),
+            *_native_comparison_rows(comparison.get("native_final_score"))]
+
+
+def _flagged_rows(analysis: dict, marks: dict[str, str]) -> list[Row]:
+    """Amendment 6's rows: the Metal results again without the flagged runs, when the session flags any."""
+    side = analysis["metalpuffer"]
+    flagged = side.get("flagged") if side["status"] != "pending" else None
+    if flagged is None:
+        return []
+    without, name = flagged["without"], NAMES["metalpuffer"]
+    suffix, note = f", without the {len(flagged['runs'])} flagged runs", marks.get("metalpuffer", "")
+    rows = []
+    for kind, arm in without["arms"].items():
+        rows += _rate_rows(f"{name}, {kind}", arm, suffix) + _threshold_rows(f"{name}, {kind}", arm, note, suffix)
+    for kind, summary in without["timing"].items():
+        rows += _summary_rows(f"{name}, {kind}", summary, _timing_specs("metalpuffer"), suffix)
+    package = [spec for spec in RESOURCE_ROWS if spec[0] in PACKAGE_KEYS]
+    for kind, summary in without["resources"].items():
+        rows += _summary_rows(f"{name}, {kind}", summary, package, f"{suffix} (not named in amendments 6 and 7)")
+    comparison = without["comparison"]
+    if comparison["status"] == "pending":
+        return [*rows, (f"MetalPuffer against PufferLib{suffix}: every comparison", "pending", "pending")]
+
+    def unadjusted(name: str, test: dict) -> str:
+        return f"{_p(test)} unadjusted"
+
+    return [*rows, *_throughput_rows(comparison["throughput"], unadjusted, suffix),
+            *_rmst_rows(comparison["time_to_threshold"], unadjusted, "".join(marks.values()), suffix)]
 
 
 def summary_markdown(analysis: dict) -> str:
     lines = ["# Confirmatory results", "",
              "Generated by compare.py from analysis.json. Each row is one result with its label.", "",
              "| Metric | Value | Label |", "| --- | --- | --- |"]
-    rows = [*_engine_rows(analysis, "metalpuffer"), *_engine_rows(analysis, "pufferlib"), *_comparison_rows(analysis)]
+    marks = _native_marks(analysis)
+    rows = [*_engine_rows(analysis, "metalpuffer", marks), *_engine_rows(analysis, "pufferlib", marks),
+            *_comparison_rows(analysis, marks), *_flagged_rows(analysis, marks)]
     lines += [f"| {metric} | {value} | {label} |" for metric, value, label in rows]
     return "\n".join(lines) + "\n"
 

@@ -1,4 +1,4 @@
-"""The comparisons of BENCHMARK_PLAN.md section 9 (with amendments 1 and 3), on runs loaded by analysis/runs.py.
+"""The comparisons of BENCHMARK_PLAN.md section 9 (with amendments 1, 3 and 5), on runs loaded by analysis/runs.py.
 
 The unit is the run: one value per run, and runs are independent. Nothing is paired across engines, because a seed
 does not pair two engines (their random streams differ), so every comparison is unpaired. In every two-group function
@@ -29,6 +29,8 @@ PRIMARY_THRESHOLDS = (20.0, 50.0, 100.0)
 SECONDARY_THRESHOLDS = (200.0, 432.0, 864.0)  # described only, never tested
 ARMS = ("defaults", "tuned")
 THROUGHPUT_METRICS = ("steady_sps", "end_to_end_sps")
+NATIVE_LABEL = ("sensitivity analysis (amendment 5): final checkpoints played in each engine's own env; unadjusted p "
+                "values, outside the Holm families")
 
 
 def _tried(fn: Callable[..., object], *args: object, **kwargs: object) -> object:
@@ -137,18 +139,29 @@ def compare_threshold(a: Sequence[Run], b: Sequence[Run], threshold: float, n_bo
                      "diff_ci95": _rmst_diff_ci(a_data, b_data, tau, n_boot, seed)}}
 
 
-def compare_final(a: Sequence[Run], b: Sequence[Run], margin: float, n_boot: int = N_BOOT, seed: int = 0) -> dict:
+def final_score(r: Run) -> float | None:
+    """The evaluator's final score: the primary measure."""
+    return r.final_score
+
+
+def native_score(r: Run) -> float | None:
+    """The final checkpoint's score in its own engine's env (amendment 5)."""
+    return r.native.score if r.native is not None else None
+
+
+def compare_final(a: Sequence[Run], b: Sequence[Run], margin: float, n_boot: int = N_BOOT, seed: int = 0,
+                  value: Callable[[Run], float | None] = final_score) -> dict:
     """Final score, a against b: the tests use the runs that have a score; the runs that have none (amendment 1)
     are counted, and a sensitivity analysis repeats the tests with them scored 0. TOST tests equivalence within
-    +-margin."""
+    +-margin. `value` picks the score: the evaluator's by default, or native_score."""
     def tests(av: list[float], bv: list[float]) -> dict:
         return {"n": [len(av), len(bv)], **_two_samples(av, bv, n_boot, seed),
                 "tost": _tried(stats.tost_welch, bv, av, -margin, margin), "ks": _tried(stats.ks_2samp, bv, av)}
 
-    av, a_missing = stats.drop_missing([r.final_score for r in a])
-    bv, b_missing = stats.drop_missing([r.final_score for r in b])
-    zeros = ([0.0 if r.final_score is None else r.final_score for r in a],
-             [0.0 if r.final_score is None else r.final_score for r in b])
+    a_values, b_values = [value(r) for r in a], [value(r) for r in b]
+    av, a_missing = stats.drop_missing(a_values)
+    bv, b_missing = stats.drop_missing(b_values)
+    zeros = ([0.0 if v is None else v for v in a_values], [0.0 if v is None else v for v in b_values])
     return {**tests(av, bv), "missing": [a_missing, b_missing], "margin": margin,
             "sensitivity_zero": tests(*zeros)}
 
@@ -158,7 +171,8 @@ def with_holm(tests: Sequence[dict]) -> list[dict]:
     adjusted: dict[int, float] = {}
     for family in {t["family"] for t in tests}:
         members = [i for i, t in enumerate(tests) if t["family"] == family and t["p"] is not None]
-        adjusted.update(zip(members, stats.holm([tests[i]["p"] for i in members]), strict=True))
+        if members:  # a family that is wholly pending has nothing to adjust
+            adjusted.update(zip(members, stats.holm([tests[i]["p"] for i in members]), strict=True))
     return [{**t, "p_holm": adjusted.get(i)} for i, t in enumerate(tests)]
 
 
@@ -180,6 +194,29 @@ def _one_sample(values: Sequence[float | None], n_boot: int, seed: int) -> dict:
     return out
 
 
+def _describe_native(group: Sequence[Run], n_boot: int, seed: int) -> dict | None:
+    """Amendment 5, for one arm: native scores, their difference from the evaluator's final scores, the share of
+    envs whose two copies never parted, and the step at which the others did (each run's median). None when no run
+    of the arm was played natively."""
+    played = [r for r in group if r.native is not None]
+    if not played:
+        return None
+
+    def minus_evaluator(r: Run) -> float | None:
+        native = native_score(r)
+        return native - r.final_score if native is not None and r.final_score is not None else None
+
+    def never_diverged(r: Run) -> float | None:
+        n = r.native
+        return (n.envs - n.diverged) / n.envs if n is not None and n.envs and n.diverged is not None else None
+
+    return {"n": len(played), "score": _one_sample([native_score(r) for r in played], n_boot, seed),
+            "minus_evaluator": _one_sample([minus_evaluator(r) for r in played], n_boot, seed),
+            "never_diverged_share": _one_sample([never_diverged(r) for r in played], n_boot, seed),
+            "median_divergence_step": _one_sample([r.native.median_step for r in played if r.native], n_boot,
+                                                  seed)}
+
+
 def describe_engine(runs: Sequence[Run], n_boot: int = N_BOOT, seed: int = 0) -> dict:
     """One engine on its own: rates and final scores per arm, and every threshold of both ladders."""
     out = {}
@@ -188,6 +225,7 @@ def describe_engine(runs: Sequence[Run], n_boot: int = N_BOOT, seed: int = 0) ->
                      "rates": {m: _one_sample([getattr(r, m) for r in group], n_boot, seed)
                                for m in THROUGHPUT_METRICS},
                      "final_score": _one_sample([r.final_score for r in group], n_boot, seed),
+                     "native": _describe_native(group, n_boot, seed),
                      "thresholds": [summarize_threshold(group, t) for t in PRIMARY_THRESHOLDS + SECONDARY_THRESHOLDS]
                      if any(r.checkpoints for r in group) else []}
     return out
@@ -197,6 +235,29 @@ def _pending(metal: dict[str, list[Run]], cuda: dict[str, list[Run]], kind: str)
     """{"status": "pending", ...} when either engine has no runs of this kind yet, else None."""
     missing = [name for name, groups in (("MetalPuffer", metal), ("PufferLib", cuda)) if not groups.get(kind)]
     return {"status": "pending", "reason": f"no {kind} runs yet from {' or '.join(missing)}"} if missing else None
+
+
+def _native_pending(metal: dict[str, list[Run]], cuda: dict[str, list[Run]], kind: str) -> dict | None:
+    """Like _pending, and also pending while either engine's runs of this kind have no native evaluation."""
+    pending = _pending(metal, cuda, kind)
+    if pending is not None:
+        return pending
+    missing = [name for name, groups in (("MetalPuffer", metal), ("PufferLib", cuda))
+               if not any(r.native is not None for r in groups[kind])]
+    return {"status": "pending", "reason": f"no native evaluations yet from {' or '.join(missing)}"} if missing else None
+
+
+def native_final(metal: dict[str, list[Run]], cuda: dict[str, list[Run]], n_boot: int = N_BOOT,
+                 seed: int = 0) -> dict:
+    """Amendment 5: section 9's final-score comparison repeated on native scores, its TOST margin 5% of the
+    PufferLib defaults arm's mean native score. A sensitivity analysis: no Holm family."""
+    defaults, _ = stats.drop_missing([native_score(r) for r in cuda.get("defaults", [])])
+    margin = TOST_MARGIN_SHARE * statistics.fmean(defaults) if defaults else None
+    arms = {arm: _native_pending(metal, cuda, arm)
+            or (compare_final(metal[arm], cuda[arm], margin, n_boot, seed, value=native_score) if margin
+                else {"error": "the PufferLib defaults arm has no native score, so the TOST margin is undefined"})
+            for arm in ARMS}
+    return {"label": NATIVE_LABEL, "arms": arms}
 
 
 def cross_engine(metal_runs: Sequence[Run], cuda_runs: Sequence[Run], n_boot: int = N_BOOT, seed: int = 0) -> dict:
@@ -229,4 +290,5 @@ def cross_engine(metal_runs: Sequence[Run], cuda_runs: Sequence[Run], n_boot: in
                        else {"status": "pending", "reason": f"no {arm} runs yet"} for arm in ARMS}
               for engine, groups in (("metalpuffer", metal), ("pufferlib", cuda))}
     return {"status": "calculated", "a": "metalpuffer", "b": "pufferlib", "throughput": throughput,
-            "time_to_threshold": timing, "final_score": finals, "tests": with_holm(tests), "secondary_ladder": ladder}
+            "time_to_threshold": timing, "final_score": finals, "tests": with_holm(tests), "secondary_ladder": ladder,
+            "native_final_score": native_final(metal, cuda, n_boot, seed)}

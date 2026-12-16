@@ -49,6 +49,17 @@ class Checkpoint:
 
 
 @dataclass(frozen=True)
+class Native:
+    """The run's final checkpoint played in its own engine's env (runner/native_eval.py, BENCHMARK_PLAN.md amendment
+    5). Every field is None when the policy could not be scored."""
+    score: float | None  # mean score over the final protocol's envs, in the engine's own env
+    reference_score: float | None  # the same envs and draws in the reference env
+    envs: int | None
+    diverged: int | None  # envs whose two copies parted
+    median_step: int | None  # the median step after which they parted; None when none did
+
+
+@dataclass(frozen=True)
 class Run:
     job_id: str
     engine: str
@@ -71,6 +82,7 @@ class Run:
     final_score: float | None
     config_args: tuple[str, ...] = ()  # the job's engine arguments beyond the track's own
     resolved: dict = field(default_factory=dict)  # PufferLib: the configuration its run log says it resolved
+    native: Native | None = None  # amendment 5's native evaluation, when the run has one
 
     @property
     def completed(self) -> bool:
@@ -187,6 +199,18 @@ def _evaluations(run_dir: Path) -> tuple[tuple[Checkpoint, ...], float | None]:
     return cks, (final["result"].get("score_mean") if final else None)
 
 
+def _native(run_dir: Path) -> Native | None:
+    path = run_dir / "native.json"
+    if not path.exists():
+        return None
+    doc = json.loads(path.read_text())
+    result, divergence = doc["report"].get("result"), doc.get("divergence")
+    if result is None or divergence is None:
+        return Native(None, None, None, None, None)
+    return Native(result["native"]["score_mean"], result["reference"]["score_mean"], int(divergence["envs"]),
+                  int(divergence["diverged"]), divergence["median_step"])
+
+
 def load_run(run_dir: Path, budget_steps: int) -> Run:
     info = json.loads((run_dir / "job.json").read_text())
     job, rec = info["job"], info["record"]
@@ -202,7 +226,7 @@ def load_run(run_dir: Path, budget_steps: int) -> Run:
                sys_cpu_s=float(rec["sys_cpu_s"]), max_rss_bytes=int(rec["max_rss_bytes"]),
                peak_footprint_bytes=rec.get("peak_footprint_bytes"), log_points=points, engine_metrics=metrics,
                checkpoints=checkpoints, final_score=final_score, config_args=tuple(job.get("config_args", ())),
-               resolved=resolved)
+               resolved=resolved, native=_native(run_dir))
 
 
 @dataclass(frozen=True)
