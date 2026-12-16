@@ -63,7 +63,7 @@ There are four Breakout implementations, and only two of them are the same task.
 
 The parity harness is `parity/breakout_parity.mm`, sharing `parity/parity_core.hpp` with the CUDA harness. It compares the port with `breakout.cu` compiled verbatim for the CPU (`reference/`). Results are in `results/parity/`.
 
-- **Logic.** The reference is given the GPU's `sin`/`cos` values and flushes subnormals to zero, as Apple GPUs do. Under those conditions every compared transition is bit-identical: state, reward, terminal flag and observations, in lockstep, in adversarial edge states and in free-running trajectories.
+- **Logic.** The reference is built with contraction (`-ffp-contract=fast`), because the Metal compiler fuses multiply-adds, is given the GPU's `sin`/`cos` values and flushes subnormals to zero, as Apple GPUs do. Under those conditions every compared transition is bit-identical in state, reward and terminal flag, in lockstep, in adversarial edge states and in free-running trajectories. Observations are bit-identical in fp32 buffers; in the default fp16 buffer, values below 2^-14 differ by under 3e-8 (see the table above).
 - **Numerics.** Without that matching, there are three sources of difference:
   1. Metal's `precise::sin`/`cos` are not correctly rounded on about 46% of paddle angles, with errors up to 3 ulp. The host libm is almost always correctly rounded.
   2. The Metal compiler fuses multiply-adds even in safe math mode.
@@ -72,7 +72,7 @@ The parity harness is `parity/breakout_parity.mm`, sharing `parity/parity_core.h
   Discrete outcomes (rewards, bricks, lives, terminals) never differed on natural trajectories. Trajectories still diverge at the first launch, because the launch angle's sine differs by 1 ulp. After that the two runs are different samples from the same distribution, which the free-running equivalence tests check.
 - **CUDA.** None of this says what an NVIDIA GPU computes. CUDA's `sinf` is a third implementation, and nvcc makes its own contraction choices. `cuda/breakout_parity_cuda.cu` measures that on a GPU. Until it has run, CUDA parity is **pending**.
 - **Latest Metal battery (measured).** It ran on the M4 with `parity/run_breakout_parity.py --backend metal` at commit fe02822. Its report is `results/parity/breakout/metal/20261216T144129Z-fe02822/parity_report.json`.
-  - **Matched:** 136,314,880 transitions with matched `sin`/`cos` and flushed subnormals, all bit-identical: 69,206,016 in lockstep and 67,108,864 free-running.
+  - **Matched:** 134,217,728 transitions with the contracting reference, matched `sin`/`cos` and flushed subnormals, all bit-identical in state, reward and terminal flag: 67,108,864 in 8 lockstep runs and 67,108,864 free-running, plus 933,888 in adversarial edge states. The report's `matched_lockstep_transitions`, 69,206,016, also counts the strict-reference run: 2,097,152 transitions, measured rather than expected to match, of which 107,965 differed in float values. The battery's summary now counts only the runs expected to match.
   - **Natural lockstep:** 33,554,432 transitions without that matching. No reward, brick, life or terminal differed; 1,044,394 transitions differed only in float values.
   - **Free-running equivalence:** 22 tests of per-env and per-episode statistics, with margins of ±2% of the reference mean and Holm's correction across the 22:
     - 11 were shown equivalent, and none was shown different;
