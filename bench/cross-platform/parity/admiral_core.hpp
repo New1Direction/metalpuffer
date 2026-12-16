@@ -314,7 +314,7 @@ void apply_edges_scenario(M& m) {
 
 // Starts the shared curriculum (d_curriculum) at a mastered level on both sides, after the resets. Play rarely gets
 // near the last level, where upstream's GPU env assigns levels differently from its CPU env: admiral.cu:666-673
-// against admiral.h:452-457, and gpu_curriculum_level_for_env against curriculum_level_for_env.
+// against admiral.h:453-458, and gpu_curriculum_level_for_env against curriculum_level_for_env.
 template <typename M>
 void apply_mastered_level(M& m, int level) {
     ArefConfig cfg;

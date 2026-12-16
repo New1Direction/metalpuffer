@@ -47,7 +47,7 @@ XP, REPO = bp.XP, bp.REPO
 SCHEMA_VERSION = 1
 POLICIES = ("random", "sticky", "purposeful")
 # Mastered levels 19 and 20 of upstream's 20 (admiral.h's CURRICULUM): there its GPU env assigns levels differently
-# from its CPU env (admiral.cu:101-107 and 666-673 against admiral.h:149-155 and 452-457).
+# from its CPU env (admiral.cu:101-107 and 666-673 against admiral.h:149-155 and 453-458).
 LAST_LEVELS = (19, 20)
 PORT = REPO / "examples" / "puffer_admiral.metal"
 # The port's contraction barrier, and the same line without it (a measured run on Metal; see plan()).

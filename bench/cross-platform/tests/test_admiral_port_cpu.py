@@ -178,7 +178,7 @@ MUTANTS = (
            (*MATCHED, "--agents", "1024", "--steps", "128", "--policy", "purposeful"), "curriculum"),
     Mutant("contraction_barrier_removed", rap.BARRIER, rap.NO_BARRIER, (*MATCHED, *SMALL, "--policy", "purposeful"),
            "any", contract=True),
-    # Upstream's CPU env rules at the last levels (admiral.h:149-150 and 452-453), where its GPU env differs.
+    # Upstream's CPU env rules at the last levels (admiral.h:149-150 and 453-454), where its GPU env differs.
     Mutant("last_level_given_to_every_game_as_on_the_host",
            "static inline int adm_curriculum_level_for_env(int env_id, int current_level, int num_levels) {\n",
            "static inline int adm_curriculum_level_for_env(int env_id, int current_level, int num_levels) {\n"
