@@ -2,7 +2,7 @@
 //
 // "Device" memory is host memory and a kernel launch runs every thread of the grid in index order, as the
 // portable reference does (an env's lane 0 runs before its other lanes, so __syncwarp is a no-op). The launches
-// in breakout.cu and in the harness are rewritten mechanically by the Makefile (cuda-emu target) from
+// in breakout.cu, admiral.cu and the harness are rewritten mechanically by the Makefile (EMU_SED) from
 //   kernel<<<grid, block[, shmem, stream]>>>(args)   to   puf_emu_launch(kernel, puf_emu_cfg{grid, block, ...})(args)
 // Nothing else changes. This tests the harness and PufferLib's host path (puf_vec_create, puf_reset, puf_step)
 // on the CPU; it says nothing about a real GPU, whose results only the real CUDA build measures.
@@ -24,7 +24,9 @@ __attribute__((noinline)) inline float puf_emu_cosf(float x) { return ::cosf(x);
 #define __device__
 #define __host__
 #define __global__ static
-#define __constant__ static
+// No storage class: admiral.cu declares "static __constant__", which "static" here would double. Each emulated
+// build is a single translation unit, so breakout.cu's plain __constant__ needs no internal linkage either.
+#define __constant__
 #define __forceinline__ inline __attribute__((always_inline))
 
 struct puf_emu_dim3 {
@@ -61,6 +63,11 @@ inline cudaError_t cudaMemset(void* dst, int v, size_t n) {
 template <typename T>
 cudaError_t cudaMemcpyToSymbol(T& symbol, const void* src, size_t n) {
     std::memcpy(&symbol, src, n);
+    return cudaSuccess;
+}
+template <typename T>
+cudaError_t cudaMemcpyFromSymbol(void* dst, const T& symbol, size_t n) {
+    std::memcpy(dst, &symbol, n);
     return cudaSuccess;
 }
 inline cudaError_t cudaDeviceSynchronize() { return cudaSuccess; }
