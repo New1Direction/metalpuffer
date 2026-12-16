@@ -11,6 +11,9 @@
 //   - an episode reaching --max-steps agent steps is truncated: its score so far is recorded and flagged, and
 //     that env stops
 //   - episode score and frames come from upstream's own per-env Log accumulators (score, episode_length)
+//   - a policy that gives a non-finite logit for any decision it takes (a diverged network: NaN or infinite
+//     weights) has no softmax and so no score: the evaluator stops there, prints where it happened as JSON and
+//     exits with EXIT_NONFINITE
 #include "breakout_ref.h"
 #include "eval_policy.h"
 
@@ -25,6 +28,7 @@
 #define DEFAULT_MAX_STEPS 36000  // 108,000 frames at frameskip 3
 #define PUFFER_DEFAULT_HIDDEN 32
 #define PUFFER_DEFAULT_LAYERS 4
+#define EXIT_NONFINITE 3
 
 typedef struct {
     const char* policy;
@@ -97,6 +101,13 @@ static uint64_t mix64(uint64_t z) {  // splitmix64 finalizer
 static double unit_draw(uint64_t seed, uint64_t env, uint64_t step) {
     const uint64_t h = mix64(mix64(mix64(seed) ^ env) ^ step);
     return (double)(h >> 11) * 0x1.0p-53;
+}
+
+static int logits_finite(const float* logits) {
+    for (int a = 0; a < EVAL_ACTIONS; a++) {
+        if (!isfinite(logits[a])) return 0;
+    }
+    return 1;
 }
 
 // Inverse CDF over softmax(logits), computed in double; a draw past the last bin picks the last action.
@@ -267,6 +278,17 @@ int main(int argc, char** argv) {
             memcpy(&obs[k], &w, sizeof w);
         }
         eval_policy_forward(pol, obs, first, logits);
+        for (int i = 0; i < n; i++) {
+            if (active[i] && !logits_finite(logits + (size_t)i * EVAL_ACTIONS)) {
+                printf("{\"tool\": \"breakout_eval\", \"policy_kind\": \"%s\", \"policy\": \"%s\", "
+                       "\"error\": \"nonfinite_logits\", \"env\": %d, \"env_step\": %llu, \"seed\": %llu}\n",
+                       eval_policy_kind(pol), o.policy, i, (unsigned long long)env_step[i],
+                       (unsigned long long)o.seed);
+                fprintf(stderr, "policy gave a non-finite logit (env %d, step %llu): it has no score\n", i,
+                        (unsigned long long)env_step[i]);
+                return EXIT_NONFINITE;
+            }
+        }
         for (int i = 0; i < n; i++) {
             actions[i] = active[i]
                 ? (float)sample_action(logits + (size_t)i * EVAL_ACTIONS, unit_draw(o.seed, (uint64_t)i, env_step[i]))

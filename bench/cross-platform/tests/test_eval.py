@@ -27,6 +27,7 @@ PUFFER_FLOATS = 16192  # breakout.ini policy: 32x118 encoder, 4x32 decoder, 4 Mi
 MPW_HEADER_BYTES = 128  # sizeof(MPInferHeader) for .mpw version 5 (runtime/puffernet.h)
 SMALL_BATCH = 7  # as in eval/eval_logits.c
 LARGE_BATCH = 64
+NONFINITE_EXIT = 3  # breakout_eval's exit status for a policy whose logits are not all finite
 
 
 def evaluate(policy: str, *args: str, csv_path: Path | None = None) -> dict:
@@ -160,6 +161,30 @@ class EvaluatorTest(unittest.TestCase):
         self.assertEqual(result["episodes"], 512)
         self.assertLess(result["score_mean"], 3.0)  # a random paddle rarely returns the ball
         self.assertGreater(result["frames_mean"], 300.0)  # six balls, each falling at least once
+
+    def assert_unscorable(self, policy: str) -> None:
+        done = subprocess.run([str(EVAL), "--policy", policy, "--envs", "16", "--seed", "3", "--ini-dir",
+                               str(INI_DIR)], cwd=REPO, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, NONFINITE_EXIT, done.stderr)
+        report = json.loads(done.stdout)
+        self.assertEqual(report["error"], "nonfinite_logits")
+        self.assertNotIn("score_mean", report)
+        self.assertEqual(report["env_step"], 0)  # every env sees a non-finite logit on its first decision
+
+    def test_a_pufferlib_policy_with_a_nan_weight_is_unscorable(self) -> None:
+        weights = bytearray(random_floats(PUFFER_FLOATS, 4, 0.1))
+        weights[-4:] = struct.pack("<f", float("nan"))  # the last decoder bias
+        nan = self.dir / "nan.bin"
+        nan.write_bytes(bytes(weights))
+        self.assert_unscorable(f"puffer:{nan}")
+
+    @unittest.skipUnless(sys.platform == "darwin" and METALPUFFER.exists(), "needs macOS and a built metalpuffer")
+    def test_a_metalpuffer_policy_with_an_infinite_weight_is_unscorable(self) -> None:
+        mpw, inf = train_mpw(self.dir), self.dir / "inf.mpw"
+        data = bytearray(mpw.read_bytes())
+        data[MPW_HEADER_BYTES:MPW_HEADER_BYTES + 4] = struct.pack("<f", float("inf"))  # an observation mean
+        inf.write_bytes(bytes(data))
+        self.assert_unscorable(f"mpw:{inf}")
 
     def test_a_checkpoint_of_the_wrong_size_is_rejected(self) -> None:
         bad = self.dir / "bad.bin"
