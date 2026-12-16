@@ -1,0 +1,14 @@
+# PufferLib files vendored verbatim for the portable reference checker
+# repository: https://github.com/PufferAI/PufferLib
+# branch: 5.0
+# commit: 64e45702080a4fd60873ba0fbd0de6f08a16520b
+# fetched: 2026-12-15 (the head of branch 5.0 on that date)
+24dae53fbe9da4b15693499b043783c7572b894ac9a5dbc6889856a409c24dee  LICENSE
+d8b4a3cf307f9b467158b9cacd434c8d02297f0fb2b1b48bc71fbfcf05ce85df  ocean/breakout/breakout.cu
+8b7f025ee65a93295e311b8942dcc6bb4239d80de21dc5d381ec5ddab8840d34  ocean/breakout/breakout.h
+4cc51430cb7565be5fabfdecf3df914c92344d1715a6bc6682dbd8597416a9f0  ocean/squared/squared.h
+3324a670791e2b3e46cbe7d10d9233d52fbc258e0d7e37d5b0c470e580de880c  src/pufferenv.h
+cd4c83ba12ba40a7bef03ad810246cc0a5880f81e8566f6ac5a089b5c598859f  src/ini.h
+7f493977f49f2537a59c18c2a283f062e5d6063d9e130c2d15f6be075cda1084  config/default.ini
+ba73db9127cbe9222e7dffec14399cd132065e9cf4a858e58ac553c62d847f17  config/breakout.ini
+4e671fdeefb0fe2a39e7305d9d30ed12627e6083a5ef4e871223d5d1afee2a2d  config/squared.ini
