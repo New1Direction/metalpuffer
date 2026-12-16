@@ -1207,6 +1207,8 @@ struct CheckpointHeader {
 // ============================================================================
 // PufferNet Interface (FP32/FP16, Conv2D / EntityAttn, MinGRU+Highway / MLP, CTDE, Symlog)
 // ============================================================================
+class KernelProfiler;
+
 struct LayerWeights {
     Tensor W_blk; // [3*H, H] for MinGRU+Highway, or [H, H] for MLP
     Tensor b_blk; // [3*H] for MinGRU+Highway, or [H] for MLP
@@ -1236,6 +1238,9 @@ struct PufferNet {
     bool       use_symlog      = false;
     bool       need_input_grad = false;
     bool       private_arenas  = true;
+    // Opt-in per-phase GPU timing of the fp16 rollout body and training passes (MP_PROFILE_KERNELS=1). Null by
+    // default, and then every encoder is created exactly as before.
+    KernelProfiler* kprof      = nullptr;
 
     bool has_critic_obs() const { return critic_obs_dim > 0u; }
     bool is_mlp() const { return arch_type == ARCH_MLP; }

@@ -1,4 +1,5 @@
 #include "metal_ctx.hpp"
+#include "kernel_profiler.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -6,6 +7,19 @@
 #include <vector>
 
 namespace mp {
+
+// MP_PROFILE_KERNELS=1 only (prof set): a timed encoder for `label`. Otherwise a plain encoder, as before.
+static id<MTLComputeCommandEncoder> prof_encoder(KernelProfiler* prof, id<MTLCommandBuffer> cmd, const char* label) {
+    return prof ? prof->encoder(cmd, label) : [cmd computeCommandEncoder];
+}
+
+// MP_PROFILE_KERNELS=1 only: end the current encoder and open a timed one for `label`. A no-op otherwise.
+static void prof_split(KernelProfiler* prof, __strong id<MTLComputeCommandEncoder>& enc, id<MTLCommandBuffer> cmd,
+                       const char* label) {
+    if (!prof) return;
+    [enc endEncoding];
+    enc = prof->encoder(cmd, label);
+}
 
 static double pcg_normal(Pcg32* rng) {
     double u1 = static_cast<double>(pcg32_uniform(rng));
@@ -1066,7 +1080,7 @@ const Tensor* PufferNet::encode_rollout_body(
 
     // ZERO-MPS SINGLE-ENCODER FP16 ROLLOUT BODY (Conv2D / EntityAttn / Plain -> Enc -> MLP or MinGRU)
     if (use_fp16) {
-        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        id<MTLComputeCommandEncoder> enc = prof_encoder(kprof, cmd, "roll_body");
         id<MTLBuffer> w_buf = active_weights_buf();
 
         if (conv.enabled()) {
@@ -1660,7 +1674,7 @@ void PufferNet::encode_train_forward(
 
     // ZERO-MPS SINGLE-ENCODER FP16 TRAINING FORWARD (Entity / non-MPS Conv2D / Plain -> Enc -> MLP/MinGRU -> CTDE -> FP32+Bias Heads)
     if (use_fp16 && !(conv.enabled() && conv_use_mps)) {
-        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        id<MTLComputeCommandEncoder> enc = prof_encoder(kprof, cmd, "fwd_in");
         id<MTLBuffer> w_buf = active_weights_buf();
 
         if (conv.enabled()) {
@@ -1784,6 +1798,7 @@ void PufferNet::encode_train_forward(
                                        t_blk_proj[l].buf, t_blk_proj[l].offset_bytes,
                                        N, H, H, 1u);
             } else {
+                prof_split(kprof, enc, cmd, "fwd_gemm");
                 dispatch_sgm_linear(enc, pso_sgm_linear,
                                     t_layer_in[l].buf, t_layer_in[l].offset_bytes,
                                     w_buf, active_weight_offset(layers[l].W_blk),
@@ -1791,6 +1806,7 @@ void PufferNet::encode_train_forward(
                                     t_blk_proj[l].buf, t_blk_proj[l].offset_bytes,
                                     N, 3u * H, H, 0u);
 
+                prof_split(kprof, enc, cmd, "fwd_scan");
                 MinGRUParams mp_p{train_T, train_MB, H};
                 [enc setBuffer:t_blk_proj[l].buf     offset:t_blk_proj[l].offset_bytes     atIndex:0];
                 [enc setBuffer:layers[l].b_blk.buf   offset:layers[l].b_blk.offset_bytes   atIndex:1];
@@ -1805,6 +1821,7 @@ void PufferNet::encode_train_forward(
         }
 
         // Actor & Critic Heads (+ optional CTDE MLP) -> FP32 logits & values with fused bias in ONE DRAM pass!
+        prof_split(kprof, enc, cmd, "fwd_heads");
         if (has_critic_obs()) {
             dispatch_heads_train_fwd(enc, pso_heads_train_fwd,
                                      t_layer_in[num_layers], w_buf, active_weight_offset(W_actor), b_actor,
@@ -2169,7 +2186,7 @@ void PufferNet::encode_train_backward(
     // ZERO-MPS ALL-SIMDGROUP SINGLE-ENCODER FP16 BACKWARD PASS
     // Fuses dW + db via Split-K (100% GPU saturation on tall-skinny RL matrices) AND dX + Accum + SiLU_bwd!
     if (use_fp16 && !(conv.enabled() && conv_use_mps)) {
-        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        id<MTLComputeCommandEncoder> enc = prof_encoder(kprof, cmd, "bwd_heads");
         id<MTLBuffer> w_buf = active_weights_buf();
         const size_t h0_layer_bytes = static_cast<size_t>(train_MB) * H * sizeof(float);
 
@@ -2299,6 +2316,7 @@ void PufferNet::encode_train_backward(
                 const Tensor* prev_t = &t_d_prev;
                 for (int li = static_cast<int>(L) - 1; li >= 0; --li) {
                     const uint32_t l = static_cast<uint32_t>(li);
+                    prof_split(kprof, enc, cmd, "bwd_scan");
                     MinGRUParams mp_p{train_T, train_MB, H};
                     [enc setBuffer:cur_t->buf          offset:cur_t->offset_bytes          atIndex:0];
                     [enc setBuffer:t_layer_in[l].buf   offset:t_layer_in[l].offset_bytes   atIndex:1];
@@ -2317,10 +2335,12 @@ void PufferNet::encode_train_backward(
                     encode_coalesced_bias_reduce(enc, pso_reduce_bias_p1_f32, pso_reduce_bias_p2,
                                                  t_db_seq, t_db_partials, d_layers[l].b_blk, train_MB, 3u * H, 3u * H, db_scale);
 
+                    prof_split(kprof, enc, cmd, "bwd_dw");
                     dispatch_sgm_dw_db(enc, pso_sgm_dw_db, pso_sgm_dw_db64, pso_sgm_dw_red,
                                        t_d_blk_proj, t_layer_in[l], d_layers[l].W_blk, d_layers[l].b_blk,
                                        t_dw_partials, t_db_sk_partials,
                                        3u * H, H, N, 3u * H, 0u, db_scale);
+                    prof_split(kprof, enc, cmd, "bwd_dx");
                     if (l > 0u) {
                         dispatch_sgm_dx(enc, pso_sgm_dx,
                                         t_d_blk_proj.buf, t_d_blk_proj.offset_bytes,
@@ -2346,6 +2366,7 @@ void PufferNet::encode_train_backward(
         }
 
         // 4. Encoder Backward (t_d_enc_u already has SiLU_bwd applied!)
+        prof_split(kprof, enc, cmd, "bwd_enc");
         const Tensor& enc_in_t = (conv.enabled() || entity.enabled()) ? t_enc_in : t_obs;
         dispatch_sgm_dw_db(enc, pso_sgm_dw_db, pso_sgm_dw_db64, pso_sgm_dw_red,
                            t_d_enc_u, enc_in_t, dW_enc, db_enc,

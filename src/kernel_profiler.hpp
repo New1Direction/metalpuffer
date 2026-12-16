@@ -18,7 +18,7 @@ namespace mp {
 
 class KernelProfiler {
 public:
-    bool enabled() const { return sample_buf_ != nil; }
+    bool enabled() const { return !sample_bufs_.empty(); }
 
     // Two slots of `max_encoders_per_iter` encoders each, so two in-flight iterations never share samples.
     // Returns false (and stays disabled) when the device cannot sample timestamps at encoder boundaries.
@@ -29,16 +29,22 @@ public:
             if ([set.name isEqualToString:MTLCommonCounterSetTimestamp]) { ts_set = set; break; }
         }
         if (!ts_set) return false;
-        MTLCounterSampleBufferDescriptor* desc = [[MTLCounterSampleBufferDescriptor alloc] init];
-        desc.counterSet  = ts_set;
-        desc.storageMode = MTLStorageModeShared;
-        desc.sampleCount = static_cast<NSUInteger>(kSlots) * max_encoders_per_iter * 2u;
-        NSError* err = nil;
-        sample_buf_ = [device newCounterSampleBufferWithDescriptor:desc error:&err];
-        if (!sample_buf_) {
-            std::fprintf(stderr, "[metalpuffer] WARNING: MP_PROFILE_KERNELS: cannot create counter sample buffer: %s\n",
-                         err ? [[err localizedDescription] UTF8String] : "(unknown error)");
-            return false;
+        // Metal caps one sample buffer at 32 KB, so the samples are spread over as many buffers as they need.
+        const uint64_t total = static_cast<uint64_t>(kSlots) * max_encoders_per_iter * 2u;
+        for (uint64_t first = 0; first < total; first += kSamplesPerBuf) {
+            MTLCounterSampleBufferDescriptor* desc = [[MTLCounterSampleBufferDescriptor alloc] init];
+            desc.counterSet  = ts_set;
+            desc.storageMode = MTLStorageModeShared;
+            desc.sampleCount = static_cast<NSUInteger>(std::min<uint64_t>(kSamplesPerBuf, total - first));
+            NSError* err = nil;
+            id<MTLCounterSampleBuffer> buf = [device newCounterSampleBufferWithDescriptor:desc error:&err];
+            if (!buf) {
+                std::fprintf(stderr, "[metalpuffer] WARNING: MP_PROFILE_KERNELS: cannot create counter sample buffer %zu: %s\n",
+                             sample_bufs_.size(), err ? [[err localizedDescription] UTF8String] : "(unknown error)");
+                sample_bufs_.clear();
+                return false;
+            }
+            sample_bufs_.push_back(buf);
         }
         device_       = device;
         per_slot_cap_ = max_encoders_per_iter;
@@ -58,11 +64,12 @@ public:
             ++overflow_encoders_;
             return [cmd computeCommandEncoder];
         }
+        // Both samples of an encoder fall in the same buffer: the index is even and so is a buffer's size.
         const NSUInteger idx = (static_cast<NSUInteger>(cur_slot_) * per_slot_cap_ + recs.size()) * 2u;
         MTLComputePassDescriptor* pass = [MTLComputePassDescriptor computePassDescriptor];
-        pass.sampleBufferAttachments[0].sampleBuffer              = sample_buf_;
-        pass.sampleBufferAttachments[0].startOfEncoderSampleIndex = idx;
-        pass.sampleBufferAttachments[0].endOfEncoderSampleIndex   = idx + 1u;
+        pass.sampleBufferAttachments[0].sampleBuffer              = sample_bufs_[idx / kSamplesPerBuf];
+        pass.sampleBufferAttachments[0].startOfEncoderSampleIndex = idx % kSamplesPerBuf;
+        pass.sampleBufferAttachments[0].endOfEncoderSampleIndex   = idx % kSamplesPerBuf + 1u;
         recs.push_back(label);
         return [cmd computeCommandEncoderWithDescriptor:pass];
     }
@@ -73,13 +80,25 @@ public:
         slot %= kSlots;
         const std::vector<const char*>& recs = records_[slot];
         if (++seen_iters_ <= kWarmupIters || recs.empty()) return;
-        const NSRange range = NSMakeRange(static_cast<NSUInteger>(slot) * per_slot_cap_ * 2u, recs.size() * 2u);
-        NSData* data = [sample_buf_ resolveCounterRange:range];
-        if (!data || data.length < range.length * sizeof(MTLCounterResultTimestamp)) {
-            ++failed_iters_;
-            return;
+        // Resolve the slot's samples buffer by buffer, in order.
+        const uint64_t first = static_cast<uint64_t>(slot) * per_slot_cap_ * 2u;
+        const uint64_t end   = first + recs.size() * 2u;
+        std::vector<MTLCounterResultTimestamp> resolved;
+        resolved.reserve(recs.size() * 2u);
+        for (uint64_t at = first; at < end;) {
+            const uint64_t b     = at / kSamplesPerBuf;
+            const uint64_t local = at % kSamplesPerBuf;
+            const uint64_t n     = std::min<uint64_t>(end - at, kSamplesPerBuf - local);
+            NSData* data = [sample_bufs_[b] resolveCounterRange:NSMakeRange(local, n)];
+            if (!data || data.length < n * sizeof(MTLCounterResultTimestamp)) {
+                ++failed_iters_;
+                return;
+            }
+            const MTLCounterResultTimestamp* chunk = static_cast<const MTLCounterResultTimestamp*>(data.bytes);
+            resolved.insert(resolved.end(), chunk, chunk + n);
+            at += n;
         }
-        const MTLCounterResultTimestamp* ts = static_cast<const MTLCounterResultTimestamp*>(data.bytes);
+        const MTLCounterResultTimestamp* ts = resolved.data();
         for (size_t i = 0; i < recs.size(); ++i) {
             const uint64_t t0 = ts[2u * i].timestamp;
             const uint64_t t1 = ts[2u * i + 1u].timestamp;
@@ -125,8 +144,9 @@ public:
     }
 
 private:
-    static constexpr uint32_t kSlots       = 2u;
-    static constexpr uint32_t kWarmupIters = 3u;
+    static constexpr uint32_t kSlots         = 2u;
+    static constexpr uint32_t kWarmupIters   = 3u;
+    static constexpr uint64_t kSamplesPerBuf = 4096u;  // 32 KB of 8-byte timestamps, Metal's limit per buffer
 
     void add_ticks(const char* label, uint64_t ticks) {
         for (auto& kv : totals_) {
@@ -139,7 +159,7 @@ private:
     }
 
     id<MTLDevice>                                 device_     = nil;
-    id<MTLCounterSampleBuffer>                    sample_buf_ = nil;
+    std::vector<id<MTLCounterSampleBuffer>>       sample_bufs_;
     uint32_t                                      per_slot_cap_ = 0u;
     uint32_t                                      cur_slot_     = 0u;
     std::vector<const char*>                      records_[kSlots];
