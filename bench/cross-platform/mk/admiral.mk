@@ -12,8 +12,8 @@
 # also compiles as C++ (parity/admiral_metal_shim.h) and runs on the CPU, so its logic and arithmetic order are
 # tested here on any machine (the metal-cpu backend); that says nothing about Metal's math library or an Apple GPU.
 #
-# Targets: admiral (reference), admiral-port-cpu and admiral-metal (the Metal harness, macOS), and test-admiral,
-# which runs their tests. On macOS that includes tests/test_admiral_parity.py, which runs the harness on
+# Targets: admiral (reference), admiral-port-cpu, admiral-cuda-emu and admiral-metal (the Metal harness, macOS), and
+# test-admiral, which runs their tests. On macOS that includes tests/test_admiral_parity.py, which runs the harness on
 # the GPU; it skips itself when XP_SKIP_GPU_TESTS is set (a Mac busy with timed runs). The other tests use the CPU.
 ADM_UPSTREAM := $(UPSTREAM)/ocean/admiral
 ADM_EMU_SRC := $(EMU)/ocean/admiral/admiral.cu
@@ -83,6 +83,21 @@ $(B)/test_admiral_metal_math: tests/test_admiral_metal_math.cpp parity/admiral_m
 		$(B)/admiral_metal_cpu_port_strict.o
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -Iparity $< $(B)/admiral_metal_cpu_port_strict.o -lm -o $@
 
+# The CUDA harness on the host emulation (see the cuda-emu target in the Makefile): admiral.cu and the harness with
+# their launches rewritten into loops. It must match the reference exactly in every mode.
+$(EMU)/admiral_parity_cuda_emu.cpp: cuda/admiral_parity_cuda.cu
+	@mkdir -p $(@D)
+	$(EMU_SED) $< > $@
+	@if grep -q '<<<' $@; then echo "a kernel launch was not rewritten in $@"; exit 1; fi
+
+ADM_EMU_CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
+	-Wno-missing-field-initializers -Wno-c99-extensions -Wno-unknown-pragmas -ffp-contract=off \
+	$(ADM_REF_INC) -Iparity
+
+$(B)/admiral_parity_cuda_emu_strict: $(EMU)/admiral_parity_cuda_emu.cpp $(ADM_REF_DEPS) $(ADM_CORE) \
+		$(B)/admiral_ref_strict.o
+	$(CXX) $(ADM_EMU_CXXFLAGS) -DREF_MODE='"strict"' $< $(B)/admiral_ref_strict.o -lm -o $@
+
 # The Metal harness (macOS): strict and fma reference builds, as for Breakout. Run from the repository root.
 ADM_METAL := $(B)/admiral_parity_strict $(B)/admiral_parity_fma
 ADM_PARITY_CXXFLAGS := -O2 -std=c++20 -fobjc-arc -ffp-contract=off -Wall -Wextra -Wno-unused-function \
@@ -91,16 +106,21 @@ ADM_PARITY_CXXFLAGS := -O2 -std=c++20 -fobjc-arc -ffp-contract=off -Wall -Wextra
 $(ADM_METAL): $(B)/admiral_parity_%: parity/admiral_parity.mm $(ADM_CORE) $(B)/admiral_ref_%.o
 	$(CXX) $(ADM_PARITY_CXXFLAGS) -DREF_MODE='"$*"' $< $(B)/admiral_ref_$*.o $(METAL_LDFLAGS) -o $@
 
-.PHONY: admiral admiral-port-cpu admiral-metal test-admiral test-admiral-port test-admiral-battery test-admiral-metal
+.PHONY: admiral admiral-port-cpu admiral-cuda-emu admiral-metal test-admiral test-admiral-port test-admiral-cuda-emu \
+	test-admiral-battery test-admiral-metal
 admiral: $(B)/test_admiral_ref $(B)/admiral_ref_run $(B)/admiral_ref_fma.o
 admiral-port-cpu: $(B)/admiral_parity_metal_cpu $(B)/admiral_parity_metal_cpu_fast $(B)/admiral_parity_metal_cpu_mutant \
 	$(B)/test_admiral_metal_math
+admiral-cuda-emu: $(B)/admiral_parity_cuda_emu_strict
 admiral-metal: $(ADM_METAL)
 
 # The unit tests run from bench/cross-platform; the harness tests call their binaries from the repository root.
 test-admiral-port: admiral-port-cpu
 	./$(B)/test_admiral_metal_math
 	python3 tests/test_admiral_port_cpu.py
+
+test-admiral-cuda-emu: admiral-cuda-emu
+	python3 tests/test_admiral_cuda_emu.py
 
 test-admiral-battery:
 	python3 tests/test_run_admiral_parity.py
@@ -113,9 +133,9 @@ test-admiral-metal:
 	@echo "test-admiral-metal: the Metal harness needs macOS; nothing to run"
 endif
 
-test-admiral: admiral admiral-port-cpu
+test-admiral: admiral admiral-port-cpu admiral-cuda-emu
 	./$(B)/test_admiral_ref
 	python3 tests/test_admiral_ref_run.py
-	$(MAKE) test-admiral-port test-admiral-battery test-admiral-metal
+	$(MAKE) test-admiral-port test-admiral-cuda-emu test-admiral-battery test-admiral-metal
 
 test: test-admiral
