@@ -42,7 +42,7 @@ EVALUATOR_KEYS_DROPPED = ("policy",)  # an absolute path into the runs directory
 EVALUATOR_NONFINITE = 3  # breakout_eval's exit status for a policy whose logits are not all finite
 
 sys.path.insert(0, str(XP))
-from runner import jobs, logs  # noqa: E402
+from runner import jobs, logs, sums  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -167,11 +167,27 @@ def _batches(items: list, size: int) -> list[list]:
 def evaluate_run(run_dir: Path, tracks: dict, *, until_crossing: bool = False, workers: int = 1,
                  evaluator: Path = EVALUATOR, metalpuffer: Path = METALPUFFER) -> dict:
     job = json.loads((run_dir / "job.json").read_text())["job"]
-    engine, policy = job["engine"], job.get("policy", {})
+    engine = job["engine"]
     cks = (metalpuffer_checkpoints(run_dir) if engine == "metalpuffer"
            else pufferlib_checkpoints(run_dir, job["job_id"]))
     threshold = tracks["thresholds"]["primary"][tracks["thresholds"]["tuning_objective"]]
     records = {ck.steps: _record(ck, run_dir) for ck in cks}
+    try:
+        out = _evaluate_checkpoints(run_dir, job, cks, records, tracks, threshold, until_crossing, workers, evaluator,
+                                    metalpuffer)
+    finally:  # conversions are derived files, rebuilt on demand: none outlives the evaluation
+        for ck in cks:
+            Path(f"{ck.path}.mpw").unlink(missing_ok=True)
+    tmp = run_dir / "evals.json.tmp"  # written whole, then renamed: a resume never reads half a file
+    tmp.write_text(json.dumps(out, indent=1))
+    os.replace(tmp, run_dir / "evals.json")
+    return out
+
+
+def _evaluate_checkpoints(run_dir: Path, job: dict, cks: list[Checkpoint], records: dict, tracks: dict,
+                          threshold: float, until_crossing: bool, workers: int, evaluator: Path,
+                          metalpuffer: Path) -> dict:
+    engine, policy = job["engine"], job.get("policy", {})
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         if engine == "metalpuffer":
             list(pool.map(lambda c: _convert(c, metalpuffer), cks))
@@ -187,14 +203,10 @@ def evaluate_run(run_dir: Path, tracks: dict, *, until_crossing: bool = False, w
         if final is not None and not until_crossing:
             final_eval = {"file": records[final.steps]["file"], "steps": final.steps,
                           "result": evaluate_one(evaluator, engine, final, policy, tracks["eval"]["final"])}
-    out = {"run": job["job_id"], "engine": engine, "mode": "until_crossing" if until_crossing else "all",
-           "tuning_threshold": threshold, "protocol": tracks["eval"],
-           "evaluator": {"file": _display(evaluator), "sha256": sha256_file(evaluator)},
-           "checkpoints": [records[s] for s in sorted(records)], "final_eval": final_eval}
-    tmp = run_dir / "evals.json.tmp"  # written whole, then renamed: a resume never reads half a file
-    tmp.write_text(json.dumps(out, indent=1))
-    os.replace(tmp, run_dir / "evals.json")
-    return out
+    return {"run": job["job_id"], "engine": engine, "mode": "until_crossing" if until_crossing else "all",
+            "tuning_threshold": threshold, "protocol": tracks["eval"],
+            "evaluator": {"file": _display(evaluator), "sha256": sha256_file(evaluator)},
+            "checkpoints": [records[s] for s in sorted(records)], "final_eval": final_eval}
 
 
 def first_crossing(evals: dict, threshold: float) -> dict | None:
@@ -243,7 +255,16 @@ def main() -> int:
         print(f"{run_dir.name}: {len(evaluated)} of {len(evals['checkpoints'])} checkpoints evaluated, last mean "
               + (f"{last:.2f}" if last is not None else "none (non-finite policy)") if evaluated
               else f"{run_dir.name}: no checkpoints", f"({len(removed)} pruned)" if removed else "")
+    for root in sorted({sealed for r in args.runs if (sealed := _sealed_root(r)) is not None}):
+        sums.reseal(root)
+        print(f"{root}: seal extended to the evaluations")
     return 0
+
+
+def _sealed_root(run_dir: Path) -> Path | None:
+    """The session directory sealing this run: its parent (Metal) or grandparent (CUDA confirmatory), if sealed."""
+    return next((d for d in (run_dir.resolve().parent, run_dir.resolve().parent.parent)
+                 if (d / sums.SUMS).exists()), None)
 
 
 if __name__ == "__main__":

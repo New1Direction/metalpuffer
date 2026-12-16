@@ -32,26 +32,11 @@ REPO = XP.parent.parent
 sys.path.insert(0, str(XP))
 
 from runner import envinfo, evaluate, jobs, search, select_tuned, upstream  # noqa: E402
+from runner.sums import check_sums  # noqa: E402
 from runner.session import utc_now  # noqa: E402
 
 TIMING_KEYS = ("wall_s",)  # the only evaluator fields allowed to differ between two evaluations
 BINARIES = {"metalpuffer": "./metalpuffer", "pufferlib": "./puffer"}
-
-
-def check_sums(root: Path) -> list[str]:
-    sums = root / "SHA256SUMS"
-    if not sums.exists():
-        return ["SHA256SUMS: missing (the archive stage writes it)"]
-    listed = {}
-    for line in sums.read_text().splitlines():
-        if line.strip():
-            digest, _, name = line.partition("  ")
-            listed[name] = digest
-    problems = [f"{name}: missing" if not (root / name).is_file() else f"{name}: changed"
-                for name, digest in listed.items()
-                if not (root / name).is_file() or envinfo.sha256_file(root / name) != digest]
-    present = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and p.name != "SHA256SUMS")
-    return problems + [f"{name}: not in SHA256SUMS" for name in present if name not in listed]
 
 
 def _with_run_placeholder(cmd: list[str], job_id: str) -> list[str]:

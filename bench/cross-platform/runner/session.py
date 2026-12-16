@@ -10,7 +10,8 @@ import json
 import time
 from pathlib import Path
 
-from runner import envinfo, evaluate, jobs
+from runner import evaluate, jobs
+from runner.sums import write_sums  # noqa: F401  (the runners import it from here)
 
 GAP_S = 2.0  # pause between runs, except inside the sustained block
 GIB = 1 << 30
@@ -59,7 +60,3 @@ def summarize(job: jobs.Job, out: dict) -> str:
     return f"{job.job_id:16s} {status:12s} {rec['wall_s']:8.1f}s  {memory}"
 
 
-def write_sums(session_dir: Path) -> None:
-    lines = [f"{envinfo.sha256_file(p)}  {p.relative_to(session_dir)}"
-             for p in sorted(session_dir.rglob("*")) if p.is_file() and p.name != "SHA256SUMS"]
-    (session_dir / "SHA256SUMS").write_text("\n".join(lines) + "\n")

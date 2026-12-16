@@ -14,10 +14,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from runner import evaluate, jobs, select_tuned  # noqa: E402
+from runner import evaluate, jobs, select_tuned, sums  # noqa: E402
 
 TRACKS = jobs.load_tracks()
 THRESHOLD = TRACKS["thresholds"]["primary"]["intermediate"]
@@ -36,6 +37,21 @@ DIVERGING = STAND_IN.replace(
     '    sys.exit(3)\n'
     'print(json.dumps(')
 BROKEN = "#!/usr/bin/env python3\nimport sys\nsys.stderr.write('cannot open policy')\nsys.exit(1)\n"
+# Stands in for `metalpuffer --convert SRC OUT`: OUT is written.
+FAKE_CONVERTER = """#!/usr/bin/env python3
+import sys
+args = sys.argv[1:]
+i = args.index("--convert")
+open(args[i + 2], "w").write(args[i + 1])
+"""
+# Scores a converted MetalPuffer checkpoint, ck.<12 digits>.mpw, at its steps in millions.
+MPW_STAND_IN = """#!/usr/bin/env python3
+import json, re, sys
+args = sys.argv[1:]
+spec = args[args.index("--policy") + 1]
+found = re.search(r"ck\\.(\\d{12})\\.mpw$", spec)
+print(json.dumps({"score_mean": int(found.group(1)) / 1e6 if found else 0.0, "policy": spec}))
+"""
 
 
 def executable(path: Path, text: str) -> Path:
@@ -182,6 +198,37 @@ class EvaluateRunTest(unittest.TestCase):
         left = sorted(p.name for p in (self.dir / "checkpoints" / "breakout" / "trial-01").iterdir())
         self.assertEqual(left, [f"{50_000_000:016d}.bin", f"{100_000_000:016d}.bin"])
         self.assertEqual(len(removed), 8)
+
+
+class MetalPufferConversionTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.session = root / "session"
+        self.dir = self.session / "defaults-s101"
+        write_job(self.dir, "metalpuffer", "defaults-s101")
+        touch(self.dir / "ck.000000065536", 1001.0)
+        touch(self.dir / "ck.000000131072", 1002.0)
+        (self.dir / "train.jsonl").write_text('{"steps": 65536}\n{"steps": 131072}\n')
+        self.converter = executable(root / "metalpuffer", FAKE_CONVERTER)
+        self.evaluator = executable(root / "eval", MPW_STAND_IN)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_conversions_are_removed_once_the_run_is_evaluated(self) -> None:
+        evals = evaluate.evaluate_run(self.dir, TRACKS, workers=2, evaluator=self.evaluator,
+                                      metalpuffer=self.converter)
+        self.assertEqual([c["curve"]["score_mean"] for c in evals["checkpoints"]], [0.065536, 0.131072])
+        self.assertEqual(sorted(self.dir.glob("*.mpw")), [])
+
+    def test_evaluating_a_sealed_session_extends_its_seal(self) -> None:
+        sums.write_sums(self.session)
+        argv = ["evaluate", str(self.dir), "--evaluator", str(self.evaluator), "--metalpuffer", str(self.converter)]
+        with mock.patch.object(sys, "argv", argv):
+            evaluate.main()
+        self.assertEqual(sums.check_sums(self.session), [])
+        self.assertIn("defaults-s101/evals.json", sums.read_sums(self.session))
 
 
 class SelectionTest(unittest.TestCase):
