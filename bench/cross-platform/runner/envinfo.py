@@ -15,6 +15,9 @@ import time
 from pathlib import Path
 
 PROBE_TIMEOUT_S = 30.0
+# Lines that say which machine this is rather than what it is. A session's records may be shared, so they are
+# never kept.
+IDENTIFYING = ("serial number", "hardware uuid", "provisioning udid", "gpu uuid")
 
 
 def probe(cmd: list[str], cwd: Path | None = None) -> dict:
@@ -25,6 +28,16 @@ def probe(cmd: list[str], cwd: Path | None = None) -> dict:
     except (OSError, subprocess.SubprocessError) as e:
         return {"cmd": cmd, "error": repr(e)}
     return {"cmd": cmd, "returncode": done.returncode, "stdout": done.stdout.strip(), "stderr": done.stderr.strip()}
+
+
+def redacted(text: str) -> str:
+    """text without the lines that identify one particular machine (IDENTIFYING)."""
+    return "\n".join(line for line in text.splitlines() if not any(k in line.lower() for k in IDENTIFYING))
+
+
+def _redacted_probe(cmd: list[str]) -> dict:
+    out = probe(cmd)
+    return {**out, "stdout": redacted(out["stdout"])} if "stdout" in out else out
 
 
 def sha256_file(path: Path) -> str:
@@ -49,7 +62,7 @@ def common() -> dict:
         "python": sys.version,
         "platform": platform.platform(),
         "machine": platform.machine(),
-        "uname": probe(["uname", "-a"]),
+        "uname": probe(["uname", "-srvm"]),  # not -a, whose host name identifies the machine
     }
 
 
@@ -57,7 +70,7 @@ def macos() -> dict:
     return {
         **common(),
         "sw_vers": probe(["sw_vers"]),
-        "hardware": probe(["system_profiler", "SPHardwareDataType", "SPDisplaysDataType"]),
+        "hardware": _redacted_probe(["system_profiler", "SPHardwareDataType", "SPDisplaysDataType"]),
         "cpu_brand": probe(["sysctl", "-n", "machdep.cpu.brand_string"]),
         "cores": probe(["sysctl", "-n", "hw.perflevel0.physicalcpu", "hw.perflevel1.physicalcpu"]),
         "memsize": probe(["sysctl", "-n", "hw.memsize"]),
@@ -66,7 +79,7 @@ def macos() -> dict:
         "thermal": probe(["pmset", "-g", "therm"]),
         "clang": probe(["clang", "--version"]),
         "xcrun_metal": probe(["xcrun", "-sdk", "macosx", "metal", "--version"]),
-        "gpu_processes_hint": probe(["ps", "-axo", "pid,comm"]),
+        "gpu_processes_hint": probe(["ps", "-axco", "pid,comm"]),  # names only: a path can show the home folder
     }
 
 
@@ -77,7 +90,7 @@ def linux_cuda() -> dict:
         "cpu": probe(["lscpu"]),
         "memory": probe(["free", "-b"]),
         "nvidia_smi": probe(["nvidia-smi"]),
-        "nvidia_smi_q": probe(["nvidia-smi", "-q"]),
+        "nvidia_smi_q": _redacted_probe(["nvidia-smi", "-q"]),
         "nvidia_smi_csv": probe(["nvidia-smi", "--query-gpu=name,driver_version,pci.bus_id,power.limit,"
                                  "power.default_limit,clocks.max.sm,clocks.max.mem,persistence_mode,ecc.mode.current,"
                                  "memory.total", "--format=csv"]),
