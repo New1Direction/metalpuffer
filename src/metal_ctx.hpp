@@ -474,9 +474,9 @@ inline MPSMatrix* make_mps_matrix(const Tensor& t, uint32_t rows, uint32_t cols,
     return make_mps_matrix_dt(t.buf, t.offset_bytes + extra_offset_bytes, rows, cols, static_cast<size_t>(cols) * esz, dt);
 }
 
-// Apple's fp16 MPS GEMM slows down 2.3-3.8x once its result has more than this many rows: [N x 128] x [128 x 384]
+// Apple's fp16 MPS GEMM slows down 1.7-3.8x once its result has more than this many rows: [N x 128] x [128 x 384]
 // runs at 3.41 TFLOPS at N = 32,768 and 1.47 at N = 32,769 (measured on an M4, macOS 26.5;
-// bench/cross-platform/optimization/README.md).
+// bench/cross-platform/optimization/PLAN.md).
 constexpr uint32_t kMpsFastRows = 32768u;
 
 inline MPSMatrixMultiplication* make_mps_gemm(

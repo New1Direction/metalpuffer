@@ -73,6 +73,15 @@ int main() {
             // Track A's configuration at hidden 128 (the size sweep): 65,536-sample minibatches
             {"h128_n65536_fwd", 65536, 384, 128, false, true, 25}, {"h128_n65536_dx", 65536, 128, 384, false, false, 25},
             {"h128_n65536_dw", 384, 128, 65536, true, false, 25},
+            // Both sides of the 32,768-row limit, forward and input-gradient products, at hidden 32, 64, 128 and 256
+            {"limit_h32_fwd_32768", 32768, 96, 32, false, true, 200},   {"limit_h32_fwd_32769", 32769, 96, 32, false, true, 200},
+            {"limit_h32_dx_32768", 32768, 32, 96, false, false, 200},   {"limit_h32_dx_32769", 32769, 32, 96, false, false, 200},
+            {"limit_h64_fwd_32768", 32768, 192, 64, false, true, 100},  {"limit_h64_fwd_32769", 32769, 192, 64, false, true, 100},
+            {"limit_h64_dx_32768", 32768, 64, 192, false, false, 100},  {"limit_h64_dx_32769", 32769, 64, 192, false, false, 100},
+            {"limit_h128_fwd_32768", 32768, 384, 128, false, true, 50}, {"limit_h128_fwd_32769", 32769, 384, 128, false, true, 50},
+            {"limit_h128_dx_32768", 32768, 128, 384, false, false, 50}, {"limit_h128_dx_32769", 32769, 128, 384, false, false, 50},
+            {"limit_h256_fwd_32768", 32768, 768, 256, false, true, 20}, {"limit_h256_fwd_32769", 32769, 768, 256, false, true, 20},
+            {"limit_h256_dx_32768", 32768, 256, 768, false, false, 20}, {"limit_h256_dx_32769", 32769, 256, 768, false, false, 20},
             // The weight gradient as MetalPuffer's MPS path computes it, into fp32, at both minibatch sizes
             {"tuned_dw_f32", 384, 128, 32768, true, false, 50, true},
             {"h128_n65536_dw_f32", 384, 128, 65536, true, false, 25, true},

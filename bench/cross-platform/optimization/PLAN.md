@@ -80,3 +80,10 @@ Splitting each product of more than 32,768 rows into row blocks would bring MPS'
 Track A's workload at hidden 128, halving the minibatch to 32,768 samples took the MPS path's update from 1.18 times
 the default's time to 0.82 times (development data). The split touches dozens of MPS call sites, so it is left for
 later.
+
+## Erratum (2026-12-16, after the learning-check runs began)
+
+The profile section says the drop past 32,768 rows is 2.3–3.8 times. The measurements behind it give 1.7–3.8 times:
+at hidden 256 the forward product falls from 3.55 to 2.10 TFLOPS (1.7 times), and at hidden 128 the input-gradient
+product from 3.71 to 1.83 (2.0 times). `gemm_reference.mm` now times both sides of the limit at hidden 32, 64, 128 and
+256. Nothing in the checks above depends on the figure.
