@@ -28,6 +28,38 @@ MARGIN = -30.0  # condition (c): the 95% t interval's lower bound must lie above
 THRESHOLDS = (20.0, 50.0, 100.0)
 N_BOOT = 20_000
 NAN_FREE = "NaNs=NO"  # the engine's own flag in its final line
+OPTION = {"MP_MPS_GEMM": "1"}  # the engine option under check
+ENGAGED = "MP_MPS_GEMM: fp16 training products in MPS"  # what the engine prints when it takes the option's path
+EVALUATOR_SHA256 = "325e9821d40668e4d890d8535198f98af18e8644a05a2b69ab8811d22ae98665"  # the plan's evaluator build
+EVAL_MODE = "all"  # every checkpoint scored, as the confirmatory runs were
+
+
+def input_problems(pairs: Sequence[tuple[Run, Run]], seeds: Sequence[int], stdouts: Mapping[int, str],
+                   options: Mapping[int, dict | None], evaluations: Mapping[str, dict | None],
+                   protocol: dict) -> list[str]:
+    """Every way the runs differ from the ones the plan describes; empty when they match it. A verdict on other runs
+    would be a verdict on something else, so main() refuses to give one."""
+    problems = []
+    have = [o.seed for _, o in pairs]
+    if have != list(seeds):
+        problems.append(f"the option's runs are not the planned seeds: missing {sorted(set(seeds) - set(have))}, "
+                        f"unplanned {sorted(set(have) - set(seeds))}")
+    for _, o in pairs:
+        if options.get(o.seed) != OPTION:
+            problems.append(f"seed {o.seed}: launched with engine options {options.get(o.seed)}, not {OPTION}")
+        if ENGAGED not in stdouts.get(o.seed, ""):
+            problems.append(f"seed {o.seed}: the engine never reported taking the option's path")
+    for label, ev in evaluations.items():
+        if ev is None:
+            problems.append(f"{label}: not evaluated")
+            continue
+        if ev.get("evaluator", {}).get("sha256") != EVALUATOR_SHA256:
+            problems.append(f"{label}: scored by an evaluator build other than the plan's")
+        if ev.get("protocol") != protocol:
+            problems.append(f"{label}: scored with a protocol other than the benchmark's")
+        if ev.get("mode") != EVAL_MODE:
+            problems.append(f"{label}: evaluated in mode {ev.get('mode')!r}, not {EVAL_MODE!r}")
+    return problems
 
 
 def pair_runs(baseline: Sequence[Run], option: Sequence[Run]) -> list[tuple[Run, Run]]:
@@ -115,6 +147,10 @@ def report_md(result: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _json_or_none(path: Path) -> dict | None:
+    return json.loads(path.read_text()) if path.exists() else None
+
+
 def _km(t: dict) -> str:
     median = t["km_median"].get("median") if t["km_median"] else None
     return "not reached" if median is None else f"{median:.1f} s"
@@ -128,10 +164,20 @@ def main() -> int:
     args = ap.parse_args()
     tracks = jobs.load_tracks()
     budget = lambda batch: jobs.budget_steps(tracks, batch)  # noqa: E731
-    pairs = pair_runs(load_session(args.baseline, budget).runs, load_session(args.option, budget).runs)
+    first, last = tracks["seeds"]["confirmatory"]
+    option = load_session(args.option, budget)
+    pairs = pair_runs(load_session(args.baseline, budget).runs, option.runs)
     stdouts = {o.seed: (args.option / o.job_id / "stdout.log").read_text(errors="replace") for _, o in pairs}
+    options = {o.seed: json.loads((args.option / o.job_id / "job.json").read_text()).get("engine_options")
+               for _, o in pairs}
+    evaluations = {f"{side}/{r.job_id}": _json_or_none(root / r.job_id / "evals.json")
+                   for b, o in pairs for side, root, r in (("baseline", args.baseline, b), ("option", args.option, o))}
+    problems = input_problems(pairs, range(first, last + 1), stdouts, options, evaluations, tracks["eval"])
+    if problems:
+        raise SystemExit("These are not the runs the plan describes, so there is no verdict:\n- " + "\n- ".join(problems))
     result = {"verdict": verdict(pairs, stdouts), "baseline": describe_arm([b for b, _ in pairs]),
-              "option": describe_arm([o for _, o in pairs]), "seeds": [o.seed for _, o in pairs]}
+              "option": describe_arm([o for _, o in pairs]), "seeds": [o.seed for _, o in pairs],
+              "interrupted_attempts": option.interrupted}
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "learning_check.json").write_text(json.dumps(result, indent=1, default=str) + "\n")
     (args.out / "learning_check.md").write_text(report_md(result))
