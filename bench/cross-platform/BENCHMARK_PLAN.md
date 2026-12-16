@@ -480,3 +480,22 @@ are the shared GPU, memory bandwidth and heat.
 - Runs 1–16 (launched before 07:47:40) are flagged in the data. Every Metal throughput and time-to-threshold result is
   also reported without them, whichever way that moves it.
 - Run 16 is flagged on its own as well, for the GPU overlap.
+
+### 7. 2026-12-16: more activity on the Mac during its confirmatory session
+
+Made during the session `confirmatory-20261216`, before any of its checkpoints was evaluated and before any CUDA run.
+The operator had seen the wall times of runs 1-30 when writing it; the rule below depends only on the record of
+activity.
+
+Amendment 6 took the activity to have stopped at 07:47:40. It resumed at a lower level:
+- **07:55:37-08:07:22:** unit tests of the analysis code and of amendment 5's runner, and three rounds of mutation
+  tests of them: plain Python, one process at a time, at background priority (`taskpolicy -b`), with no GPU work and
+  no compiles. Eleven commands ran for a second or more, the longest for 18 s, about 55 s in all. The times come from
+  the transcript of the agent session that operates the benchmark.
+
+**Handling:**
+- Runs 24-30, whose intervals overlap that window, are flagged as well. They join amendment 6's flagged runs, and
+  its sensitivity analysis leaves them out too. Everything else in amendment 6 holds: the primary analysis keeps
+  every run.
+- From 08:07:22 until the session ends, nothing runs on the Mac but reads and edits of files, besides the desktop
+  session's own processes and the operating agent's terminal.
