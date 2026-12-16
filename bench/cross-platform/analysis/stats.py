@@ -274,13 +274,27 @@ def _percentile_interval(boots: list[float], alpha: float) -> tuple[float, float
     return _sorted_quantile(ordered, alpha / 2.0), _sorted_quantile(ordered, 1.0 - alpha / 2.0)
 
 
+def _sample_acceleration(samples: list[list[float]], stat: Callable[..., float]) -> float:
+    """BCa acceleration for stat(*samples) over independent samples (Efron and Tibshirani 1993, 15.4; as
+    scipy.stats.bootstrap): each sample is jackknifed in turn, the others held fixed, giving leave-one-out stats j
+    with mean m and U = (n - 1)(m - j); a = sum_samples(sum U^3 / n^3) / (6 sum_samples(sum U^2 / n^2)^1.5).
+    A sample whose leave-one-out stats are constant after snapping contributes nothing; a = 0 if all do. For one
+    sample this is sum((m - j)^3) / (6 sum((m - j)^2)^1.5)."""
+    nums, dens = [], []
+    for k, xs in enumerate(samples):
+        jack = [_apply(stat, *samples[:k], xs[:i] + xs[i + 1:], *samples[k + 1:]) for i in range(len(xs))]
+        if _is_constant(jack):
+            continue
+        n, m = len(jack), _mean(jack)
+        u = [(n - 1) * (m - j) for j in jack]
+        nums.append(math.fsum(v ** 3 for v in u) / n ** 3)
+        dens.append(math.fsum(v ** 2 for v in u) / n ** 2)
+    return math.fsum(nums) / (6.0 * math.fsum(dens) ** 1.5) if dens else 0.0
+
+
 def _jackknife_acceleration(xs: list[float], stat: Stat) -> float:
-    """BCa acceleration a = sum((m - j)^3) / (6 sum((m - j)^2)^1.5) over the leave-one-out stats j."""
-    jack = [_apply(stat, xs[:i] + xs[i + 1:]) for i in range(len(xs))]
-    if _is_constant(jack):
-        return 0.0
-    m = _mean(jack)
-    return math.fsum((m - j) ** 3 for j in jack) / (6.0 * math.fsum((m - j) ** 2 for j in jack) ** 1.5)
+    """BCa acceleration for one sample: sum((m - j)^3) / (6 sum((m - j)^2)^1.5) over the leave-one-out stats j."""
+    return _sample_acceleration([xs], stat)
 
 
 def _bca_level(z0: float, accel: float, q: float) -> float:
@@ -290,18 +304,25 @@ def _bca_level(z0: float, accel: float, q: float) -> float:
     return norm_cdf(z0 + num / (1.0 - accel * num))
 
 
-def _bca_interval(xs: list[float], stat: Stat, boots: list[float], alpha: float) -> tuple[float, float]:
-    """BCa interval from bootstrap replicates (Efron and Tibshirani 1993, 14.3; as scipy.stats.bootstrap).
-    z0 = Phi^-1(share of replicates below stat(xs), ties counting half, compared after snapping)."""
+def _bca_bounds(theta: float, accel: float, boots: list[float], alpha: float) -> tuple[float, float]:
+    """BCa interval from bootstrap replicates of a statistic whose observed value is theta, given its acceleration
+    (Efron and Tibshirani 1993, 14.3; as scipy.stats.bootstrap). z0 = Phi^-1(share of replicates below theta,
+    ties counting half, compared after snapping)."""
     ordered = sorted(boots)
-    keys, theta = snapped(ordered), round(_apply(stat, list(xs)), TIE_DECIMALS)
+    keys, theta = snapped(ordered), round(theta, TIE_DECIMALS)
     below, above = bisect_left(keys, theta), len(keys) - bisect_right(keys, theta)
     share = (below + 0.5 * (len(keys) - below - above)) / len(keys)
     if not 0.0 < share < 1.0:
-        raise ValueError("BCa is undefined: stat(x) lies outside every bootstrap replicate; use method='percentile'")
-    z0, accel = norm_ppf(share), _jackknife_acceleration(xs, stat)
+        raise ValueError("BCa is undefined: the statistic lies outside every bootstrap replicate; "
+                         "use method='percentile'")
+    z0 = norm_ppf(share)
     return (_sorted_quantile(ordered, _bca_level(z0, accel, alpha / 2.0)),
             _sorted_quantile(ordered, _bca_level(z0, accel, 1.0 - alpha / 2.0)))
+
+
+def _bca_interval(xs: list[float], stat: Stat, boots: list[float], alpha: float) -> tuple[float, float]:
+    """One-sample BCa interval for stat(xs) from its bootstrap replicates."""
+    return _bca_bounds(_apply(stat, list(xs)), _jackknife_acceleration(xs, stat), boots, alpha)
 
 
 def bootstrap_ci(x: Floats, stat: Stat = statistics.fmean, n_boot: int = 20_000, alpha: float = 0.05,
@@ -333,18 +354,33 @@ def bootstrap_diff_ci(x: Floats, y: Floats, stat: Stat = statistics.fmean, n_boo
     return _percentile_interval([sy - sx for sx, sy in _two_sample_boots(xs, ys, stat, n_boot, rng)], alpha)
 
 
+def _ratio_of(stat: Stat) -> Callable[[list[float], list[float]], float]:
+    """The two-sample statistic stat(y) / stat(x)."""
+    return lambda xs, ys: _apply(stat, ys) / _apply(stat, xs)
+
+
 def bootstrap_ratio_ci(x: Floats, y: Floats, stat: Stat = statistics.fmean, n_boot: int = 20_000,
-                       alpha: float = 0.05, seed: int = 0) -> tuple[float, float]:
-    """Two-sided (1 - alpha) percentile bootstrap CI for stat(y) / stat(x), resampling x and y independently
-    (each n >= 2). Raises ValueError if stat(x) or any resampled stat(x) is zero after snapping."""
+                       alpha: float = 0.05, seed: int = 0, method: str = "percentile") -> tuple[float, float]:
+    """Two-sided (1 - alpha) bootstrap CI for stat(y) / stat(x), resampling x and y independently (each n >= 2).
+    "percentile": type-7 quantiles of the replicates. "bca": bias-corrected and accelerated, each sample jackknifed
+    in turn for the acceleration; ValueError where undefined. Raises ValueError if stat(x), any resampled stat(x)
+    or any leave-one-out stat(x) is zero after snapping."""
     xs, ys = _values(x, "x", 2), _values(y, "y", 2)
     n_boot, alpha, rng = _count(n_boot, "n_boot", minimum=1), _alpha(alpha), _rng(seed)
+    if method not in ("bca", "percentile"):
+        raise ValueError(f"method must be 'bca' or 'percentile', got {method!r}")
     if _is_zero(_apply(stat, list(xs))):
         raise ValueError("stat(x) is zero, so the ratio stat(y) / stat(x) is undefined")
     pairs = _two_sample_boots(xs, ys, stat, n_boot, rng)
     if any(_is_zero(sx) for sx, _ in pairs):
         raise ValueError("a resampled stat(x) is zero, so the bootstrap ratio is undefined")
-    return _percentile_interval([sy / sx for sx, sy in pairs], alpha)
+    boots = [sy / sx for sx, sy in pairs]
+    if method == "percentile":
+        return _percentile_interval(boots, alpha)
+    if any(_is_zero(_apply(stat, xs[:i] + xs[i + 1:])) for i in range(len(xs))):
+        raise ValueError("a leave-one-out stat(x) is zero, so the BCa acceleration is undefined")
+    ratio = _ratio_of(stat)
+    return _bca_bounds(ratio(xs, ys), _sample_acceleration([xs, ys], ratio), boots, alpha)
 
 
 # ---------- proportions ----------

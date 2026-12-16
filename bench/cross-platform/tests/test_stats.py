@@ -31,6 +31,7 @@ LY = [12.125 + ((53 * i + 11) % 223) / 4 for i in range(110)]
 SKEW = [0.8, 1.1, 1.3, 0.9, 2.7, 1.0, 1.6, 0.7, 4.2, 1.2, 0.95, 1.45, 3.1, 0.85, 1.05]
 BOOTS = [1.31, 1.42, 1.18, 1.77, 1.56, 1.49, 1.25, 1.93, 1.61, 1.38, 1.71, 1.52, 1.44, 2.05,
          1.29, 1.66, 1.35, 1.58, 1.47, 1.83, 1.21, 1.64, 1.53, 1.39, 1.74]  # fixed "replicates"
+RATIO_BOOTS = [(b + 7.5) / 8.6 for b in BOOTS]  # fixed ratio "replicates" around mean(Y) / mean(X)
 PILOT = [66, -420, -7, 8, -545, -17, -19, -4, -47, -204, -398, -401]
 D30 = [(1 if (7 * i) % 5 < 3 else -1) * (0.5 * i + 0.1) for i in range(1, 31)]
 D40 = [(1 if (3 * i) % 7 < 4 else -1) * (0.25 * i + 0.05) for i in range(1, 41)]
@@ -158,6 +159,31 @@ class BootstrapTests(Case):
         for got, expected, boot_sd in cases:
             with self.subTest(expected=expected):
                 self.assertLess(max(abs(g - e) for g, e in zip(got, expected, strict=True)), 0.1 * boot_sd)
+
+    def test_two_sample_bca_matches_scipy_on_the_same_replicates(self):
+        # scipy 1.18.1: scipy.stats._resampling._bca_interval((X, Y), mean(y) / mean(x), alpha=alpha / 2,
+        # theta_hat_b=RATIO_BOOTS), then numpy.percentile(RATIO_BOOTS, level * 100). Each sample is jackknifed in
+        # turn with the other held fixed (Efron and Tibshirani 1993, 15.4).
+        ratio = stats._ratio_of(statistics.fmean)
+        accel = stats._sample_acceleration([X, Y], ratio)
+        self.close(accel, 0.0024618340361372)
+        self.close(stats._bca_bounds(ratio(X, Y), accel, RATIO_BOOTS, 0.05), (1.0103231444148109, 1.0947874497045083))
+        self.close(stats._bca_bounds(ratio(X, Y), accel, RATIO_BOOTS, 0.10), (1.0115006288051873, 1.0839750469849518))
+
+    def test_two_sample_bca_ratio_matches_scipy_within_monte_carlo_error(self):
+        # scipy 1.18.1: stats.bootstrap((x, y), mean(y) / mean(x), method="BCa", paired=False,
+        # n_resamples=2_000_000); allowance as in the test above.
+        cases = [(stats.bootstrap_ratio_ci(X, Y, method="bca"), (1.0229179570921787, 1.06885604561668), 0.01173),
+                 (stats.bootstrap_ratio_ci(SKEW, Y, method="bca"), (29.561178731582324, 56.930004093327874), 7.331)]
+        for got, expected, boot_sd in cases:
+            with self.subTest(expected=expected):
+                self.assertLess(max(abs(g - e) for g, e in zip(got, expected, strict=True)), 0.1 * boot_sd)
+
+    def test_ratio_methods(self):
+        self.assertEqual(stats.bootstrap_ratio_ci(X, Y, n_boot=300), stats.bootstrap_ratio_ci(X, Y, n_boot=300,
+                                                                                              method="percentile"))
+        with self.assertRaisesRegex(ValueError, "method"):
+            stats.bootstrap_ratio_ci(X, Y, n_boot=300, method="studentized")
 
     def test_bca_corrects_for_skew(self):
         # On right-skewed data BCa moves the upper bound right of the percentile one (scipy: +0.15).
