@@ -29,12 +29,12 @@ import bisect
 import json
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from runner import logs  # noqa: E402
+from runner import logs, upstream  # noqa: E402
 
 STEADY_FROM = 0.1  # the steady-state window starts at this fraction of the budget
 PUFFER_METRICS = "metrics"
@@ -69,6 +69,8 @@ class Run:
     engine_metrics: dict  # the engine's own log, by key
     checkpoints: tuple[Checkpoint, ...]
     final_score: float | None
+    config_args: tuple[str, ...] = ()  # the job's engine arguments beyond the track's own
+    resolved: dict = field(default_factory=dict)  # PufferLib: the configuration its run log says it resolved
 
     @property
     def completed(self) -> bool:
@@ -163,13 +165,14 @@ def parse_puffer_metrics(text: str) -> dict[str, list[float]]:
     return metrics
 
 
-def _puffer_log(run_dir: Path, job_id: str) -> tuple[tuple[tuple[int, float], ...], dict]:
+def _puffer_log(run_dir: Path, job_id: str) -> tuple[tuple[tuple[int, float], ...], dict, dict]:
     path = run_dir / "logs" / "breakout" / f"{job_id}.ini"
     if not path.exists():
-        return (), {}
-    metrics = parse_puffer_metrics(path.read_text())
+        return (), {}, {}
+    text = path.read_text()
+    metrics = parse_puffer_metrics(text)
     steps, uptime = metrics.get("agent_steps", []), metrics.get("uptime", [])
-    return tuple((int(s), float(t)) for s, t in zip(steps, uptime)), metrics
+    return tuple((int(s), float(t)) for s, t in zip(steps, uptime)), metrics, upstream.parse_run_log(text)
 
 
 def _evaluations(run_dir: Path) -> tuple[tuple[Checkpoint, ...], float | None]:
@@ -187,7 +190,10 @@ def _evaluations(run_dir: Path) -> tuple[tuple[Checkpoint, ...], float | None]:
 def load_run(run_dir: Path, budget_steps: int) -> Run:
     info = json.loads((run_dir / "job.json").read_text())
     job, rec = info["job"], info["record"]
-    points, metrics = (_metal_log(run_dir) if job["engine"] == "metalpuffer" else _puffer_log(run_dir, job["job_id"]))
+    if job["engine"] == "metalpuffer":
+        (points, metrics), resolved = _metal_log(run_dir), {}
+    else:
+        points, metrics, resolved = _puffer_log(run_dir, job["job_id"])
     checkpoints, final_score = _evaluations(run_dir)
     return Run(job_id=job["job_id"], engine=job["engine"], kind=job["kind"], seed=int(job["seed"]),
                batch=int(job["batch"]), budget_steps=budget_steps, launch_wall=float(rec["launch_wall"]),
@@ -195,7 +201,8 @@ def load_run(run_dir: Path, budget_steps: int) -> Run:
                killed_reason=rec.get("killed_reason"), user_cpu_s=float(rec["user_cpu_s"]),
                sys_cpu_s=float(rec["sys_cpu_s"]), max_rss_bytes=int(rec["max_rss_bytes"]),
                peak_footprint_bytes=rec.get("peak_footprint_bytes"), log_points=points, engine_metrics=metrics,
-               checkpoints=checkpoints, final_score=final_score)
+               checkpoints=checkpoints, final_score=final_score, config_args=tuple(job.get("config_args", ())),
+               resolved=resolved)
 
 
 @dataclass(frozen=True)

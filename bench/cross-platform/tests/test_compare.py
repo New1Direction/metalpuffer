@@ -45,7 +45,10 @@ def evals_json(run_dir: Path, sps: float, scores: list[float]) -> None:
 def metal_run(session: Path, kind: str, seed: int, sps: float, scores: list[float] | None = None) -> None:
     run_dir = session / f"{kind}-s{seed}"
     job_json(run_dir, "metalpuffer", kind, seed, wall=ROLLOUTS * BATCH / sps + STARTUP + 1.0)
-    lines = [json.dumps({"iter": i, "steps": i * BATCH, "elapsed_s": i * BATCH / sps}) for i in range(1, ROLLOUTS + 1)]
+    per_rollout_ms = 1000.0 * BATCH / sps  # 80% rollout, then GAE, training and synchronisation
+    lines = [json.dumps({"iter": i, "steps": i * BATCH, "elapsed_s": i * BATCH / sps,
+                         "rollout_ms": 0.8 * per_rollout_ms, "gae_ms": 0.0, "train_ms": 0.2 * per_rollout_ms,
+                         "sync_ms": 0.0}) for i in range(1, ROLLOUTS + 1)]
     (run_dir / "train.jsonl").write_text("\n".join(lines) + "\n")
     if scores:
         evals_json(run_dir, sps, scores)
@@ -68,8 +71,13 @@ def cuda_run(session: Path, kind: str, seed: int, sps: float, scores: list[float
     steps = [i * BATCH for i in range(1, ROLLOUTS + 1)]
     log = run_dir / "logs" / "breakout" / f"{run_dir.name}.ini"
     log.parent.mkdir(parents=True)
-    log.write_text("# PufferLib log v1\n\n[metrics]\nagent_steps = " + ",".join(map(str, steps)) +
-                   "\nuptime = " + ",".join(f"{s / sps:.6f}" for s in steps) + "\n")
+    interval = BATCH / sps  # one log entry per rollout: 60% rollout (model, env, copy), 40% training
+    perf = {"perf/rollout": 0.6, "perf/eval_model": 0.3, "perf/eval_env": 0.25, "perf/eval_copy": 0.05,
+            "perf/train": 0.4}
+    log.write_text("# PufferLib log v1\n[train]\nreplay_ratio = 1.88528275\nminibatch_size = 524288\n\n"
+                   "[metrics]\nagent_steps = " + ",".join(map(str, steps)) +
+                   "\nuptime = " + ",".join(f"{s / sps:.6f}" for s in steps) + "\n" +
+                   "".join(f"{k} = " + ",".join([f"{v * interval:.9f}"] * len(steps)) + "\n" for k, v in perf.items()))
     if scores:
         evals_json(run_dir, sps, scores)
 
@@ -128,6 +136,24 @@ class CompareTest(unittest.TestCase):
         board = [line for line in summary.splitlines() if "board energy" in line]
         self.assertEqual(len(board), 3)  # one row per arm
         self.assertTrue(all(line.endswith("| calculated |") for line in board), board)
+
+    def test_each_arm_reports_where_its_time_goes_with_each_engine_label(self) -> None:
+        fill(self.cuda, cuda_run, 40e6)
+        got = compare.analyse(self.metal, self.cuda, n_boot=200)
+        metal = got["metalpuffer"]["timing"]["track_a"]
+        self.assertAlmostEqual(metal["rollout_share"]["median"], 0.8)
+        puffer = got["pufferlib"]["timing"]["defaults"]
+        self.assertAlmostEqual(puffer["rollout_share"]["median"], 0.6)
+        self.assertAlmostEqual(puffer["replay_factor"]["median"], 1.5)  # int(1.885 x 2) = 3 minibatches of 2
+        rows = compare.summary_markdown(got).splitlines()
+        metal_rows = [r for r in rows if r.startswith("| MetalPuffer (M4), track_a: rollout time per rollout")]
+        puffer_rows = [r for r in rows if r.startswith("| PufferLib (RTX 5090), track_a: rollout time per rollout")]
+        self.assertEqual(len(metal_rows), 1)
+        self.assertTrue(metal_rows[0].endswith("| measured |"), metal_rows)
+        self.assertEqual(len(puffer_rows), 1)
+        self.assertTrue(puffer_rows[0].endswith("| calculated |"), puffer_rows)
+        for what in ("optimizer samples per second", "physics frames per second", "rollout rate"):
+            self.assertTrue(any(what in r for r in rows), what)
 
     def test_a_resource_missing_from_every_run_is_reported_pending_not_dropped(self) -> None:
         fill(self.cuda, partial(cuda_run, board=False), 40e6)  # the board sampler failed throughout

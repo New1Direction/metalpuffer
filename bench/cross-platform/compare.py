@@ -28,7 +28,7 @@ from pathlib import Path
 XP = Path(__file__).resolve().parent
 sys.path.insert(0, str(XP))
 
-from analysis import comparisons, resources, runs  # noqa: E402
+from analysis import comparisons, resources, runs, timing  # noqa: E402
 from runner import envinfo, jobs, powermetrics  # noqa: E402
 
 NAMES = {"metalpuffer": "MetalPuffer (M4)", "pufferlib": "PufferLib (RTX 5090)"}
@@ -43,6 +43,19 @@ RESOURCE_ROWS = (("peak_memory_bytes", "peak memory (GiB)", lambda x: f"{x / 2**
                   "calculated"),
                  ("peak_device_mib", "peak device memory (MiB)", lambda x: f"{x:.0f}", "measured"),
                  ("mean_gpu_util", "GPU utilization (%)", lambda x: f"{x:.1f}", "measured"))
+# Time-breakdown rows: (key, what, format, MetalPuffer's label, PufferLib's label). MetalPuffer logs its phase times
+# per iteration; PufferLib's are its profiled shares applied to its steady rate (analysis/timing.py).
+TIMING_ROWS = (("rollout_ms", "rollout time per rollout (ms)", lambda x: f"{x:.2f}", "measured", "calculated"),
+               ("update_ms", "update time per rollout (ms)", lambda x: f"{x:.2f}", "measured", "calculated"),
+               ("rollout_rate", "rollout rate (agent steps per second of rollout)", lambda x: f"{x / 1e6:.2f}M",
+                "measured", "calculated"),
+               ("physics_frames_per_s", "physics frames per second", lambda x: f"{x / 1e6:.2f}M", "calculated",
+                "calculated"),
+               ("replay_factor", "optimizer samples per agent step", lambda x: f"{x:.3f}", "calculated",
+                "calculated"),
+               ("optimizer_samples_per_s", "optimizer samples per second", lambda x: f"{x / 1e6:.2f}M",
+                "calculated", "calculated"))
+TIMING_DETAIL = ("source", "rollout_parts")  # per-run detail kept in analysis.json, not summarized
 PENDING = {"status": "pending", "reason": "this platform has not run yet"}
 
 
@@ -75,12 +88,17 @@ def describe_side(session: Path, engine: str, n_boot: int, seed: int,
         raise SystemExit(f"{session} holds {', '.join(strays)} runs, not only {engine} runs")
     per_run = {r.job_id: resources.cuda_resources(r, session / r.job_id) if engine == "pufferlib"
                else resources.metal_resources(r, power) for r in loaded.runs}
+    per_run_timing = {r.job_id: timing.breakdown(r) for r in loaded.runs}
     kinds = sorted({r.kind for r in loaded.runs})
     side = {"status": "measured", "session": session.name, "interrupted": loaded.interrupted,
             "arms": comparisons.describe_engine(loaded.runs, n_boot, seed),
             "resources": {k: resources.summarize([per_run[r.job_id] for r in loaded.runs if r.kind == k])
                           for k in kinds},
-            "sustained": _sustained(list(loaded.runs)), "per_run_resources": per_run}
+            "timing": {k: resources.summarize([{key: v for key, v in per_run_timing[r.job_id].items()
+                                                if key not in TIMING_DETAIL}
+                                               for r in loaded.runs if r.kind == k]) for k in kinds},
+            "sustained": _sustained(list(loaded.runs)), "per_run_resources": per_run,
+            "per_run_timing": per_run_timing}
     return side, list(loaded.runs)
 
 
@@ -149,6 +167,20 @@ def _described(label: str, summary: dict, fmt: Callable[[float], str], what: str
     return label, " ".join(value.split()), "measured"
 
 
+def _summary_rows(prefix: str, summary: dict, specs: tuple | list) -> list[tuple[str, str, str]]:
+    """One row per (key, what, format, label) in specs that the summary has: its median and IQR over the runs, or
+    pending when every run lacks it."""
+    rows = []
+    for key, what, fmt, label in specs:
+        d = summary.get(key)
+        if d and d["n"]:
+            rows.append((f"{prefix}: {what}", f"median {fmt(d['median'])}, IQR {fmt(d['q25'])} to "
+                         f"{fmt(d['q75'])}, n = {d['n']}, {d['missing']} without it", label))
+        elif d:
+            rows.append((f"{prefix}: {what}", f"missing for all {d['missing']} runs", "pending"))
+    return rows
+
+
 def _engine_rows(analysis: dict, engine: str) -> list[tuple[str, str, str]]:
     side, name = analysis[engine], NAMES[engine]
     if side["status"] == "pending":
@@ -165,13 +197,11 @@ def _engine_rows(analysis: dict, engine: str) -> list[tuple[str, str, str]]:
                          f"{t['reached']}/{t['n']}, median {'not reached' if median is None else f'{median:.1f} s'}",
                          "calculated"))
     for kind, summary in side["resources"].items():
-        for key, what, fmt, label in RESOURCE_ROWS:
-            d = summary.get(key)
-            if d and d["n"]:
-                rows.append((f"{name}, {kind}: {what}", f"median {fmt(d['median'])}, IQR {fmt(d['q25'])} to "
-                             f"{fmt(d['q75'])}, n = {d['n']}, {d['missing']} without it", label))
-            elif d:
-                rows.append((f"{name}, {kind}: {what}", f"missing for all {d['missing']} runs", "pending"))
+        rows += _summary_rows(f"{name}, {kind}", summary, RESOURCE_ROWS)
+    labelled = [(key, what, fmt, metal if engine == "metalpuffer" else puffer)
+                for key, what, fmt, metal, puffer in TIMING_ROWS]
+    for kind, summary in side.get("timing", {}).items():
+        rows += _summary_rows(f"{name}, {kind}", summary, labelled)
     sustained = side.get("sustained")
     if sustained and sustained["last_over_first"] is not None:
         rows.append((f"{name}: sustained block, last run's rate over the first's",
