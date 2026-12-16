@@ -1,0 +1,235 @@
+"""Evaluates a run's checkpoints with the independent evaluator (eval/breakout_eval) and writes evals.json.
+
+Usage (from the repository root):
+  python3 -m runner.evaluate RUN_DIR [RUN_DIR ...] [--until-crossing] [--workers N] [--prune]
+  (run with PYTHONPATH=bench/cross-platform, or through run_metal.py / run_cuda.py)
+
+Modes:
+  all             every checkpoint with the curve protocol, and the final checkpoint with the final protocol
+  until-crossing  Track B: checkpoints in step order, in parallel batches, stopping after the batch where the mean
+                  score first reaches the tuning threshold; if none does, every checkpoint, so the last one
+                  ranks the trial
+
+--prune keeps only the final checkpoint and the first to reach the threshold, after recording every checkpoint's
+SHA-256, size and modification time. It also removes the converted .mpw files, which can be remade.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+XP = HERE.parent
+REPO = XP.parent.parent
+EVALUATOR = XP / "build" / "breakout_eval"
+METALPUFFER = REPO / "metalpuffer"
+MP_PERIODIC = re.compile(r"^ck\.(\d{12})$")
+PUFFER_CKPT = re.compile(r"^(\d{16})\.bin$")
+EVALUATOR_KEYS_DROPPED = ("policy",)  # an absolute path into the runs directory; the checkpoint name replaces it
+
+sys.path.insert(0, str(XP))
+from runner import jobs  # noqa: E402
+
+
+@dataclass(frozen=True)
+class Checkpoint:
+    path: Path
+    steps: int
+    mtime: float  # seconds since the epoch, from st_mtime_ns
+    final: bool
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _mtime(path: Path) -> float:
+    return os.stat(path).st_mtime_ns / 1e9
+
+
+def _last_logged_steps(run_dir: Path) -> int | None:
+    log = run_dir / "train.jsonl"
+    if not log.exists():
+        return None
+    last = None
+    for line in log.read_text().splitlines():
+        if line.strip():
+            last = json.loads(line)
+    return int(last["steps"]) if last and "steps" in last else None
+
+
+def _with_final(found: list[Checkpoint]) -> list[Checkpoint]:
+    """Sorted by steps; one entry per step count (the earliest file, since both hold the same weights); the last
+    is marked final."""
+    by_steps: dict[int, Checkpoint] = {}
+    for ck in sorted(found, key=lambda c: (c.steps, c.mtime)):
+        if ck.steps in by_steps:
+            kept = by_steps[ck.steps]
+            by_steps[ck.steps] = replace(kept, final=kept.final or ck.final)
+        else:
+            by_steps[ck.steps] = ck
+    ordered = [by_steps[s] for s in sorted(by_steps)]
+    if ordered:
+        ordered[-1] = replace(ordered[-1], final=True)
+    return ordered
+
+
+def metalpuffer_checkpoints(run_dir: Path) -> list[Checkpoint]:
+    found = [Checkpoint(p, int(m.group(1)), _mtime(p), False)
+             for p in run_dir.iterdir() if (m := MP_PERIODIC.match(p.name))]
+    final = run_dir / "ck"
+    if final.exists():
+        steps = _last_logged_steps(run_dir)
+        if steps is None:
+            raise ValueError(f"{run_dir}: final checkpoint but no train.jsonl to say how many steps it holds")
+        found.append(Checkpoint(final, steps, _mtime(final), True))
+    return _with_final(found)
+
+
+def pufferlib_checkpoints(run_dir: Path, run_id: str, env: str = "breakout") -> list[Checkpoint]:
+    ck_dir = run_dir / "checkpoints" / env / run_id
+    if not ck_dir.is_dir():
+        return []
+    return _with_final([Checkpoint(p, int(m.group(1)), _mtime(p), False)
+                        for p in ck_dir.iterdir() if (m := PUFFER_CKPT.match(p.name))])
+
+
+def _policy_args(engine: str, ck: Checkpoint, policy: dict) -> list[str]:
+    if engine == "metalpuffer":
+        return ["--policy", f"mpw:{ck.path}.mpw"]
+    return ["--policy", f"puffer:{ck.path}", "--puffer-hidden", str(policy["hidden_size"]),
+            "--puffer-layers", str(policy["num_layers"])]
+
+
+def _convert(ck: Checkpoint, metalpuffer: Path) -> None:
+    out = Path(f"{ck.path}.mpw")
+    if out.exists():
+        return
+    subprocess.run([str(metalpuffer), "--convert", str(ck.path), str(out)], cwd=REPO, check=True,
+                   capture_output=True, timeout=600)
+
+
+def evaluate_one(evaluator: Path, engine: str, ck: Checkpoint, policy: dict, protocol: dict) -> dict:
+    cmd = [str(evaluator), *_policy_args(engine, ck, policy), "--envs", str(protocol["envs"]),
+           "--episodes-per-env", str(protocol["episodes_per_env"]), "--seed", str(protocol["seed"]),
+           "--max-steps", str(protocol["max_steps"])]
+    done = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise RuntimeError(f"evaluator failed on {ck.path}: {done.stderr.strip()}")
+    result = json.loads(done.stdout)
+    for key in EVALUATOR_KEYS_DROPPED:
+        result.pop(key, None)
+    return result
+
+
+def _display(path: Path) -> str:
+    """A path as results record it: relative to the repository, or just its name, never a home directory."""
+    try:
+        return str(path.resolve().relative_to(REPO))
+    except ValueError:
+        return path.name
+
+
+def _record(ck: Checkpoint, run_dir: Path) -> dict:
+    return {"file": str(ck.path.relative_to(run_dir)), "steps": ck.steps, "mtime": ck.mtime, "final": ck.final,
+            "bytes": ck.path.stat().st_size, "sha256": sha256_file(ck.path)}
+
+
+def _batches(items: list, size: int) -> list[list]:
+    return [items[i:i + size] for i in range(0, len(items), size)]
+
+
+def evaluate_run(run_dir: Path, tracks: dict, *, until_crossing: bool = False, workers: int = 1,
+                 evaluator: Path = EVALUATOR, metalpuffer: Path = METALPUFFER) -> dict:
+    job = json.loads((run_dir / "job.json").read_text())["job"]
+    engine, policy = job["engine"], job.get("policy", {})
+    cks = (metalpuffer_checkpoints(run_dir) if engine == "metalpuffer"
+           else pufferlib_checkpoints(run_dir, job["job_id"]))
+    threshold = tracks["thresholds"]["primary"][tracks["thresholds"]["tuning_objective"]]
+    records = {ck.steps: _record(ck, run_dir) for ck in cks}
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        if engine == "metalpuffer":
+            list(pool.map(lambda c: _convert(c, metalpuffer), cks))
+        for batch in _batches(cks, max(1, workers) if until_crossing else len(cks) or 1):
+            curves = list(pool.map(lambda c: evaluate_one(evaluator, engine, c, policy, tracks["eval"]["curve"]),
+                                   batch))
+            for ck, curve in zip(batch, curves):
+                records[ck.steps]["curve"] = curve
+            if until_crossing and any(c["score_mean"] >= threshold for c in curves):
+                break
+        final = next((ck for ck in cks if ck.final), None)
+        final_eval = None
+        if final is not None and not until_crossing:
+            final_eval = {"file": records[final.steps]["file"], "steps": final.steps,
+                          "result": evaluate_one(evaluator, engine, final, policy, tracks["eval"]["final"])}
+    out = {"run": job["job_id"], "engine": engine, "mode": "until_crossing" if until_crossing else "all",
+           "tuning_threshold": threshold, "protocol": tracks["eval"],
+           "evaluator": {"file": _display(evaluator), "sha256": sha256_file(evaluator)},
+           "checkpoints": [records[s] for s in sorted(records)], "final_eval": final_eval}
+    (run_dir / "evals.json").write_text(json.dumps(out, indent=1))
+    return out
+
+
+def first_crossing(evals: dict, threshold: float) -> dict | None:
+    """The first checkpoint, in step order, whose curve evaluation reaches the threshold."""
+    for rec in evals["checkpoints"]:
+        if "curve" in rec and rec["curve"]["score_mean"] >= threshold:
+            return rec
+    return None
+
+
+def prune(run_dir: Path, evals: dict) -> list[str]:
+    """Deletes every checkpoint except the final one and the first to reach the tuning threshold, and every .mpw.
+    evals.json must already record each checkpoint's hash, size and time."""
+    crossing = first_crossing(evals, evals["tuning_threshold"])
+    keep = {rec["file"] for rec in evals["checkpoints"] if rec["final"]}
+    if crossing is not None:
+        keep.add(crossing["file"])
+    removed = []
+    for rec in evals["checkpoints"]:
+        path = run_dir / rec["file"]
+        mpw = Path(f"{path}.mpw")
+        if mpw.exists():
+            mpw.unlink()
+        if rec["file"] not in keep and path.exists():
+            path.unlink()
+            removed.append(rec["file"])
+    return removed
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("runs", nargs="+", type=Path)
+    parser.add_argument("--until-crossing", action="store_true")
+    parser.add_argument("--prune", action="store_true")
+    parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
+    parser.add_argument("--evaluator", type=Path, default=EVALUATOR)
+    parser.add_argument("--metalpuffer", type=Path, default=METALPUFFER)
+    args = parser.parse_args()
+    tracks = jobs.load_tracks()
+    for run_dir in args.runs:
+        evals = evaluate_run(run_dir, tracks, until_crossing=args.until_crossing, workers=args.workers,
+                             evaluator=args.evaluator, metalpuffer=args.metalpuffer)
+        removed = prune(run_dir, evals) if args.prune else []
+        scored = [c for c in evals["checkpoints"] if "curve" in c]
+        print(f"{run_dir.name}: {len(scored)} of {len(evals['checkpoints'])} checkpoints evaluated, "
+              f"last mean {scored[-1]['curve']['score_mean']:.2f}" if scored else f"{run_dir.name}: no checkpoints",
+              f"({len(removed)} pruned)" if removed else "")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

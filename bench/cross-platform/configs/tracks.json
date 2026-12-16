@@ -1,0 +1,47 @@
+{
+  "description": "The benchmark's fixed parameters, as BENCHMARK_PLAN.md states them. The runners and compare.py read this file; the plan is the authority if they ever disagree.",
+  "budget_steps": 55000000,
+  "checkpoint_every_steps": 1048576,
+  "order_seed": 20261216,
+  "seeds": {
+    "trials": [1, 24],
+    "confirmatory": [101, 130],
+    "sustained": [201, 210]
+  },
+  "run_wall_limit_s": 3600,
+  "eval": {
+    "curve": {"envs": 256, "episodes_per_env": 1, "seed": 900001, "max_steps": 36000},
+    "final": {"envs": 1024, "episodes_per_env": 1, "seed": 900002, "max_steps": 36000}
+  },
+  "thresholds": {
+    "primary": {"early": 20, "intermediate": 50, "high": 100},
+    "secondary": [200, 432, 864],
+    "tuning_objective": "intermediate"
+  },
+  "steady_state_from_fraction": 0.1,
+  "metalpuffer": {
+    "env": ["--env-metal", "examples/puffer_breakout.metal"],
+    "common": ["--no-tui"],
+    "defaults": {"args": [], "total_agents": 4096, "horizon": 16},
+    "track_a": {
+      "args": ["--num-envs", "4096", "--bptt", "32", "--arch", "mingru", "--hidden", "32", "--layers", "4",
+               "--minibatches", "2", "--epochs", "1", "--gamma", "0.96761483", "--gae-lambda", "0.982877254",
+               "--clip-coef", "0.81228894", "--vf-coef", "3.46657705", "--ent-coef", "0.00489364704",
+               "--max-grad-norm", "1.10759413"],
+      "total_agents": 4096,
+      "horizon": 32
+    }
+  },
+  "pufferlib": {
+    "command": ["train"],
+    "common": ["--headless", "--base.eval_episodes=0", "--sweep.downsample=100"],
+    "defaults": {"args": [], "total_agents": 4096, "horizon": 32, "hidden_size": 32, "num_layers": 4},
+    "track_a": {
+      "args": ["--base.async=0", "--train.replay_ratio=1"],
+      "total_agents": 4096,
+      "horizon": 32,
+      "hidden_size": 32,
+      "num_layers": 4
+    }
+  }
+}

@@ -1,0 +1,180 @@
+"""Tests for checkpoint discovery, evaluation order, pruning and Track B selection (runner/evaluate.py,
+runner/select_tuned.py). A stand-in evaluator scores each PufferLib checkpoint by its step count, so the logic runs
+without training anything.
+
+Run from the repository root: python3 bench/cross-platform/tests/test_evaluate.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from runner import evaluate, jobs, select_tuned  # noqa: E402
+
+TRACKS = jobs.load_tracks()
+THRESHOLD = TRACKS["thresholds"]["primary"]["intermediate"]
+STAND_IN = """#!/usr/bin/env python3
+import json, re, sys
+args = sys.argv[1:]
+spec = args[args.index("--policy") + 1]
+steps = int(re.search(r"(\\d{16})\\.bin", spec).group(1))
+print(json.dumps({"score_mean": steps / 1e6, "envs": int(args[args.index("--envs") + 1]), "policy": spec}))
+"""
+
+
+def touch(path: Path, mtime: float, size: int = 16) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\0" * size)
+    os.utime(path, (mtime, mtime))
+
+
+def write_job(run_dir: Path, engine: str, job_id: str, launch: float = 1000.0, seed: int = 1,
+              returncode: int = 0, killed: str | None = None) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    job = {"job_id": job_id, "engine": engine, "seed": seed, "config_args": ["--x", "1"], "batch": 1,
+           "policy": {"hidden_size": 32, "num_layers": 4}}
+    record = {"launch_wall": launch, "returncode": returncode, "killed_reason": killed, "wall_s": 10.0}
+    (run_dir / "job.json").write_text(json.dumps({"job": job, "record": record}))
+
+
+class DiscoveryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_metalpuffer_periodic_and_final_checkpoints_are_found_in_step_order(self) -> None:
+        touch(self.dir / "ck.000000131072", 1002.0)
+        touch(self.dir / "ck.000000065536", 1001.0)
+        touch(self.dir / "ck", 1003.0)
+        (self.dir / "train.jsonl").write_text('{"steps": 65536}\n{"steps": 196608}\n')
+        found = evaluate.metalpuffer_checkpoints(self.dir)
+        self.assertEqual([c.steps for c in found], [65536, 131072, 196608])
+        self.assertEqual([c.final for c in found], [False, False, True])
+        self.assertAlmostEqual(found[0].mtime, 1001.0, places=3)
+
+    def test_a_final_checkpoint_at_a_periodic_step_counts_once_with_the_earlier_time(self) -> None:
+        touch(self.dir / "ck.000000131072", 1002.0)
+        touch(self.dir / "ck", 1004.0)
+        (self.dir / "train.jsonl").write_text('{"steps": 131072}\n')
+        found = evaluate.metalpuffer_checkpoints(self.dir)
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].final)
+        self.assertAlmostEqual(found[0].mtime, 1002.0, places=3)
+
+    def test_a_killed_run_has_its_last_periodic_checkpoint_as_final(self) -> None:
+        touch(self.dir / "ck.000000065536", 1001.0)
+        touch(self.dir / "ck.000000131072", 1002.0)
+        found = evaluate.metalpuffer_checkpoints(self.dir)
+        self.assertEqual([c.final for c in found], [False, True])
+
+    def test_a_final_checkpoint_without_a_log_is_an_error(self) -> None:
+        touch(self.dir / "ck", 1003.0)
+        with self.assertRaises(ValueError):
+            evaluate.metalpuffer_checkpoints(self.dir)
+
+    def test_pufferlib_checkpoints_are_read_from_its_own_layout(self) -> None:
+        base = self.dir / "checkpoints" / "breakout" / "trial-01"
+        touch(base / "0000000001048576.bin", 1001.0)
+        touch(base / "0000000000524288.bin", 1000.5)
+        touch(base / "notes.txt", 1000.0)
+        found = evaluate.pufferlib_checkpoints(self.dir, "trial-01")
+        self.assertEqual([c.steps for c in found], [524288, 1048576])
+        self.assertTrue(found[-1].final)
+        self.assertEqual(evaluate.pufferlib_checkpoints(self.dir, "trial-02"), [])
+
+
+class EvaluateRunTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name) / "trial-01"
+        self.stand_in = Path(self.tmp.name) / "stand_in.py"
+        self.stand_in.write_text(STAND_IN)
+        self.stand_in.chmod(self.stand_in.stat().st_mode | stat.S_IEXEC)
+        write_job(self.dir, "pufferlib", "trial-01")
+        base = self.dir / "checkpoints" / "breakout" / "trial-01"
+        for k in range(1, 11):  # scores 10, 20, ..., 100 by the stand-in's rule
+            touch(base / f"{k * 10_000_000:016d}.bin", 1000.0 + k)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def run_eval(self, until_crossing: bool, workers: int) -> dict:
+        return evaluate.evaluate_run(self.dir, TRACKS, until_crossing=until_crossing, workers=workers,
+                                     evaluator=self.stand_in)
+
+    def test_all_mode_scores_every_checkpoint_and_the_final_one_again_with_the_final_protocol(self) -> None:
+        evals = self.run_eval(until_crossing=False, workers=3)
+        self.assertTrue(all("curve" in c for c in evals["checkpoints"]))
+        self.assertEqual(evals["final_eval"]["steps"], 100_000_000)
+        self.assertEqual(evals["final_eval"]["result"]["envs"], TRACKS["eval"]["final"]["envs"])
+        self.assertEqual(evals["checkpoints"][0]["curve"]["envs"], TRACKS["eval"]["curve"]["envs"])
+        self.assertNotIn("policy", evals["checkpoints"][0]["curve"])
+        self.assertTrue((self.dir / "evals.json").exists())
+
+    def test_until_crossing_stops_after_the_batch_that_first_reaches_the_threshold(self) -> None:
+        evals = self.run_eval(until_crossing=True, workers=2)
+        scored = [c["steps"] for c in evals["checkpoints"] if "curve" in c]
+        self.assertEqual(scored, [k * 10_000_000 for k in range(1, 7)])  # 50 is reached in the third batch of 2
+        self.assertIsNone(evals["final_eval"])
+        crossing = evaluate.first_crossing(evals, THRESHOLD)
+        self.assertEqual(crossing["steps"], 50_000_000)
+
+    def test_every_checkpoint_is_hashed_whether_or_not_it_was_scored(self) -> None:
+        evals = self.run_eval(until_crossing=True, workers=1)
+        self.assertEqual(len(evals["checkpoints"]), 10)
+        self.assertTrue(all(len(c["sha256"]) == 64 for c in evals["checkpoints"]))
+
+    def test_pruning_keeps_only_the_final_and_the_first_crossing_checkpoints(self) -> None:
+        evals = self.run_eval(until_crossing=True, workers=2)
+        removed = evaluate.prune(self.dir, evals)
+        left = sorted(p.name for p in (self.dir / "checkpoints" / "breakout" / "trial-01").iterdir())
+        self.assertEqual(left, [f"{50_000_000:016d}.bin", f"{100_000_000:016d}.bin"])
+        self.assertEqual(len(removed), 8)
+
+
+class SelectionTest(unittest.TestCase):
+    def result(self, trial: int, time_s: float | None, final: float | None) -> dict:
+        return {"trial": trial, "time_to_threshold_s": time_s, "final_score": final}
+
+    def test_trials_reaching_the_threshold_rank_first_fastest_first(self) -> None:
+        ranked = select_tuned.rank([self.result(1, 30.0, 60), self.result(2, None, 99), self.result(3, 12.0, 51)])
+        self.assertEqual([r["trial"] for r in ranked], [3, 1, 2])
+
+    def test_the_rest_rank_by_final_score_and_a_trial_without_one_ranks_last(self) -> None:
+        ranked = select_tuned.rank([self.result(1, None, None), self.result(2, None, 7.5), self.result(3, None, 9.0)])
+        self.assertEqual([r["trial"] for r in ranked], [3, 2, 1])
+
+    def test_ties_go_to_the_lower_trial_number(self) -> None:
+        ranked = select_tuned.rank([self.result(5, 10.0, 1), self.result(4, 10.0, 1)])
+        self.assertEqual([r["trial"] for r in ranked], [4, 5])
+        ranked = select_tuned.rank([self.result(9, None, 3.0), self.result(8, None, 3.0)])
+        self.assertEqual([r["trial"] for r in ranked], [8, 9])
+
+    def test_the_time_to_threshold_counts_from_process_launch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "trial-07"
+            write_job(run_dir, "pufferlib", "trial-07", launch=1000.0, seed=7)
+            evals = {"checkpoints": [
+                {"file": "a", "steps": 1, "mtime": 1010.0, "final": False, "curve": {"score_mean": 10.0}},
+                {"file": "b", "steps": 2, "mtime": 1025.5, "final": False, "curve": {"score_mean": THRESHOLD}},
+                {"file": "c", "steps": 3, "mtime": 1040.0, "final": True, "curve": {"score_mean": 40.0}}]}
+            (run_dir / "evals.json").write_text(json.dumps(evals))
+            result = select_tuned.trial_result(run_dir, THRESHOLD)
+        self.assertAlmostEqual(result["time_to_threshold_s"], 25.5)
+        self.assertEqual(result["steps_to_threshold"], 2)
+        self.assertEqual(result["final_score"], 40.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
