@@ -119,6 +119,10 @@ class EngineSummaryTest(unittest.TestCase):
         self.assertEqual(got["defaults"]["final_score"]["missing"], 1)
         self.assertEqual(got["defaults"]["rates"]["end_to_end_sps"]["missing"], 1)
         self.assertAlmostEqual(got["track_a"]["rates"]["steady_sps"]["describe"]["mean"], 1e6 + 1.5)
+        self.assertEqual(got["track_a"]["rates"]["steady_sps"]["mean_ci95"],
+                         stats.mean_ci_t([1e6 + s for s in range(4)]))  # section 9: t intervals for means
+        self.assertEqual(got["defaults"]["final_score"]["mean_ci95"], stats.mean_ci_t([40.0, 41.0, 42.0]))
+        self.assertIn("median_ci95", got["defaults"]["final_score"])
         first = got["defaults"]["thresholds"][0]
         self.assertEqual((first["threshold"], first["reached"], first["n"]), (20.0, 3, 4))
 

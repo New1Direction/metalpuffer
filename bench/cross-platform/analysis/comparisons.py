@@ -169,21 +169,25 @@ def _by_kind(runs: Sequence[Run]) -> dict[str, list[Run]]:
     return kinds
 
 
+def _one_sample(values: Sequence[float | None], n_boot: int, seed: int) -> dict:
+    """Section 9's description of one arm's values: n, mean, median, SD, IQR, the t interval for the mean and the
+    BCa interval for the median. "missing" counts runs without a value."""
+    present, missing = stats.drop_missing(values)
+    out: dict = {"missing": missing, "describe": stats.describe(present) if present else None}
+    if len(present) > 1:
+        out["mean_ci95"] = _tried(stats.mean_ci_t, present)
+        out["median_ci95"] = _tried(stats.bootstrap_ci, present, statistics.median, n_boot=n_boot, seed=seed)
+    return out
+
+
 def describe_engine(runs: Sequence[Run], n_boot: int = N_BOOT, seed: int = 0) -> dict:
     """One engine on its own: rates and final scores per arm, and every threshold of both ladders."""
     out = {}
     for kind, group in sorted(_by_kind(runs).items()):
-        rates = {}
-        for metric in THROUGHPUT_METRICS:
-            values, missing = stats.drop_missing([getattr(r, metric) for r in group])
-            rates[metric] = {"missing": missing, **({"describe": stats.describe(values),
-                                                      "median_ci95": _tried(stats.bootstrap_ci, values,
-                                                                            statistics.median, n_boot=n_boot,
-                                                                            seed=seed)}
-                                                     if len(values) > 1 else {})}
-        finals, missing = stats.drop_missing([r.final_score for r in group])
-        out[kind] = {"n": len(group), "completed": sum(r.completed for r in group), "rates": rates,
-                     "final_score": {"missing": missing, "describe": stats.describe(finals) if finals else None},
+        out[kind] = {"n": len(group), "completed": sum(r.completed for r in group),
+                     "rates": {m: _one_sample([getattr(r, m) for r in group], n_boot, seed)
+                               for m in THROUGHPUT_METRICS},
+                     "final_score": _one_sample([r.final_score for r in group], n_boot, seed),
                      "thresholds": [summarize_threshold(group, t) for t in PRIMARY_THRESHOLDS + SECONDARY_THRESHOLDS]
                      if any(r.checkpoints for r in group) else []}
     return out
