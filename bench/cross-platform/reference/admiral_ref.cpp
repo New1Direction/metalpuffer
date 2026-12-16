@@ -4,15 +4,110 @@
 // includes the env source (pufferl.cu:59-62); the buffer setup of pufferl.cu:1878-1887; and the copies between
 // admiral.cu's Env and the plain C views in admiral_ref.h. Every kernel and every host function that simulates,
 // observes, rewards or advances the curriculum is upstream's own code, compiled as it is.
+//
+// Two things are renamed by macros, which changes no computation:
+//   - the libm functions the kernels call (sinf, cosf, hypotf, asinf, sqrtf, fmodf, remainderf) go through
+//     aref_math, which calls the same host functions unless a parity test overrides a call (admiral_ref.h);
+//   - upstream's host API (puf_*), which has external linkage, so that the reference links next to a harness that
+//     compiles admiral.cu again (cuda/admiral_parity_cuda.cu).
 #include <cuda_runtime.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "admiral_ref.h"
 
 #define BLOCK_SIZE 256
-int grid_size(int N) {
+static int grid_size(int N) {
     return (N + BLOCK_SIZE - 1) / BLOCK_SIZE;
 }
+
+namespace {
+
+uint32_t float_bits(float f) {
+    uint32_t u;
+    std::memcpy(&u, &f, sizeof(u));
+    return u;
+}
+
+// The host libm, one function per call. sinf and cosf are still the emulation's noinline wrappers here
+// (cuda/emu/cuda_runtime.h), so a sinf/cosf pair is never fused into one __sincosf_stret call.
+__attribute__((noinline)) float host_libm(int fn, float x, float y) {
+    switch (fn) {
+        case AREF_MATH_SIN: return sinf(x);
+        case AREF_MATH_COS: return cosf(x);
+        case AREF_MATH_HYPOT: return hypotf(x, y);
+        case AREF_MATH_ASIN: return asinf(x);
+        case AREF_MATH_SQRT: return sqrtf(x);
+        case AREF_MATH_FMOD: return fmodf(x, y);
+        case AREF_MATH_REMAINDER: return remainderf(x, y);
+        default: std::abort();
+    }
+}
+
+struct MathKey {
+    uint32_t fn, x, y;
+    bool operator==(const MathKey& o) const { return fn == o.fn && x == o.x && y == o.y; }
+};
+
+struct MathKeyHash {
+    size_t operator()(const MathKey& k) const {
+        uint64_t h = ((uint64_t)k.x << 32 | k.y) + 0x9e3779b97f4a7c15ull * (k.fn + 1);
+        h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ull;
+        h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
+        return (size_t)(h ^ (h >> 31));
+    }
+};
+
+struct MathHook {
+    std::unordered_map<MathKey, float, MathKeyHash> results;  // overrides
+    bool recording = false;
+    std::unordered_set<MathKey, MathKeyHash> seen;
+    std::vector<ArefMathCall> recorded;
+    long misses = 0;
+    long count[AREF_MATH_KINDS] = {};
+};
+
+MathHook H;
+
+float aref_math(int fn, float x, float y) {
+    H.count[fn]++;
+    const MathKey key{(uint32_t)fn, float_bits(x), float_bits(y)};
+    if (!H.results.empty()) {
+        const auto it = H.results.find(key);
+        if (it != H.results.end()) return it->second;
+        H.misses++;
+    }
+    if (H.recording && H.seen.insert(key).second) H.recorded.push_back(ArefMathCall{fn, x, y});
+    return host_libm(fn, x, y);
+}
+
+}  // namespace
+
+#undef sinf
+#undef cosf
+#define sinf(x) aref_math(AREF_MATH_SIN, (x), 0.0f)
+#define cosf(x) aref_math(AREF_MATH_COS, (x), 0.0f)
+#define hypotf(x, y) aref_math(AREF_MATH_HYPOT, (x), (y))
+#define asinf(x) aref_math(AREF_MATH_ASIN, (x), 0.0f)
+#define sqrtf(x) aref_math(AREF_MATH_SQRT, (x), 0.0f)
+#define fmodf(x, y) aref_math(AREF_MATH_FMOD, (x), (y))
+#define remainderf(x, y) aref_math(AREF_MATH_REMAINDER, (x), (y))
+
+#define puf_log aref_upstream_puf_log
+#define puf_vec_create aref_upstream_puf_vec_create
+#define puf_bind_stream aref_upstream_puf_bind_stream
+#define puf_init aref_upstream_puf_init
+#define puf_reset aref_upstream_puf_reset
+#define puf_step aref_upstream_puf_step
+#define puf_close aref_upstream_puf_close
+#define puf_render aref_upstream_puf_render
 
 // Upstream's warnings only: comparisons of int with MAX_LEVEL (a size_t), and helpers in ini.h and pufferenv.h
 // that this build does not call.
@@ -23,7 +118,13 @@ int grid_size(int N) {
 #include "ocean/admiral/admiral.cu"
 #pragma GCC diagnostic pop
 
-#include "admiral_ref.h"
+#undef sinf
+#undef cosf
+#undef hypotf
+#undef asinf
+#undef sqrtf
+#undef fmodf
+#undef remainderf
 
 static_assert(AREF_N_TEAMS == N_TEAMS && AREF_SHIPS_PER_TEAM == SHIPS_PER_TEAM && AREF_NUM_SHIPS == NUM_SHIPS,
               "team layout");
@@ -39,6 +140,14 @@ static_assert(sizeof(ArefCurriculum) == sizeof(GpuCurriculum) &&
               offsetof(ArefCurriculum, num_wins) == offsetof(GpuCurriculum, num_wins) &&
               offsetof(ArefCurriculum, total_games) == offsetof(GpuCurriculum, total_games),
               "ArefCurriculum must mirror GpuCurriculum");
+static_assert(sizeof(ArefLevelConfig) == sizeof(GpuCurriculumConfig) &&
+              offsetof(ArefLevelConfig, enemy_health) == offsetof(GpuCurriculumConfig, enemy_health) &&
+              offsetof(ArefLevelConfig, ticks) == offsetof(GpuCurriculumConfig, ticks),
+              "ArefLevelConfig must mirror GpuCurriculumConfig");
+static_assert(sizeof(ArefDeviceConfig) == sizeof(GpuAdmiralConfig) &&
+              offsetof(ArefDeviceConfig, penalty_stationary) == offsetof(GpuAdmiralConfig, penalty_stationary) &&
+              offsetof(ArefDeviceConfig, curriculum) == offsetof(GpuAdmiralConfig, curriculum),
+              "ArefDeviceConfig must mirror GpuAdmiralConfig");
 
 namespace {
 
@@ -230,12 +339,59 @@ int aref_get_log(int game, ArefLog* out) {
     return 0;
 }
 
+int aref_set_log(int game, const ArefLog* in) {
+    if (!valid_game(game)) return -1;
+    std::memcpy(&R.envs[game].log, in, sizeof(*in));
+    return 0;
+}
+
 void aref_get_curriculum(ArefCurriculum* out) {
     cudaMemcpyFromSymbol(out, d_curriculum, sizeof(*out));
 }
 
 void aref_set_curriculum(const ArefCurriculum* in) {
     cudaMemcpyToSymbol(d_curriculum, in, sizeof(*in));
+}
+
+void aref_get_device_config(ArefDeviceConfig* out) {
+    cudaMemcpyFromSymbol(out, d_admiral, sizeof(*out));
+}
+
+void aref_math_record(int on) {
+    H.recording = on != 0;
+    if (H.recording) {
+        H.seen.clear();
+        H.recorded.clear();
+    }
+}
+
+int aref_math_recorded(const ArefMathCall** calls) {
+    *calls = H.recorded.data();
+    return (int)H.recorded.size();
+}
+
+int aref_math_override(int n, const ArefMathCall* calls, const float* results) {
+    H.results.clear();
+    for (int i = 0; i < n; i++) {
+        if (calls[i].fn < 0 || calls[i].fn >= AREF_MATH_KINDS) {
+            std::fprintf(stderr, "aref_math_override: call %d names function %d\n", i, calls[i].fn);
+            H.results.clear();
+            return -1;
+        }
+    }
+    H.results.reserve((size_t)(n > 0 ? n : 0));
+    for (int i = 0; i < n; i++) {
+        H.results[MathKey{(uint32_t)calls[i].fn, float_bits(calls[i].x), float_bits(calls[i].y)}] = results[i];
+    }
+    return 0;
+}
+
+long aref_math_misses(void) {
+    return H.misses;
+}
+
+long aref_math_count(int fn) {
+    return fn >= 0 && fn < AREF_MATH_KINDS ? H.count[fn] : -1;
 }
 
 const float* aref_obs(void) {

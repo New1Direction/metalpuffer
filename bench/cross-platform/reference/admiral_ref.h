@@ -64,6 +64,33 @@ typedef struct {
     float reward_damage, reward_kill, penalty_hit_ally, penalty_used_volley, penalty_stationary;
 } ArefConfig;
 
+// admiral.cu's GpuCurriculumConfig and GpuAdmiralConfig, field for field: everything puf_vec_create copies into the
+// device's constant memory (d_admiral), the curriculum table included. A port of the kernels needs exactly these.
+typedef struct {
+    float separation, bearing, bearing_jitter, enemy_heading, enemy_heading_jitter, adv_speed, adv_speed_jitter,
+        enemy_speed, enemy_speed_jitter, wind_heading, wind_heading_jitter, wind_speed, damage, enemy_health;
+    int32_t ticks;
+} ArefLevelConfig;
+
+typedef struct {
+    int32_t width, height, curriculum_level, num_levels;
+    float reward_damage, reward_kill, penalty_hit_ally, penalty_used_volley, penalty_stationary;
+    ArefLevelConfig curriculum[AREF_NUM_LEVELS];
+} ArefDeviceConfig;
+
+// Device math. Every call admiral.cu's kernels make to one of these libm functions goes through a hook. By default
+// the hook calls the host libm, so the reference computes exactly what the verbatim source computes. A parity test
+// can record the calls of a step and rerun the step with another implementation's results for them, to separate
+// that implementation's rounding of these functions from everything else.
+enum {
+    AREF_MATH_SIN, AREF_MATH_COS, AREF_MATH_HYPOT, AREF_MATH_ASIN, AREF_MATH_SQRT, AREF_MATH_FMOD,
+    AREF_MATH_REMAINDER, AREF_MATH_KINDS
+};
+typedef struct {
+    int32_t fn;  // AREF_MATH_*
+    float x, y;  // arguments; y is 0 for the one-argument functions
+} ArefMathCall;
+
 // Loads default_ini then env_ini with upstream's parser and calls puf_vec_create with their [env] section, on
 // zeroed buffers for total_agents agents (total_agents / 2 games). Returns 0 on success.
 int aref_create(int total_agents, const char* default_ini, const char* env_ini);
@@ -75,11 +102,23 @@ int aref_step(const float* actions);      // upstream puf_step; actions [agents]
 int aref_get_state(int game, ArefState* out);       // 0, or -1 if game is out of range
 int aref_set_state(int game, const ArefState* in);  // for constructed scenes and re-synced comparisons
 int aref_get_log(int game, ArefLog* out);
+int aref_set_log(int game, const ArefLog* in);      // 0, or -1 if game is out of range
 void aref_get_curriculum(ArefCurriculum* out);
 void aref_set_curriculum(const ArefCurriculum* in);
+void aref_get_device_config(ArefDeviceConfig* out);
 const float* aref_obs(void);        // [agents][188]
 const float* aref_rewards(void);    // [agents]
 const float* aref_terminals(void);  // [agents]
+
+// Recording: aref_math_record(1) clears the record and starts it, aref_math_record(0) stops it. While it runs, each
+// distinct call (function and argument bits) that had no override is recorded once, in the order of first use.
+void aref_math_record(int on);
+int aref_math_recorded(const ArefMathCall** calls);
+// Overrides: from now on each listed call returns its result instead of the host's. n = 0 removes them all.
+// Returns 0, or -1 if a call names no function (then nothing is overridden).
+int aref_math_override(int n, const ArefMathCall* calls, const float* results);
+long aref_math_misses(void);   // calls made while overrides were set that had none, since aref_create
+long aref_math_count(int fn);  // calls made of one function since aref_create, or -1 for an unknown function
 
 #ifdef __cplusplus
 }
