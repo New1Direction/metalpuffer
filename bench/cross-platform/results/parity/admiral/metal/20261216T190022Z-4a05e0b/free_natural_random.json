@@ -1,0 +1,664 @@
+{
+ "tool": "admiral_parity",
+ "backend": "metal",
+ "mode": "free",
+ "reference_build": "strict",
+ "device": "Apple M4",
+ "policy": "random",
+ "agents": 4096,
+ "games": 2048,
+ "steps": 256,
+ "seed": 1,
+ "reference_ftz": false,
+ "math_substituted": false,
+ "self_test": false,
+ "scenario": "none",
+ "reset_math": {
+  "steps": 0,
+  "device_values": 0,
+  "reference_passes": 0,
+  "max_passes_in_a_step": 0,
+  "override_misses": 0,
+  "device_vs_host": {
+   "sinf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "cosf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "hypotf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "asinf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "sqrtf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "fmodf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "remainderf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   }
+  }
+ },
+ "result": {
+  "initial": {
+   "games": {
+    "transitions": 2048,
+    "exact": 67,
+    "state_mismatch": 1590,
+    "log_mismatch": 0,
+    "obs_mismatch": 1979,
+    "obs_only_mismatch": 391,
+    "obs_values_differing": 148506,
+    "reward_mismatch": 0,
+    "terminal_mismatch": 0,
+    "groups": {
+     "ships.vx": {
+      "values": 4345,
+      "max_ulp": 3072
+     },
+     "ships.vy": {
+      "values": 3385,
+      "max_ulp": 32
+     },
+     "obs.ships": {
+      "values": 43800,
+      "max_ulp": 4342
+     },
+     "obs.sail": {
+      "values": 40875,
+      "max_ulp": 13421773
+     },
+     "obs.relative": {
+      "values": 60943,
+      "max_ulp": 11863
+     },
+     "wind_vy": {
+      "values": 752,
+      "max_ulp": 256
+     },
+     "obs.global": {
+      "values": 2888,
+      "max_ulp": 205
+     },
+     "wind_vx": {
+      "values": 775,
+      "max_ulp": 192
+     },
+     "ships.y": {
+      "values": 1217,
+      "max_ulp": 4
+     },
+     "ships.x": {
+      "values": 1324,
+      "max_ulp": 6
+     }
+    }
+   },
+   "curriculum_identical": true
+  },
+  "any_value": {
+   "games_never_diverged": 0,
+   "first_step": {
+    "min": -1,
+    "p10": -1,
+    "median": -1,
+    "p90": -1,
+    "max": 0
+   },
+   "first_group": {
+    "ships.vx": 553,
+    "obs.sail": 111,
+    "wind_vy": 193,
+    "obs.ships": 283,
+    "wind_vx": 314,
+    "ships.vy": 226,
+    "ships.y": 161,
+    "ships.x": 195,
+    "ships.speed": 11,
+    "ships.health": 1
+   }
+  },
+  "trajectory": {
+   "games_never_diverged": 0,
+   "first_step": {
+    "min": -1,
+    "p10": -1,
+    "median": -1,
+    "p90": 0,
+    "max": 1
+   },
+   "first_group": {
+    "ships.vx": 756,
+    "ships.speed": 57,
+    "wind_vy": 193,
+    "ships.vy": 342,
+    "wind_vx": 314,
+    "ships.health": 26,
+    "ships.y": 161,
+    "ships.x": 197,
+    "episode_return": 2
+   }
+  },
+  "curriculum": {
+   "first_divergence_step": null,
+   "mastered_level_first_divergence_step": null,
+   "mastered_level_start_reference": 0,
+   "mastered_level_start_impl": 0,
+   "mastered_level_end_reference": 0,
+   "mastered_level_end_impl": 0,
+   "mastered_level_first_move_step_reference": null,
+   "mastered_level_first_move_step_impl": null,
+   "fixed_curriculum": true
+  },
+  "reference_episodes": {
+   "episodes": 35306,
+   "mean_ticks": 11.960658,
+   "mean_kills": 2.138248,
+   "mean_adv_kills": 2.136719,
+   "adv_win_rate": 0.899309,
+   "draw_rate": 0.100578,
+   "team0_win_rate": 0.45083,
+   "mean_return_team0": 0.511772,
+   "mean_return_team1": 0.519437,
+   "mean_damage": 1.913282,
+   "episodes_by_level": [
+    33121,
+    163,
+    512,
+    160,
+    188,
+    218,
+    123,
+    40,
+    384,
+    32,
+    256,
+    32,
+    4,
+    1,
+    1,
+    34,
+    36,
+    0,
+    1,
+    0
+   ]
+  },
+  "impl_episodes": {
+   "episodes": 35306,
+   "mean_ticks": 11.960658,
+   "mean_kills": 2.138248,
+   "mean_adv_kills": 2.136719,
+   "adv_win_rate": 0.899309,
+   "draw_rate": 0.100578,
+   "team0_win_rate": 0.45083,
+   "mean_return_team0": 0.511772,
+   "mean_return_team1": 0.519437,
+   "mean_damage": 1.913282,
+   "episodes_by_level": [
+    33121,
+    163,
+    512,
+    160,
+    188,
+    218,
+    123,
+    40,
+    384,
+    32,
+    256,
+    32,
+    4,
+    1,
+    1,
+    34,
+    36,
+    0,
+    1,
+    0
+   ]
+  },
+  "first_divergence": {
+   "step": -1,
+   "game": 0,
+   "first": {
+    "kind": "state",
+    "field": "ships[5].vx",
+    "ref": -0.174589619,
+    "impl": -0.174589604,
+    "ulp": 1
+   },
+   "values_differing": 105,
+   "values": [
+    {
+     "kind": "state",
+     "field": "ships[5].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[5].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[6].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[6].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[7].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[7].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[8].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[8].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[9].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[9].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][60].ship5.vx",
+     "ref": -0.0308462232,
+     "impl": -0.0308462214,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][61].ship5.vy",
+     "ref": 0.0441156179,
+     "impl": 0.0441156216,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][67].ship5.heading_cos",
+     "ref": -0.573029518,
+     "impl": -0.573029459,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][68].ship5.heading_sin",
+     "ref": 0.819534719,
+     "impl": 0.819534779,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][71].ship6.vx",
+     "ref": -0.0308462232,
+     "impl": -0.0308462214,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][72].ship6.vy",
+     "ref": 0.0441156179,
+     "impl": 0.0441156216,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][78].ship6.heading_cos",
+     "ref": -0.573029518,
+     "impl": -0.573029459,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][79].ship6.heading_sin",
+     "ref": 0.819534719,
+     "impl": 0.819534779,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][82].ship7.vx",
+     "ref": -0.0308462232,
+     "impl": -0.0308462214,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][83].ship7.vy",
+     "ref": 0.0441156179,
+     "impl": 0.0441156216,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][89].ship7.heading_cos",
+     "ref": -0.573029518,
+     "impl": -0.573029459,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][90].ship7.heading_sin",
+     "ref": 0.819534719,
+     "impl": 0.819534779,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][93].ship8.vx",
+     "ref": -0.0308462232,
+     "impl": -0.0308462214,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][94].ship8.vy",
+     "ref": 0.0441156179,
+     "impl": 0.0441156216,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][100].ship8.heading_cos",
+     "ref": -0.573029518,
+     "impl": -0.573029459,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][101].ship8.heading_sin",
+     "ref": 0.819534719,
+     "impl": 0.819534779,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][104].ship9.vx",
+     "ref": -0.0308462232,
+     "impl": -0.0308462214,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][105].ship9.vy",
+     "ref": 0.0441156179,
+     "impl": 0.0441156216,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][111].ship9.heading_cos",
+     "ref": -0.573029518,
+     "impl": -0.573029459,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][112].ship9.heading_sin",
+     "ref": 0.819534719,
+     "impl": 0.819534779,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][167].sail0.incidence",
+     "ref": 0.0345354974,
+     "impl": 0.0345355012,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][172].sail1.incidence",
+     "ref": 0.0345354974,
+     "impl": 0.0345355012,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][177].sail2.incidence",
+     "ref": 0.0345354974,
+     "impl": 0.0345355012,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][182].sail3.incidence",
+     "ref": 0.0345354974,
+     "impl": 0.0345355012,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][187].sail4.incidence",
+     "ref": 0.0345354974,
+     "impl": 0.0345355012,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][5].ship0.vx",
+     "ref": 0.0308462232,
+     "impl": 0.0308462214,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][6].ship0.vy",
+     "ref": -0.0441156179,
+     "impl": -0.0441156216,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][12].ship0.heading_cos",
+     "ref": 0.573029518,
+     "impl": 0.573029459,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][13].ship0.heading_sin",
+     "ref": -0.819534719,
+     "impl": -0.819534779,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][16].ship1.vx",
+     "ref": 0.0308462232,
+     "impl": 0.0308462214,
+     "ulp": 1
+    }
+   ]
+  },
+  "first_trajectory_divergence": {
+   "step": -1,
+   "game": 0,
+   "first": {
+    "kind": "state",
+    "field": "ships[5].vx",
+    "ref": -0.174589619,
+    "impl": -0.174589604,
+    "ulp": 1
+   },
+   "values_differing": 10,
+   "values": [
+    {
+     "kind": "state",
+     "field": "ships[5].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[5].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[6].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[6].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[7].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[7].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[8].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[8].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[9].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[9].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    }
+   ]
+  },
+  "math": {
+   "steps": 0,
+   "device_values": 0,
+   "reference_passes": 0,
+   "max_passes_in_a_step": 0,
+   "override_misses": 0,
+   "device_vs_host": {
+    "sinf": {
+     "calls": 0,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "cosf": {
+     "calls": 0,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "hypotf": {
+     "calls": 0,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "asinf": {
+     "calls": 0,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "sqrtf": {
+     "calls": 0,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "fmodf": {
+     "calls": 0,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "remainderf": {
+     "calls": 0,
+     "differ": 0,
+     "max_ulp": 0
+    }
+   }
+  }
+ },
+ "command": "bench/cross-platform/build/admiral_parity_strict --mode free --agents 4096 --steps 256 --policy random --episodes-csv <out>/free_natural_random.episodes.csv --mismatch-log <out>/free_natural_random.mismatches.jsonl",
+ "wall_seconds": 1.667
+}
