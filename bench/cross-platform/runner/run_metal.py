@@ -35,13 +35,11 @@ REPO = XP.parent.parent
 sys.path.insert(0, str(XP))
 
 from runner import envinfo, evaluate, jobs, procs, search  # noqa: E402
+from runner.session import (GAP_S, MAX_SWAP_GROWTH, MIN_FREE_DISK, finish_trial, needs_training,  # noqa: E402
+                            record_resume, set_aside, summarize, utc_now, write_sums)
 
 RUNS = XP / "runs" / "metal"
 BINARY = "./metalpuffer"  # relative to the repository root, the working directory of every run
-GAP_S = 2.0  # pause between runs, except inside the sustained block
-GIB = 1 << 30
-MAX_SWAP_GROWTH = 2 * GIB
-MIN_FREE_DISK = 2 * GIB
 SHADER_MARKERS = ("Shaders:",)
 
 
@@ -79,7 +77,7 @@ def shader_source(log: Path) -> str | None:
 
 def write_session(session_dir: Path, phase: str, job_list: list[jobs.Job], pre: dict) -> None:
     files = {name: XP / "configs" / name for name in ("tracks.json", "search_space.json", "tuned_metalpuffer.json")}
-    session = {"phase": phase, "engine": "metalpuffer", "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    session = {"phase": phase, "engine": "metalpuffer", "started_utc": utc_now(),
                "binary": {"file": BINARY, "sha256": envinfo.sha256_file(REPO / "metalpuffer")},
                "evaluator_sha256": envinfo.sha256_file(evaluate.EVALUATOR),
                "configs": {n: envinfo.sha256_file(p) for n, p in files.items() if p.exists()},
@@ -89,32 +87,8 @@ def write_session(session_dir: Path, phase: str, job_list: list[jobs.Job], pre: 
     shutil.copy2(XP / "configs" / "tracks.json", session_dir / "tracks.json")
 
 
-def record_resume(session_dir: Path, state: dict) -> None:
-    path = session_dir / "session.json"
-    session = json.loads(path.read_text())
-    entry = {"utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **state}
-    path.write_text(json.dumps({**session, "resumes": [*session.get("resumes", []), entry]}, indent=1))
 
 
-def needs_training(run_dir: Path) -> bool:
-    """A run is trained unless it finished: job.json is written only after its process has exited."""
-    return not (run_dir / "job.json").exists()
-
-
-def finish_trial(run_dir: Path, tracks: dict, workers: int, evaluator: Path = evaluate.EVALUATOR) -> dict:
-    """Track B: evaluates a finished trial, unless that was done, then prunes its checkpoints. Safe to repeat."""
-    path = run_dir / "evals.json"
-    evals = (json.loads(path.read_text()) if path.exists()
-             else evaluate.evaluate_run(run_dir, tracks, until_crossing=True, workers=workers, evaluator=evaluator))
-    evaluate.prune(run_dir, evals)
-    return evals
-
-
-def set_aside(run_dir: Path) -> None:
-    attempt = 1
-    while run_dir.with_name(f"{run_dir.name}.interrupted-{attempt}").exists():
-        attempt += 1
-    run_dir.rename(run_dir.with_name(f"{run_dir.name}.interrupted-{attempt}"))
 
 
 def run_job(job: jobs.Job, tracks: dict, session_dir: Path) -> dict:
@@ -132,18 +106,6 @@ def run_job(job: jobs.Job, tracks: dict, session_dir: Path) -> dict:
     return out
 
 
-def summarize(job: jobs.Job, out: dict) -> str:
-    rec = out["record"]
-    status = rec["killed_reason"] or (f"exit {rec['returncode']}" if rec["returncode"] else "ok")
-    peak = rec["peak_footprint_bytes"]
-    memory = f"footprint {peak / GIB:5.2f} GiB" if peak is not None else "footprint unknown"
-    return f"{job.job_id:16s} {status:12s} {rec['wall_s']:8.1f}s  {memory}  rss {rec['max_rss_bytes'] / GIB:5.2f} GiB"
-
-
-def write_sums(session_dir: Path) -> None:
-    lines = [f"{envinfo.sha256_file(p)}  {p.relative_to(session_dir)}"
-             for p in sorted(session_dir.rglob("*")) if p.is_file() and p.name != "SHA256SUMS"]
-    (session_dir / "SHA256SUMS").write_text("\n".join(lines) + "\n")
 
 
 def main() -> int:

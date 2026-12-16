@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from runner import evaluate, jobs, run_metal  # noqa: E402
+from runner import evaluate, jobs, run_metal, session  # noqa: E402
 from test_evaluate import BROKEN, STAND_IN, executable, touch, write_job  # noqa: E402
 
 TINY_BUDGET = 1_048_576  # 16 iterations of MetalPuffer's default 4096 x 16 batch
@@ -80,7 +80,8 @@ class RunMetalTest(unittest.TestCase):
 
 
 class ResumeTest(unittest.TestCase):
-    """What --resume does with a session that stopped part-way. Runs anywhere: nothing is trained."""
+    """What --resume does with a session that stopped part-way (runner/session.py). Runs anywhere: nothing is
+    trained."""
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -95,11 +96,11 @@ class ResumeTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_only_a_run_without_its_job_record_is_trained_again(self) -> None:
-        self.assertFalse(run_metal.needs_training(self.run_dir))
-        self.assertTrue(run_metal.needs_training(self.session / "trial-06"))
+        self.assertFalse(session.needs_training(self.run_dir))
+        self.assertTrue(session.needs_training(self.session / "trial-06"))
 
     def test_a_trial_that_trained_but_was_never_evaluated_is_evaluated_and_pruned(self) -> None:
-        evals = run_metal.finish_trial(self.run_dir, self.tracks, workers=2,
+        evals = session.finish_trial(self.run_dir, self.tracks, workers=2,
                                        evaluator=executable(self.session / "stand_in.py", STAND_IN))
         self.assertTrue((self.run_dir / "evals.json").exists())
         self.assertEqual(evaluate.first_crossing(evals, evals["tuning_threshold"])["steps"], 50_000_000)
@@ -107,22 +108,22 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual(left, [f"{50_000_000:016d}.bin", f"{100_000_000:016d}.bin"])
 
     def test_a_trial_already_evaluated_is_not_evaluated_again(self) -> None:
-        run_metal.finish_trial(self.run_dir, self.tracks, workers=2,
+        session.finish_trial(self.run_dir, self.tracks, workers=2,
                                evaluator=executable(self.session / "stand_in.py", STAND_IN))
         before = (self.run_dir / "evals.json").read_bytes()
-        run_metal.finish_trial(self.run_dir, self.tracks, workers=2,
+        session.finish_trial(self.run_dir, self.tracks, workers=2,
                                evaluator=executable(self.session / "broken.py", BROKEN))  # would raise if run
         self.assertEqual((self.run_dir / "evals.json").read_bytes(), before)
 
     def test_each_resume_is_recorded_with_the_code_and_binaries_it_ran(self) -> None:
         (self.session / "session.json").write_text(json.dumps({"phase": "tuning", "order": ["trial-05"]}))
         state = {"git": {"commit": "abc"}, "binary_sha256": "b1", "evaluator_sha256": "e1"}
-        run_metal.record_resume(self.session, state)
-        run_metal.record_resume(self.session, dict(state, evaluator_sha256="e2"))
-        session = json.loads((self.session / "session.json").read_text())
-        self.assertEqual(session["order"], ["trial-05"])
-        self.assertEqual([r["evaluator_sha256"] for r in session["resumes"]], ["e1", "e2"])
-        self.assertTrue(all("utc" in r for r in session["resumes"]))
+        session.record_resume(self.session, state)
+        session.record_resume(self.session, dict(state, evaluator_sha256="e2"))
+        recorded = json.loads((self.session / "session.json").read_text())
+        self.assertEqual(recorded["order"], ["trial-05"])
+        self.assertEqual([r["evaluator_sha256"] for r in recorded["resumes"]], ["e1", "e2"])
+        self.assertTrue(all("utc" in r for r in recorded["resumes"]))
 
 
 if __name__ == "__main__":
