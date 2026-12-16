@@ -74,17 +74,44 @@ The parity harness is `parity/breakout_parity.mm`, sharing `parity/parity_core.h
 
 ### Squared
 
-| | PufferLib `ocean/squared/squared.h` | MetalPuffer `--env squared` (`shaders/envs.metal:52-153`, `shaders/common.h:52-55`) |
-|---|---|---|
-| Implementation | **CPU only**: no `.cu`. pthreads with OpenMP step the envs, with device↔host copies every step | GPU kernel |
-| Grid | 11×11, agent starts at the center | 11×11 |
-| Observation | the 121 grid cells as bytes (empty 0, agent 1, target 2) | 16 engineered features |
-| Actions | 5: noop, up, down, left, right | 4: up, down, left, right (no noop) |
-| Reward | +1 on reaching the target; −1 when time runs out (tick > 33) **or on stepping off the grid**; nothing per step | −0.01 per step, +1 on the target; moves are clamped at the walls |
-| Episode end | target, timeout at 34 steps, or leaving the grid | target, or truncation at 64 steps |
-| Target placement | `rand_r` over the cells | PCG32 |
+| | PufferLib `ocean/squared/squared.h` | MetalPuffer `puffer_squared` (the port) | MetalPuffer `--env squared` |
+|---|---|---|---|
+| Source | `ocean/squared/squared.h` | `examples/puffer_squared.metal` | `shaders/envs.metal:52-153`, `shaders/common.h:52-55` |
+| Implementation | **CPU only**: no `.cu`. OpenMP threads step the envs, with host↔device copies and a stream synchronisation every step | GPU kernel | GPU kernel |
+| Grid | 11×11, agent starts at the centre | same | 11×11 |
+| Observation | the 121 cells as bytes (empty 0, agent 1, target 2) | the same 121 values, stored as fp16 or fp32 | 16 engineered features |
+| Actions | 5: noop, down, up, left, right (`squared.h:18-22`) | same order | 4: up, down, left, right (no noop) |
+| Reward | +1 on reaching the target; −1 when time runs out (tick > 33) **or on stepping off the grid**, checked before the target; nothing per step | same | −0.01 per step, +1 on the target; moves are clamped at the walls |
+| Episode end | target, timeout at 34 steps, or leaving the grid | same | target, or truncation at 64 steps |
+| Target placement | `rand_r() % 121`, redrawn while it is the centre; glibc's generator on Linux; env i's generator starts at i whatever the run seed | same: glibc's algorithm, same seeding | PCG32 |
 
-A Squared comparison therefore measures PufferLib's CPU-env path against a Metal GPU env, and MetalPuffer's built-in Squared is a different task. A faithful port (`examples/puffer_squared.metal`) is needed before any Squared comparison, and it would still compare a GPU env with PufferLib's CPU env. That limitation must be reported, not hidden.
+**Parity of the port.** `parity/squared_parity.mm` compares it with `squared.h` compiled unmodified (`reference/squared_ref.c`, with glibc's `rand_r`). Every observation value, reward, terminal and episode record was bit-identical:
+- 17,519,712 transitions on the Apple M4, with fp16 and fp32 observations;
+- every combination of agent cell, target cell, tick and action (2,468,400 transitions).
+
+Squared's state has no floating point, so the question that is open for Breakout on CUDA does not arise here. Upstream steps Squared on the CPU.
+
+MetalPuffer's built-in Squared is a different task. Even with the port, a Squared comparison measures PufferLib's CPU-env path, with its round trip through host memory every step, against a GPU env. That is a real difference between the engines, and it is reported as one.
+
+### Admiral
+
+PufferLib's Admiral has a native CUDA env (`ocean/admiral/admiral.cu`) and a CPU env (`admiral.h`):
+- two teams of 5 ships;
+- 188 fp32 observations per team;
+- 15 discrete action branches per team: rudder 5, sail 5 and fire 3 for each ship, 65 logits in all.
+
+| Question | Finding |
+|---|---|
+| Can PufferLib train it on its GPU env as configured? | **No.** `pufferl.cu:1842-1845` asserts that GPU envs support neither self-play nor several policies. `config/admiral.ini` sets `num_policies = 2` and `[selfplay] enabled = 1`, so upstream trains Admiral on its CPU env. |
+| Can MetalPuffer train it? | **Not without a core change.** Multi-discrete actions are limited to 8 branches and 32 logits in total (`shaders/common.h:35-36`, `ActionSpec::valid` in `src/metal_ctx.hpp`). Admiral needs 15 branches and 65 logits. |
+| Reference | `reference/admiral_ref` compiles `admiral.cu` verbatim under the host CUDA emulation. `tests/test_admiral_ref.c` checks values worked out by hand from the source. |
+| Curriculum | It is global device state (`d_curriculum`), shared by all envs and updated by a single-thread kernel after every step. Purposeful play changed it within 1M transitions; random and sticky play never did in 4.2M. Fixed-curriculum parity is therefore like-for-like only under random and sticky play. |
+
+As configured, neither engine can train Admiral on a GPU env, and no Metal port exists yet. A port would need different things depending on its use:
+- **Parity and env-only throughput:** the port alone; MetalPuffer's trainer is not involved.
+- **Training:** MetalPuffer's action limits raised, which is a core change for the owner to decide, and a PufferLib configuration other than upstream's: its CPU env, or self-play turned off.
+
+PufferLib's third native CUDA env, `robot_arm` (a 3,678-line `.cuh` plus a 3D model), was judged too large to port in this work.
 
 ## 2. Trainer: PufferLib 5.0 on Breakout versus MetalPuffer
 
