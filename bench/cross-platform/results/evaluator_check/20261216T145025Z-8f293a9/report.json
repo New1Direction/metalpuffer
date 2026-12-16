@@ -1,0 +1,170 @@
+{
+ "schema_version": 1,
+ "generated_utc": "20261216T145025Z",
+ "environment": {
+  "metalpuffer_commit": "8f293a98a186a2971317e15b433c2a1950ef801d",
+  "tracked_files_modified": false,
+  "os": "26.5.1",
+  "os_build": "25F80",
+  "machine": "arm64",
+  "cpu": "Apple M4",
+  "memory_bytes": 17179869184,
+  "clang": [
+   "Apple clang version 21.0.0 (clang-2100.1.1.101)"
+  ],
+  "python": "3.15.2",
+  "metal_compile_options": "MTLMathModeSafe, MTLMathFloatingPointFunctionsPrecise (GpuMetalPlugin::load)"
+ },
+ "binaries": {
+  "metalpuffer_sha256": "52a5e2d0143010d96a7af8388787bf2d6944372b03a29f0468f89d5f31eef934",
+  "evaluator_sha256": "325e9821d40668e4d890d8535198f98af18e8644a05a2b69ab8811d22ae98665"
+ },
+ "rule": {
+  "test": "TOST, Welch, on mean(metalpuffer --eval) - mean(evaluator)",
+  "alpha": 0.05,
+  "margin": "5% of the evaluator's mean either way",
+  "metalpuffer_eval": {
+   "envs": 64,
+   "episodes": 12800,
+   "seed": 900003,
+   "sampling": "stochastic"
+  },
+  "evaluator": {
+   "envs": 4096,
+   "episodes_per_env": 1,
+   "seed": 900003,
+   "max_steps": 36000
+  }
+ },
+ "checks": [
+  {
+   "run": "trial-10",
+   "checkpoint": "runs/metal/tuning-20261216/trial-10/ck.000037748736",
+   "sha256": "f47ca366dde057606fc0cd57e38fb97d67444911017491ca6657a7d61d1d1603",
+   "arch": [
+    "--arch",
+    "mingru",
+    "--hidden",
+    "128",
+    "--layers",
+    "5"
+   ],
+   "evaluator": {
+    "tool": "breakout_eval",
+    "policy_kind": "metalpuffer",
+    "protocol": "fixed",
+    "envs": 4096,
+    "episodes_per_env": 1,
+    "stop_after": 0,
+    "seed": 900003,
+    "max_steps": 36000,
+    "episodes": 4096,
+    "truncated": 0,
+    "max_score_episodes": 0,
+    "score_mean": 75.5510254,
+    "score_sd": 34.6609933,
+    "score_min": 13,
+    "score_q25": 53,
+    "score_median": 71,
+    "score_q75": 91,
+    "score_max": 314,
+    "frames_mean": 2822.18115,
+    "steps_mean": 941.06543,
+    "agent_steps": 3854604,
+    "wall_s": 130.741
+   },
+   "metalpuffer_eval": {
+    "mode": "gpu, stochastic, fp16, diff=0.00",
+    "episodes": 12800,
+    "seconds": 16.776,
+    "score_mean": 75.162,
+    "score_sd": 34.52334859464473,
+    "score_min": 12.0,
+    "score_max": 375.0,
+    "steps_mean": 945.5,
+    "complete": true
+   },
+   "tost": {
+    "margin": [
+     -3.77755127,
+     3.77755127
+    ],
+    "diff": -0.3890253999999942,
+    "ci": [
+     -1.4116494817874943,
+     0.6335986817875059
+    ],
+    "p_lower": 2.590425487854967e-08,
+    "p_upper": 1.1040846278150233e-11,
+    "p": 2.590425487854967e-08,
+    "equivalent": true
+   },
+   "passed": true
+  },
+  {
+   "run": "trial-08",
+   "checkpoint": "runs/metal/tuning-20261216/trial-08/ck",
+   "sha256": "dbcbcc3ce33f8beca5ff6da9078b2220f341cdd5826527be830b6d84a6c64855",
+   "arch": [
+    "--arch",
+    "mlp",
+    "--hidden",
+    "256",
+    "--layers",
+    "7"
+   ],
+   "evaluator": {
+    "tool": "breakout_eval",
+    "policy_kind": "metalpuffer",
+    "protocol": "fixed",
+    "envs": 4096,
+    "episodes_per_env": 1,
+    "stop_after": 0,
+    "seed": 900003,
+    "max_steps": 36000,
+    "episodes": 4096,
+    "truncated": 0,
+    "max_score_episodes": 0,
+    "score_mean": 15.4697266,
+    "score_sd": 9.64807162,
+    "score_min": 0,
+    "score_q25": 7,
+    "score_median": 16,
+    "score_q75": 21,
+    "score_max": 66,
+    "frames_mean": 1198.92383,
+    "steps_mean": 399.927734,
+    "agent_steps": 1638104,
+    "wall_s": 39.219
+   },
+   "metalpuffer_eval": {
+    "mode": "gpu, stochastic, fp16, diff=0.00",
+    "episodes": 12800,
+    "seconds": 13.794,
+    "score_mean": 15.976,
+    "score_sd": 10.239399984374238,
+    "score_min": 0.0,
+    "score_max": 134.0,
+    "steps_mean": 405.6,
+    "complete": true
+   },
+   "tost": {
+    "margin": [
+     -0.77348633,
+     0.77348633
+    ],
+    "diff": 0.5062734000000013,
+    "ci": [
+     0.2170184480933815,
+     0.7955283519066212
+    ],
+    "p_lower": 1.8671286181905441e-13,
+    "p_upper": 0.06431432380163987,
+    "p": 0.06431432380163987,
+    "equivalent": false
+   },
+   "passed": false
+  }
+ ],
+ "passed": false
+}
