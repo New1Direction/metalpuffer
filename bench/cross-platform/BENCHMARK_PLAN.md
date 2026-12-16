@@ -382,3 +382,25 @@ Made before any confirmatory run, while writing `analysis/comparisons.py`, and b
     that lose their longest runs.
 - **Partial data.** A comparison for which one engine has no runs of that kind is reported as pending, with no p
   value. The tests that do have data keep their places in their family's Holm correction.
+
+### 4. 2026-12-16: throughput against model size (exploratory)
+
+Made before any run of it and before any confirmatory run, after 14 of the 24 Metal Track B trials had run.
+
+The report has to chart throughput against model size, and section 8 measures throughput at one model size only. So
+one exploratory block is added on each platform:
+- **Workload:** Track A with the MinGRU hidden size set to 32, 64, 128 and 256. Everything else is Track A: 4 layers,
+  4,096 agents × 32 steps and the 54,919,168-step budget. At 32 this is Track A's configuration, but these runs belong
+  to this block and are not pooled with Track A's.
+  - MetalPuffer: Track A's arguments, with `--hidden` set to the size.
+  - PufferLib: Track A's arguments plus `--policy.hidden_size=` the size. As for every override, the runner checks
+    that the run log resolved it.
+- **Runs:** seeds 301–303 at each size, so 12 runs per engine, in one order shuffled by section 6's rule. No
+  checkpoints and no evaluation.
+- **When:** on each platform, after the confirmatory runs and the sustained block: the `sizes` phase on the Mac and the
+  `sizes` stage on CUDA.
+- **Why it stops at 256:** on the Mac, Track B trial 05, a one-layer MinGRU 512 wide, trained at 0.13M agent steps/s.
+  At that rate the budget takes 7 minutes, and a four-layer network of the same width would be slower still. Three
+  seeds at 512 would take well over 20 minutes.
+- **Analysis:** descriptive only. Each run's steady-state rate (section 8) is reported and charted, with the median at
+  each size. Nothing is tested and nothing enters a Holm family. The block measures speed, not learning.
