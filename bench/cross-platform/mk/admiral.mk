@@ -50,17 +50,20 @@ $(B)/test_admiral_metal_math: tests/test_admiral_metal_math.cpp parity/admiral_m
 		$(B)/admiral_metal_cpu_port_strict.o
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -Iparity $< $(B)/admiral_metal_cpu_port_strict.o -lm -o $@
 
-.PHONY: admiral admiral-port-cpu test-admiral test-admiral-port
+.PHONY: admiral admiral-port-cpu test-admiral test-admiral-port test-admiral-battery
 admiral: $(B)/test_admiral_ref $(B)/admiral_ref_run
 admiral-port-cpu: $(B)/test_admiral_metal_math
 
 test-admiral-port: admiral-port-cpu
 	./$(B)/test_admiral_metal_math
 
+test-admiral-battery:
+	python3 tests/test_run_admiral_parity.py
+
 # The unit test runs from bench/cross-platform; the run test calls the CLI from the repository root.
 test-admiral: admiral admiral-port-cpu
 	./$(B)/test_admiral_ref
 	python3 tests/test_admiral_ref_run.py
-	$(MAKE) test-admiral-port
+	$(MAKE) test-admiral-port test-admiral-battery
 
 test: test-admiral

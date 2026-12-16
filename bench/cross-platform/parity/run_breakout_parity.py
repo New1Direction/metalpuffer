@@ -229,7 +229,9 @@ def classify(test: dict) -> str:
     return "different" if test["welch_p_holm"] < ALPHA else "inconclusive"
 
 
-def equivalence(name: str, metric: str, ref: list[float], impl: list[float]) -> dict:
+def equivalence(name: str, metric: str, ref: list[float], impl: list[float], n_boot: int = 5000) -> dict:
+    """The equivalence tests of one metric. Only the Welch tests decide its verdict (classify); KS, Mann-Whitney and
+    the bootstrap interval (n_boot resamples) describe it."""
     ref_mean = stats.describe(ref)["mean"]
     margin = EQUIV_REL_MARGIN * abs(ref_mean)
     out = {"run": name, "metric": metric, "reference": stats.describe(ref), "impl": stats.describe(impl),
@@ -243,7 +245,7 @@ def equivalence(name: str, metric: str, ref: list[float], impl: list[float]) -> 
     out["welch"] = stats.welch_t(ref, impl)
     out["ks"] = stats.ks_2samp(ref, impl)
     out["mann_whitney"] = stats.mann_whitney(ref, impl)
-    out["diff_ci95_bootstrap"] = stats.bootstrap_diff_ci(ref, impl, n_boot=5000, seed=7)
+    out["diff_ci95_bootstrap"] = stats.bootstrap_diff_ci(ref, impl, n_boot=n_boot, seed=7)
     return out
 
 
