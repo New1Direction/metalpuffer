@@ -120,6 +120,52 @@ struct MetalEnv {
         std::memcpy(cv.data(), bc.contents, 4 * (size_t)k);
     }
 
+    // Speed mode (parity_core.hpp, run_speed): a block of steps in one command buffer, each step dispatched as
+    // ppo.mm's dispatch_1d does it (threadgroups of 256), reading its own slice of the action pool.
+    id<MTLBuffer> pool = nil;
+    int pool_steps = 0;
+    const char* speed_submission() const { return "one Metal command buffer per block, one dispatch per step"; }
+    void speed_prepare(const std::vector<int32_t>& actions, int steps) {
+        pool = [ctx.device newBufferWithBytes:actions.data() length:sizeof(int32_t) * actions.size()
+                                      options:MTLResourceStorageModeShared];
+        pool_steps = steps;
+    }
+    void speed_block() {
+        id<MTLCommandBuffer> cb = [ctx.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:plugin.pso_step];
+        id<MTLBuffer> bufs[] = {states, nil, obs, rew, done, stats, params};
+        for (NSUInteger i = 0; i < 7; i++) {
+            if (bufs[i]) [enc setBuffer:bufs[i] offset:0 atIndex:i];
+        }
+        const NSUInteger tg = 256, groups = ((NSUInteger)n + tg - 1) / tg;
+        for (int k = 0; k < pool_steps; k++) {
+            [enc setBuffer:pool offset:sizeof(int32_t) * (size_t)k * (size_t)n atIndex:1];
+            [enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+        }
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.error) die([[cb.error localizedDescription] UTF8String]);
+    }
+    std::vector<id<MTLBuffer>> saved_buffers() const { return {states, obs, rew, done}; }
+    std::vector<uint8_t> save_state() const {
+        std::vector<uint8_t> out;
+        for (id<MTLBuffer> b : saved_buffers()) {
+            const uint8_t* p = (const uint8_t*)b.contents;
+            out.insert(out.end(), p, p + b.length);
+        }
+        return out;
+    }
+    void load_state(const std::vector<uint8_t>& in) {
+        size_t at = 0;
+        for (id<MTLBuffer> b : saved_buffers()) {
+            if (at + b.length > in.size()) die("saved state is too short");
+            std::memcpy(b.contents, in.data() + at, b.length);
+            at += b.length;
+        }
+    }
+
     void reset() { dispatch(plugin.pso_init, {states, obs, params}); }
     void step(const std::vector<int32_t>& a) {
         std::memcpy(actions.contents, a.data(), sizeof(int32_t) * n);

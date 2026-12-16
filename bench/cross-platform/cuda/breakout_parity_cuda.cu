@@ -117,6 +117,63 @@ struct CudaEnv {
         pull();
     }
 
+    // Speed mode (parity_core.hpp, run_speed): a block of puf_step launches captured in one CUDA graph on a stream
+    // bound with puf_bind_stream, as PufferLib's trainer captures its rollout steps. Each launch reads its own slice
+    // of the action pool: g_gpu.actions is the kernel argument puf_step passes, so it is pointed at the slice before
+    // each captured launch, with no copy. It is restored afterwards.
+    float* d_pool = nullptr;
+    cudaStream_t speed_stream = nullptr;
+    cudaGraphExec_t speed_graph = nullptr;
+    const char* speed_submission() const { return "one CUDA graph per block, one puf_step launch per step"; }
+    void speed_prepare(const std::vector<int32_t>& actions, int steps) {
+        std::vector<float> pool(actions.size() * NUM_ATNS, 0.0f);
+        for (size_t i = 0; i < actions.size(); i++) pool[i * NUM_ATNS] = (float)actions[i];
+        cuda_check(cudaMalloc((void**)&d_pool, sizeof(float) * pool.size()), "cudaMalloc action pool");
+        cuda_check(cudaMemcpy(d_pool, pool.data(), sizeof(float) * pool.size(), cudaMemcpyHostToDevice), "pool");
+        cuda_check(cudaStreamCreateWithFlags(&speed_stream, cudaStreamNonBlocking), "cudaStreamCreateWithFlags");
+        puf_bind_stream(speed_stream);
+        cuda_check(cudaStreamBeginCapture(speed_stream, cudaStreamCaptureModeThreadLocal), "cudaStreamBeginCapture");
+        for (int k = 0; k < steps; k++) {
+            g_gpu.actions = d_pool + (size_t)k * (size_t)n * NUM_ATNS;
+            puf_step(d_envs);
+        }
+        cudaGraph_t graph = nullptr;
+        cuda_check(cudaStreamEndCapture(speed_stream, &graph), "cudaStreamEndCapture");
+        cuda_check(cudaGraphInstantiate(&speed_graph, graph, 0), "cudaGraphInstantiate");
+        cuda_check(cudaGraphDestroy(graph), "cudaGraphDestroy");
+        g_gpu.actions = d_actions;
+        puf_bind_stream(0);
+    }
+    void speed_block() {
+        cuda_check(cudaGraphLaunch(speed_graph, speed_stream), "cudaGraphLaunch");
+        cuda_check(cudaStreamSynchronize(speed_stream), "speed block");
+    }
+    std::vector<uint8_t> save_state() {
+        pull();
+        std::vector<uint8_t> out;
+        auto add = [&out](const void* p, size_t bytes) {
+            const uint8_t* b = static_cast<const uint8_t*>(p);
+            out.insert(out.end(), b, b + bytes);
+        };
+        add(host.data(), sizeof(Env) * host.size());
+        add(obs.data(), sizeof(uint16_t) * obs.size());
+        add(rew.data(), sizeof(float) * rew.size());
+        add(term.data(), sizeof(float) * term.size());
+        return out;
+    }
+    void load_state(const std::vector<uint8_t>& in) {
+        const size_t un = (size_t)n, sizes[] = {sizeof(Env) * un, sizeof(uint16_t) * obs.size(), sizeof(float) * un,
+                                                sizeof(float) * un};
+        if (in.size() != sizes[0] + sizes[1] + sizes[2] + sizes[3]) die("saved state has the wrong size");
+        const uint8_t* at = in.data();
+        void* device[] = {d_envs, d_obs, d_rewards, d_terminals};
+        for (int i = 0; i < 4; i++) {
+            cuda_check(cudaMemcpy(device[i], at, sizes[i], cudaMemcpyHostToDevice), "load state");
+            at += sizes[i];
+        }
+        pull();  // the host mirror and view follow the device, so the next commit_states writes what was loaded
+    }
+
     void sync(const char* what) {
         cuda_check(cudaGetLastError(), what);
         cuda_check(cudaDeviceSynchronize(), what);

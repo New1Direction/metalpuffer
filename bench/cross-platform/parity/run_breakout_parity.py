@@ -49,6 +49,10 @@ POLICIES = ("random", "sticky", "tracker", "mixed")
 EQUIV_REL_MARGIN = 0.02
 ALPHA = 0.05
 MIN_EPISODES_FOR_EPISODE_TEST = 1000
+# Env-only throughput (BENCHMARK_PLAN.md section 8): 4,096 envs, random actions, no policy, one untimed warm-up
+# block, then the median of 5 timed blocks of SPEED_STEPS steps each, in the trainer's observation format.
+SPEED_STEPS = 4096
+SPEED_REPEATS = 5
 
 
 def sha256(path: Path) -> str:
@@ -59,9 +63,9 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def run(cmd: list[str], cwd: Path = REPO) -> str:
+def run(cmd: list[str], cwd: Path = REPO, ok: tuple[int, ...] = (0,)) -> str:
     done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
-    if done.returncode != 0:
+    if done.returncode not in ok:
         raise SystemExit(f"command failed ({done.returncode}): {' '.join(cmd)}\n{done.stdout}\n{done.stderr}")
     return done.stdout
 
@@ -164,6 +168,10 @@ def plan(backend: str, quick: bool) -> list[dict]:
                      "args": ["--mode", "free", "--envs", envs, "--steps", free_steps, "--policy", pol, *matched]})
         runs.append({"name": f"free_natural_{pol}", "build": primary, "expect": "equivalent", "csv": True,
                      "args": ["--mode", "free", "--envs", envs, "--steps", free_steps, "--policy", pol]})
+    trainer_obs = ["--obs", cfg["obs"][0]] if cfg["obs"][0] else []
+    runs.append({"name": "speed_env_only", "build": primary, "expect": "speed",
+                 "args": ["--mode", "speed", "--envs", envs, "--steps", 512 if quick else SPEED_STEPS,
+                          "--repeats", SPEED_REPEATS, *trainer_obs]})
     for r in runs:
         r["args"] = [str(a) for a in r["args"]]
     return runs
@@ -186,6 +194,8 @@ def check_run(spec: dict, result: dict) -> tuple[str, list[str]]:
             reasons.append("episode counts differ")
     if spec["expect"] in ("exact", "never_diverge") and result.get("trig_override_misses", 0):
         reasons.append(f"{result['trig_override_misses']} sin/cos calls had no Metal value")
+    if spec["expect"] == "speed" and not result["replay_identical"]:
+        reasons.append("the timed blocks did not end where a step-by-step replay of the same actions ends")
     if spec["expect"] in ("measure", "equivalent"):
         return "measured", reasons
     return ("pass" if not reasons else "fail"), reasons
@@ -278,7 +288,7 @@ def execute(runs: list[dict], out: Path, bin_dir: Path, backend: str) -> list[di
             cmd += ["--env-csv", str(out / f"{spec['name']}.env.csv"),
                     "--episodes-csv", str(out / f"{spec['name']}.episodes.csv")]
         start = time.monotonic()
-        doc = json.loads(run(cmd))
+        doc = json.loads(run(cmd, ok=(0, 1) if spec["expect"] == "speed" else (0,)))  # 1: replay check failed
         seconds = time.monotonic() - start
         if spec.get("csv"):
             gzip_file(out / f"{spec['name']}.episodes.csv")
@@ -323,7 +333,20 @@ def summarise(records: list[dict], tests: list[dict]) -> dict:
         "natural_lockstep_subnormal_inputs": sum(r["result"]["steps"]["subnormal_inputs"] for r in lock_nat),
         "equivalence_tests": len(tost_tests),
         "equivalence_verdicts": {v: sum(1 for t in tests if t["verdict"] == v) for v in VERDICTS},
+        "env_only": env_only(records),
     }
+
+
+def env_only(records: list[dict]) -> dict | None:
+    """The env-only throughput run's figures; valid only when its replay check passed."""
+    speed = next((r for r in records if r["expect"] == "speed"), None)
+    if speed is None:
+        return None
+    result = speed["result"]
+    return {"valid": speed["verdict"] == "pass", "median_transitions_per_s": result["median_transitions_per_s"],
+            "median_frames_per_s": result["median_frames_per_s"], "transitions_per_s": result["transitions_per_s"],
+            "submission": result["submission"], "steps_per_block": result["steps_per_block"],
+            "repeats": result["repeats"], "replay_identical": result["replay_identical"]}
 
 
 def main() -> None:
@@ -392,7 +415,8 @@ def main() -> None:
     (out / "SHA256SUMS").write_text("\n".join(sums) + "\n")
     print(json.dumps(summary, indent=1))
     print(f"report: {display_path(out)}/parity_report.json")
-    failed = [r["name"] for r in records if r["verdict"] == "fail"]
+    # A failed speed run invalidates only its own figure (env_only.valid), not the parity verdicts.
+    failed = [r["name"] for r in records if r["verdict"] == "fail" and r["expect"] != "speed"]
     if failed:
         raise SystemExit(f"runs that failed their declared expectation: {failed}")
 

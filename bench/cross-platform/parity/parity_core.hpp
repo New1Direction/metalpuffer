@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cfenv>
+#include <chrono>
 #include <cinttypes>
 #include <cmath>
 #include <cstdint>
@@ -44,6 +45,8 @@ struct Opts {
     bool fp32_obs = false;
     int edge_cases = 8192;  // per kind
     int edge_steps = 3;
+    int repeats = 5;               // speed mode: timed blocks after one untimed warm-up block
+    bool speed_self_test = false;  // speed mode: corrupt the timed path on purpose, so the replay check must fail
     bool trig_sub = false;  // rerun each reference step with the device's sin/cos values
     bool ref_ftz = false;   // run the reference with subnormals flushed to zero (Apple GPUs flush them)
     std::string plugin = "examples/puffer_breakout.metal";
@@ -87,6 +90,8 @@ inline Opts parse(int argc, char** argv) {
         }
         else if (a == "--edge-cases") o.edge_cases = std::atoi(next().c_str());
         else if (a == "--edge-steps") o.edge_steps = std::atoi(next().c_str());
+        else if (a == "--repeats") o.repeats = std::atoi(next().c_str());
+        else if (a == "--speed-self-test") o.speed_self_test = true;
         else if (a == "--plugin") o.plugin = next();
         else if (a == "--ini-dir") o.ini_dir = next();
         else if (a == "--shader-dir") o.shader_dir = next();
@@ -98,8 +103,14 @@ inline Opts parse(int argc, char** argv) {
         else if (a == "--ref-ftz") o.ref_ftz = true;
         else die(("unknown option " + a).c_str());
     }
-    if (o.mode != "lockstep" && o.mode != "free" && o.mode != "edge") die("--mode must be lockstep, free or edge");
+    if (o.mode != "lockstep" && o.mode != "free" && o.mode != "edge" && o.mode != "speed") {
+        die("--mode must be lockstep, free, edge or speed");
+    }
     if (o.envs <= 0 || o.steps < 0 || o.edge_cases < 0 || o.edge_steps <= 0) die("sizes must be positive");
+    if (o.mode == "speed") {
+        if (o.steps <= 0 || o.repeats <= 0) die("speed mode needs positive --steps and --repeats");
+        o.policy = PAR_POLICY_RANDOM;  // the plan's env-only protocol: random actions
+    }
     return o;
 }
 
@@ -644,6 +655,75 @@ std::string run_edge(const Opts& o, M& m, MismatchLog& log) {
 
 
 
+// Env-only throughput (BENCHMARK_PLAN.md section 8): random actions, no policy, no reference. The backend runs a
+// block of --steps env steps back to back in one submission (Metal: one command buffer; CUDA: one CUDA graph), so
+// neither side pays a host round trip per step, then waits for the device. One untimed warm-up block runs first,
+// then --repeats timed blocks. Every block uses the same --steps action slices, each from par_key as the random
+// policy draws them.
+//
+// Afterwards the whole sequence is replayed one step at a time, from the same starting state, through the step path
+// that the parity modes check against the reference. The final states, observations, rewards and terminals must be
+// bit-identical, so a timed path that skipped a step or reused an action slice cannot report a rate.
+// --speed-self-test gives the timed path the first action slice for every step, to show the check catches it.
+template <typename M>
+std::string run_speed(const Opts& o, M& m, bool* replay_identical) {
+    const int steps = o.steps;
+    const size_t n = (size_t)m.n;
+    std::vector<int32_t> pool(n * (size_t)steps);
+    for (int k = 0; k < steps; k++) {
+        for (size_t e = 0; e < n; e++) pool[(size_t)k * n + e] = (int32_t)(par_key(o.seed, e, (uint64_t)k) % 3u);
+    }
+    std::vector<int32_t> timed_pool = pool;
+    if (o.speed_self_test) {
+        for (int k = 1; k < steps; k++) std::copy(pool.begin(), pool.begin() + (long)n, timed_pool.begin() + (long)(k * n));
+    }
+    const std::vector<uint8_t> start = m.save_state();
+    m.speed_prepare(timed_pool, steps);
+    m.speed_block();  // warm-up
+    std::vector<double> seconds;
+    for (int r = 0; r < o.repeats; r++) {
+        const auto t0 = std::chrono::steady_clock::now();
+        m.speed_block();
+        seconds.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
+    const std::vector<uint8_t> timed_end = m.save_state();
+
+    m.load_state(start);
+    const long replayed = (long)(o.repeats + 1) * steps;
+    std::vector<int32_t> a(n);
+    for (long t = 0; t < replayed; t++) {
+        const long k = t % steps;
+        std::copy(pool.begin() + k * (long)n, pool.begin() + (k + 1) * (long)n, a.begin());
+        m.step(a);
+    }
+    *replay_identical = (m.save_state() == timed_end);
+
+    std::vector<double> rates;
+    for (double sec : seconds) rates.push_back((double)n * steps / sec);
+    std::vector<double> sorted = rates;
+    std::sort(sorted.begin(), sorted.end());
+    const size_t mid = sorted.size() / 2;
+    const double median = sorted.size() % 2 ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
+    auto list = [](const std::vector<double>& v, const char* fmt) {
+        std::string s = "[";
+        char buf[64];
+        for (size_t i = 0; i < v.size(); i++) {
+            std::snprintf(buf, sizeof(buf), fmt, v[i]);
+            s += (i ? "," : "") + std::string(buf);
+        }
+        return s + "]";
+    };
+    char head[512];
+    std::snprintf(head, sizeof(head),
+        "{\"submission\":\"%s\",\"steps_per_block\":%d,\"warmup_blocks\":1,\"repeats\":%d,"
+        "\"transitions_per_block\":%ld,\"median_transitions_per_s\":%.1f,\"median_frames_per_s\":%.1f,"
+        "\"replayed_steps\":%ld,\"replay_identical\":%s,\"self_test\":%s,",
+        m.speed_submission(), steps, o.repeats, (long)n * steps, median, 3.0 * median, replayed,
+        *replay_identical ? "true" : "false", o.speed_self_test ? "true" : "false");
+    return std::string(head) + "\"block_seconds\":" + list(seconds, "%.6f") +
+           ",\"transitions_per_s\":" + list(rates, "%.1f") + "}";
+}
+
 // Runs the selected mode against backend M and prints the JSON report. M provides:
 //   int n; const char* kind(); std::string device_name(); bool obs_fp16(); const char* obs_name();
 //   void init(const Opts&); void init_trig(); void reset(); void step(const std::vector<int32_t>&);
@@ -653,6 +733,12 @@ std::string run_edge(const Opts& o, M& m, MismatchLog& log) {
 //   float reward(int), terminal(int), obs_value(int env, int k);
 //   void eval_trig(const float* args, int k, std::vector<float>& sin, std::vector<float>& cos);
 //   void drain_episodes(std::vector<Episode>&)    episodes finished since the last call
+// and, for speed mode:
+//   const char* speed_submission()     how a block is submitted
+//   void speed_prepare(const std::vector<int32_t>& actions, int steps)   steps slices of n actions
+//   void speed_block()                 run the steps back to back in one submission and wait for the device
+//   std::vector<uint8_t> save_state(); void load_state(const std::vector<uint8_t>&)
+//                                      every env's state, observations, rewards and terminals
 template <typename M>
 int parity_main(M& m, int argc, char** argv) {
     Opts o = parse(argc, argv);
@@ -660,8 +746,10 @@ int parity_main(M& m, int argc, char** argv) {
     MismatchLog log;
     log.open(o.mismatch_log);
     std::string body;
+    bool replay_identical = true;
     if (o.mode == "lockstep") body = run_lockstep(o, m, log);
     else if (o.mode == "free") body = run_free(o, m);
+    else if (o.mode == "speed") body = run_speed(o, m, &replay_identical);
     else body = run_edge(o, m, log);
     char head[1024];
     std::snprintf(head, sizeof(head),
@@ -679,7 +767,7 @@ int parity_main(M& m, int argc, char** argv) {
     }
     std::fputs(out.c_str(), stdout);
     bref_destroy();
-    return 0;
+    return replay_identical ? 0 : 1;
 }
 
 }  // namespace parity

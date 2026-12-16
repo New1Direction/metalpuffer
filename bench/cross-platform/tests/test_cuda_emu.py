@@ -27,6 +27,38 @@ def harness(build: str, *args: str) -> dict:
     return json.loads(done.stdout)
 
 
+def speed(*args: str) -> tuple[int, dict]:
+    binary = XP / "build" / "breakout_parity_cuda_emu_strict"
+    done = subprocess.run([str(binary), "--mode", "speed", "--envs", "64", "--steps", "16", "--repeats", "3", *args],
+                          cwd=REPO, capture_output=True, text=True)
+    return done.returncode, json.loads(done.stdout)
+
+
+class CudaEmulationSpeedMode(unittest.TestCase):
+    """The env-only throughput mode's mechanics: one CUDA graph per block, each launch on its own action slice."""
+
+    def test_the_graph_runs_every_step_with_its_own_actions(self) -> None:
+        code, doc = speed()
+        result = doc["result"]
+        self.assertEqual(code, 0)
+        self.assertEqual(doc["policy"], "random")
+        self.assertTrue(result["replay_identical"])
+        self.assertEqual(result["replayed_steps"], 16 * (3 + 1))
+        self.assertEqual(result["transitions_per_block"], 64 * 16)
+        self.assertIn("CUDA graph", result["submission"])
+        rates = sorted(result["transitions_per_s"])
+        self.assertEqual(len(rates), 3)
+        self.assertAlmostEqual(result["median_transitions_per_s"], rates[1], delta=0.1)
+        self.assertAlmostEqual(result["median_frames_per_s"], 3 * result["median_transitions_per_s"], delta=0.5)
+        self.assertEqual(len(result["block_seconds"]), 3)
+
+    def test_a_timed_path_that_does_different_work_fails_the_replay_check(self) -> None:
+        code, doc = speed("--speed-self-test")
+        self.assertEqual(code, 1)
+        self.assertFalse(doc["result"]["replay_identical"])
+        self.assertTrue(doc["result"]["self_test"])
+
+
 class CudaEmulationParity(unittest.TestCase):
     def test_reports_the_emulated_cuda_backend(self) -> None:
         doc = harness("strict", "--mode", "lockstep", "--envs", "8", "--steps", "1")
