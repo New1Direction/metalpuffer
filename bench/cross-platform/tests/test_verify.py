@@ -211,6 +211,94 @@ class ReevaluateTest(unittest.TestCase):
         self.assertEqual([r["differs"] for r in got], [["score_mean"]] * 3)
 
 
+FINAL_SHA = "a" * 64
+
+
+def native_run(group: Path, kind: str, engine: str, *, reference: float = 10.0, evaluated: float = 10.0,
+               played_sha: str = FINAL_SHA) -> Path:
+    """A Track C run with its final evaluation and its native evaluation (amendment 5), as runner/evaluate.py and
+    runner/native_eval.py write them, reduced to what verify reads. The two SDs differ on purpose: a sum of squares
+    depends on the order the episodes are added in, so the SD is not compared."""
+    run = group / f"{kind}-s101"
+    run.mkdir(parents=True)
+    (run / "job.json").write_text(json.dumps({"job": {"job_id": run.name, "kind": kind, "engine": engine},
+                                              "record": {"launch_wall": 1000.0}}))
+    summary = {"episodes": 1024, "truncated": 0, "steps_mean": 400.0}
+    (run / "evals.json").write_text(json.dumps({
+        "checkpoints": [{"file": "ck", "steps": 1, "final": True, "sha256": FINAL_SHA}],
+        "final_eval": {"file": "ck", "result": {**summary, "score_mean": evaluated, "score_sd": 1.0}}}))
+    (run / "native.json").write_text(json.dumps({
+        "checkpoint": {"file": "ck", "steps": 1, "sha256": played_sha},
+        "report": {"result": {"reference": {**summary, "score_mean": reference, "score_sd": 2.0},
+                              "native": {**summary, "score_mean": reference + 1.0, "score_sd": 2.0}}}}))
+    return run
+
+
+class NativeTest(unittest.TestCase):
+    """Amendment 5: a native evaluation played its run's final checkpoint, and on the Mac, where the run was evaluated,
+    its reference side reproduces the final evaluation."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.group = Path(self.tmp.name) / "confirmatory"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_a_metal_reference_side_that_reproduces_the_final_evaluation_passes(self) -> None:
+        native_run(self.group, "tuned", "metalpuffer")
+        got = verify.check_native(self.group, "metalpuffer")
+        self.assertEqual((got["played"], got["missing"], got["problems"]), (["tuned-s101"], [], []))
+
+    def test_a_metal_reference_side_that_differs_from_the_final_evaluation_is_a_problem(self) -> None:
+        native_run(self.group, "tuned", "metalpuffer", reference=10.5)
+        problems = verify.check_native(self.group, "metalpuffer")["problems"]
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith("tuned-s101: "), problems)
+
+    def test_a_cuda_reference_side_that_differs_is_reported_not_failed(self) -> None:
+        native_run(self.group, "tuned", "pufferlib", reference=10.5)  # it ran on the GPU machine's CPU
+        got = verify.check_native(self.group, "pufferlib")
+        self.assertEqual((got["reference_differs"], got["problems"]), (["tuned-s101"], []))
+
+    def test_a_native_evaluation_of_another_checkpoint_is_a_problem_on_either_platform(self) -> None:
+        for engine in ("metalpuffer", "pufferlib"):
+            with self.subTest(engine=engine), tempfile.TemporaryDirectory() as tmp:
+                group = Path(tmp)
+                native_run(group, "defaults", engine, played_sha="b" * 64)
+                problems = verify.check_native(group, engine)["problems"]
+                self.assertEqual(len(problems), 1)
+                self.assertIn("final checkpoint", problems[0])
+
+    def test_a_track_c_run_without_a_native_evaluation_is_listed_and_track_a_is_left_out(self) -> None:
+        run = native_run(self.group, "defaults", "metalpuffer")
+        (run / "native.json").unlink()
+        track_a = self.group / "track_a-s101"
+        track_a.mkdir()
+        (track_a / "job.json").write_text(json.dumps({"job": {"job_id": track_a.name, "kind": "track_a",
+                                                              "engine": "metalpuffer"}}))
+        got = verify.check_native(self.group, "metalpuffer")
+        self.assertEqual((got["played"], got["missing"], got["problems"]), ([], ["defaults-s101"], []))
+
+    def test_an_interrupted_attempt_set_aside_is_not_counted(self) -> None:
+        native_run(self.group, "defaults", "metalpuffer")
+        attempt = self.group / "defaults-s101.interrupted-1"
+        attempt.mkdir()
+        (attempt / "job.json").write_text(json.dumps({"job": {"job_id": "defaults-s101", "kind": "defaults",
+                                                              "engine": "metalpuffer"}}))
+        got = verify.check_native(self.group, "metalpuffer")
+        self.assertEqual((got["played"], got["missing"]), (["defaults-s101"], []))
+
+    def test_a_metal_session_counts_its_native_problems(self) -> None:
+        session_dir = self.group
+        native_run(session_dir, "tuned", "metalpuffer", reference=10.5)
+        (session_dir / "session.json").write_text(json.dumps({"engine": "metalpuffer", "phase": "confirmatory"}))
+        report = verify.verify_session(session_dir)
+        self.assertIn("native", report["groups"][session_dir.name])
+        self.assertTrue(any(p.startswith("tuned-s101: ") and "native" in p for p in report["problems"]),
+                        report["problems"])
+
+
 def tuning_trial(tuning: Path, trial: int, crossing_steps: int, crossing_time: float, final_steps: int) -> None:
     """A PufferLib trial copied back from the GPU machine, pruned to its crossing and final checkpoints."""
     run_dir = tuning / f"trial-{trial:02d}"

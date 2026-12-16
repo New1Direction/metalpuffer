@@ -9,6 +9,9 @@ A SESSION is a Metal session (runs/metal/<name>) or a CUDA session copied to the
   reruns an interrupted job later.
 - provenance (CUDA): PufferLib ran at the pinned commit with every vendored file verified, the parity gate passed in
   exact matched mode, and every run resolved exactly the configuration it was asked for.
+- native (amendment 5): each Track C run's native evaluation played its final checkpoint. For a Metal session,
+  evaluated here, its reference side must reproduce the final evaluation; for a CUDA session, whose reference side
+  ran on the GPU machine's CPU, a difference is reported. Track C runs without one are listed.
 - reevaluate (--reevaluate N): N checkpoints per run group, drawn at random with --seed, are evaluated again with
   this machine's evaluator. Every field but wall_s must match for a Metal session, which was evaluated here. For a
   CUDA session the differences are reported, and every kept tuning checkpoint is evaluated again to show whether
@@ -31,12 +34,13 @@ XP = Path(__file__).resolve().parent
 REPO = XP.parent.parent
 sys.path.insert(0, str(XP))
 
-from runner import envinfo, evaluate, jobs, search, select_tuned, upstream  # noqa: E402
+from runner import envinfo, evaluate, jobs, native_eval, search, select_tuned, upstream  # noqa: E402
 from runner.sums import check_sums  # noqa: E402
 from runner.session import utc_now  # noqa: E402
 
 TIMING_KEYS = ("wall_s",)  # the only evaluator fields allowed to differ between two evaluations
 BINARIES = {"metalpuffer": "./metalpuffer", "pufferlib": "./puffer"}
+NATIVE_KINDS = ("defaults", "tuned")  # amendment 5: the Track C arms, whose final checkpoints are played natively
 
 
 def _with_run_placeholder(cmd: list[str], job_id: str) -> list[str]:
@@ -116,6 +120,42 @@ def check_cuda_provenance(session_dir: Path) -> list[str]:
             elif mismatches:
                 problems.append(f"{job_id}: resolved a different configuration: {mismatches}")
     return problems
+
+
+def _native_problems(run_dir: Path, native: dict, engine: str) -> tuple[list[str], bool]:
+    """A native evaluation against its run's evaluations: (problems, whether its reference side differs from
+    the final evaluation)."""
+    evals = json.loads((run_dir / "evals.json").read_text()) if (run_dir / "evals.json").exists() else {}
+    problems = []
+    final = next((c for c in evals.get("checkpoints", []) if c.get("final")), None)
+    if final is not None and final.get("sha256") != native["checkpoint"]["sha256"]:
+        problems.append(f"{run_dir.name}: the native evaluation played a checkpoint other than the final checkpoint")
+    evaluated, result = (evals.get("final_eval") or {}).get("result", {}), native["report"].get("result")
+    if result is None or "score_mean" not in evaluated:
+        return problems, False
+    differs = any(result["reference"].get(k) != evaluated.get(k) for k in native_eval.REFERENCE_KEYS)
+    if differs and engine == "metalpuffer":
+        problems.append(f"{run_dir.name}: the native evaluation's reference side does not reproduce the final "
+                        f"evaluation")
+    return problems, differs
+
+
+def check_native(group: Path, engine: str) -> dict:
+    """Amendment 5's native evaluations of a run group (see the module's docstring)."""
+    out: dict = {"played": [], "missing": [], "reference_differs": [], "problems": []}
+    for run_dir in sorted(p for p in group.iterdir()
+                          if (p / "job.json").exists() and ".interrupted-" not in p.name):
+        if json.loads((run_dir / "job.json").read_text())["job"].get("kind") not in NATIVE_KINDS:
+            continue
+        if not (run_dir / "native.json").exists():
+            out["missing"].append(run_dir.name)
+            continue
+        out["played"].append(run_dir.name)
+        problems, differs = _native_problems(run_dir, json.loads((run_dir / "native.json").read_text()), engine)
+        out["problems"] += problems
+        if differs:
+            out["reference_differs"].append(run_dir.name)
+    return out
 
 
 def _evaluate_here(run_dir: Path, job: dict, rec: dict, protocol: dict, evaluator: Path) -> dict:
@@ -206,6 +246,8 @@ def verify_session(session_dir: Path, n: int = 0, seed: int = 0) -> dict:
     report: dict = {"engine": engine, "sums": check_sums(session_dir), "groups": {}, "provenance": []}
     for name, (group, phase) in session_groups(session_dir, engine, state).items():
         result = check_runs(group, _planned(session_dir, engine, phase, tracks), tracks, BINARIES[engine])
+        if phase == "confirmatory":
+            result["native"] = check_native(group, engine)
         if n:
             result["reevaluated"] = reevaluate(group, n, seed)
         report["groups"][name] = result
@@ -214,7 +256,8 @@ def verify_session(session_dir: Path, n: int = 0, seed: int = 0) -> dict:
         if n and (session_dir / "tuning").is_dir() and (session_dir / "tuned_pufferlib.json").exists():
             report["selection"] = check_selection(session_dir)
     problems = [*report["sums"], *report["provenance"],
-                *(p for g in report["groups"].values() for p in g["problems"])]
+                *(p for g in report["groups"].values() for p in g["problems"]),
+                *(p for g in report["groups"].values() for p in g.get("native", {}).get("problems", []))]
     if engine == "metalpuffer":  # evaluated on this machine, so a re-evaluation must match exactly
         problems += [f"{r['run']}/{r['file']}: evaluates differently here ({', '.join(r['differs'])})"
                      for g in report["groups"].values() for r in g.get("reevaluated", []) if not r["same"]]
