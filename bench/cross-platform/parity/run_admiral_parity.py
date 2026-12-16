@@ -9,7 +9,8 @@ Backends, each compared with PufferLib's verbatim admiral.cu compiled for the ho
 
 Runs, all from the same initial states (puf_vec_create's: game g seeds its generator with g):
   lockstep  both step from identical states every step (the implementation is re-synced from the reference); one
-            pair of runs starts every ship at a wall (--scenario edges), a rule natural play rarely reaches
+            pair of runs starts every ship at a wall (--scenario edges), a rule natural play rarely reaches, and one
+            pair starts the shared curriculum at its last levels (--mastered-level), which play rarely reaches either
   free      both run their own trajectories; where each game first diverges, and episode statistics
   self-test the comparison must report a deliberate one-ulp corruption, and the speed check a skipped action slice
   speed     env-only throughput, with a replay check (BENCHMARK_PLAN.md section 8)
@@ -45,6 +46,9 @@ import run_breakout_parity as bp  # noqa: E402  (upstream checks, environment, h
 XP, REPO = bp.XP, bp.REPO
 SCHEMA_VERSION = 1
 POLICIES = ("random", "sticky", "purposeful")
+# Mastered levels 19 and 20 of upstream's 20 (admiral.h's CURRICULUM): there its GPU env assigns levels differently
+# from its CPU env (admiral.cu:101-107 and 666-673 against admiral.h:149-155 and 452-457).
+LAST_LEVELS = (19, 20)
 PORT = REPO / "examples" / "puffer_admiral.metal"
 # The port's contraction barrier, and the same line without it (a measured run on Metal; see plan()).
 BARRIER = "#define ADM_R(x) adm_round((x), cfg.fp_barrier)\n"
@@ -102,6 +106,9 @@ def plan(backend: str, quick: bool) -> list[dict]:
     for pol in ("random", "purposeful"):
         add(f"lockstep_matched_edges_{pol}", exact, "exact", "--mode", "lockstep", *base, "--steps", 64, "--policy",
             pol, "--scenario", "edges", *matched)
+    for level in LAST_LEVELS:
+        add(f"lockstep_matched_mastered_{level}_purposeful", exact, "exact", "--mode", "lockstep", *base, "--steps",
+            128, "--policy", "purposeful", "--mastered-level", level, *matched)
     for pol in POLICIES:
         add(f"lockstep_natural_{pol}", exact, cfg["natural"], "--mode", "lockstep", *base, "--steps", lock,
             "--policy", pol)

@@ -80,7 +80,9 @@ To test the CUDA harness without a GPU, it is built against a host emulation of 
 
 `parity/run_admiral_parity.py` runs the Admiral battery against `admiral.cu` compiled verbatim for the CPU
 (`reference/admiral_ref`). Its runs mirror Breakout's:
-- lockstep, with random, sticky and purposeful play, and a scenario that starts every ship at a wall;
+- lockstep, with random, sticky and purposeful play, a scenario that starts every ship at a wall, and runs that start
+  the shared curriculum at mastered levels 19 and 20 of 20, where upstream's GPU and CPU envs assign levels
+  differently and which play rarely reaches;
 - free running, with episode statistics;
 - self-tests of the comparison and of the speed check.
 
@@ -90,7 +92,7 @@ The curriculum is one device-wide state shared by all games, so free-running sta
 its mastered level stays put; each run reports whether it moved.
 
 The port also compiles as C++ (`parity/admiral_metal_shim.h`), so `tests/test_admiral_port_cpu.py` checks its logic
-on any machine's CPU, and requires each of 8 deliberately broken ports to be reported. `cuda/admiral_parity_cuda.cu`
+on any machine's CPU, and requires each of 10 deliberately broken ports to be reported. `cuda/admiral_parity_cuda.cu`
 runs the battery against `admiral.cu` on an NVIDIA GPU. `run_cuda.sh` runs it after the Breakout gate and records its
 result, but a failure stops nothing: the benchmark does not train Admiral.
 

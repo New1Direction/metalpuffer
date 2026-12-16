@@ -63,6 +63,7 @@ struct Opts {
     bool speed_self_test = false;  // speed mode: corrupt the timed path on purpose; the replay check must fail
     bool self_test = false;        // lockstep and free: corrupt the implementation once; the comparison must see it
     std::string scenario = "none";  // lockstep and free: "edges" starts every ship at a wall (apply_edges_scenario)
+    int mastered_level = -1;        // lockstep and free: the shared curriculum's start (apply_mastered_level); -1 keeps it
     std::string port = "examples/puffer_admiral.metal";
     std::string ini_dir = "bench/cross-platform/reference/pufferlib/config";
     std::string json_out;
@@ -96,6 +97,7 @@ inline Opts parse(int argc, char** argv) {
         else if (a == "--speed-self-test") o.speed_self_test = true;
         else if (a == "--self-test") o.self_test = true;
         else if (a == "--scenario") o.scenario = next();
+        else if (a == "--mastered-level") o.mastered_level = std::atoi(next().c_str());
         else if (a == "--port") o.port = next();
         else if (a == "--ini-dir") o.ini_dir = next();
         else if (a == "--json") o.json_out = next();
@@ -107,9 +109,12 @@ inline Opts parse(int argc, char** argv) {
     if (o.scenario != "none" && o.scenario != "edges") die("--scenario must be none or edges");
     if (o.agents < kTeams || o.agents % kTeams != 0) die("--agents must be a positive multiple of 2 (two per game)");
     if (o.steps < 0) die("--steps must not be negative");
+    if (o.mastered_level < -1) die("--mastered-level must not be negative");
     if (o.mode == "speed") {
         if (o.steps <= 0 || o.repeats <= 0) die("speed mode needs positive --steps and --repeats");
-        if (o.math_sub || o.ref_ftz || o.self_test || o.scenario != "none") die("speed mode does not use the reference");
+        if (o.math_sub || o.ref_ftz || o.self_test || o.scenario != "none" || o.mastered_level >= 0) {
+            die("speed mode does not use the reference");
+        }
         o.policy = AREF_POLICY_RANDOM;  // the plan's env-only protocol: random actions
     }
     return o;
@@ -307,6 +312,22 @@ void apply_edges_scenario(M& m) {
     m.commit();
 }
 
+// Starts the shared curriculum (d_curriculum) at a mastered level on both sides, after the resets. Play rarely gets
+// near the last level, where upstream's GPU env assigns levels differently from its CPU env: admiral.cu:666-673
+// against admiral.h:452-457, and gpu_curriculum_level_for_env against curriculum_level_for_env.
+template <typename M>
+void apply_mastered_level(M& m, int level) {
+    ArefConfig cfg;
+    aref_get_config(&cfg);
+    if (level > cfg.num_levels) die("--mastered-level is above the number of levels");
+    ArefCurriculum c;
+    aref_get_curriculum(&c);
+    c.mastered_level = level;
+    aref_set_curriculum(&c);
+    m.curriculum() = c;
+    m.commit();
+}
+
 template <typename M>
 void self_test_corrupt(M& m) {
     // One ulp on game 0's first ship, after the implementation's step and before the comparison.
@@ -340,6 +361,7 @@ std::string run_lockstep(const Opts& o, M& m, MismatchLog& log) {
     FirstDivergence first;
     const std::string initial = check_initial(m, first, log);
     if (o.scenario == "edges") apply_edges_scenario(m);
+    if (o.mastered_level >= 0) apply_mastered_level(m, o.mastered_level);
     Tally t;
     long cov[COV_N] = {0};
     long curriculum_steps_differing = 0;
@@ -500,6 +522,7 @@ std::string run_free(const Opts& o, M& m, MismatchLog& log) {
     std::vector<GameDiff> at_reset;
     const std::string initial = check_initial(m, first_any, log, &at_reset);
     if (o.scenario == "edges") apply_edges_scenario(m);
+    if (o.mastered_level >= 0) apply_mastered_level(m, o.mastered_level);
     for (int g = 0; g < games; g++) {
         any.note(g, -1, at_reset[(size_t)g].items);
         const std::vector<Mismatch> items = trajectory_items(at_reset[(size_t)g]);

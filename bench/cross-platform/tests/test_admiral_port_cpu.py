@@ -107,6 +107,17 @@ class PortOnTheCpu(unittest.TestCase):
         self.assertTrue(run.result["mastered_level_moved"])
         self.assertGreater(run.result["coverage"]["kill"], 0)
 
+    def test_the_last_levels_are_exact(self) -> None:
+        # From mastered level 19 up, upstream's GPU env assigns levels differently from its CPU env. Play rarely gets
+        # there, so these runs start the shared curriculum there.
+        for level in rap.LAST_LEVELS:
+            with self.subTest(level=level):
+                run = harness(HARNESS, "--mode", "lockstep", *SMALL, "--policy", "purposeful", "--math-sub",
+                              "--mastered-level", str(level))
+                self.assert_verdict(run, "exact")
+                self.assertEqual(run.result["mastered_level_start"], level)
+                self.assertGreater(run.result["coverage"]["level_change"], 0)
+
     def test_the_contraction_barriers_hold_when_the_compiler_may_fuse(self) -> None:
         run = harness(FAST, "--mode", "lockstep", *SMALL, "--policy", "purposeful", "--math-sub")
         self.assert_verdict(run, "exact")
@@ -167,6 +178,14 @@ MUTANTS = (
            (*MATCHED, "--agents", "1024", "--steps", "128", "--policy", "purposeful"), "curriculum"),
     Mutant("contraction_barrier_removed", rap.BARRIER, rap.NO_BARRIER, (*MATCHED, *SMALL, "--policy", "purposeful"),
            "any", contract=True),
+    # Upstream's CPU env rules at the last levels (admiral.h:149-150 and 452-453), where its GPU env differs.
+    Mutant("last_level_given_to_every_game_as_on_the_host",
+           "static inline int adm_curriculum_level_for_env(int env_id, int current_level, int num_levels) {\n",
+           "static inline int adm_curriculum_level_for_env(int env_id, int current_level, int num_levels) {\n"
+           "    if (current_level == num_levels) return current_level;\n",
+           (*MATCHED, *SMALL, "--mastered-level", "19"), "state"),
+    Mutant("levels_not_cycled_once_all_are_mastered", "curriculum->total_games % cfg.num_levels + 1;",
+           "cfg.num_levels;", (*MATCHED, *SMALL, "--mastered-level", "20"), "state"),
 )
 
 

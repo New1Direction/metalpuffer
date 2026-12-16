@@ -319,6 +319,9 @@ class DryRun(unittest.TestCase):
                 self.assertLessEqual({"exact", "never_diverge", "detects", "speed", "replay_fails"}, expects)
                 names = [spec["name"] for spec in rap.plan(backend, False)]
                 self.assertEqual(len(names), len(set(names)))
+                last = {spec["name"]: spec for spec in rap.plan(backend, False) if "--mastered-level" in spec["args"]}
+                self.assertEqual(len(last), len(rap.LAST_LEVELS))
+                self.assertTrue(all(spec["expect"] == "exact" for spec in last.values()))
 
 
 class MutationCheck(unittest.TestCase):

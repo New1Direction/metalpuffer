@@ -62,6 +62,26 @@ class CudaEmulationParity(unittest.TestCase):
         self.assert_verdict(code, doc, "exact")
         self.assertGreater(doc["result"]["coverage"]["wall_hit"], 1000)
 
+    def test_the_last_levels_are_exact_in_lockstep_and_free(self) -> None:
+        for level in rap.LAST_LEVELS:
+            with self.subTest(level=level, mode="lockstep"):
+                code, doc = harness("--mode", "lockstep", "--agents", "1024", "--steps", "64", "--policy", "purposeful",
+                                    "--mastered-level", str(level))
+                self.assert_verdict(code, doc, "exact")
+                self.assertEqual(doc["result"]["mastered_level_start"], level)
+                self.assertGreater(doc["result"]["coverage"]["level_change"], 0)
+            with self.subTest(level=level, mode="free"):
+                code, doc = harness("--mode", "free", "--agents", "1024", "--steps", "64", "--policy", "purposeful",
+                                    "--mastered-level", str(level))
+                self.assert_verdict(code, doc, "never_diverge")
+                self.assertEqual(doc["result"]["curriculum"]["mastered_level_start_reference"], level)
+
+    def test_a_mastered_level_above_the_last_is_refused(self) -> None:
+        done = subprocess.run([str(HARNESS), "--mode", "lockstep", "--agents", "8", "--steps", "1",
+                               "--mastered-level", "21"], cwd=REPO, capture_output=True, text=True, timeout=60)
+        self.assertNotIn(done.returncode, (0, 1))
+        self.assertIn("--mastered-level", done.stderr)
+
     def test_free_running_never_diverges(self) -> None:
         for policy in rap.POLICIES:
             with self.subTest(policy=policy):
