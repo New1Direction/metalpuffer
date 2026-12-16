@@ -1,0 +1,304 @@
+# Benchmark plan: MetalPuffer and PufferLib 5.0 on Breakout
+
+This plan is fixed before any confirmatory run. Development-seed pilots and tuning happened before it was frozen; they
+are reported separately and never mixed with confirmatory results. Any later change is an amendment: it is dated, it
+appears at the end of this file, and every result produced after it says so.
+
+Status: **frozen on 2026-12-16**, by the commit that adds this line, before any Track B trial or confirmatory run.
+The Metal runner (`runner/run_metal.py`) and its configuration (`configs/`) were committed just before it.
+
+## 1. Question
+
+How long does each engine take, on its primary hardware, to train an agent to equivalent skill on the same Breakout
+task? How much raw throughput does each have on a matched workload, and what does each cost in memory and energy?
+
+## 2. Systems under test
+
+| | Engine | Revision | Hardware |
+|---|---|---|---|
+| Metal | MetalPuffer | this repository, at the commit recorded in each run | Apple M4 Mac mini (10-core CPU, 10-core GPU, 16 GB) |
+| CUDA | PufferLib | `64e45702080a4fd60873ba0fbd0de6f08a16520b` (branch 5.0) | NVIDIA RTX 5090 on Linux |
+
+Each engine runs only on its own platform, so every cross-engine comparison is also a cross-hardware comparison. The
+results say so, and nothing here claims to separate software from hardware.
+
+## 3. Task
+
+PufferLib's CUDA Breakout (`ocean/breakout/breakout.cu`) as configured by `config/breakout.ini`:
+- 108 bricks, 118 observations, 3 actions;
+- frameskip 3, held fixed in every track, though PufferLib's own sweep varies it;
+- 6 balls; an episode ends when all are lost or the score reaches 864.
+
+MetalPuffer runs `examples/puffer_breakout.metal`. Its logic is bit-identical to `breakout.cu`, as verified by
+`parity/`. The difference in floating-point environment is measured and explained in the parity report.
+
+The task must match on both sides before the CUDA results are used. That needs both of:
+- the CUDA parity battery passes on the RTX 5090 (`run_cuda.sh` runs it first);
+- the CUDA env shows no discrete mismatch against the reference in matched mode.
+
+If either fails, every CUDA result is reported as not comparable.
+
+## 4. Units
+
+- **Agent step:** one policy decision plus the env transition it causes, which is 3 game frames.
+- **Physics frames:** 3 × agent steps. Reported only as a separate quantity.
+- **Learner samples:** transitions collected for training. Equal to agent steps for both engines on Breakout.
+- **Optimizer samples:** samples passed through a gradient step. Replay counts here and never as new steps.
+- **Wall time:** measured outside the engines with the host clock, from process launch to exit. The tables below give each window used.
+
+## 5. Tracks
+
+### Track A: matched workload (throughput)
+
+Both engines run the same workload: the same env logic and network shape, the same batch geometry and number of
+rollouts, the same sample use and the same transferable hyperparameters.
+
+| Item | Value |
+|---|---|
+| Envs × horizon | 4096 × 32 = 131,072 samples per rollout |
+| Rollouts | 419, so 54,919,168 agent steps |
+| Network | MinGRU, hidden 32, 4 layers |
+| Minibatches | 2 of 65,536 per rollout, one pass: replay 1.0 |
+| Async | off on both |
+| γ, λ, clip, value coefficient, entropy coefficient, gradient clip | breakout.ini's values on both |
+
+The learning algorithms are **not** the same: optimizer, learning-rate schedule, reward clamping, advantage
+normalization, value clipping, GAE recomputation, MinGRU cell, initialization and precision all differ
+(compatibility.md §2). Track A compares throughput on a matched workload. Its learning results are reported as two
+different algorithms on one task.
+
+- PufferLib: `puffer train --headless --base.async=0 --train.replay_ratio=1 --base.eval_episodes=0 --base.seed=S
+  --sweep.downsample=100`, run from the PufferLib checkout. `./build.sh breakout --cu` compiles the env into `puffer`,
+  which reads `config/` relative to its working directory. It accepts unknown keys silently, so the runner checks
+  every override against the vendored `default.ini` and `breakout.ini` before a run. Afterwards it checks the
+  resolved configuration that PufferLib writes into its run log.
+- MetalPuffer: `metalpuffer --env-metal examples/puffer_breakout.metal --num-envs 4096 --bptt 32 --arch mingru
+  --hidden 32 --layers 4 --minibatches 2 --epochs 1 --total-steps 54919168 --gamma 0.96761483 --gae-lambda 0.982877254
+  --clip-coef 0.81228894 --vf-coef 3.46657705 --ent-coef 0.00489364704 --max-grad-norm 1.10759413 --seed S --no-tui
+  --log <run>/train.jsonl`
+
+PufferLib's learning rate (0.0627) belongs to its Muon optimizer and does not carry over to AdamW. MetalPuffer keeps
+its default learning rate and schedule.
+
+`--sweep.downsample=100` changes only how finely PufferLib's log records its metrics, not training.
+`--base.eval_episodes=0` skips the 10,000-episode evaluation that PufferLib runs after training. Its own timing
+excludes that evaluation, but it would add to process time.
+
+### Track B: best native configuration (tuning)
+
+Each engine gets the same tuning budget, procedure, objective and per-trial limit. Each is tuned over its own native
+hyperparameters.
+
+- **Budget:** 24 trials per engine. Trial i trains once, on development seed i (1–24), under the Track C protocol.
+- **Sampler:** random search (`runner/search.py`, `configs/search_space.json`). Each parameter draws from its own
+  stream, a hash of (search seed 20261216, trial, parameter name). So trial i of both engines tests the same point
+  wherever their spaces overlap.
+- **Ranges and distributions:** PufferLib's own declared sweep space (`config/default.ini`, `[sweep.*]`). It is used as
+  random search rather than through PufferLib's Bayesian sweep, which MetalPuffer does not have.
+  - Powers of two, uniform in the exponent: hidden size 32–1024, agents 256–16,384, horizon 32–512, minibatch
+    4,096–65,536.
+  - Uniform: layers 1–8, clip 0.1–0.9, value coefficient 0.1–4.0, gradient clip 0.1–1.5.
+  - Log-uniform: entropy coefficient 1e-5–0.1.
+  - Logit-uniform: γ 0.8–0.9999, λ 0.2–0.995.
+  - PufferLib only:
+    - learning rate, log-uniform 1e-4–1.0, a range declared for its Muon optimizer;
+    - replay ratio, uniform 0.25–4.0;
+    - value clip, uniform 0.01–5.0;
+    - momentum, logit-uniform 0.5–0.999.
+  - MetalPuffer only:
+    - learning rate, log-uniform 1e-4–3e-2, for AdamW;
+    - epochs, uniform 1–4: its form of replay, since it cannot replay less than one pass;
+    - network, MinGRU or MLP.
+  - MetalPuffer takes the minibatch size as a count, `--minibatches` = max(1, agents × horizon / minibatch size).
+- **Fixed:** frameskip 3, the step budget (Track C) and every other setting at the engine's defaults. For PufferLib
+  that means `config/breakout.ini`.
+- **Per-trial limit:** 600 s of wall time. A trial still running then is stopped, and its last checkpoint counts as
+  its final one. It ranks as not reaching the threshold unless an earlier checkpoint did. A crash is treated the same
+  way.
+- **Evaluation:** the curve protocol (Track C), on checkpoints in step order, in parallel batches. It stops after the
+  batch where a checkpoint first reaches the intermediate threshold. If none does, every checkpoint is evaluated, so
+  the final one ranks the trial. Each trial is evaluated as soon as it finishes, before the next starts. Then every
+  checkpoint except the final one and the first to reach the threshold is deleted, after its SHA-256, size and time
+  are recorded, because large networks write about 100 MB per checkpoint.
+- **Objective:**
+  1. Time from launch to the intermediate threshold, by the primary definition in Track C.
+  2. A trial that never reaches it ranks below every trial that does. Those trials are ordered by the mean score of
+     their final checkpoint.
+  3. Remaining ties go to the lower trial number (`runner/select_tuned.py`).
+- **Selection:** the best trial's configuration becomes the engine's tuned arm. Trial results are development data and
+  are not reused.
+- **Baselines:** each engine's defaults run as a separate arm under the same protocol.
+  - PufferLib: `config/breakout.ini`. Upstream tuned it with its own sweep, which allows up to 1,200 runs, far more
+    than 24 trials. That advantage is real, and it is reported.
+  - MetalPuffer: its command-line defaults, which were never tuned for this task: MinGRU, hidden 128, 2 layers, 4,096
+    envs, horizon 16, 2 epochs of 4 minibatches, AdamW at 3e-3.
+
+### Track C: time to equivalent learning (primary)
+
+Each engine has two arms, defaults and tuned (Track B), for four arms in all, with 30 runs each.
+
+- **Budget:** the largest whole number of rollouts that fits in 55,000,000 agent steps, breakout.ini's
+  `total_timesteps`, for both engines. PufferLib applies this floor itself; MetalPuffer is given the result with
+  `--total-steps`.
+  - PufferLib defaults: 419 rollouts of 131,072, which is 54,919,168 steps.
+  - MetalPuffer defaults: 839 rollouts of 65,536, which is 54,984,704 steps, 0.12% more.
+  - Track A: 54,919,168 steps on both.
+
+  The rule follows PufferLib's own and applies to any batch size, so it is kept despite the small difference, which
+  is reported.
+- **Checkpoints:** every ⌈1,048,576 / samples per rollout⌉ rollouts, plus the final one.
+  - PufferLib: `--base.checkpoint_interval`.
+  - MetalPuffer: `--save-every`.
+
+  Each checkpoint's file modification time records when that policy existed.
+- **Evaluation:** offline, after all training on the platform has finished, using the independent evaluator
+  (`eval/`). It adds nothing to training time.
+  - **Environment:** the reference env, which is PufferLib's `breakout.cu` compiled verbatim.
+  - **Policy code:** each engine's own CPU inference code.
+  - **Envs and episodes:** each env plays exactly one episode, so short episodes are not over-represented.
+    - Learning curves and thresholds: 256 envs with seed 900001, for every checkpoint.
+    - Final score: 1,024 envs with seed 900002, for the final checkpoint only.
+  - **Where:** one machine with one evaluator build evaluates every checkpoint of both engines, so the reference env's
+    arithmetic is identical for both. That machine is the Mac mini; PufferLib's checkpoints are copied from the CUDA
+    machine.
+  - **Sampling:** stochastic, from each policy's softmax.
+  - **Eval seed:** 900001 for every checkpoint of every run (common random numbers), held out from training: training envs use env index + 1 for the launch coin flips; evaluation derives them from the eval seed.
+  - **Step cap:** 36,000 agent steps (108,000 frames). Episodes reaching it are flagged.
+- **Time to threshold T:**
+  - **Primary:** the modification time of the first checkpoint whose mean evaluation score is at least T, minus the process launch time. This includes startup and checkpoint writes, and excludes evaluation.
+  - **Secondary:** the same, minus the engine's own startup, i.e. its first logged training step.
+  - **Censoring:** a run that never reaches T is censored at its exit time.
+- **Thresholds:** three levels (early, intermediate, high), set from the development-seed pilot. See "Thresholds".
+
+### Thermal and sustained runs
+
+One extra Track A configuration runs 10 times back to back on each platform (seeds 201–210), with no idle time between
+runs, to expose throttling. The first and last runs are compared.
+
+## 6. Seeds and order
+
+| Use | Seeds |
+|---|---|
+| Development: pilot, tuning | 1–24 |
+| Confirmatory training, per engine and arm | 101–130 (30 runs) |
+| Sustained runs | 201–210 |
+| Evaluation | 900001 (curves: every checkpoint, 256 episodes), 900002 (final score: final checkpoint, 1,024 episodes) |
+
+- **Order:** on each platform, the Track A, defaults and tuned runs are shuffled together, sorted by the SHA-256 of
+  "20261216:" plus the run's name (`runner/jobs.py`). The sustained block follows them. The order is recorded in each
+  session. Interleaving tracks and arms spreads thermal and background effects across them. Track B trials are
+  ordered the same way.
+- **Pairing:** seeds are not paired across engines. Equal seed numbers do not give equal randomness in two engines
+  with different generators. Every cross-engine test is therefore unpaired, and each run is one unit.
+- **Failed runs:** a run that crashes, produces NaNs or never reaches a threshold stays in the analysis.
+  - A crash is censored at its exit time and reported, never rerun.
+  - A run lost to infrastructure (the machine rebooted, the disk filled) is the one exception: it is rerun with the same seed, and both attempts are reported.
+
+## 7. Measurement conditions
+
+**Metal (M4 Mac mini)**
+- macOS on AC power with Low Power Mode off (`pmset -g` shows `lowpowermode 0`).
+- Every run under `caffeinate -i -s`.
+- No other GPU application running.
+- A fresh `make` before the first run, with the binary's SHA-256 recorded.
+- The runner records whether shaders came from `default.metallib` or were compiled at run time.
+
+**CUDA (RTX 5090)**
+- The runner records `nvidia-smi -q`: driver, power limit, clocks, persistence mode and ECC.
+- No other process on the GPU.
+- PufferLib is built by its own `build.sh` (`NVCC_ARCH=native`), unmodified.
+
+**Both platforms**
+- Each run is a separate process, started 2 s after the previous one ends. Runs in the sustained block start
+  immediately.
+- The runner records exit status, wall time, CPU time and peak resident memory of the process.
+- **Memory guard:** the runner stops a run if swap use grows by more than 2 GiB during it, or if free disk space falls
+  below 2 GiB. A run pushed into swap no longer measures the engine, and swap can fill a nearly full disk. A run
+  stopped this way counts as a crash.
+- Cold start, compile time and steady state are reported separately:
+  - **Cold start:** launch to the first training step, from the engine's log.
+  - **Compile:** shader compile on Metal; CUDA graph capture on CUDA (PufferLib logs it).
+  - **Steady state:** the rate over the last 90% of agent steps, from each engine's own log timestamps.
+
+## 8. Metrics
+
+| Metric | Definition | Source |
+|---|---|---|
+| Steady-state SPS (Track A primary) | Δ agent steps / Δ time between the first log point at or after 10% of the budget and the last | engine logs |
+| End-to-end SPS | budget / (exit − launch) | runner |
+| Engine-reported SPS | each engine's own figure, with its own window | engine logs |
+| Rollout and update time | per-rollout times each engine reports | engine logs |
+| Inference rate | agent steps / rollout time | engine logs |
+| Env-only transitions/s | random actions, no policy, N = 4096 envs, median of 5 timed repeats | parity harnesses |
+| Physics frames/s | 3 × agent steps/s | calculated |
+| Time to threshold (Track C primary) | §5 | checkpoints, evaluator |
+| Final score | mean of 1,024 episodes of the final checkpoint, seed 900002 | evaluator |
+| Sample efficiency | agent steps at the first checkpoint reaching T | checkpoints, evaluator |
+| Peak memory | process peak resident set; CUDA device memory from `nvidia-smi` | runner |
+| CPU use | (user + system CPU time) / wall time | runner |
+| GPU use, power | Metal: `powermetrics`, run by the owner with sudo; CUDA: `nvidia-smi` sampled every 100 ms | samplers |
+| Energy | power integrated over each run's window: J per million agent steps, J to threshold | calculated |
+
+Energy and power keep their measurement scope in every table. The scopes are:
+- **Metal:** CPU, GPU and ANE package power from `powermetrics`.
+- **CUDA:** board power from `nvidia-smi`.
+
+These scopes are different. No energy ratio between the two platforms is reported unless both are measured at the
+wall with the same kind of meter.
+
+## 9. Analysis (`compare.py`, `analysis/stats.py`)
+
+- **Per engine and arm:** n, mean, median, SD, IQR and 95% intervals:
+  - t intervals for means;
+  - BCa bootstrap intervals, 20,000 resamples, for medians and ratios.
+- **Throughput:**
+  - Welch's t test and Mann–Whitney U on the run-level rates.
+  - The speedup ratio of means, with a bootstrap 95% interval.
+  - Hedges' g and Cliff's δ.
+- **Time to threshold:**
+  - Kaplan–Meier curves per engine and arm, with medians and 95% intervals (log-log).
+  - RMST up to τ = the shorter of the two engines' longest run times, compared with a bootstrap interval.
+  - The log-rank test.
+  - Success rates with Wilson intervals, compared with Fisher's exact test.
+- **Final score:**
+  - Welch's t test.
+  - TOST equivalence with a margin of ±5% of the PufferLib defaults arm's mean.
+  - Mann–Whitney U and the KS test.
+- **Multiple comparisons:** Holm's correction across each family, at α = 0.05. The families are:
+  1. throughput;
+  2. time to threshold, 3 thresholds × 2 comparisons (defaults and tuned);
+  3. final score.
+- **Missing data** comes from crashes, censored at the exit time. Each analysis states how it treats them.
+- **Ties** are decided after rounding to 9 decimals.
+- **Reporting:** every number in RESULTS.md is labelled measured, calculated, estimated or pending. Results from
+  hardware that has not run are pending, never estimated from other hardware.
+
+## 10. Stopping and success criteria
+
+No result is dropped. The comparison is declared complete only when both platforms have run every confirmatory track
+and the CUDA parity gate (§3) has passed. Until then RESULTS.md reports the Metal side as measured and the CUDA side
+as pending.
+
+## Thresholds
+
+The thresholds were set from the development-seed pilot: MetalPuffer's defaults on `puffer_breakout`, seeds 1–3, with
+every checkpoint evaluated as above (`results/pilot/`).
+- Every pilot run sat at a mean score of 5–7 for its first 20–30M steps, then rose to 90–146 by 55M steps.
+- Uniform random play scores 0.6.
+- Bricks are worth 1, 4 and 7 points by row pair, so the bottom two rows hold 36 points, one wall 432 and two walls,
+  the game's maximum, 864.
+
+| Level | Mean evaluation score | Why there | Pilot runs reaching it |
+|---|---|---|---|
+| Early | 20 | well above the 5–7 plateau every pilot run sat on | 3 of 3 |
+| Intermediate | 50 | more than all 36 bottom-row points | 3 of 3 |
+| High | 100 | the top of the pilot's range at 55M steps | 1 of 3 |
+
+These are the primary thresholds. The pilot could only run MetalPuffer, because PufferLib needs an NVIDIA GPU, and
+PufferLib may go far beyond them. So a secondary ladder is fixed now as well: 200, 432 (one wall) and 864 (the
+maximum). It is reported descriptively, with Kaplan–Meier curves and success rates and no hypothesis tests. That way
+where the primary thresholds sit cannot hide what happens above them.
+
+## Amendments
+
+None yet.
