@@ -26,15 +26,19 @@ __attribute__((noinline)) inline float puf_emu_cosf(float x) { return ::cosf(x);
 #define __device__
 #define __host__
 #define __global__ static
-// No storage class: admiral.cu declares "static __constant__", which "static" here would double. Each emulated
-// build is a single translation unit, so breakout.cu's plain __constant__ needs no internal linkage either.
+// No storage class: admiral.cu declares "static __constant__", which "static" here would double. breakout.cu's
+// plain __constant__ needs no internal linkage either: one translation unit of a build compiles breakout.cu.
 #define __constant__
 #define __forceinline__ inline __attribute__((always_inline))
 
 struct puf_emu_dim3 {
     unsigned int x = 0, y = 0, z = 0;
 };
-static puf_emu_dim3 blockIdx, threadIdx, blockDim;
+// One instance in the program (C++17 inline variables). puf_emu_launcher<K>::run, which sets them, is a template
+// the linker keeps one copy of when two translation units launch kernels of the same type, as the Admiral
+// reference and the emulated Admiral harness do; with static variables each kernel would read its own unit's
+// copy, which that run never set.
+inline puf_emu_dim3 blockIdx, threadIdx, blockDim;
 #define __syncwarp() ((void)0)
 
 typedef void* cudaStream_t;
