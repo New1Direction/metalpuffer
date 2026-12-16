@@ -111,3 +111,6 @@ test: test-ref test-cuda-emu
 
 clean:
 	rm -rf $(B)
+
+# Rules for the evaluator and the other environments live in their own fragments.
+-include mk/*.mk

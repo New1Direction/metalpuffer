@@ -1,0 +1,23 @@
+# Independent Breakout evaluator (eval/): the reference env, fma build (closest to both GPUs' contraction), plus
+# each engine's own CPU inference code: PufferLib's src/puffercpu.c and MetalPuffer's runtime/puffernet.h.
+EVAL_CFLAGS := -std=c11 -O2 -Wall -Wextra -Ieval -Ireference
+
+$(B)/eval_policy.o: eval/eval_policy.c eval/eval_policy.h
+	@mkdir -p $(B)
+	$(CC) $(EVAL_CFLAGS) -c $< -o $@
+
+# Upstream's file is compiled as it is; only its warnings are relaxed.
+$(B)/eval_policy_puffer.o: eval/eval_policy_puffer.c eval/eval_policy.h $(UPSTREAM)/src/puffercpu.c
+	@mkdir -p $(B)
+	$(CC) -std=c11 -O2 -Wall -Ieval -Ireference -Wno-unused-function -Wno-unused-variable -c $< -o $@
+
+$(B)/eval_policy_mpw.o: eval/eval_policy_mpw.c eval/eval_policy.h ../../runtime/puffernet.h
+	@mkdir -p $(B)
+	$(CC) $(EVAL_CFLAGS) -I../../runtime -c $< -o $@
+
+$(B)/breakout_eval: eval/breakout_eval.c $(B)/eval_policy.o $(B)/eval_policy_puffer.o $(B)/eval_policy_mpw.o \
+		$(B)/breakout_ref_fma.o
+	$(CC) $(EVAL_CFLAGS) $^ -lm -o $@
+
+.PHONY: eval
+eval: $(B)/breakout_eval
