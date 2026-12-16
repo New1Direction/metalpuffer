@@ -8,7 +8,9 @@ The stages run in this order:
                 with --install-deps it first installs the Debian or Ubuntu packages it can
   fetch         clones PufferLib, checks out the pinned commit and checks every vendored file against it
   build         builds PufferLib with its own build.sh, unmodified (./build.sh breakout --cu), and builds the evaluator
-  parity        builds and runs the CUDA parity battery; the session stops if it fails, the plan's gate (section 3)
+  parity        builds and runs the CUDA parity battery; the session stops if it fails, the plan's gate (section 3).
+                Then the Admiral battery (PufferLib's admiral.cu against its CPU reference), whose result is
+                recorded and reported but gates nothing: the benchmark does not train Admiral
   tuning        Track B: 24 trials, each evaluated on this machine's CPU and pruned (plan amendment 2)
   select        picks the tuned configuration by the plan's objective
   confirmatory  Track A, defaults and tuned arms, 30 runs each in one shuffled order, then the sustained block
@@ -88,8 +90,33 @@ def run_pufferlib_job(job: jobs.Job, tracks: dict, session_dir: Path, checkout: 
     return out
 
 
+def parity_commands(session_dir: Path) -> dict[str, list[list[str]]]:
+    """The parity stage's builds and batteries, each battery's output directory last. Breakout's are the gate;
+    Admiral's are reported only. <utc> stands for the stage's start time."""
+    return {
+        "gate": [["bash", str(XP / "cuda" / "build_parity.sh"), str(CHECKOUT), str(XP / "build")],
+                 [sys.executable, str(XP / "parity" / "run_breakout_parity.py"), "--backend", "cuda", "--no-build",
+                  "--out", str(session_dir / "parity" / "<utc>")]],
+        "reported": [["bash", str(XP / "cuda" / "build_admiral_parity.sh"), str(CHECKOUT), str(XP / "build")],
+                     [sys.executable, str(XP / "parity" / "run_admiral_parity.py"), "--backend", "cuda",
+                      "--no-build", "--out", str(session_dir / "parity-admiral" / "<utc>")]],
+    }
+
+
+def admiral_dry_run() -> list[str]:
+    """Every run of the Admiral battery, with its declared expectation (parity/run_admiral_parity.py)."""
+    sys.path.insert(0, str(XP / "parity"))
+    import run_admiral_parity  # noqa: E402  (parity/ is a directory of scripts, not a package)
+
+    return run_admiral_parity.dry_run("cuda", False, XP / "build", None)
+
+
 def dry_run(tracks: dict, space: dict, tuned: dict | None) -> list[str]:
     lines = [f"stages: {', '.join(STAGES)}"]
+    commands = parity_commands(Path("<session>"))
+    lines += [f"parity gate: {' '.join(cmd)}" for cmd in commands["gate"]]
+    lines += [f"parity reported, not a gate: {' '.join(cmd)}" for cmd in commands["reported"]]
+    lines += [f"parity reported, not a gate: admiral run {line}" for line in admiral_dry_run()]
     for job in jobs.tuning_jobs(tracks, space, ENGINE):
         cmd = jobs.command(tracks, job, BINARY, Path("<run>"))
         jobs.check_pufferlib_overrides(cmd, VENDORED_CONFIG)
@@ -160,23 +187,57 @@ def stage_build(session_dir: Path, args: argparse.Namespace, state: dict) -> dic
     return {**built, "evaluator_sha256": envinfo.sha256_file(evaluator)}
 
 
+def _concrete(cmd: list[str], utc: str) -> list[str]:
+    return [part.replace("<utc>", utc) for part in cmd]
+
+
 def stage_parity(session_dir: Path, args: argparse.Namespace, state: dict) -> dict:
     _require(state, "build")
     env = {**os.environ, **_build_env(state, args)}
-    out = session_dir / "parity" / time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    utc = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    build, battery = (_concrete(cmd, utc) for cmd in parity_commands(session_dir)["gate"])
+    out = Path(battery[-1])
     out.parent.mkdir(parents=True, exist_ok=True)
     with (session_dir / "parity-build.log").open("a") as log:
-        subprocess.run(["bash", str(XP / "cuda" / "build_parity.sh"), str(CHECKOUT), str(XP / "build")], env=env,
-                       check=True, stdout=log, stderr=subprocess.STDOUT)
-    done = subprocess.run([sys.executable, str(XP / "parity" / "run_breakout_parity.py"), "--backend", "cuda",
-                           "--no-build", "--out", str(out)], env=env)
+        subprocess.run(build, env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
+    done = subprocess.run(battery, env=env)
     report_path = out / "parity_report.json"
     summary = json.loads(report_path.read_text())["summary"] if report_path.exists() else None
     passed = done.returncode == 0 and summary is not None and summary.get("matched_all_exact") is True
     if not passed and not args.continue_without_parity:
         raise SystemExit(f"the CUDA parity gate failed (exit {done.returncode}): every CUDA result would be "
                          f"reported as not comparable. Report: {report_path}. The session stops here.")
-    return {"passed": passed, "report": str(report_path.relative_to(session_dir)), "summary": summary}
+    admiral = admiral_parity(session_dir, env, utc)
+    print(f"Admiral parity (reported, not a gate): {admiral['status']}", flush=True)
+    return {"passed": passed, "report": str(report_path.relative_to(session_dir)), "summary": summary,
+            "admiral": admiral}
+
+
+def admiral_parity(session_dir: Path, env: dict[str, str], utc: str) -> dict:
+    """Builds and runs the Admiral battery. Never raises: whatever happens is recorded and the session goes on,
+    because the benchmark does not train Admiral (compatibility.md). Its report says how the port and PufferLib's
+    CUDA env compare with the reference."""
+    build, battery = (_concrete(cmd, utc) for cmd in parity_commands(session_dir)["reported"])
+    out = Path(battery[-1])
+    log_name = "parity-admiral.log"
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with (session_dir / log_name).open("a") as log:
+            built = subprocess.run(build, env=env, stdout=log, stderr=subprocess.STDOUT)
+            if built.returncode != 0:
+                return {"status": "build_failed", "exit": built.returncode, "log": log_name}
+            done = subprocess.run(battery, env=env, stdout=log, stderr=subprocess.STDOUT)
+    except OSError as err:
+        return {"status": "error", "error": str(err), "log": log_name}
+    report_path = out / "parity_report.json"
+    try:
+        summary = json.loads(report_path.read_text())["summary"]
+    except (OSError, ValueError, KeyError):
+        return {"status": "no_report", "exit": done.returncode, "log": log_name}
+    passed = done.returncode == 0 and summary.get("matched_all_exact") is True
+    return {"status": "passed" if passed else "failed", "exit": done.returncode, "log": log_name,
+            "report": str(report_path.relative_to(session_dir)),
+            "summary": {k: summary.get(k) for k in ("matched_all_exact", "failed", "curriculum_moved_in", "env_only")}}
 
 
 def _preflight_runs(state: dict) -> list[str]:

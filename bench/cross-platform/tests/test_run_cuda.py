@@ -10,15 +10,20 @@ Run from the repository root: python3 bench/cross-platform/tests/test_run_cuda.p
 
 from __future__ import annotations
 
+import argparse
+import contextlib
+import io
 import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -152,6 +157,80 @@ class RunJobTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "horizn"):
             self.run_job(replace(self.job, config_args=("--train.horizn=64",)))
         self.assertFalse((self.session / "defaults-s101" / "job.json").exists())
+
+
+class ParityStageTest(unittest.TestCase):
+    """The parity stage: Breakout's battery is the gate; Admiral's is reported and gates nothing (the benchmark does
+    not train Admiral). The builds and batteries are stand-ins that write the report a battery would."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.session = Path(self.tmp.name)
+        self.state = {"stages": {"doctor": {"library_path": []}, "build": {}}}
+        self.args = argparse.Namespace(nvcc_arch="native", continue_without_parity=False)
+        self.ran: list[str] = []
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def stage(self, breakout_exact: bool = True, admiral_build: int = 0, admiral_exact: bool = True,
+              admiral_error: OSError | None = None) -> dict:
+        def run(cmd: list[str], **_: object) -> subprocess.CompletedProcess:
+            script = Path(cmd[1]).name
+            self.ran.append(script)
+            if script == "build_admiral_parity.sh":
+                if admiral_error is not None:
+                    raise admiral_error
+                return subprocess.CompletedProcess(cmd, admiral_build)
+            if script not in ("run_breakout_parity.py", "run_admiral_parity.py"):
+                return subprocess.CompletedProcess(cmd, 0)
+            exact = breakout_exact if script == "run_breakout_parity.py" else admiral_exact
+            out = Path(cmd[cmd.index("--out") + 1])
+            out.mkdir(parents=True)
+            summary = {"matched_all_exact": exact, "failed": [] if exact else ["lockstep_matched_random"]}
+            (out / "parity_report.json").write_text(json.dumps({"summary": summary}))
+            return subprocess.CompletedProcess(cmd, 0 if exact else 1)
+
+        with mock.patch.object(run_cuda.subprocess, "run", run), contextlib.redirect_stdout(io.StringIO()):
+            return run_cuda.stage_parity(self.session, self.args, self.state)
+
+    def test_a_failed_admiral_battery_is_recorded_and_the_session_goes_on(self) -> None:
+        result = self.stage(admiral_exact=False)
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["admiral"]["status"], "failed")
+        self.assertEqual(result["admiral"]["summary"]["failed"], ["lockstep_matched_random"])
+        self.assertTrue((self.session / result["admiral"]["report"]).exists())
+
+    def test_a_passing_admiral_battery_is_recorded(self) -> None:
+        result = self.stage()
+        self.assertEqual((result["passed"], result["admiral"]["status"]), (True, "passed"))
+        self.assertEqual(self.ran, ["build_parity.sh", "run_breakout_parity.py", "build_admiral_parity.sh",
+                                    "run_admiral_parity.py"])
+
+    def test_an_admiral_build_failure_is_recorded_and_its_battery_skipped(self) -> None:
+        result = self.stage(admiral_build=2)
+        self.assertEqual(result["admiral"], {"status": "build_failed", "exit": 2, "log": "parity-admiral.log"})
+        self.assertNotIn("run_admiral_parity.py", self.ran)
+
+    def test_an_admiral_build_that_cannot_start_is_recorded(self) -> None:
+        result = self.stage(admiral_error=FileNotFoundError("bash"))
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["admiral"]["status"], "error")
+
+    def test_the_breakout_gate_still_stops_the_session_before_admiral(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "parity gate failed"):
+            self.stage(breakout_exact=False)
+        self.assertEqual(self.ran, ["build_parity.sh", "run_breakout_parity.py"])
+
+    def test_the_dry_run_lists_the_admiral_battery_as_reported_not_a_gate(self) -> None:
+        lines = run_cuda.dry_run(jobs.load_tracks(), search.load_space(), tuned=None)
+        gate = [line for line in lines if line.startswith("parity gate:")]
+        reported = [line for line in lines if line.startswith("parity reported, not a gate:")]
+        self.assertEqual(len(gate), 2)
+        self.assertFalse(any("admiral_parity" in Path(part).name for line in gate for part in line.split()))
+        self.assertTrue(any("run_admiral_parity.py --backend cuda" in line for line in reported))
+        runs = [line for line in reported if " admiral run " in line]
+        self.assertEqual(len(runs), len(run_cuda.admiral_dry_run()))
 
 
 class StartSessionTest(unittest.TestCase):
