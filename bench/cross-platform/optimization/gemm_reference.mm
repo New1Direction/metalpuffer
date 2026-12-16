@@ -1,0 +1,107 @@
+// A reference for the profile: how fast Apple's own GEMM (MetalPerformanceShaders) multiplies fp16 matrices of the
+// shapes MetalPuffer's MinGRU layers use, and one large square product as the GPU's practical ceiling.
+//
+// Build and run (macOS, from the repository root):
+//   clang++ -O2 -std=c++20 -fobjc-arc bench/cross-platform/optimization/gemm_reference.mm -o bench/cross-platform/build/gemm_reference \
+//       -framework Metal -framework MetalPerformanceShaders -framework Foundation
+//   bench/cross-platform/build/gemm_reference > gemm_reference.jsonl
+//
+// Each line is one shape: C[M x N] = op(A) * op(B), with K the inner dimension. A shape is timed as the GPU time of one
+// command buffer holding `reps` products, five times after one warm-up buffer; the median is reported. The inputs are
+// fp16 and so is the output, as in MetalPuffer's fp16 training passes. MPS chooses its own accumulation precision.
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <MetalPerformanceShaders/MetalPerformanceShaders.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+namespace {
+
+struct Shape {
+    const char* name;
+    NSUInteger  m, n, k;
+    bool        transpose_left, transpose_right;
+    int         reps;
+    bool        fp32_result = false;  // MetalPuffer's MPS path writes weight gradients in fp32
+};
+
+constexpr int kRepeats = 5;
+
+MPSMatrix* matrix(id<MTLDevice> device, NSUInteger rows, NSUInteger cols, bool fp32 = false) {
+    const NSUInteger row_bytes = cols * (fp32 ? sizeof(float) : sizeof(uint16_t));
+    id<MTLBuffer> buf = [device newBufferWithLength:rows * row_bytes options:MTLResourceStorageModePrivate];
+    MPSMatrixDescriptor* desc = [MPSMatrixDescriptor matrixDescriptorWithRows:rows columns:cols rowBytes:row_bytes
+                                                                    dataType:fp32 ? MPSDataTypeFloat32
+                                                                                  : MPSDataTypeFloat16];
+    return [[MPSMatrix alloc] initWithBuffer:buf descriptor:desc];
+}
+
+double time_once(id<MTLCommandQueue> queue, MPSMatrixMultiplication* gemm, MPSMatrix* a, MPSMatrix* b, MPSMatrix* c,
+                 int reps) {
+    id<MTLCommandBuffer> cmd = [queue commandBuffer];
+    for (int r = 0; r < reps; ++r) [gemm encodeToCommandBuffer:cmd leftMatrix:a rightMatrix:b resultMatrix:c];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if (cmd.status != MTLCommandBufferStatusCompleted) {
+        std::fprintf(stderr, "command buffer failed: %s\n", [[cmd.error localizedDescription] UTF8String]);
+        std::exit(1);
+    }
+    return cmd.GPUEndTime - cmd.GPUStartTime;
+}
+
+}  // namespace
+
+int main() {
+    @autoreleasepool {
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        if (!device) {
+            std::fprintf(stderr, "no Metal device\n");
+            return 1;
+        }
+        id<MTLCommandQueue> queue = [device newCommandQueue];
+        // The MinGRU layer's three products per minibatch (H hidden units, N samples): the forward projection
+        // [N x H] * [H x 3H], the input gradient [N x 3H] * [3H x H], and the weight gradient [3H x N] * [N x H].
+        const std::vector<Shape> shapes = {
+            {"track_a_fwd", 65536, 96, 32, false, true, 200},   {"track_a_dx", 65536, 32, 96, false, false, 200},
+            {"track_a_dw", 96, 32, 65536, true, false, 200},    {"defaults_fwd", 16384, 384, 128, false, true, 100},
+            {"defaults_dx", 16384, 128, 384, false, false, 100}, {"defaults_dw", 384, 128, 16384, true, false, 100},
+            {"tuned_fwd", 32768, 384, 128, false, true, 50},    {"tuned_dx", 32768, 128, 384, false, false, 50},
+            {"tuned_dw", 384, 128, 32768, true, false, 50},     {"square_4096", 4096, 4096, 4096, false, false, 5},
+            // Track A's configuration at hidden 128 (the size sweep): 65,536-sample minibatches
+            {"h128_n65536_fwd", 65536, 384, 128, false, true, 25}, {"h128_n65536_dx", 65536, 128, 384, false, false, 25},
+            {"h128_n65536_dw", 384, 128, 65536, true, false, 25},
+            // The weight gradient as MetalPuffer's MPS path computes it, into fp32, at both minibatch sizes
+            {"tuned_dw_f32", 384, 128, 32768, true, false, 50, true},
+            {"h128_n65536_dw_f32", 384, 128, 65536, true, false, 25, true},
+        };
+        for (const Shape& s : shapes) {
+            // op(A) is M x K and op(B) is K x N; a transposed operand is stored the other way round.
+            MPSMatrix* a = s.transpose_left ? matrix(device, s.k, s.m) : matrix(device, s.m, s.k);
+            MPSMatrix* b = s.transpose_right ? matrix(device, s.n, s.k) : matrix(device, s.k, s.n);
+            MPSMatrix* c = matrix(device, s.m, s.n, s.fp32_result);
+            MPSMatrixMultiplication* gemm = [[MPSMatrixMultiplication alloc] initWithDevice:device
+                                                                              transposeLeft:s.transpose_left
+                                                                             transposeRight:s.transpose_right
+                                                                                 resultRows:s.m
+                                                                              resultColumns:s.n
+                                                                            interiorColumns:s.k
+                                                                                      alpha:1.0
+                                                                                       beta:0.0];
+            time_once(queue, gemm, a, b, c, s.reps);  // warm-up
+            std::vector<double> seconds;
+            for (int i = 0; i < kRepeats; ++i) seconds.push_back(time_once(queue, gemm, a, b, c, s.reps));
+            std::sort(seconds.begin(), seconds.end());
+            const double median = seconds[kRepeats / 2];
+            const double flop = 2.0 * static_cast<double>(s.m) * static_cast<double>(s.n) * static_cast<double>(s.k);
+            std::printf("{\"shape\":\"%s\",\"m\":%lu,\"n\":%lu,\"k\":%lu,\"result\":\"%s\",\"reps\":%d,"
+                        "\"median_ms_per_product\":%.5f,\"tflops\":%.4f,\"device\":\"%s\"}\n",
+                        s.name, static_cast<unsigned long>(s.m), static_cast<unsigned long>(s.n),
+                        static_cast<unsigned long>(s.k), s.fp32_result ? "fp32" : "fp16", s.reps,
+                        median * 1e3 / s.reps, flop * s.reps / median * 1e-12, [device.name UTF8String]);
+        }
+    }
+    return 0;
+}

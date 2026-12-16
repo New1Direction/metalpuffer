@@ -2579,7 +2579,13 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     }
 
     dist.close();
-    if (prof_on) kprof.print();
+    if (prof_on) {
+        // The update's shape, so a profile can be turned into rates without knowing the engine's defaults.
+        std::printf("[profile] config: horizon=%u envs=%u hidden=%u layers=%u epochs=%u minibatches=%u "
+                    "minibatch_samples=%u\n", T, B, net.hidden_size, net.num_layers, cfg.update_epochs,
+                    cfg.num_minibatches, N_mb);
+        kprof.print();
+    }
 
     if (log_fp) {
         std::fclose(log_fp);
