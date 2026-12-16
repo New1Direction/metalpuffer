@@ -99,7 +99,7 @@ bash bench/cross-platform/run_cuda.sh --install-deps
 | doctor | checks the machine and installs what is missing |
 | fetch | clones PufferLib at the pinned commit and checks every vendored file against it |
 | build | builds PufferLib with its own unmodified `build.sh` |
-| parity | runs the CUDA parity battery. The session stops if parity fails |
+| parity | runs the CUDA parity battery. The session stops if parity fails. Then runs the Admiral battery, which is recorded but stops nothing |
 | tuning | runs Track B |
 | select | picks the tuned configuration |
 | confirmatory | runs the confirmatory runs |
@@ -142,7 +142,13 @@ reported as pending. `verify.py` checks a session without trusting the machine t
 python3 bench/cross-platform/parity/run_breakout_parity.py --backend metal   # on a Mac
 python3 bench/cross-platform/parity/run_breakout_parity.py --backend cuda    # on the GPU machine; run_cuda.sh runs it
 python3 bench/cross-platform/parity/run_squared_parity.py                    # on a Mac
+python3 bench/cross-platform/parity/run_admiral_parity.py --backend metal   # on a Mac
+python3 bench/cross-platform/parity/run_admiral_parity.py --backend cuda    # on the GPU machine; run_cuda.sh runs it
 ```
+
+The Admiral battery also runs on the CPU (`--backend metal-cpu` runs the port compiled as C++, `--backend cuda-emu`
+the CUDA harness on the host emulation): those test the tooling, not a GPU. `--skip-speed REASON` leaves out its
+env-only speed runs on a machine busy with other work, and records why.
 
 Each battery writes `parity_report.json`, every run's raw output and SHA256SUMS to
 `results/parity/<env>/<backend>/<time>-<commit>/`.
@@ -157,14 +163,17 @@ Most tests need nothing but Python. A few need the Metal GPU or built binaries:
 - the parity, `--save-every` and evaluator tests;
 - the C reference tests, which run under `make -C bench/cross-platform test`.
 
+`tests/test_admiral_parity.py` runs the Admiral port on the GPU. Set `XP_SKIP_GPU_TESTS=1` to skip it while the GPU is
+busy with timed runs.
+
 ## Layout
 
 | Path | Contents |
 |---|---|
 | `configs/` | `tracks.json`: every track's settings, budgets and seeds. `search_space.json`: the Track B space. `tuned_<engine>.json`: written by the selection step |
 | `reference/` | PufferLib's files at the pinned commit, copied verbatim, with `MANIFEST.sha256` and PufferLib's license. Also the shims that compile them for the host CPU, and the references built from them |
-| `parity/` | the Metal parity harnesses (Breakout, Squared, trigonometry) and the battery driver |
-| `cuda/` | the CUDA parity harness, its build script, and the host emulation of the CUDA runtime that tests it |
+| `parity/` | the Metal parity harnesses (Breakout, Squared, Admiral, trigonometry) and the battery drivers |
+| `cuda/` | the CUDA parity harnesses (Breakout, Admiral), their build scripts, and the host emulation of the CUDA runtime that tests them |
 | `eval/` | the independent evaluator: the reference env, plus each engine's own CPU inference code |
 | `runner/` | the Metal and CUDA runners and what they share: jobs, process measurement, GPU and power samplers, evaluation, selection, checksums |
 | `analysis/` | the dependency-free statistics library, run loading, the plan's comparisons, resources |
@@ -173,6 +182,7 @@ Most tests need nothing but Python. A few need the Metal GPU or built binaries:
 | `charts/` | charts made from `results/` |
 | `runs/` | raw data, one directory per session. Not committed: each session is sealed with SHA256SUMS and archived |
 | `../../examples/puffer_breakout.metal`, `../../examples/puffer_squared.metal` | the Metal ports. They are MetalPuffer env plugins, so they live with the other plugins, and MetalPuffer loads them with `--env-metal` |
+| `../../examples/puffer_admiral.metal` | the Metal port of Admiral. It is not a plugin, since the plugin contract cannot express its actions: its parity harness compiles and runs it |
 
 ## License
 

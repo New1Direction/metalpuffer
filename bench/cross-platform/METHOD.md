@@ -23,8 +23,11 @@ The port keeps the CUDA source's:
 glibc's `rand_r`, which PufferLib's Linux builds use. Each port names its upstream file and commit and carries
 PufferLib's MIT notice.
 
-Admiral, PufferLib's other native CUDA env with a known configuration, has a CPU reference (`reference/admiral_ref`)
-but no Metal port. As configured, neither engine can train it on a GPU env (compatibility.md §1).
+`examples/puffer_admiral.metal` ports `ocean/admiral/admiral.cu`, PufferLib's other native CUDA env with a known
+configuration, kernel by kernel: the step, the single-thread curriculum update that follows every step, and the
+observation kernel, in upstream's arithmetic order. It is not a MetalPuffer plugin, because the plugin contract cannot
+express Admiral's 15 action branches, so its parity harness compiles and dispatches it. As configured, neither engine
+can train Admiral on a GPU env (compatibility.md §1): the port serves parity and env-only throughput.
 
 ### The reference
 
@@ -74,6 +77,22 @@ session stops if it fails.
 
 To test the CUDA harness without a GPU, it is built against a host emulation of the CUDA runtime
 (`cuda/emu/`, `tests/test_cuda_emu.py`). That tests the tooling, and says nothing about any GPU.
+
+`parity/run_admiral_parity.py` runs the Admiral battery against `admiral.cu` compiled verbatim for the CPU
+(`reference/admiral_ref`). Its runs mirror Breakout's:
+- lockstep, with random, sticky and purposeful play, and a scenario that starts every ship at a wall;
+- free running, with episode statistics;
+- self-tests of the comparison and of the speed check.
+
+Matched runs give the reference the device's value of every `sinf`, `cosf`, `hypotf`, `asinf`, `sqrtf`, `fmodf` and
+`remainderf` call, and on Metal flush subnormals to zero, as for Breakout. Every value must then be bit-identical.
+The curriculum is one device-wide state shared by all games, so free-running statistics are like-for-like only while
+its mastered level stays put; each run reports whether it moved.
+
+The port also compiles as C++ (`parity/admiral_metal_shim.h`), so `tests/test_admiral_port_cpu.py` checks its logic
+on any machine's CPU, and requires each of 8 deliberately broken ports to be reported. `cuda/admiral_parity_cuda.cu`
+runs the battery against `admiral.cu` on an NVIDIA GPU. `run_cuda.sh` runs it after the Breakout gate and records its
+result, but a failure stops nothing: the benchmark does not train Admiral.
 
 What parity shows and what it does not:
 - Matched runs show that the port computes what the pinned CUDA source computes, given the same floating-point
