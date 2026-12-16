@@ -63,17 +63,19 @@ doc = {"tool": "admiral_parity", "backend": "fake", "mode": mode, "reference_bui
        "policy": policy, "agents": agents, "games": games, "steps": steps, "seed": 1, "reference_ftz": flag("--ref-ftz"),
        "math_substituted": matched, "self_test": flag("--self-test"), "scenario": opt("--scenario", "none"),
        "reset_math": dict(math, steps=1)}
-code = 0
+code, differs = 0, False
 if mode == "lockstep":
     bad = 3 if mismatch == "lockstep" and matched or mismatch == "natural" and natural else 0
     self_test = flag("--self-test") and not os.environ.get("FAKE_SELF_TEST_MISSED")
     bad = max(bad, 1 if self_test else 0)
+    differs = bad > 0
     doc["result"] = {"initial": initial, "steps": tally(games * steps, bad), "coverage": {"episode_end": 1},
                      "first_divergence": first if bad else None, "curriculum_steps_differing": 0,
                      "mastered_level_start": 0, "mastered_level_end": 0, "mastered_level_moved": False,
                      "subnormals": {"pre_state": 0, "post_state_obs_or_reward": 0}, "math": math}
 elif mode == "free":
-    diverged = 5 if mismatch == "free" else 0
+    diverged = 5 if mismatch == "free" and matched else 0
+    differs = diverged > 0 or natural
     split = {"games_never_diverged": games - diverged,
              "first_step": {"min": 7, "p10": 7, "median": 9, "p90": 11, "max": 12} if diverged else None,
              "first_group": {"ships.x": diverged} if diverged else {}}
@@ -109,7 +111,8 @@ else:
     code = 0 if replay else 1
 log = opt("--mismatch-log")
 if log:
-    open(log, "w").close()
+    with open(log, "w") as f:
+        f.write('{"phase":"lockstep","step":0,"game":0}\n' if differs else "")
 print(json.dumps(doc))
 sys.exit(code)
 '''
@@ -184,8 +187,9 @@ class PassingBattery(unittest.TestCase):
         self.assertEqual(set(sums), files)
         for name, digest in sums.items():
             self.assertEqual(hashlib.sha256((b.out / name).read_bytes()).hexdigest(), digest)
-        self.assertFalse(any(name.endswith(".mismatches.jsonl") for name in files))  # empty logs are removed
+        self.assertFalse(any(name.endswith(".mismatches.jsonl") for name in files))  # kept only when a run fails
         self.assertIn("free_natural_random.episodes.csv.gz", files)
+        self.assertNotIn("free_matched_random.episodes.csv.gz", files)
 
     def test_the_record_holds_no_path_of_the_machine_that_made_it(self) -> None:
         b = battery(self)
@@ -246,6 +250,14 @@ class FailingBattery(unittest.TestCase):
         self.assertFalse(b.report["summary"]["matched_all_exact"])
         reasons = next(r["reasons"] for r in b.report["runs"] if r["name"] == "lockstep_matched_random")
         self.assertIn("transitions differ", reasons[0])
+
+    def test_only_failed_runs_keep_their_mismatch_logs(self) -> None:
+        b = battery(self, FAKE_MISMATCH="lockstep")
+        logs = sorted(p.name for p in b.out.glob("*.mismatches.jsonl"))
+        failed = sorted(f"{name}.mismatches.jsonl" for name, v in b.verdicts.items() if v == "fail")
+        self.assertEqual(logs, failed)
+        self.assertIn("lockstep_matched_random.mismatches.jsonl", logs)
+        self.assertIn("lockstep_matched_random.mismatches.jsonl", (b.out / "SHA256SUMS").read_text())
 
     def test_a_free_running_divergence_fails_never_diverge(self) -> None:
         b = battery(self, FAKE_MISMATCH="free")

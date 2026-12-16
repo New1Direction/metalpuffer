@@ -60,23 +60,26 @@ STRICT_EXPECTATIONS = ("exact", "trajectory_exact", "never_diverge", "trajectory
 # Per backend: the binary of each build; how a run is matched; the build that must match exactly when matched
 # (exact); the build that runs the env as the trainer compiles it (trainer_build, for natural free runs and speed:
 # on CUDA, nvcc's default contraction, against the contracted reference); what natural runs are expected to show;
-# and the run sizes (full, quick). The CPU backends run smaller: they test logic, not speed.
+# and the run sizes (full, quick). The CPU backends run smaller: they test logic, not speed. Natural free runs are
+# shorter than matched ones: they keep every episode for the equivalence tests, and Admiral's episodes are short
+# (about 35,000 per side in 256 steps of 2,048 games).
 BACKENDS = {
     "metal": {"binary": "admiral_parity_{build}", "matched": ["--math-sub", "--ref-ftz"], "exact": "strict",
               "trainer_build": "strict", "other_builds": ["fma"], "natural": "measure", "free_natural": "measure",
-              "agents": (4096, 4096), "lock": (512, 128), "free": (1024, 256), "speed": (2048, 256),
-              "make": "admiral-metal"},
+              "agents": (4096, 4096), "lock": (512, 128), "free": (1024, 256), "free_natural_steps": (256, 64),
+              "speed": (2048, 256), "make": "admiral-metal"},
     "cuda": {"binary": "admiral_parity_cuda_{build}", "matched": ["--math-sub"], "exact": "nofmad",
              "trainer_build": "fma", "other_builds": ["strict", "fma"], "natural": "measure", "free_natural": "measure",
-             "agents": (4096, 4096), "lock": (512, 128), "free": (1024, 256), "speed": (2048, 256), "make": "admiral"},
+             "agents": (4096, 4096), "lock": (512, 128), "free": (1024, 256), "free_natural_steps": (256, 64),
+             "speed": (2048, 256), "make": "admiral"},
     "metal-cpu": {"binary": "admiral_parity_metal_cpu{build}", "matched": ["--math-sub"], "exact": "",
                   "trainer_build": "", "other_builds": ["_fast"], "natural": "trajectory_exact",
                   "free_natural": "trajectory_never_diverge", "agents": (1024, 256), "lock": (128, 32),
-                  "free": (256, 64), "speed": (32, 16), "make": "admiral-port-cpu"},
+                  "free": (256, 64), "free_natural_steps": (256, 64), "speed": (32, 16), "make": "admiral-port-cpu"},
     "cuda-emu": {"binary": "admiral_parity_cuda_emu_{build}", "matched": ["--math-sub"], "exact": "strict",
                  "trainer_build": "strict", "other_builds": [], "natural": "exact", "free_natural": "never_diverge",
-                 "agents": (1024, 256), "lock": (128, 32), "free": (256, 64), "speed": (32, 16),
-                 "make": "admiral-cuda-emu"},
+                 "agents": (1024, 256), "lock": (128, 32), "free": (256, 64), "free_natural_steps": (256, 64),
+                 "speed": (32, 16), "make": "admiral-cuda-emu"},
 }
 
 
@@ -84,7 +87,8 @@ def plan(backend: str, quick: bool) -> list[dict]:
     """Every harness invocation, in order, with its declared expectation."""
     cfg = BACKENDS[backend]
     size = 1 if quick else 0
-    agents, lock, free, speed = (cfg[k][size] for k in ("agents", "lock", "free", "speed"))
+    agents, lock, free, free_natural, speed = (cfg[k][size] for k in ("agents", "lock", "free", "free_natural_steps",
+                                                                      "speed"))
     base = ["--agents", agents]
     exact, matched = cfg["exact"], cfg["matched"]
     runs: list[dict] = []
@@ -117,11 +121,11 @@ def plan(backend: str, quick: bool) -> list[dict]:
     if backend == "metal":
         add("lockstep_matched_no_fp_barrier_purposeful", exact, "measure", "--mode", "lockstep", *base, "--steps",
             lock, "--policy", "purposeful", *matched, port_edit=(BARRIER, NO_BARRIER))
-    for pol in POLICIES:
+    for pol in POLICIES:  # only natural runs keep their episodes: matched ones must not diverge at all
         add(f"free_matched_{pol}", exact, "never_diverge", "--mode", "free", *base, "--steps", free, "--policy", pol,
-            *matched, csv=True)
+            *matched)
         add(f"free_natural_{pol}", cfg["trainer_build"], cfg["free_natural"], "--mode", "free", *base, "--steps",
-            free, "--policy", pol, csv=True)
+            free_natural, "--policy", pol, csv=True)
     add("self_test_lockstep", exact, "detects", "--mode", "lockstep", *base, "--steps", 4, "--policy", "random",
         *matched, "--self-test")
     add("speed_env_only", cfg["trainer_build"], "speed", "--mode", "speed", "--agents", agents, "--steps", speed,
@@ -245,8 +249,10 @@ def execute(backend: str, runs: list[dict], out: Path, bin_dir: Path, harness: P
         if doc is not None:
             doc["command"], doc["wall_seconds"] = shown, record["wall_seconds"]
             (out / f"{spec['name']}.json").write_text(json.dumps(doc, indent=1) + "\n")
+        # A failed run keeps its mismatch log. Other runs' differences are expected, and their JSON summarises them
+        # (value groups and the first divergence), so the logs would only make the record larger.
         mismatches = out / f"{spec['name']}.mismatches.jsonl"
-        if mismatches.exists() and mismatches.stat().st_size == 0:
+        if mismatches.exists() and (mismatches.stat().st_size == 0 or verdict not in ("fail", "error")):
             mismatches.unlink()
         if spec.get("csv") and (out / f"{spec['name']}.episodes.csv").exists():
             bp.gzip_file(out / f"{spec['name']}.episodes.csv")
