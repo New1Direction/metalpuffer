@@ -23,9 +23,10 @@ LAUNCH = 1000.0
 STARTUP = 2.0
 
 
-def job_json(run_dir: Path, engine: str, kind: str, seed: int, wall: float) -> None:
+def job_json(run_dir: Path, engine: str, kind: str, seed: int, wall: float, config_args: tuple = ()) -> None:
     run_dir.mkdir(parents=True)
-    job = {"job_id": run_dir.name, "kind": kind, "engine": engine, "seed": seed, "config_args": [], "batch": BATCH,
+    job = {"job_id": run_dir.name, "kind": kind, "engine": engine, "seed": seed, "config_args": list(config_args),
+           "batch": BATCH,
            "checkpoints": kind != "track_a", "wall_limit_s": 3600.0, "policy": {}}
     record = {"launch_wall": LAUNCH, "exit_wall": LAUNCH + wall, "wall_s": wall, "returncode": 0, "user_cpu_s": 5.0,
               "sys_cpu_s": 1.0, "max_rss_bytes": 1 << 28, "peak_footprint_bytes": 3 << 30 if engine == "metalpuffer"
@@ -42,9 +43,10 @@ def evals_json(run_dir: Path, sps: float, scores: list[float]) -> None:
     (run_dir / "evals.json").write_text(json.dumps({"checkpoints": cks, "final_eval": final}))
 
 
-def metal_run(session: Path, kind: str, seed: int, sps: float, scores: list[float] | None = None) -> None:
-    run_dir = session / f"{kind}-s{seed}"
-    job_json(run_dir, "metalpuffer", kind, seed, wall=ROLLOUTS * BATCH / sps + STARTUP + 1.0)
+def metal_run(session: Path, kind: str, seed: int, sps: float, scores: list[float] | None = None,
+              name: str | None = None, config_args: tuple = ()) -> None:
+    run_dir = session / (name or f"{kind}-s{seed}")
+    job_json(run_dir, "metalpuffer", kind, seed, wall=ROLLOUTS * BATCH / sps + STARTUP + 1.0, config_args=config_args)
     per_rollout_ms = 1000.0 * BATCH / sps  # 80% rollout, then GAE, training and synchronisation
     lines = [json.dumps({"iter": i, "steps": i * BATCH, "elapsed_s": i * BATCH / sps,
                          "rollout_ms": 0.8 * per_rollout_ms, "gae_ms": 0.0, "train_ms": 0.2 * per_rollout_ms,
@@ -182,6 +184,20 @@ class CompareTest(unittest.TestCase):
         drawn = sum(got["metalpuffer"]["arms"][arm]["n"] for arm in ("track_a", "defaults", "tuned"))
         self.assertEqual(len((out / "sps.csv").read_text().splitlines()) - 1, drawn)
         self.assertIn("pending", (out / "sps.svg").read_text())
+
+    def test_a_size_sweep_session_adds_the_model_size_chart(self) -> None:
+        sizes = Path(self.tmp.name) / "sizes"
+        for hidden, sps in ((32, 20e6), (64, 12e6)):
+            for seed in (301, 302):
+                metal_run(sizes, "size", seed, sps, name=f"size-h{hidden:04d}-s{seed}",
+                          config_args=("--hidden", str(hidden)))
+        got = compare.analyse(self.metal, None, n_boot=200)
+        out = Path(self.tmp.name) / "charts"
+        names = {p.name for p in compare.draw_charts(self.metal, None, got, out, metal_sizes=sizes)}
+        self.assertIn("model_size.svg", names)
+        rows = (out / "model_size.csv").read_text().splitlines()[1:]
+        self.assertEqual([r.split(",")[:3] for r in rows], [["metalpuffer", "32", "301"], ["metalpuffer", "32", "302"],
+                                                             ["metalpuffer", "64", "301"], ["metalpuffer", "64", "302"]])
 
     def test_the_analysis_is_strict_json(self) -> None:
         got = compare.analyse(self.metal, None, n_boot=200)

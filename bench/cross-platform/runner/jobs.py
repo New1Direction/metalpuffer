@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,13 +18,15 @@ from . import search
 TRACKS_PATH = Path(__file__).resolve().parents[1] / "configs" / "tracks.json"
 CONFIRMATORY_KINDS = ("track_a", "defaults", "tuned")
 NO_PERIODIC_CHECKPOINTS = 1_000_000_000  # PufferLib still saves its final checkpoint
+METAL_HIDDEN_FLAG = "--hidden"  # each engine's hidden-size setting, as configs/search_space.json maps it
+PUFFERLIB_HIDDEN_KEY = "policy.hidden_size"
 PUFFERLIB_FLAGS = ("--headless",)  # arguments puffer takes that are not ini overrides
 
 
 @dataclass(frozen=True)
 class Job:
     job_id: str
-    kind: str  # trial | track_a | defaults | tuned | sustained
+    kind: str  # trial | track_a | defaults | tuned | sustained | size
     engine: str
     seed: int
     config_args: tuple[str, ...]
@@ -102,6 +105,37 @@ def confirmatory_jobs(tracks: dict, engine: str, tuned: dict | None, include_tun
     sustained = [_arm_job(tracks, engine, "sustained", seed, tracks[engine]["track_a"])
                  for seed in _seed_range(tracks, "sustained")]
     return shuffled(main, tracks["order_seed"]) + sustained
+
+
+def hidden_size(args: Sequence[str]) -> int | None:
+    """The hidden size an engine's arguments set: MetalPuffer's --hidden H or PufferLib's --policy.hidden_size=H."""
+    args = list(args)
+    if METAL_HIDDEN_FLAG in args:
+        return int(args[args.index(METAL_HIDDEN_FLAG) + 1])
+    prefix = f"--{PUFFERLIB_HIDDEN_KEY}="
+    return next((int(a[len(prefix):]) for a in args if a.startswith(prefix)), None)
+
+
+def _sized(tracks: dict, engine: str, hidden: int) -> tuple[str, ...]:
+    args = list(tracks[engine]["track_a"]["args"])
+    if engine == "pufferlib":
+        return (*args, f"--{PUFFERLIB_HIDDEN_KEY}={hidden}")
+    at = args.index(METAL_HIDDEN_FLAG) + 1
+    return (*args[:at], str(hidden), *args[at + 1:])
+
+
+def sizes_jobs(tracks: dict, engine: str) -> list[Job]:
+    """Amendment 4's exploratory block: Track A at each hidden size, with nothing else changed, in one shuffled
+    order. No checkpoints: it measures throughput only."""
+    entry = tracks[engine]["track_a"]
+    out = []
+    for hidden in tracks["sizes"]["hidden"]:
+        policy = _pufferlib_policy({**entry, "hidden_size": hidden}) if engine == "pufferlib" else {}
+        out += [Job(job_id=f"size-h{hidden:04d}-s{seed}", kind="size", engine=engine, seed=seed,
+                    config_args=_sized(tracks, engine, hidden), batch=entry["total_agents"] * entry["horizon"],
+                    checkpoints=False, wall_limit_s=float(tracks["run_wall_limit_s"]), policy=policy)
+                for seed in _seed_range(tracks, "sizes")]
+    return shuffled(out, tracks["order_seed"])
 
 
 def command(tracks: dict, job: Job, binary: str, run_dir: Path) -> list[str]:

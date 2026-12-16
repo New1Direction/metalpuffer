@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -124,6 +125,20 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual(recorded["order"], ["trial-05"])
         self.assertEqual([r["evaluator_sha256"] for r in recorded["resumes"]], ["e1", "e2"])
         self.assertTrue(all("utc" in r for r in recorded["resumes"]))
+
+
+class SizesPhaseTest(unittest.TestCase):
+    def test_the_dry_run_lists_the_size_sweep_in_its_shuffled_order(self) -> None:
+        script = Path(run_metal.__file__)
+        done = subprocess.run([sys.executable, str(script), "--phase", "sizes", "--dry-run"], capture_output=True,
+                              text=True, check=True)
+        lines = done.stdout.splitlines()
+        self.assertEqual([line.split()[0] for line in lines],
+                         [j.job_id for j in jobs.sizes_jobs(jobs.load_tracks(), "metalpuffer")])
+        for line in lines:
+            hidden = line.split()[0].split("-")[1][1:]
+            self.assertIn(f" --hidden {int(hidden)} ", line)
+            self.assertNotIn("--save", line)
 
 
 if __name__ == "__main__":

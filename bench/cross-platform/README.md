@@ -43,12 +43,15 @@ bash bench/cross-platform/run_metal.sh tuning
 python3 bench/cross-platform/runner/select_tuned.py bench/cross-platform/runs/metal/<tuning session> metalpuffer --write
 bash bench/cross-platform/run_metal.sh confirmatory
 PYTHONPATH=bench/cross-platform python3 -m runner.evaluate bench/cross-platform/runs/metal/<confirmatory session>/*/
+bash bench/cross-platform/run_metal.sh sizes
 ```
 
 - **Tuning:** Track B, 24 trials, each evaluated as soon as it finishes.
 - **Selection:** writes `configs/tuned_metalpuffer.json`.
 - **Confirmatory:** Track A, the defaults and tuned arms of Track C, then the sustained block.
 - **Evaluation:** every checkpoint, after all training has finished.
+- **Sizes:** exploratory (plan amendment 4). Track A at hidden sizes 32, 64, 128 and 256, three seeds each, after
+  everything else.
 
 Before it starts, the runner checks the plan's conditions:
 - the machine is a Mac;
@@ -93,6 +96,7 @@ bash bench/cross-platform/run_cuda.sh --install-deps
 | tuning | runs Track B |
 | select | picks the tuned configuration |
 | confirmatory | runs the confirmatory runs |
+| sizes | runs the exploratory model-size block (plan amendment 4) |
 | archive | writes SHA256SUMS and a tarball, and prints the commands that copy the session back |
 
 `--resume` continues an interrupted session, and `--dry-run` prints every run without starting any.
@@ -107,13 +111,16 @@ PYTHONPATH=bench/cross-platform python3 -m runner.evaluate bench/cross-platform/
 
 ```sh
 python3 bench/cross-platform/compare.py --metal bench/cross-platform/runs/metal/<session> \
-    --cuda bench/cross-platform/runs/cuda/<session>/confirmatory --metal-power <capture file>
+    --cuda bench/cross-platform/runs/cuda/<session>/confirmatory --metal-power <capture file> \
+    --charts bench/cross-platform/charts --metal-sizes bench/cross-platform/runs/metal/<sizes session> \
+    --cuda-sizes bench/cross-platform/runs/cuda/<session>/sizes
 python3 bench/cross-platform/verify.py bench/cross-platform/runs/metal/<session> \
     bench/cross-platform/runs/cuda/<session> --reevaluate 3
 ```
 
-`compare.py` writes `results/confirmatory/analysis.json`, which holds every number, and `summary.md`. A side without a
-session is reported as pending. `verify.py` checks a session without trusting the machine that ran it:
+`compare.py` writes `results/confirmatory/analysis.json`, which holds every number, and `summary.md`. With
+`--charts`, it also draws the report's charts, each an SVG with a CSV of what it plots. A side without a session is
+reported as pending. `verify.py` checks a session without trusting the machine that ran it:
 - its checksums;
 - that it ran exactly the planned jobs and commands;
 - for CUDA, its provenance;

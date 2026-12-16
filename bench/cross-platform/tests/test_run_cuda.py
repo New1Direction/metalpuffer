@@ -89,6 +89,14 @@ class DryRunTest(unittest.TestCase):
         confirmatory = [line for line in lines if line.startswith("confirmatory ")]
         self.assertEqual(len(confirmatory), 2 * 30 + 10)  # Track A and defaults; the tuned arm needs selection
         self.assertTrue(any("tuned arm" in line for line in lines))
+        sizes = [line for line in lines if line.startswith("sizes ")]
+        self.assertEqual(len(sizes), 12)
+        self.assertTrue(all("--policy.hidden_size=" in line for line in sizes))
+
+    def test_the_size_sweep_runs_after_the_confirmatory_block_and_before_the_archive(self) -> None:
+        stages = list(run_cuda.STAGES)
+        self.assertLess(stages.index("confirmatory"), stages.index("sizes"))
+        self.assertLess(stages.index("sizes"), stages.index("archive"))
 
 
 class RunJobTest(unittest.TestCase):

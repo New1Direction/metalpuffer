@@ -12,6 +12,7 @@ The stages run in this order:
   tuning        Track B: 24 trials, each evaluated on this machine's CPU and pruned (plan amendment 2)
   select        picks the tuned configuration by the plan's objective
   confirmatory  Track A, defaults and tuned arms, 30 runs each in one shuffled order, then the sustained block
+  sizes         exploratory (plan amendment 4): Track A at hidden sizes 32 to 256, three seeds each
   archive       SHA256SUMS over the session, a tarball of its records, and the commands to copy it to the Mac
 
 session.json records each stage as it finishes. --resume skips the stages that finished, and inside tuning and
@@ -52,7 +53,7 @@ CHECKOUT = RUNS / "pufferlib"
 VENDORED_CONFIG = XP / "reference" / "pufferlib" / "config"
 BINARY = "./puffer"  # relative to the checkout, PufferLib's working directory: it reads config/ from there
 ENGINE = "pufferlib"
-STAGES = ("doctor", "fetch", "build", "parity", "tuning", "select", "confirmatory", "archive")
+STAGES = ("doctor", "fetch", "build", "parity", "tuning", "select", "confirmatory", "sizes", "archive")
 CONFIGS = ("tracks.json", "search_space.json")  # copied into each session, which reads only its copies
 
 
@@ -93,6 +94,10 @@ def dry_run(tracks: dict, space: dict, tuned: dict | None) -> list[str]:
         cmd = jobs.command(tracks, job, BINARY, Path("<run>"))
         jobs.check_pufferlib_overrides(cmd, VENDORED_CONFIG)
         lines.append(f"confirmatory {job.job_id} {' '.join(cmd)}")
+    for job in jobs.sizes_jobs(tracks, ENGINE):
+        cmd = jobs.command(tracks, job, BINARY, Path("<run>"))
+        jobs.check_pufferlib_overrides(cmd, VENDORED_CONFIG)
+        lines.append(f"sizes {job.job_id} {' '.join(cmd)}")
     return lines
 
 
@@ -220,6 +225,15 @@ def stage_confirmatory(session_dir: Path, args: argparse.Namespace, state: dict)
     return {"order": [j.job_id for j in job_list]}
 
 
+def stage_sizes(session_dir: Path, args: argparse.Namespace, state: dict) -> dict:
+    fields = _preflight_runs(state)
+    _require(state, "confirmatory")
+    tracks, _ = _configs(session_dir)
+    job_list = jobs.sizes_jobs(tracks, ENGINE)
+    _run_all(job_list, tracks, session_dir / "sizes", fields)
+    return {"order": [j.job_id for j in job_list]}
+
+
 def stage_archive(session_dir: Path, args: argparse.Namespace, state: dict) -> dict:
     write_sums(session_dir)
     records = session_dir.parent / f"{session_dir.name}-records.tar.gz"
@@ -239,7 +253,7 @@ def stage_archive(session_dir: Path, args: argparse.Namespace, state: dict) -> d
 
 STAGE_FUNCTIONS = {"doctor": stage_doctor, "fetch": stage_fetch, "build": stage_build, "parity": stage_parity,
                    "tuning": stage_tuning, "select": stage_select, "confirmatory": stage_confirmatory,
-                   "archive": stage_archive}
+                   "sizes": stage_sizes, "archive": stage_archive}
 
 
 def start_session(session_dir: Path, argv: list[str]) -> None:

@@ -6,7 +6,12 @@
   "seeds": {
     "trials": [1, 24],
     "confirmatory": [101, 130],
-    "sustained": [201, 210]
+    "sustained": [201, 210],
+    "sizes": [301, 303]
+  },
+  "sizes": {
+    "description": "BENCHMARK_PLAN.md amendment 4, exploratory: Track A at each MinGRU hidden size, nothing else changed.",
+    "hidden": [32, 64, 128, 256]
   },
   "run_wall_limit_s": 3600,
   "eval": {

@@ -127,15 +127,19 @@ def analyse(metal: Path | None, cuda: Path | None, n_boot: int = comparisons.N_B
     return out
 
 
-def draw_charts(metal: Path | None, cuda: Path | None, analysis: dict, out: Path) -> list[Path]:
-    """The report's charts, from the same sessions as the analysis and the per-run energy it found."""
+def draw_charts(metal: Path | None, cuda: Path | None, analysis: dict, out: Path, metal_sizes: Path | None = None,
+                cuda_sizes: Path | None = None) -> list[Path]:
+    """The report's charts, from the same sessions as the analysis and the per-run energy it found. The size
+    sweeps (amendment 4) feed only the model-size chart."""
     groups: dict[str, dict[str, list[runs.Run]]] = {}
     for engine, session in (("metalpuffer", metal), ("pufferlib", cuda)):
         groups[engine] = {}
         for run in _load(session).runs if session is not None else ():
             groups[engine].setdefault(run.kind, []).append(run)
     per_run = {engine: analysis[engine].get("per_run_resources", {}) for engine in groups}
-    return charts.render(groups, per_run, out)
+    sizes = [p for session in (metal_sizes, cuda_sizes) if session is not None
+             for p in charts.size_points(_load(session).runs)]
+    return charts.render(groups, per_run, out, sizes)
 
 
 def strict(value: object) -> object:
@@ -275,6 +279,8 @@ def main() -> int:
     parser.add_argument("--n-boot", type=int, default=comparisons.N_BOOT)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--charts", type=Path, help="also draw the report's charts into this directory")
+    parser.add_argument("--metal-sizes", type=Path, help="the Metal size-sweep session (amendment 4), for --charts")
+    parser.add_argument("--cuda-sizes", type=Path, help="the CUDA session's sizes directory, for --charts")
     args = parser.parse_args()
     analysis = analyse(args.metal, args.cuda, args.n_boot, args.seed, args.metal_power)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -282,7 +288,7 @@ def main() -> int:
     (args.out / "summary.md").write_text(summary_markdown(analysis))
     print(f"wrote {args.out / 'analysis.json'} and {args.out / 'summary.md'}")
     if args.charts is not None:
-        written = draw_charts(args.metal, args.cuda, analysis, args.charts)
+        written = draw_charts(args.metal, args.cuda, analysis, args.charts, args.metal_sizes, args.cuda_sizes)
         print(f"wrote {len(written) // 2} charts to {args.charts}")
     return 0
 

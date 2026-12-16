@@ -112,6 +112,27 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self.check()["notes"], ["trial-03.interrupted-1: an interrupted attempt, set aside"])
 
 
+class SizesPlanTest(unittest.TestCase):
+    """Amendment 4's size sweep is checked against its own plan, on both platforms."""
+
+    def test_a_sizes_session_passes_against_the_size_sweep(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            group = Path(tmp)
+            write_group(group, jobs.sizes_jobs(TRACKS, "metalpuffer"), "./metalpuffer")
+            planned = verify._planned(group, "metalpuffer", "sizes", TRACKS)
+            self.assertEqual(verify.check_runs(group, planned, TRACKS, "./metalpuffer"),
+                             {"problems": [], "notes": []})
+
+    def test_a_cuda_session_checks_its_sizes_directory_too(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for part in ("tuning", "confirmatory", "sizes"):
+                (root / part).mkdir()
+            groups = verify.session_groups(root, "pufferlib", {})
+        self.assertEqual({name: phase for name, (_, phase) in groups.items()},
+                         {"tuning": "tuning", "confirmatory": "confirmatory", "sizes": "sizes"})
+
+
 class CudaProvenanceTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()

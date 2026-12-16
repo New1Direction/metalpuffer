@@ -152,5 +152,57 @@ class PufferLibCommandTest(unittest.TestCase):
             jobs.check_pufferlib_overrides(["./puffer", "train", "--train.horizn=64"], INI_DIR)
 
 
+class SizesTest(unittest.TestCase):
+    """Amendment 4's exploratory block: Track A at four hidden sizes, three seeds each, nothing else changed."""
+
+    def test_each_size_runs_three_seeds_of_track_a(self) -> None:
+        for engine in ("metalpuffer", "pufferlib"):
+            with self.subTest(engine=engine):
+                block = jobs.sizes_jobs(TRACKS, engine)
+                self.assertEqual(Counter(jobs.hidden_size(j.config_args) for j in block),
+                                 {32: 3, 64: 3, 128: 3, 256: 3})
+                self.assertEqual({j.seed for j in block}, {301, 302, 303})
+                self.assertEqual(len({j.job_id for j in block}), 12)
+                entry = TRACKS[engine]["track_a"]
+                for j in block:
+                    self.assertEqual((j.kind, j.checkpoints, j.batch), ("size", False,
+                                                                        entry["total_agents"] * entry["horizon"]))
+
+    def test_metal_sizes_change_only_the_hidden_size(self) -> None:
+        track_a = list(TRACKS["metalpuffer"]["track_a"]["args"])
+        at = track_a.index("--hidden") + 1
+        for job in jobs.sizes_jobs(TRACKS, "metalpuffer"):
+            cmd = jobs.command(TRACKS, job, "./metalpuffer", RUN)
+            self.assertEqual(value_after(cmd, "--hidden"), str(jobs.hidden_size(job.config_args)))
+            self.assertEqual(list(job.config_args[:at]) + list(job.config_args[at + 1:]), track_a[:at] + track_a[at + 1:])
+            flags = [a for a in cmd if a.startswith("--")]
+            self.assertEqual(len(flags), len(set(flags)))
+            self.assertNotIn("--save", cmd)
+
+    def test_pufferlib_sizes_set_its_own_hidden_size_key(self) -> None:
+        for job in jobs.sizes_jobs(TRACKS, "pufferlib"):
+            cmd = jobs.command(TRACKS, job, "./puffer", RUN)
+            args = overrides(cmd)
+            self.assertEqual(args["policy.hidden_size"], str(jobs.hidden_size(job.config_args)))
+            self.assertEqual((args["base.async"], args["train.replay_ratio"]), ("0", "1"))
+            self.assertEqual(int(args["base.checkpoint_interval"]), jobs.NO_PERIODIC_CHECKPOINTS)
+            jobs.check_pufferlib_overrides(cmd, INI_DIR)
+
+    def test_the_sizes_are_shuffled_reproducibly(self) -> None:
+        first = [j.job_id for j in jobs.sizes_jobs(TRACKS, "metalpuffer")]
+        self.assertEqual(first, [j.job_id for j in jobs.sizes_jobs(TRACKS, "metalpuffer")])
+        self.assertNotEqual(first, sorted(first))
+
+    def test_the_hidden_size_settings_are_the_ones_tuning_uses(self) -> None:
+        mapping = SPACE["shared"]["hidden_size"]
+        self.assertEqual((mapping["metalpuffer"], mapping["pufferlib"]),
+                         (jobs.METAL_HIDDEN_FLAG, jobs.PUFFERLIB_HIDDEN_KEY))
+
+    def test_hidden_size_is_read_from_either_engines_arguments(self) -> None:
+        self.assertEqual(jobs.hidden_size(["--arch", "mingru", "--hidden", "64"]), 64)
+        self.assertEqual(jobs.hidden_size(["--base.async=0", "--policy.hidden_size=128"]), 128)
+        self.assertIsNone(jobs.hidden_size(["--arch", "mlp"]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -180,10 +180,23 @@ def _config(session_dir: Path, name: str) -> dict:
     return json.loads((path if path.exists() else XP / "configs" / name).read_text())
 
 
+CUDA_GROUPS = ("tuning", "confirmatory", "sizes")  # run_cuda.py's stages that train, each in its own directory
+
+
 def _planned(session_dir: Path, engine: str, phase: str, tracks: dict) -> list[jobs.Job]:
     if phase in ("tuning", "trial"):
         return jobs.tuning_jobs(tracks, search.load_space(), engine)
+    if phase == "sizes":
+        return jobs.sizes_jobs(tracks, engine)
     return jobs.confirmatory_jobs(tracks, engine, _config(session_dir, f"tuned_{engine}.json"))
+
+
+def session_groups(session_dir: Path, engine: str, state: dict) -> dict[str, tuple[Path, str]]:
+    """Each group of runs to check, as (directory, phase): a Metal session is one phase; a CUDA session keeps each
+    training stage in its own directory."""
+    if engine == "metalpuffer":
+        return {session_dir.name: (session_dir, state["phase"])}
+    return {part: (session_dir / part, part) for part in CUDA_GROUPS if (session_dir / part).is_dir()}
 
 
 def verify_session(session_dir: Path, n: int = 0, seed: int = 0) -> dict:
@@ -191,10 +204,7 @@ def verify_session(session_dir: Path, n: int = 0, seed: int = 0) -> dict:
     engine = state.get("engine", "metalpuffer")
     tracks = _config(session_dir, "tracks.json")
     report: dict = {"engine": engine, "sums": check_sums(session_dir), "groups": {}, "provenance": []}
-    groups = ({session_dir.name: (session_dir, state["phase"])} if engine == "metalpuffer"
-              else {part: (session_dir / part, part) for part in ("tuning", "confirmatory")
-                    if (session_dir / part).is_dir()})
-    for name, (group, phase) in groups.items():
+    for name, (group, phase) in session_groups(session_dir, engine, state).items():
         result = check_runs(group, _planned(session_dir, engine, phase, tracks), tracks, BINARIES[engine])
         if n:
             result["reevaluated"] = reevaluate(group, n, seed)

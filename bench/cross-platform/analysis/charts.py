@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from analysis import stats, svg  # noqa: E402
 from analysis.comparisons import PRIMARY_THRESHOLDS  # noqa: E402
 from analysis.runs import Run  # noqa: E402
+from runner import jobs  # noqa: E402
 
 CHARTS = ("sps", "return_vs_time", "return_vs_steps", "time_to_target", "model_size", "energy", "speed_vs_quality")
 WIDTH = 880
@@ -370,17 +371,30 @@ def energy_chart(groups: Groups, per_run: dict[str, dict[str, dict]]) -> Chart |
     return Chart("energy", doc, ("engine", "arm", "seed", "job_id", "measure", "j_per_m_steps"), tuple(rows))
 
 
-def model_size_chart(points: Sequence[tuple[str, int, int, float]]) -> Chart | None:
-    """Steady-state rate against hidden size: points are (engine, hidden size, seed, steady SPS)."""
-    if not points:
+def size_points(runs: Sequence[Run]) -> list[tuple[str, int, int, float | None]]:
+    """(engine, hidden size, seed, steady SPS or None) for each run of the size sweep (amendment 4), sorted."""
+    out = []
+    for r in runs:
+        hidden = jobs.hidden_size(r.config_args)
+        if hidden is None:
+            raise ValueError(f"{r.job_id}: its arguments set no hidden size")
+        out.append((r.engine, hidden, r.seed, r.steady_sps))
+    return sorted(out, key=lambda p: p[:3])
+
+
+def model_size_chart(all_points: Sequence[tuple[str, int, int, float | None]]) -> Chart | None:
+    """Steady-state rate against hidden size: points are (engine, hidden size, seed, steady SPS or None)."""
+    if not all_points:
         return None
-    sizes = sorted({h for _, h, _, _ in points})
+    points = [p for p in all_points if p[3] is not None]
+    skipped = len(all_points) - len(points)
+    sizes = sorted({h for _, h, _, _ in all_points})
     lo, hi = (sizes[0] / 1.4, sizes[-1] * 1.4)
-    y_ticks = svg.nice_ticks(0, max(v for *_, v in points) / 1e6 * 1.05)
+    y_ticks = svg.nice_ticks(0, max([v for *_, v in points] or [1e6]) / 1e6 * 1.05)
     box = svg.Box(MARGIN + 46, 120, WIDTH - 2 * MARGIN - 46 - 20, 300)
     x = svg.Scale(lo, hi, box.x, box.right, log=True)
     y = svg.Scale(y_ticks[0], y_ticks[-1], box.bottom, box.y)
-    present = {engine for engine, *_ in points}
+    present = {engine for engine, *_ in all_points}
     keys = [(e.name, e.css, "line") if e.key in present else (f"{e.name}: {PENDING}", e.css, "none") for e in ENGINES]
     body = [*svg.legend(MARGIN, 74, keys), *svg.y_axis(box, y, y_ticks, "million agent steps per second"),
             *svg.x_axis(box, x, sizes, "MinGRU hidden size (log scale), 4 layers, Track A otherwise")]
@@ -390,11 +404,15 @@ def model_size_chart(points: Sequence[tuple[str, int, int, float]]) -> Chart | N
                             f"{v / 1e6:.3f} M steps/s") for h, s, v in mine]
         medians = [(h, statistics.median(v for hh, _, v in mine if hh == h)) for h in sorted({h for h, _, _ in mine})]
         body.append(svg.polyline([(x(h), y(m / 1e6)) for h, m in medians], f"line {e.css}"))
-    caption = ["Dots: runs (measured); line: the median at each size (calculated)."]
+    caption = ["Dots: runs (measured); line: the median at each size (calculated). Exploratory: BENCHMARK_PLAN.md "
+               "amendment 4."]
+    if skipped:
+        caption.append(f"{skipped} run{'s' if skipped != 1 else ''} without a steady-state rate "
+                       f"{'is' if skipped == 1 else 'are'} not drawn: see the CSV.")
     doc = svg.document(WIDTH, box.bottom + 50 + 16 * len(caption), "Throughput against model size",
                        "Steady-state agent steps per second as the policy grows",
                        "Training rate against MinGRU hidden size.", [*body, *_caption(box.bottom + 52, caption)])
-    return Chart("model_size", doc, ("engine", "hidden", "seed", "steady_sps"), tuple(points))
+    return Chart("model_size", doc, ("engine", "hidden", "seed", "steady_sps"), tuple(all_points))
 
 
 def write_csv(path: Path, chart: Chart) -> None:

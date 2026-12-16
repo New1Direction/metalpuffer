@@ -2,6 +2,8 @@
 
   python3 bench/cross-platform/runner/run_metal.py --phase tuning        Track B: 24 trials, each evaluated and pruned
   python3 bench/cross-platform/runner/run_metal.py --phase confirmatory  Track A, Track C (defaults, tuned), sustained
+  python3 bench/cross-platform/runner/run_metal.py --phase sizes         exploratory (plan amendment 4): Track A at
+                                                                         hidden sizes 32 to 256, after confirmatory
 
 Before any run it checks the conditions the plan requires and refuses to start otherwise:
 - macOS;
@@ -104,7 +106,7 @@ def run_job(job: jobs.Job, tracks: dict, session_dir: Path) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--phase", choices=("tuning", "confirmatory"), required=True)
+    parser.add_argument("--phase", choices=("tuning", "confirmatory", "sizes"), required=True)
     parser.add_argument("--session", help="session name (default: phase and UTC time); reuse it with --resume")
     parser.add_argument("--resume", action="store_true", help="skip runs that already finished in this session")
     parser.add_argument("--dry-run", action="store_true", help="print the runs in order and stop")
@@ -113,8 +115,10 @@ def main() -> int:
     args = parser.parse_args()
 
     tracks, space = jobs.load_tracks(), search.load_space()
-    job_list = (jobs.tuning_jobs(tracks, space, "metalpuffer") if args.phase == "tuning"
-                else jobs.confirmatory_jobs(tracks, "metalpuffer", load_tuned()))
+    builders = {"tuning": lambda: jobs.tuning_jobs(tracks, space, "metalpuffer"),
+                "confirmatory": lambda: jobs.confirmatory_jobs(tracks, "metalpuffer", load_tuned()),
+                "sizes": lambda: jobs.sizes_jobs(tracks, "metalpuffer")}
+    job_list = builders[args.phase]()
     if args.dry_run:
         for job in job_list:
             print(job.job_id, " ".join(jobs.command(tracks, job, BINARY, Path("<run>"))))

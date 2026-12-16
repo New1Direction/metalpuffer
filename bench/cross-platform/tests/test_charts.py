@@ -7,6 +7,7 @@ Run from the repository root: python3 bench/cross-platform/tests/test_charts.py
 from __future__ import annotations
 
 import csv
+import dataclasses
 import math
 import sys
 import tempfile
@@ -159,6 +160,20 @@ class FigureTest(unittest.TestCase):
         chart = charts.model_size_chart([("metalpuffer", 32, 101, 5.6e6), ("metalpuffer", 64, 101, 4.1e6)])
         self.assertEqual(len(chart.rows), 2)
         self.assertTrue(any("pending" in t for t in texts(chart.svg)))
+
+    def test_size_points_come_from_each_runs_own_arguments(self) -> None:
+        metal = dataclasses.replace(make_run("size-h0064-s301", [], kind="size", seed=301),
+                                    config_args=("--hidden", "64"))
+        cuda = dataclasses.replace(make_run("size-h0128-s302", [], kind="size", engine="pufferlib", seed=302),
+                                   config_args=("--base.async=0", "--policy.hidden_size=128"))
+        crashed = dataclasses.replace(metal, job_id="size-h0032-s303", seed=303, config_args=("--hidden", "32"),
+                                      log_points=())
+        points = charts.size_points([cuda, metal, crashed])
+        self.assertEqual(points, [("metalpuffer", 32, 303, None), ("metalpuffer", 64, 301, metal.steady_sps),
+                                  ("pufferlib", 128, 302, cuda.steady_sps)])
+        chart = charts.model_size_chart(points)
+        self.assertEqual(len(chart.rows), 3)
+        self.assertTrue(any("1 run without a steady-state rate" in t for t in texts(chart.svg)))
 
     def test_csv_files_round_trip(self) -> None:
         chart = charts.sps_chart(metal_only())
