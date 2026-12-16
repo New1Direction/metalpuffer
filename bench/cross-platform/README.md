@@ -1,0 +1,165 @@
+# Cross-platform benchmark: MetalPuffer and PufferLib 5.0 on Breakout
+
+This directory benchmarks MetalPuffer (this repository, Metal, Apple M4 Mac mini) against PufferLib 5.0 (CUDA, NVIDIA
+RTX 5090) on the same Breakout task. It is built so that someone with access to neither machine can check it:
+- tests show that the two engines run the same task;
+- the plan was fixed before any confirmatory run;
+- every run is recorded with its exact command and checksums;
+- the analysis runs on any computer with Python 3.10 and nothing else.
+
+| Document | Contents |
+|---|---|
+| [BENCHMARK_PLAN.md](BENCHMARK_PLAN.md) | The question, tracks, seeds, metrics and analysis. It was frozen on 2026-12-16, before any confirmatory run, and later changes are dated amendments |
+| [compatibility.md](compatibility.md) | What each engine computes, item by item, and every way a throughput number could overstate the work done |
+| [METHOD.md](METHOD.md) | How each part was built, and how each part was checked |
+| [RESULTS.md](RESULTS.md) | The report and the current status. Every number is labelled measured, calculated, estimated or pending |
+
+The comparison is not complete until both machines have run every confirmatory track. Until then, every PufferLib
+number is pending. None is estimated from other hardware.
+
+## Revisions
+
+| | Revision |
+|---|---|
+| PufferLib | https://github.com/PufferAI/PufferLib, branch `5.0`, commit `64e45702080a4fd60873ba0fbd0de6f08a16520b`. It was the newest commit on 2026-12-15; the newest tag, `5.0-experiments`, is older |
+| MetalPuffer | this repository. The benchmark branch starts at `4df2a6f2745e45a110574d662c6019c99f1531c0`, and every run records the commit it ran |
+
+## Running it
+
+Run every command from the repository root.
+
+### Requirements
+
+- **Metal side:** an Apple silicon Mac with the Xcode command-line tools and Python 3.10 or later. The runner, the
+  evaluator and the analysis use only Python's standard library and the system compilers. MetalPuffer gains no
+  dependency.
+- **CUDA side:** Linux with one NVIDIA GPU and the CUDA toolkit. `runner/doctor.py` checks everything else
+  PufferLib's build needs. On Debian or Ubuntu, `--install-deps` installs what is missing.
+
+### Metal
+
+```sh
+bash bench/cross-platform/run_metal.sh tuning
+python3 bench/cross-platform/runner/select_tuned.py bench/cross-platform/runs/metal/<tuning session> metalpuffer --write
+bash bench/cross-platform/run_metal.sh confirmatory
+PYTHONPATH=bench/cross-platform python3 -m runner.evaluate bench/cross-platform/runs/metal/<confirmatory session>/*/
+```
+
+- **Tuning:** Track B, 24 trials, each evaluated as soon as it finishes.
+- **Selection:** writes `configs/tuned_metalpuffer.json`.
+- **Confirmatory:** Track A, the defaults and tuned arms of Track C, then the sustained block.
+- **Evaluation:** every checkpoint, after all training has finished.
+
+Before it starts, the runner checks the plan's conditions:
+- the machine is a Mac;
+- Low Power Mode is off;
+- no other `metalpuffer` process is running;
+- no tracked file has uncommitted changes;
+- the binary and the evaluator are built.
+
+It keeps the machine awake with `caffeinate`.
+
+Power needs root, so the runner never captures it. For energy figures, the owner runs this in another terminal for
+the whole confirmatory session:
+
+```sh
+sudo powermetrics --samplers cpu_power,gpu_power -i 250 -a 0 -o <capture file>
+```
+
+### CUDA
+
+This branch is not pushed anywhere. To get it onto the GPU machine, bundle it on the Mac:
+
+```sh
+git bundle create metalpuffer.bundle bench/pufferlib-parity
+scp metalpuffer.bundle <gpu machine>:
+```
+
+Then, on the GPU machine:
+
+```sh
+git clone -b bench/pufferlib-parity metalpuffer.bundle metalpuffer && cd metalpuffer
+bash bench/cross-platform/run_cuda.sh --install-deps
+```
+
+`run_cuda.sh` runs these stages in order and records each in the session's `session.json`:
+
+| Stage | What it does |
+|---|---|
+| doctor | checks the machine and installs what is missing |
+| fetch | clones PufferLib at the pinned commit and checks every vendored file against it |
+| build | builds PufferLib with its own unmodified `build.sh` |
+| parity | runs the CUDA parity battery. The session stops if parity fails |
+| tuning | runs Track B |
+| select | picks the tuned configuration |
+| confirmatory | runs the confirmatory runs |
+| archive | writes SHA256SUMS and a tarball, and prints the commands that copy the session back |
+
+`--resume` continues an interrupted session, and `--dry-run` prints every run without starting any.
+
+Back on the Mac, after copying the session to `bench/cross-platform/runs/cuda/<session>`:
+
+```sh
+PYTHONPATH=bench/cross-platform python3 -m runner.evaluate bench/cross-platform/runs/cuda/<session>/confirmatory/*/
+```
+
+### Analysis and verification
+
+```sh
+python3 bench/cross-platform/compare.py --metal bench/cross-platform/runs/metal/<session> \
+    --cuda bench/cross-platform/runs/cuda/<session>/confirmatory --metal-power <capture file>
+python3 bench/cross-platform/verify.py bench/cross-platform/runs/metal/<session> \
+    bench/cross-platform/runs/cuda/<session> --reevaluate 3
+```
+
+`compare.py` writes `results/confirmatory/analysis.json`, which holds every number, and `summary.md`. A side without a
+session is reported as pending. `verify.py` checks a session without trusting the machine that ran it:
+- its checksums;
+- that it ran exactly the planned jobs and commands;
+- for CUDA, its provenance;
+- a sample of evaluations, rerun here.
+
+### Parity
+
+```sh
+python3 bench/cross-platform/parity/run_breakout_parity.py --backend metal   # on a Mac
+python3 bench/cross-platform/parity/run_breakout_parity.py --backend cuda    # on the GPU machine; run_cuda.sh runs it
+python3 bench/cross-platform/parity/run_squared_parity.py                    # on a Mac
+```
+
+Each battery writes `parity_report.json`, every run's raw output and SHA256SUMS to
+`results/parity/<env>/<backend>/<time>-<commit>/`.
+
+### Tests
+
+```sh
+for t in bench/cross-platform/tests/test_*.py; do python3 "$t" || echo "FAILED: $t"; done
+```
+
+Most tests need nothing but Python. A few need the Metal GPU or built binaries:
+- the parity, `--save-every` and evaluator tests;
+- the C reference tests, which run under `make -C bench/cross-platform test`.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `configs/` | `tracks.json`: every track's settings, budgets and seeds. `search_space.json`: the Track B space. `tuned_<engine>.json`: written by the selection step |
+| `reference/` | PufferLib's files at the pinned commit, copied verbatim, with `MANIFEST.sha256` and PufferLib's license. Also the shims that compile them for the host CPU, and the references built from them |
+| `parity/` | the Metal parity harnesses (Breakout, Squared, trigonometry) and the battery driver |
+| `cuda/` | the CUDA parity harness, its build script, and the host emulation of the CUDA runtime that tests it |
+| `eval/` | the independent evaluator: the reference env, plus each engine's own CPU inference code |
+| `runner/` | the Metal and CUDA runners and what they share: jobs, process measurement, GPU and power samplers, evaluation, selection, checksums |
+| `analysis/` | the dependency-free statistics library, run loading, the plan's comparisons, resources |
+| `tests/` | tests for all of the above |
+| `results/` | committed results: parity reports, the pilot, Track B summaries, the confirmatory analysis |
+| `charts/` | charts made from `results/` |
+| `runs/` | raw data, one directory per session. Not committed: each session is sealed with SHA256SUMS and archived |
+| `../../examples/puffer_breakout.metal`, `../../examples/puffer_squared.metal` | the Metal ports. They are MetalPuffer env plugins, so they live with the other plugins, and MetalPuffer loads them with `--env-metal` |
+
+## License
+
+PufferLib is MIT licensed, copyright (c) 2022 PufferAI. The license text is in `reference/pufferlib/LICENSE`.
+- The files under `reference/pufferlib/` are unmodified copies.
+- Each port names its upstream file and commit and carries PufferLib's copyright notice.
+- PufferLib itself is never changed. The CUDA runner builds it from a clean checkout with its own build script.
