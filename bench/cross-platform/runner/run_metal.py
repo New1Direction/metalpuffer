@@ -87,10 +87,6 @@ def write_session(session_dir: Path, phase: str, job_list: list[jobs.Job], pre: 
     shutil.copy2(XP / "configs" / "tracks.json", session_dir / "tracks.json")
 
 
-
-
-
-
 def run_job(job: jobs.Job, tracks: dict, session_dir: Path) -> dict:
     run_dir = session_dir / job.job_id
     if run_dir.exists():
@@ -104,8 +100,6 @@ def run_job(job: jobs.Job, tracks: dict, session_dir: Path) -> dict:
     out = {"job": asdict(job), "command": cmd, "record": rec, "shaders": shader_source(run_dir / "stdout.log")}
     (run_dir / "job.json").write_text(json.dumps(out, indent=1))
     return out
-
-
 
 
 def main() -> int:
