@@ -33,7 +33,7 @@ def trial_result(run_dir: Path, threshold: float) -> dict:
     evals = json.loads(evals_path.read_text()) if evals_path.exists() else {"checkpoints": []}
     crossing = evaluate.first_crossing(evals, threshold)
     final = next((c for c in reversed(evals["checkpoints"]) if c["final"]), None)
-    final_score = final["curve"]["score_mean"] if final is not None and "curve" in final else None
+    final_score = evaluate.score(final["curve"]) if final is not None and "curve" in final else None
     return {"trial": job["seed"], "job_id": job["job_id"], "config_args": job["config_args"], "batch": job["batch"],
             "time_to_threshold_s": crossing["mtime"] - record["launch_wall"] if crossing else None,
             "steps_to_threshold": crossing["steps"] if crossing else None,

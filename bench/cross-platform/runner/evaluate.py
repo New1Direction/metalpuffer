@@ -12,6 +12,10 @@ Modes:
 
 --prune keeps only the final checkpoint and the first to reach the threshold, after recording every checkpoint's
 SHA-256, size and modification time. It also removes the converted .mpw files, which can be remade.
+
+A checkpoint whose policy gives non-finite logits (a diverged network) has no score: its evaluation is recorded as
+the evaluator reports it, with an "error" and no "score_mean", and it never reaches a threshold. Any other evaluator
+failure stops the evaluation.
 """
 
 from __future__ import annotations
@@ -35,9 +39,10 @@ METALPUFFER = REPO / "metalpuffer"
 MP_PERIODIC = re.compile(r"^ck\.(\d{12})$")
 PUFFER_CKPT = re.compile(r"^(\d{16})\.bin$")
 EVALUATOR_KEYS_DROPPED = ("policy",)  # an absolute path into the runs directory; the checkpoint name replaces it
+EVALUATOR_NONFINITE = 3  # breakout_eval's exit status for a policy whose logits are not all finite
 
 sys.path.insert(0, str(XP))
-from runner import jobs  # noqa: E402
+from runner import jobs, logs  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -64,11 +69,8 @@ def _last_logged_steps(run_dir: Path) -> int | None:
     log = run_dir / "train.jsonl"
     if not log.exists():
         return None
-    last = None
-    for line in log.read_text().splitlines():
-        if line.strip():
-            last = json.loads(line)
-    return int(last["steps"]) if last and "steps" in last else None
+    records = logs.read_jsonl(log).records
+    return int(records[-1]["steps"]) if records and "steps" in records[-1] else None
 
 
 def _with_final(found: list[Checkpoint]) -> list[Checkpoint]:
@@ -127,12 +129,22 @@ def evaluate_one(evaluator: Path, engine: str, ck: Checkpoint, policy: dict, pro
            "--episodes-per-env", str(protocol["episodes_per_env"]), "--seed", str(protocol["seed"]),
            "--max-steps", str(protocol["max_steps"])]
     done = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
-    if done.returncode != 0:
+    if done.returncode not in (0, EVALUATOR_NONFINITE):
         raise RuntimeError(f"evaluator failed on {ck.path}: {done.stderr.strip()}")
     result = json.loads(done.stdout)
-    for key in EVALUATOR_KEYS_DROPPED:
-        result.pop(key, None)
-    return result
+    if done.returncode == EVALUATOR_NONFINITE and (result.get("error") != "nonfinite_logits" or "score_mean" in result):
+        raise RuntimeError(f"evaluator exit {EVALUATOR_NONFINITE} on {ck.path} without a non-finite report: {result}")
+    return {k: v for k, v in result.items() if k not in EVALUATOR_KEYS_DROPPED}
+
+
+def score(result: dict) -> float | None:
+    """A curve or final evaluation's mean score, or None when the policy could not be scored."""
+    return result.get("score_mean")
+
+
+def _reaches(result: dict, threshold: float) -> bool:
+    value = score(result)
+    return value is not None and value >= threshold
 
 
 def _display(path: Path) -> str:
@@ -168,7 +180,7 @@ def evaluate_run(run_dir: Path, tracks: dict, *, until_crossing: bool = False, w
                                    batch))
             for ck, curve in zip(batch, curves):
                 records[ck.steps]["curve"] = curve
-            if until_crossing and any(c["score_mean"] >= threshold for c in curves):
+            if until_crossing and any(_reaches(c, threshold) for c in curves):
                 break
         final = next((ck for ck in cks if ck.final), None)
         final_eval = None
@@ -179,14 +191,16 @@ def evaluate_run(run_dir: Path, tracks: dict, *, until_crossing: bool = False, w
            "tuning_threshold": threshold, "protocol": tracks["eval"],
            "evaluator": {"file": _display(evaluator), "sha256": sha256_file(evaluator)},
            "checkpoints": [records[s] for s in sorted(records)], "final_eval": final_eval}
-    (run_dir / "evals.json").write_text(json.dumps(out, indent=1))
+    tmp = run_dir / "evals.json.tmp"  # written whole, then renamed: a resume never reads half a file
+    tmp.write_text(json.dumps(out, indent=1))
+    os.replace(tmp, run_dir / "evals.json")
     return out
 
 
 def first_crossing(evals: dict, threshold: float) -> dict | None:
     """The first checkpoint, in step order, whose curve evaluation reaches the threshold."""
     for rec in evals["checkpoints"]:
-        if "curve" in rec and rec["curve"]["score_mean"] >= threshold:
+        if "curve" in rec and _reaches(rec["curve"], threshold):
             return rec
     return None
 
@@ -224,10 +238,11 @@ def main() -> int:
         evals = evaluate_run(run_dir, tracks, until_crossing=args.until_crossing, workers=args.workers,
                              evaluator=args.evaluator, metalpuffer=args.metalpuffer)
         removed = prune(run_dir, evals) if args.prune else []
-        scored = [c for c in evals["checkpoints"] if "curve" in c]
-        print(f"{run_dir.name}: {len(scored)} of {len(evals['checkpoints'])} checkpoints evaluated, "
-              f"last mean {scored[-1]['curve']['score_mean']:.2f}" if scored else f"{run_dir.name}: no checkpoints",
-              f"({len(removed)} pruned)" if removed else "")
+        evaluated = [c for c in evals["checkpoints"] if "curve" in c]
+        last = score(evaluated[-1]["curve"]) if evaluated else None
+        print(f"{run_dir.name}: {len(evaluated)} of {len(evals['checkpoints'])} checkpoints evaluated, last mean "
+              + (f"{last:.2f}" if last is not None else "none (non-finite policy)") if evaluated
+              else f"{run_dir.name}: no checkpoints", f"({len(removed)} pruned)" if removed else "")
     return 0
 
 

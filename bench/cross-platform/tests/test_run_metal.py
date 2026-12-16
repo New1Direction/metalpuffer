@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import tempfile
 import unittest
 import uuid
 from pathlib import Path
@@ -16,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from runner import evaluate, jobs, run_metal  # noqa: E402
+from test_evaluate import BROKEN, STAND_IN, executable, touch, write_job  # noqa: E402
 
 TINY_BUDGET = 1_048_576  # 16 iterations of MetalPuffer's default 4096 x 16 batch
 TINY_CHECKPOINT_STEPS = 262_144  # every 4 iterations
@@ -45,6 +47,7 @@ class RunMetalTest(unittest.TestCase):
         self.assertEqual(rec["returncode"], 0)
         self.assertIsNone(rec["killed_reason"])
         self.assertGreater(rec["max_rss_bytes"], 0)
+        self.assertGreater(rec["peak_footprint_bytes"], rec["max_rss_bytes"])  # Metal buffers are not resident set
         self.assertEqual(rec["cwd"], ".")
         self.assertIsNotNone(self.out["shaders"])
 
@@ -74,6 +77,52 @@ class RunMetalTest(unittest.TestCase):
         final = self.evals["final_eval"]["result"]
         self.assertEqual(final["episodes"], self.tracks["eval"]["final"]["envs"])
         self.assertEqual(final["seed"], self.tracks["eval"]["final"]["seed"])
+
+
+class ResumeTest(unittest.TestCase):
+    """What --resume does with a session that stopped part-way. Runs anywhere: nothing is trained."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.session = Path(self.tmp.name)
+        self.run_dir = self.session / "trial-05"
+        write_job(self.run_dir, "pufferlib", "trial-05", seed=5)
+        for k in range(1, 11):  # the stand-in scores these 10, 20, ..., 100
+            touch(self.run_dir / "checkpoints" / "breakout" / "trial-05" / f"{k * 10_000_000:016d}.bin", 1000.0 + k)
+        self.tracks = jobs.load_tracks()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_only_a_run_without_its_job_record_is_trained_again(self) -> None:
+        self.assertFalse(run_metal.needs_training(self.run_dir))
+        self.assertTrue(run_metal.needs_training(self.session / "trial-06"))
+
+    def test_a_trial_that_trained_but_was_never_evaluated_is_evaluated_and_pruned(self) -> None:
+        evals = run_metal.finish_trial(self.run_dir, self.tracks, workers=2,
+                                       evaluator=executable(self.session / "stand_in.py", STAND_IN))
+        self.assertTrue((self.run_dir / "evals.json").exists())
+        self.assertEqual(evaluate.first_crossing(evals, evals["tuning_threshold"])["steps"], 50_000_000)
+        left = sorted(p.name for p in (self.run_dir / "checkpoints" / "breakout" / "trial-05").iterdir())
+        self.assertEqual(left, [f"{50_000_000:016d}.bin", f"{100_000_000:016d}.bin"])
+
+    def test_a_trial_already_evaluated_is_not_evaluated_again(self) -> None:
+        run_metal.finish_trial(self.run_dir, self.tracks, workers=2,
+                               evaluator=executable(self.session / "stand_in.py", STAND_IN))
+        before = (self.run_dir / "evals.json").read_bytes()
+        run_metal.finish_trial(self.run_dir, self.tracks, workers=2,
+                               evaluator=executable(self.session / "broken.py", BROKEN))  # would raise if run
+        self.assertEqual((self.run_dir / "evals.json").read_bytes(), before)
+
+    def test_each_resume_is_recorded_with_the_code_and_binaries_it_ran(self) -> None:
+        (self.session / "session.json").write_text(json.dumps({"phase": "tuning", "order": ["trial-05"]}))
+        state = {"git": {"commit": "abc"}, "binary_sha256": "b1", "evaluator_sha256": "e1"}
+        run_metal.record_resume(self.session, state)
+        run_metal.record_resume(self.session, dict(state, evaluator_sha256="e2"))
+        session = json.loads((self.session / "session.json").read_text())
+        self.assertEqual(session["order"], ["trial-05"])
+        self.assertEqual([r["evaluator_sha256"] for r in session["resumes"]], ["e1", "e2"])
+        self.assertTrue(all("utc" in r for r in session["resumes"]))
 
 
 if __name__ == "__main__":

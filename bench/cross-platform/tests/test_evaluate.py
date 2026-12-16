@@ -28,6 +28,20 @@ spec = args[args.index("--policy") + 1]
 steps = int(re.search(r"(\\d{16})\\.bin", spec).group(1))
 print(json.dumps({"score_mean": steps / 1e6, "envs": int(args[args.index("--envs") + 1]), "policy": spec}))
 """
+# Like STAND_IN until 30M steps; from there the policy has diverged and the evaluator reports non-finite logits.
+DIVERGING = STAND_IN.replace(
+    "print(json.dumps(",
+    'if steps >= 30_000_000:\n'
+    '    print(json.dumps({"error": "nonfinite_logits", "env": 0, "env_step": 0, "policy": spec}))\n'
+    '    sys.exit(3)\n'
+    'print(json.dumps(')
+BROKEN = "#!/usr/bin/env python3\nimport sys\nsys.stderr.write('cannot open policy')\nsys.exit(1)\n"
+
+
+def executable(path: Path, text: str) -> Path:
+    path.write_text(text)
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return path
 
 
 def touch(path: Path, mtime: float, size: int = 16) -> None:
@@ -83,6 +97,15 @@ class DiscoveryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             evaluate.metalpuffer_checkpoints(self.dir)
 
+    def test_a_diverged_run_logging_nan_still_gives_its_final_checkpoint_steps(self) -> None:
+        write_job(self.dir, "metalpuffer", "trial-12")
+        touch(self.dir / "ck", 1030.0)
+        (self.dir / "train.jsonl").write_text('{"iter":1,"steps":262144,"vf_loss":1.56}\n'
+                                              '{"iter":2,"steps":524288,"vf_loss":nan,"kl":-nan}\n'
+                                              '{"iter":3,"steps":786432,"pg_loss":nan,"grad_norm":inf}\n')
+        cks = evaluate.metalpuffer_checkpoints(self.dir)
+        self.assertEqual([(c.steps, c.final) for c in cks], [(786432, True)])
+
     def test_pufferlib_checkpoints_are_read_from_its_own_layout(self) -> None:
         base = self.dir / "checkpoints" / "breakout" / "trial-01"
         touch(base / "0000000001048576.bin", 1001.0)
@@ -135,6 +158,24 @@ class EvaluateRunTest(unittest.TestCase):
         self.assertEqual(len(evals["checkpoints"]), 10)
         self.assertTrue(all(len(c["sha256"]) == 64 for c in evals["checkpoints"]))
 
+    def test_a_diverged_checkpoint_is_recorded_without_a_score_and_never_crosses(self) -> None:
+        evals = evaluate.evaluate_run(self.dir, TRACKS, until_crossing=True, workers=2,
+                                      evaluator=executable(Path(self.tmp.name) / "diverging.py", DIVERGING))
+        curves = [c["curve"] for c in evals["checkpoints"]]
+        self.assertEqual(len(curves), 10)  # no checkpoint reached the threshold, so every one was evaluated
+        self.assertEqual([evaluate.score(c) for c in curves[:3]], [10.0, 20.0, None])
+        self.assertTrue(all(c["error"] == "nonfinite_logits" and "score_mean" not in c for c in curves[2:]))
+        self.assertIsNone(evaluate.first_crossing(evals, THRESHOLD))
+        evaluate.prune(self.dir, evals)
+        left = sorted(p.name for p in (self.dir / "checkpoints" / "breakout" / "trial-01").iterdir())
+        self.assertEqual(left, [f"{100_000_000:016d}.bin"])
+
+    def test_any_other_evaluator_failure_stops_the_evaluation(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "cannot open policy"):
+            evaluate.evaluate_run(self.dir, TRACKS, until_crossing=True, workers=2,
+                                  evaluator=executable(Path(self.tmp.name) / "broken.py", BROKEN))
+        self.assertFalse((self.dir / "evals.json").exists())
+
     def test_pruning_keeps_only_the_final_and_the_first_crossing_checkpoints(self) -> None:
         evals = self.run_eval(until_crossing=True, workers=2)
         removed = evaluate.prune(self.dir, evals)
@@ -160,6 +201,19 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual([r["trial"] for r in ranked], [4, 5])
         ranked = select_tuned.rank([self.result(9, None, 3.0), self.result(8, None, 3.0)])
         self.assertEqual([r["trial"] for r in ranked], [8, 9])
+
+    def test_a_trial_that_diverged_after_crossing_keeps_its_time_and_has_no_final_score(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "trial-03"
+            write_job(run_dir, "metalpuffer", "trial-03", launch=1000.0, seed=3, returncode=1)
+            nonfinite = {"error": "nonfinite_logits", "env": 0, "env_step": 0}
+            evals = {"checkpoints": [
+                {"file": "a", "steps": 1, "mtime": 1020.0, "final": False, "curve": {"score_mean": THRESHOLD + 1}},
+                {"file": "b", "steps": 2, "mtime": 1030.0, "final": True, "curve": nonfinite}]}
+            (run_dir / "evals.json").write_text(json.dumps(evals))
+            result = select_tuned.trial_result(run_dir, THRESHOLD)
+        self.assertAlmostEqual(result["time_to_threshold_s"], 20.0)
+        self.assertIsNone(result["final_score"])
 
     def test_the_time_to_threshold_counts_from_process_launch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
