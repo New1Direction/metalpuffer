@@ -1,6 +1,6 @@
 """Tests for the independent Breakout evaluator (eval/breakout_eval.c).
 
-Build first: make -C bench/cross-platform eval. Run from the repository root:
+Build first: make -C bench/cross-platform eval (builds breakout_eval and eval_logits). Run from the repository root:
 python3 bench/cross-platform/tests/test_eval.py
 """
 
@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import csv
 import json
+import random
+import struct
 import subprocess
 import sys
 import tempfile
@@ -17,11 +19,14 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 BENCH = REPO / "bench" / "cross-platform"
 EVAL = BENCH / "build" / "breakout_eval"
+LOGITS = BENCH / "build" / "eval_logits"
 METALPUFFER = REPO / "metalpuffer"
 PLUGIN = REPO / "examples" / "puffer_breakout.metal"
 INI_DIR = BENCH / "reference" / "pufferlib" / "config"
 PUFFER_FLOATS = 16192  # breakout.ini policy: 32x118 encoder, 4x32 decoder, 4 MinGRU layers of 96x32
 MPW_HEADER_BYTES = 128  # sizeof(MPInferHeader) for .mpw version 5 (runtime/puffernet.h)
+SMALL_BATCH = 7  # as in eval/eval_logits.c
+LARGE_BATCH = 64
 
 
 def evaluate(policy: str, *args: str, csv_path: Path | None = None) -> dict:
@@ -32,6 +37,25 @@ def evaluate(policy: str, *args: str, csv_path: Path | None = None) -> dict:
     if done.returncode != 0:
         raise AssertionError(f"{cmd} failed: {done.stderr}")
     return json.loads(done.stdout)
+
+
+def random_floats(count: int, seed: int, scale: float) -> bytes:
+    rng = random.Random(seed)
+    return struct.pack(f"<{count}f", *(rng.gauss(0.0, scale) for _ in range(count)))
+
+
+def train_mpw(directory: Path) -> Path:
+    """A tiny MetalPuffer Breakout policy (H32, 4 layers), converted to .mpw."""
+    ckpt, mpw = directory / "mp.ckpt", directory / "mp.mpw"
+    train = [str(METALPUFFER), "--env-metal", str(PLUGIN), "--num-envs", "256", "--bptt", "16", "--hidden", "32",
+             "--layers", "4", "--total-steps", "4096", "--no-tui", "--save", str(ckpt)]
+    if subprocess.run(train, cwd=REPO, capture_output=True, timeout=300).returncode != 0:
+        raise AssertionError("training the tiny policy failed")
+    conv = subprocess.run([str(METALPUFFER), "--convert", str(ckpt), str(mpw)], cwd=REPO, capture_output=True,
+                          timeout=120)
+    if conv.returncode != 0:
+        raise AssertionError("--convert failed")
+    return mpw
 
 
 def episodes(path: Path) -> list[dict[str, str]]:
@@ -63,13 +87,7 @@ class EvaluatorTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin" and METALPUFFER.exists(), "needs macOS and a built metalpuffer")
     def test_zero_metalpuffer_weights_play_exactly_like_the_uniform_policy(self) -> None:
-        ckpt, mpw, zero = self.dir / "mp.ckpt", self.dir / "mp.mpw", self.dir / "zero.mpw"
-        train = [str(METALPUFFER), "--env-metal", str(PLUGIN), "--num-envs", "256", "--bptt", "16", "--hidden", "32",
-                 "--layers", "4", "--total-steps", "4096", "--no-tui", "--save", str(ckpt)]
-        self.assertEqual(subprocess.run(train, cwd=REPO, capture_output=True, timeout=300).returncode, 0)
-        conv = subprocess.run([str(METALPUFFER), "--convert", str(ckpt), str(mpw)], cwd=REPO, capture_output=True,
-                              timeout=120)
-        self.assertEqual(conv.returncode, 0)
+        mpw, zero = train_mpw(self.dir), self.dir / "zero.mpw"
         data = mpw.read_bytes()
         zero.write_bytes(data[:MPW_HEADER_BYTES] + bytes(len(data) - MPW_HEADER_BYTES))
         evaluate("uniform", "--envs", "128", "--seed", "5", csv_path=self.dir / "u.csv")
@@ -78,6 +96,33 @@ class EvaluatorTest(unittest.TestCase):
         self.assertEqual((self.dir / "u.csv").read_bytes(), (self.dir / "m.csv").read_bytes())
         trained = evaluate(f"mpw:{mpw}", "--envs", "64", "--seed", "5")
         self.assertEqual(trained["episodes"], 64)
+
+    def test_an_env_plays_the_same_episodes_in_any_batch_size(self) -> None:
+        evaluate("uniform", "--envs", str(SMALL_BATCH), "--seed", "9", csv_path=self.dir / "small.csv")
+        evaluate("uniform", "--envs", str(LARGE_BATCH), "--seed", "9", csv_path=self.dir / "large.csv")
+        large = [row for row in episodes(self.dir / "large.csv") if int(row["env"]) < SMALL_BATCH]
+        self.assertEqual(episodes(self.dir / "small.csv"), large)
+
+    def assert_same_logits_in_any_batch(self, policy: str) -> None:
+        done = subprocess.run([str(LOGITS), policy, "256"], cwd=REPO, capture_output=True, text=True, timeout=300)
+        self.assertIn(done.returncode, (0, 1), done.stderr)
+        result = json.loads(done.stdout)
+        self.assertGreater(result["max_abs_logit"], 0.1, "the policy's logits must not be trivial")
+        self.assertEqual(result["mismatches"], 0, result)
+        self.assertEqual(done.returncode, 0)
+
+    def test_a_pufferlib_policy_gives_each_env_the_same_logits_in_any_batch(self) -> None:
+        weights = self.dir / "random.bin"
+        weights.write_bytes(random_floats(PUFFER_FLOATS, seed=11, scale=0.5))
+        self.assert_same_logits_in_any_batch(f"puffer:{weights}")
+
+    @unittest.skipUnless(sys.platform == "darwin" and METALPUFFER.exists(), "needs macOS and a built metalpuffer")
+    def test_a_metalpuffer_policy_gives_each_env_the_same_logits_in_any_batch(self) -> None:
+        data = train_mpw(self.dir).read_bytes()
+        weights = self.dir / "random.mpw"
+        count = (len(data) - MPW_HEADER_BYTES) // 4
+        weights.write_bytes(data[:MPW_HEADER_BYTES] + random_floats(count, seed=12, scale=0.5))
+        self.assert_same_logits_in_any_batch(f"mpw:{weights}")
 
     def test_each_env_plays_exactly_the_requested_number_of_episodes(self) -> None:
         result = evaluate("uniform", "--envs", "50", "--episodes-per-env", "3", csv_path=self.dir / "e.csv")

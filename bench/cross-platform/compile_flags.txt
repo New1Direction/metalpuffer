@@ -4,3 +4,5 @@
 -Iparity
 -I../../src
 -Ibuild
+-Ieval
+-I../../runtime
