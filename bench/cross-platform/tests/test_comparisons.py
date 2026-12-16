@@ -1,0 +1,165 @@
+"""Tests for analysis/comparisons.py: which runs feed which test, censoring, the RMST horizon, missing final scores,
+Holm within each family, and "pending" whenever an engine has no data. The statistics themselves are tested in
+test_stats.py.
+
+Run from the repository root: python3 bench/cross-platform/tests/test_comparisons.py
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from analysis import comparisons, stats  # noqa: E402
+from analysis.runs import Checkpoint, Run  # noqa: E402
+
+N_BOOT = 400  # small, so the tests stay fast; the report uses the plan's 20,000
+
+
+def run(engine: str, kind: str, seed: int, *, sps: float = 1e6, wall: float = 50.0, crossing: float | None = None,
+        final: float | None = 50.0, completed: bool = True) -> Run:
+    """A run whose single checkpoint scores 100 at `crossing` seconds after launch, or 0 when crossing is None."""
+    budget = 1_000_000
+    points = ((100_000, 0.1 * budget / sps), (budget, budget / sps))
+    cks = (Checkpoint(budget, 1000.0 + (crossing if crossing is not None else wall - 1), True,
+                      100.0 if crossing is not None else 0.0),)
+    return Run(job_id=f"{kind}-s{seed}", engine=engine, kind=kind, seed=seed, batch=1, budget_steps=budget,
+               launch_wall=1000.0, exit_wall=1000.0 + wall, wall_s=wall, returncode=0 if completed else -9,
+               killed_reason=None if completed else "wall limit", user_cpu_s=1.0, sys_cpu_s=1.0, max_rss_bytes=1,
+               peak_footprint_bytes=None, log_points=points, engine_metrics={}, checkpoints=cks, final_score=final)
+
+
+class ThroughputTest(unittest.TestCase):
+    def test_faster_runs_give_a_speedup_above_one_with_an_interval(self) -> None:
+        fast = [run("pufferlib", "track_a", s, sps=2e6 + 1e4 * s) for s in range(10)]
+        slow = [run("metalpuffer", "track_a", s, sps=1e6 + 1e4 * s) for s in range(10)]
+        got = comparisons.compare_rates(fast, slow, "steady_sps", n_boot=N_BOOT)
+        self.assertGreater(got["ratio_of_means"], 1.9)
+        lo, hi = got["ratio_ci95"]
+        self.assertLess(lo, got["ratio_of_means"])
+        self.assertGreater(hi, got["ratio_of_means"])
+        self.assertLess(got["welch"]["p"], 1e-6)
+        self.assertEqual(got["n"], [10, 10])
+
+    def test_runs_without_the_rate_are_counted_not_used(self) -> None:
+        a = [run("pufferlib", "track_a", s, sps=2e6 + s) for s in range(5)]
+        b = [run("metalpuffer", "track_a", s, sps=1e6 + s) for s in range(5)]
+        b.append(run("metalpuffer", "track_a", 9, completed=False))
+        got = comparisons.compare_rates(a, b, "end_to_end_sps", n_boot=N_BOOT)
+        self.assertEqual(got["n"], [5, 5])
+        self.assertEqual(got["missing"], [0, 1])
+
+
+class ThresholdTest(unittest.TestCase):
+    def test_success_rate_and_median_follow_the_crossings(self) -> None:
+        arm = [run("metalpuffer", "defaults", s, crossing=10.0 + s) for s in range(6)]
+        arm += [run("metalpuffer", "defaults", 10 + s, crossing=None, wall=60.0) for s in range(4)]
+        got = comparisons.summarize_threshold(arm, 50.0)
+        self.assertEqual((got["reached"], got["n"]), (6, 10))
+        self.assertAlmostEqual(got["success_ci95"][0], stats.wilson_ci(6, 10)[0])
+        self.assertEqual(got["km_median"]["median"], 14.0)  # S(t) falls to 0.5 at the fifth crossing, 14 s
+
+    def test_rmst_horizon_is_the_shorter_of_the_two_longest_runs(self) -> None:
+        a = [run("pufferlib", "defaults", s, crossing=5.0, wall=20.0) for s in range(5)]
+        b = [run("metalpuffer", "defaults", s, crossing=30.0, wall=55.0) for s in range(5)]
+        got = comparisons.compare_threshold(a, b, 50.0, n_boot=N_BOOT)
+        self.assertEqual(got["rmst"]["tau"], 20.0)
+        self.assertAlmostEqual(got["rmst"]["a"], 5.0)
+        self.assertAlmostEqual(got["rmst"]["b"], 20.0)  # nobody in b reaches it before tau
+        self.assertEqual(tuple(got["rmst"]["diff_ci95"]), (-15.0, -15.0))  # no spread in either arm
+        self.assertLess(got["logrank"]["p"], 0.01)
+        self.assertIn("fisher_p", got)
+
+    def test_rmst_horizon_stops_where_a_curve_ends_above_zero(self) -> None:
+        # a's longest run (30 s) crossed at 5 s; its last observation is a run censored at 12 s, where its
+        # Kaplan-Meier curve is still 0.4. Past 12 s that curve is unknown, so tau stops there (amendment 3).
+        a = [run("pufferlib", "defaults", s, crossing=5.0, wall=30.0) for s in range(3)]
+        a += [run("pufferlib", "defaults", 10 + s, crossing=None, wall=12.0) for s in range(2)]
+        b = [run("metalpuffer", "defaults", s, crossing=30.0, wall=55.0) for s in range(5)]
+        got = comparisons.compare_threshold(a, b, 50.0, n_boot=N_BOOT)
+        self.assertEqual((got["rmst"]["tau_plan"], got["rmst"]["tau"]), (30.0, 12.0))
+        self.assertEqual(got["rmst"]["tau_limited_by"], ["a"])
+        self.assertAlmostEqual(got["rmst"]["a"], 5.0 + 0.4 * 7.0)
+        self.assertAlmostEqual(got["rmst"]["b"], 12.0)
+
+
+class FinalScoreTest(unittest.TestCase):
+    def test_runs_without_a_final_score_are_counted_and_scored_zero_in_the_sensitivity_analysis(self) -> None:
+        a = [run("pufferlib", "defaults", s, final=100.0 + s) for s in range(8)]
+        b = [run("metalpuffer", "defaults", s, final=90.0 + s) for s in range(6)]
+        b += [run("metalpuffer", "defaults", 20 + s, final=None) for s in range(2)]
+        got = comparisons.compare_final(a, b, margin=5.0)
+        self.assertEqual(got["missing"], [0, 2])
+        self.assertEqual(got["n"], [8, 6])
+        self.assertEqual(got["sensitivity_zero"]["n"], [8, 8])
+        self.assertEqual(got["b"]["mean"], 92.5)  # the six scored runs
+        self.assertEqual(got["sensitivity_zero"]["b"]["mean"], 555 / 8)  # the same, with two zeros
+        self.assertIn("tost", got)
+
+
+class FamilyTest(unittest.TestCase):
+    def test_holm_is_applied_within_a_family_only(self) -> None:
+        tests = [{"family": "f1", "p": 0.01}, {"family": "f1", "p": 0.04}, {"family": "f2", "p": 0.03}]
+        got = comparisons.with_holm(tests)
+        self.assertEqual([t["p_holm"] for t in got], stats.holm([0.01, 0.04]) + [0.03])
+        self.assertNotIn("p_holm", tests[0])  # the input is left as it was
+
+
+class EngineSummaryTest(unittest.TestCase):
+    def test_each_arm_is_described_on_its_own(self) -> None:
+        runs = [run("metalpuffer", "track_a", s, sps=1e6 + s) for s in range(4)]
+        runs += [run("metalpuffer", "defaults", s, crossing=10.0 + s, final=40.0 + s) for s in range(3)]
+        runs.append(run("metalpuffer", "defaults", 9, final=None, completed=False))
+        got = comparisons.describe_engine(runs, n_boot=N_BOOT)
+        self.assertEqual(sorted(got), ["defaults", "track_a"])
+        self.assertEqual((got["defaults"]["n"], got["defaults"]["completed"]), (4, 3))
+        self.assertEqual(got["defaults"]["final_score"]["missing"], 1)
+        self.assertEqual(got["defaults"]["rates"]["end_to_end_sps"]["missing"], 1)
+        self.assertAlmostEqual(got["track_a"]["rates"]["steady_sps"]["describe"]["mean"], 1e6 + 1.5)
+        first = got["defaults"]["thresholds"][0]
+        self.assertEqual((first["threshold"], first["reached"], first["n"]), (20.0, 3, 4))
+
+
+def both_engines(engine: str, speed: float, arms: tuple[str, ...] = ("defaults", "tuned")) -> list[Run]:
+    runs = [run(engine, "track_a", s, sps=speed * (1e6 + 1e4 * s), wall=50.0 / speed) for s in range(5)]
+    for arm in arms:
+        runs += [run(engine, arm, s, crossing=(10.0 + s) / speed, wall=50.0 / speed, final=100.0 + s)
+                 for s in range(5)]
+    return runs
+
+
+class CrossEngineTest(unittest.TestCase):
+    def test_every_planned_test_is_in_its_family(self) -> None:
+        got = comparisons.cross_engine(both_engines("metalpuffer", 1.0), both_engines("pufferlib", 2.0),
+                                       n_boot=N_BOOT)
+        families = [t["family"] for t in got["tests"]]
+        self.assertEqual([families.count(f) for f in ("throughput", "time_to_threshold", "final_score")], [2, 6, 2])
+        self.assertAlmostEqual(got["throughput"]["steady_sps"]["ratio_of_means"], 0.5)  # MetalPuffer over PufferLib
+        self.assertAlmostEqual(got["final_score"]["defaults"]["margin"], 0.05 * 102.0)
+        self.assertEqual(len(got["secondary_ladder"]["pufferlib"]["tuned"]), 3)
+
+    def test_an_arm_missing_on_one_side_is_pending_and_the_rest_is_compared(self) -> None:
+        got = comparisons.cross_engine(both_engines("metalpuffer", 1.0), both_engines("pufferlib", 2.0, ("defaults",)),
+                                       n_boot=N_BOOT)
+        self.assertEqual(got["time_to_threshold"]["tuned"]["status"], "pending")
+        self.assertEqual(got["final_score"]["tuned"]["status"], "pending")
+        self.assertIn("p", got["throughput"]["steady_sps"]["welch"])
+        self.assertIn("p", got["final_score"]["defaults"]["welch"])
+        tuned = [t for t in got["tests"] if t["name"].startswith("tuned")]
+        self.assertEqual(len(tuned), 4)
+        self.assertTrue(all(t["p"] is None and t["p_holm"] is None for t in tuned))
+
+
+class PendingTest(unittest.TestCase):
+    def test_a_comparison_with_an_engine_that_has_no_runs_is_pending(self) -> None:
+        metal = [run("metalpuffer", "track_a", s) for s in range(4)]
+        got = comparisons.cross_engine(metal_runs=metal, cuda_runs=[], n_boot=N_BOOT)
+        self.assertEqual(got["status"], "pending")
+        self.assertIn("RTX 5090", got["reason"])
+
+
+if __name__ == "__main__":
+    unittest.main()
