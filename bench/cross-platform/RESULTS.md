@@ -329,6 +329,9 @@ Measured, and calculated from measured times.
   rollout rate (20.1M agent steps per second of rollout, which includes the policy) and 68 times its training rate.
 - **The update dominates.** It takes 72% of each Track A iteration (16.86 of 23.37 ms), 85% in the defaults arm and
   90% in the tuned arm, where one update is 3 epochs over 4.2M samples with a 256-step horizon: 11.4 s per rollout.
+  These are steady-window means of the moving averages (α = 0.15) that the engine logs. Each iteration's own times,
+  recovered from them, give the same shares to within 0.03 points and the tuned arm's update as 11.5 s
+  (calculated).
 - **Model size.** The size sweep (amendment 4; exploratory) ran Track A's workload at hidden sizes 32, 64, 128 and
   256. It trained at 5.57M, 2.95M, 1.03M and 0.31M steps/s (medians of 3; measured). Each doubling cost 1.9, 2.9 and
   3.4 times, approaching the 4 times by which a MinGRU's matrix work grows. At the sizes that learn, MetalPuffer is

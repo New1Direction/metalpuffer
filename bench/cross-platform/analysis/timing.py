@@ -12,8 +12,11 @@ start is reported apart from the steady state (section 7):
 - non_training_s: the process's wall time less the engine's clock at its last log point, so setup, compiles before
   the clock, final saves and teardown.
 
-- MetalPuffer logs each iteration's rollout, GAE, training and synchronisation times (train.jsonl: rollout_ms,
-  gae_ms, train_ms, sync_ms), so its breakdown is measured.
+- MetalPuffer logs, each iteration, moving averages of its rollout, GAE, training and synchronisation times
+  (train.jsonl: rollout_ms, gae_ms, train_ms, sync_ms; src/ppo.mm, finish_iter_metrics: alpha 0.15, started at the
+  first iteration's times). The breakdown averages them over the steady window, so it is measured but smoothed. On
+  the confirmatory runs, each iteration's own times, recovered by inverting the averages, give the same update share
+  to within 0.03 points; the tuned arm's 13 iterations leave its mean update time 0.7% lower than theirs.
 - PufferLib records, for each logging interval of at least 0.6 s, the seconds spent in each profiled phase:
   perf/rollout, with its parts perf/eval_model, perf/eval_env and perf/eval_copy, and perf/train
   (src/pufferl.cu:3170-3180).
