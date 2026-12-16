@@ -1,0 +1,26 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'duel_arena': arch=mlp(L=1,H=64) | obs=14 (mlp) | action=discrete(5)+mask | agents/env=2 | obs_rms=off | symlog=off | SELF-PLAY LEAGUE
+[metalpuffer] CPU share: 9 CPU threads train part of each FlashPPO minibatch (fixed fraction)
+[    1/ 2289] steps=  131072 | sps= 28753319 (r=1.68 g=0.04 t=2.43 s=0.40 ms) | ret=  0.171 len= 14.6 | pg=-0.0002 vf= 0.4290 ent=1.470 kl=0.0000 cf=0.000 gn=0.04 lr=3.0e-03 | elo=1000(p=1,#0) | win_rate=0.528 | ko_rate=1.000
+[  133/ 2289] steps=17432576 | sps= 34546957 (r=1.72 g=0.04 t=2.02 s=0.01 ms) | ret=  0.236 len= 17.9 | pg=-0.0000 vf= 0.7397 ent=0.336 kl=0.0001 cf=0.000 gn=1.87 lr=2.8e-03 | elo=1306(p=9,#5) | win_rate=0.538 | ko_rate=1.000
+[  266/ 2289] steps=34865152 | sps= 34670097 (r=1.68 g=0.03 t=2.05 s=0.00 ms) | ret=  0.725 len= 13.2 | pg=-0.0000 vf= 0.4846 ent=0.256 kl=0.0001 cf=0.000 gn=0.65 lr=2.7e-03 | elo=1361(p=12,#11) | win_rate=0.618 | ko_rate=1.000
+[  399/ 2289] steps=52297728 | sps= 34667515 (r=1.62 g=0.03 t=2.12 s=0.00 ms) | ret=  0.218 len= 14.9 | pg= 0.0003 vf= 0.3549 ent=0.197 kl=0.0008 cf=0.010 gn=0.25 lr=2.5e-03 | elo=1397(p=12,#8) | win_rate=0.536 | ko_rate=1.000
+[  532/ 2289] steps=69730304 | sps= 34697899 (r=1.70 g=0.03 t=2.01 s=0.01 ms) | ret=  0.559 len= 18.1 | pg=-0.0002 vf= 0.4384 ent=0.189 kl=0.0003 cf=0.003 gn=0.26 lr=2.3e-03 | elo=1449(p=12,#5) | win_rate=0.593 | ko_rate=1.000
+[  665/ 2289] steps=87162880 | sps= 34704263 (r=1.66 g=0.03 t=2.06 s=0.00 ms) | ret=  0.656 len= 12.8 | pg= 0.0000 vf= 0.6363 ent=0.163 kl=0.0003 cf=0.002 gn=1.00 lr=2.1e-03 | elo=1520(p=12,#2) | win_rate=0.609 | ko_rate=1.000
+[  798/ 2289] steps=104595456 | sps= 34696948 (r=1.73 g=0.03 t=2.05 s=0.00 ms) | ret=  0.799 len= 14.2 | pg=-0.0000 vf= 0.4991 ent=0.191 kl=0.0003 cf=0.003 gn=0.35 lr=2.0e-03 | elo=1577(p=12,#11) | win_rate=0.632 | ko_rate=1.000
+[  930/ 2289] steps=121896960 | sps= 34672127 (r=1.73 g=0.03 t=2.08 s=0.00 ms) | ret=  0.279 len= 19.1 | pg= 0.0000 vf= 0.3293 ent=0.193 kl=0.0004 cf=0.003 gn=0.19 lr=1.8e-03 | elo=1599(p=12,#9) | win_rate=0.546 | ko_rate=1.000
+[ 1060/ 2289] steps=138936320 | sps= 34595865 (r=1.71 g=0.04 t=2.14 s=0.00 ms) | ret= -0.064 len= 18.4 | pg= 0.0000 vf= 0.3346 ent=0.192 kl=0.0001 cf=0.000 gn=0.17 lr=1.6e-03 | elo=1608(p=12,#3) | win_rate=0.489 | ko_rate=1.000
+[ 1188/ 2289] steps=155713536 | sps= 34474878 (r=1.76 g=0.04 t=2.23 s=0.01 ms) | ret=  0.065 len= 17.3 | pg=-0.0000 vf= 0.3243 ent=0.179 kl=0.0001 cf=0.001 gn=0.21 lr=1.4e-03 | elo=1624(p=12,#6) | win_rate=0.511 | ko_rate=1.000
+[ 1316/ 2289] steps=172490752 | sps= 34369881 (r=1.70 g=0.04 t=2.17 s=0.01 ms) | ret=  0.046 len= 18.6 | pg= 0.0002 vf= 0.3013 ent=0.172 kl=0.0002 cf=0.002 gn=0.24 lr=1.3e-03 | elo=1632(p=12,#4) | win_rate=0.508 | ko_rate=1.000
+[ 1444/ 2289] steps=189267968 | sps= 34284530 (r=1.71 g=0.04 t=2.20 s=0.00 ms) | ret= -0.065 len= 18.4 | pg=-0.0000 vf= 0.2961 ent=0.163 kl=0.0001 cf=0.000 gn=0.21 lr=1.1e-03 | elo=1643(p=12,#4) | win_rate=0.489 | ko_rate=1.000
+[ 1573/ 2289] steps=206176256 | sps= 34230855 (r=1.75 g=0.04 t=2.12 s=0.01 ms) | ret=  0.125 len= 18.3 | pg= 0.0001 vf= 0.2870 ent=0.160 kl=0.0002 cf=0.001 gn=0.24 lr=9.4e-04 | elo=1646(p=12,#8) | win_rate=0.521 | ko_rate=1.000
+[ 1701/ 2289] steps=222953472 | sps= 34158941 (r=1.72 g=0.04 t=2.19 s=0.01 ms) | ret=  0.018 len= 18.0 | pg=-0.0002 vf= 0.2821 ent=0.161 kl=0.0002 cf=0.001 gn=0.24 lr=7.7e-04 | elo=1653(p=12,#7) | win_rate=0.503 | ko_rate=1.000
+[ 1829/ 2289] steps=239730688 | sps= 34107556 (r=1.63 g=0.04 t=2.25 s=0.01 ms) | ret= -0.029 len= 17.9 | pg=-0.0001 vf= 0.2733 ent=0.155 kl=0.0001 cf=0.000 gn=0.37 lr=6.0e-04 | elo=1657(p=12,#11) | win_rate=0.495 | ko_rate=1.000
+[ 1956/ 2289] steps=256376832 | sps= 34039728 (r=1.69 g=0.03 t=2.07 s=0.01 ms) | ret=  0.089 len= 18.0 | pg=-0.0001 vf= 0.2492 ent=0.156 kl=0.0000 cf=0.000 gn=0.25 lr=4.4e-04 | elo=1662(p=12,#3) | win_rate=0.515 | ko_rate=1.000
+[ 2087/ 2289] steps=273547264 | sps= 34057458 (r=1.73 g=0.03 t=2.10 s=0.00 ms) | ret= -0.082 len= 17.8 | pg= 0.0000 vf= 0.2606 ent=0.157 kl=0.0000 cf=0.000 gn=0.24 lr=2.7e-04 | elo=1666(p=12,#11) | win_rate=0.486 | ko_rate=1.000
+[ 2220/ 2289] steps=290979840 | sps= 34093173 (r=1.74 g=0.03 t=2.03 s=0.00 ms) | ret=  0.048 len= 19.2 | pg=-0.0000 vf= 0.2619 ent=0.155 kl=0.0000 cf=0.000 gn=0.23 lr=9.2e-05 | elo=1665(p=12,#8) | win_rate=0.508 | ko_rate=1.000
+[ 2289/ 2289] steps=300023808 | sps= 34109895 (r=1.69 g=0.03 t=2.07 s=0.01 ms) | ret=  0.028 len= 17.4 | pg= 0.0000 vf= 0.2395 ent=0.154 kl=0.0000 cf=0.000 gn=0.20 lr=6.0e-05 | elo=1667(p=12,#2) | win_rate=0.505 | ko_rate=1.000
+[metalpuffer] Wrote structured JSONL metrics to FC_s1030_B_1.jsonl
+[metalpuffer] Saved checkpoint to ckpt/FC_s1030.ckpt (0.02 MB)
+
+[metalpuffer] Finished duel_arena (gpu-mlp-sp-fp16): steps=300023808 | time=8.80s | Total SPS=34109895 | Trained SPS=17054947 | final_ep_return=0.028 (peak=3.044) | ep_len=17.4 | approx_kl=0.00000 | NaNs=NO | Elo=1667 (pool=12) | win_rate=0.505 | ko_rate=1.000

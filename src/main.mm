@@ -354,6 +354,13 @@ static void print_usage() {
         "  --stochastic            Sample stochastically in --eval mode\n"
         "  --web <port>            Launch zero-dependency HTTP/SSE Canvas dashboard\n"
         "  --no-tui                Force plain scrolling logs instead of ANSI TUI\n\n"
+        "FlashPPO environment variables (eligible single-machine GPU runs)\n"
+        "  MP_CPU_SHARE=auto       Balance CPU and GPU work, or set 0 for GPU only\n"
+        "  MP_CPU_LAG=0|1          Defer part of the first minibatch by one iteration\n"
+        "                          Default 0 for self-play, 1 otherwise\n"
+        "  MP_CPU_THREADS=N        Set total CPU training threads (minimum 1)\n"
+        "  MP_CPU_SHARE_DEBUG=1    Print work split and wait times\n"
+        "  MP_PROFILE_KERNELS=1    Report GPU timings by kernel\n\n"
         "Multi-Mac Distributed Metal Cluster (Zero-Dependency POSIX TCP / Thunderbolt Bridge):\n"
         "  --dist-master <h:port>  Master node address (e.g. 169.254.1.1:29500 or 127.0.0.1:29500)\n"
         "  --dist-rank <r>         Rank of this Mac (0 = master coordinator + worker, 1..W-1 = workers)\n"
@@ -700,11 +707,11 @@ int main(int argc, char** argv) {
     }
     mp::TrainResult res = mp::run_ppo_training(ctx, cfg);
     const auto& m = res.final_metrics;
-    std::printf("\n[metalpuffer] Finished %s (%s): steps=%llu | time=%.2fs | Total SPS=%.0f | "
+    std::printf("\n[metalpuffer] Finished %s (%s): steps=%llu | time=%.2fs | Total SPS=%.0f | Trained SPS=%.0f | "
                 "final_ep_return=%.3f (peak=%.3f) | ep_len=%.1f | approx_kl=%.5f | NaNs=%s",
                 m.env_name.c_str(), m.backend_name.c_str(),
                 static_cast<unsigned long long>(m.total_steps),
-                m.elapsed_sec, m.total_sps,
+                m.elapsed_sec, m.total_sps, m.trained_sps,
                 m.ep_return, res.peak_ep_return, m.ep_length, m.approx_kl,
                 m.had_nan ? "YES" : "NO");
     if (m.self_play_active) {

@@ -1,0 +1,20 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'squared': arch=mlp(L=1,H=64) | obs=16 (mlp) | action=discrete(4) | agents/env=1 | obs_rms=off | symlog=off
+[metalpuffer] CPU share: 9 CPU threads train part of each FlashPPO minibatch (auto-balanced; the first minibatch's part one iteration late)
+[    1/ 1526] steps=  262144 | sps= 28722731 (r=2.90 g=0.07 t=5.51 s=0.65 ms) | ret=  0.878 len= 12.2 | pg= 0.1838 vf= 0.0106 ent=1.386 kl=-0.0000 cf=0.000 gn=0.10 lr=3.0e-03
+[  123/ 1526] steps=32243712 | sps= 62851213 (r=1.55 g=0.06 t=2.41 s=0.03 ms) | ret=  0.925 len=  7.5 | pg= 0.0039 vf= 0.0010 ent=0.288 kl=0.0003 cf=0.000 gn=0.02 lr=2.8e-03
+[  248/ 1526] steps=65011712 | sps= 63942720 (r=1.56 g=0.06 t=2.41 s=0.00 ms) | ret=  0.924 len=  7.6 | pg=-0.0056 vf= 0.0002 ent=0.086 kl=0.0002 cf=0.002 gn=0.01 lr=2.5e-03
+[  372/ 1526] steps=97517568 | sps= 64211875 (r=1.56 g=0.06 t=2.46 s=0.01 ms) | ret=  0.925 len=  7.5 | pg=-0.0003 vf= 0.0002 ent=0.053 kl=0.0001 cf=0.001 gn=0.01 lr=2.3e-03
+[  495/ 1526] steps=129761280 | sps= 64217446 (r=1.56 g=0.06 t=2.48 s=0.01 ms) | ret=  0.925 len=  7.5 | pg=-0.0033 vf= 0.0009 ent=0.024 kl=0.0001 cf=0.001 gn=0.02 lr=2.0e-03
+[  617/ 1526] steps=161742848 | sps= 64137905 (r=1.57 g=0.06 t=2.49 s=0.01 ms) | ret=  0.925 len=  7.5 | pg= 0.0728 vf= 0.0001 ent=0.028 kl=0.0000 cf=0.000 gn=0.04 lr=1.8e-03
+[  738/ 1526] steps=193462272 | sps= 63956397 (r=1.62 g=0.07 t=2.50 s=0.01 ms) | ret=  0.925 len=  7.5 | pg= 0.0268 vf= 0.0000 ent=0.010 kl=0.0000 cf=0.000 gn=0.01 lr=1.6e-03
+[  858/ 1526] steps=224919552 | sps= 63741007 (r=1.62 g=0.06 t=2.54 s=0.02 ms) | ret=  0.925 len=  7.5 | pg=-0.0230 vf= 0.0001 ent=0.015 kl=0.0000 cf=0.001 gn=0.03 lr=1.3e-03
+[  977/ 1526] steps=256114688 | sps= 63520950 (r=1.63 g=0.06 t=2.53 s=0.03 ms) | ret=  0.924 len=  7.6 | pg= 0.0188 vf= 0.0000 ent=0.006 kl=0.0000 cf=0.000 gn=0.01 lr=1.1e-03
+[ 1095/ 1526] steps=287047680 | sps= 63299560 (r=1.65 g=0.06 t=2.54 s=0.02 ms) | ret=  0.924 len=  7.6 | pg= 0.0062 vf= 0.0000 ent=0.009 kl=0.0000 cf=0.001 gn=0.01 lr=8.5e-04
+[ 1212/ 1526] steps=317718528 | sps= 63100285 (r=1.66 g=0.06 t=2.53 s=0.00 ms) | ret=  0.925 len=  7.5 | pg=-0.0001 vf= 0.0000 ent=0.004 kl=0.0000 cf=0.000 gn=0.00 lr=6.2e-04
+[ 1329/ 1526] steps=348389376 | sps= 62929291 (r=1.66 g=0.06 t=2.57 s=0.01 ms) | ret=  0.926 len=  7.4 | pg= 0.0081 vf= 0.0000 ent=0.004 kl=0.0000 cf=0.000 gn=0.00 lr=3.9e-04
+[ 1446/ 1526] steps=379060224 | sps= 62776955 (r=1.67 g=0.06 t=2.56 s=0.02 ms) | ret=  0.925 len=  7.5 | pg= 0.0058 vf= 0.0000 ent=0.004 kl=0.0000 cf=0.000 gn=0.00 lr=1.6e-04
+[ 1526/ 1526] steps=400031744 | sps= 62671356 (r=1.67 g=0.06 t=2.82 s=0.01 ms) | ret=  0.926 len=  7.4 | pg= 0.0037 vf= 0.0000 ent=0.003 kl=0.0000 cf=0.000 gn=0.00 lr=6.0e-05
+[metalpuffer] Wrote structured JSONL metrics to final_s10_A_1.jsonl
+
+[metalpuffer] Finished squared (gpu-mlp-fp16): steps=400031744 | time=6.38s | Total SPS=62671356 | Trained SPS=62671356 | final_ep_return=0.926 (peak=0.927) | ep_len=7.4 | approx_kl=0.00000 | NaNs=NO

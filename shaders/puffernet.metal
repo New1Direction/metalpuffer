@@ -3820,7 +3820,8 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
     constant SampleParams&       sp           [[buffer(11)]],
     uint tgid [[threadgroup_position_in_grid]],
     uint sgid [[simdgroup_index_in_threadgroup]],
-    uint lid  [[thread_index_in_threadgroup]]
+    uint lid  [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
 ) {
     uint B = fp.B;
     uint m0 = tgid * 64u;
@@ -3828,15 +3829,17 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
 
     uint sg_m = sgid >> 1; // 0..3 -> 16 envs each
     uint sg_n = sgid & 1u; // 0..1 -> 32 cols each
+    // This thread's place in an 8x8 accumulator fragment: row fr_r, columns fr_c and fr_c + 1.
+    const uint fq   = lane >> 2;
+    const uint fr_r = (fq & 4u) + ((lane >> 1) & 3u);
+    const uint fr_c = ((fq & 2u) << 1) + ((lane & 1u) << 1);
 
     // 13,312 B (13.0 KB -> 2 TGs/core on Apple M4):
     //   sX  = [64, 68] half  (8704 B, bytes 0..8703)   [Encoder aliases sA[64, 36] half (4608 B) here]
     //   sW  = [64, 36] half  (4608 B, bytes 8704..13311)
-    //   sEp = [16, 68] float (4352 B <= 4608 B, aliased right on top of sW!)
     threadgroup float4 sBuf4[832];
     threadgroup half*  sX  = (threadgroup half*)sBuf4;
     threadgroup half*  sW  = (threadgroup half*)(sBuf4 + 544);
-    threadgroup float* sEp = (threadgroup float*)(sBuf4 + 544);
 
     // 1. Encoder: sX[64, 64] = SiLU(obs[m0..m0+63, :] @ W_enc^T + b_enc)
     {
@@ -3860,6 +3863,7 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
             threadgroup_barrier(mem_flags::mem_threadgroup);
 
             uint k_end = min(32u, K - k0);
+            #pragma unroll
             for (uint kk = 0u; kk < k_end; kk += 8u) {
                 simdgroup_half8x8 af[2], bf[4];
                 for (uint i = 0u; i < 2u; ++i) simdgroup_load(af[i], sX + (sg_m * 16u + i * 8u) * 36u + kk, 36u);
@@ -3872,20 +3876,16 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
         }
 
         device const float* b_enc = weights_f32 + fp.b_enc_off;
-        uint er  = lid >> 4;  // 0..15
-        uint ec4 = lid & 15u; // 0..15
-        float4 bv = *(device const float4*)(b_enc + ec4 * 4u);
-        for (uint q = 0u; q < 4u; ++q) {
-            if (sg_m == q) {
-                for (uint i = 0u; i < 2u; ++i)
-                    for (uint j = 0u; j < 4u; ++j)
-                        simdgroup_store(acc[i][j], sEp + (i * 8u) * 68u + (sg_n * 32u + j * 8u), 68u);
+        // The k-loop's last barrier means every read of sX is done: write SiLU(acc + bias) in place.
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint   c  = sg_n * 32u + j * 8u + fr_c;
+            const float2 bv = float2(b_enc[c], b_enc[c + 1u]);
+            for (uint i = 0u; i < 2u; ++i) {
+                float2 u = reinterpret_cast<thread float2&>(acc[i][j].thread_elements()) + bv;
+                *(threadgroup half2*)(sX + (sg_m * 16u + i * 8u + fr_r) * 68u + c) = half2(u * mp_sigmoid2(u));
             }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            float4 u = *(threadgroup float4*)(sEp + er * 68u + ec4 * 4u) + bv;
-            *(threadgroup half4*)(sX + (q * 16u + er) * 68u + ec4 * 4u) = half4(u * mp_sigmoid4(u));
-            threadgroup_barrier(mem_flags::mem_threadgroup);
         }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
     // 2. Stacked MLP Layers (L = 0..8): sX stays pinned in SRAM!
@@ -3905,6 +3905,7 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
 
+            #pragma unroll
             for (uint kk = 0u; kk < 32u; kk += 8u) {
                 simdgroup_half8x8 af[2], bf[4];
                 for (uint i = 0u; i < 2u; ++i) simdgroup_load(af[i], sX + (sg_m * 16u + i * 8u) * 68u + k0 + kk, 68u);
@@ -3917,20 +3918,16 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
         }
 
         device const float* b_blk = weights_f32 + fp.b_blk_off[l];
-        uint er  = lid >> 4;
-        uint ec4 = lid & 15u;
-        float4 bv = *(device const float4*)(b_blk + ec4 * 4u);
-        for (uint q = 0u; q < 4u; ++q) {
-            if (sg_m == q) {
-                for (uint i = 0u; i < 2u; ++i)
-                    for (uint j = 0u; j < 4u; ++j)
-                        simdgroup_store(acc[i][j], sEp + (i * 8u) * 68u + (sg_n * 32u + j * 8u), 68u);
+        // The k-loop's last barrier means every read of sX is done: write SiLU(acc + bias) in place.
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint   c  = sg_n * 32u + j * 8u + fr_c;
+            const float2 bv = float2(b_blk[c], b_blk[c + 1u]);
+            for (uint i = 0u; i < 2u; ++i) {
+                float2 u = reinterpret_cast<thread float2&>(acc[i][j].thread_elements()) + bv;
+                *(threadgroup half2*)(sX + (sg_m * 16u + i * 8u + fr_r) * 68u + c) = half2(u * mp_sigmoid2(u));
             }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            float4 u = *(threadgroup float4*)(sEp + er * 68u + ec4 * 4u) + bv;
-            *(threadgroup half4*)(sX + (q * 16u + er) * 68u + ec4 * 4u) = half4(u * mp_sigmoid4(u));
-            threadgroup_barrier(mem_flags::mem_threadgroup);
         }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
     // 3. Fused Actor + Critic Heads + PCG32 Sample (or Bootstrap) directly out of SRAM sX!

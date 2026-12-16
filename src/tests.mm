@@ -1,6 +1,9 @@
 #include "metal_ctx.hpp"
 #include "rnd.hpp"
 #include "td3.hpp"
+#include "flash_spec.hpp"
+#include "cpu_ppo.hpp"
+#include "cpu_share.hpp"
 #include "../envs/squared.h"
 #include "../envs/snake.h"
 #include "../envs/breakout.h"
@@ -1209,6 +1212,21 @@ static bool verify_sgm_bwd_multitile(const MetalCtx& ctx) {
     return all_ok;
 }
 
+// A fresh net has zero biases, which would hide a kernel that adds the wrong bias or none: give it small
+// random ones (same seed -> same biases) and refresh the fp16 copy of the weights.
+static void randomize_biases(const MetalCtx& ctx, PufferNet& net, uint64_t seed) {
+    Pcg32 rng;
+    pcg32_seed(&rng, seed, 2222ULL);
+    auto fill = [&](const Tensor& t) {
+        for (size_t i = 0; i < t.numel; ++i) t.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.25f;
+    };
+    fill(net.b_enc);
+    for (uint32_t l = 0; l < net.num_layers; ++l) fill(net.layers[l].b_blk);
+    fill(net.b_actor);
+    fill(net.b_critic);
+    net.sync_weights_to_fp16(ctx);
+}
+
 static bool verify_fused_mlp_rollout(const MetalCtx& ctx) {
     // Verify SRAM-Pinned Zero-DRAM Fused Rollout (H=64 & H=128, L=2, obs_rms=ON, symlog=ON, discrete & cont_tanh, + boot)
     // directly against unfused norm_obs + encode_rollout_mlp_in_enc + encode_rollout_heads_sample / boot!
@@ -1223,6 +1241,7 @@ static bool verify_fused_mlp_rollout(const MetalCtx& ctx) {
         PufferNet net;
         net.init(ctx, obs_dim, H, 2u, as, B, 0u, 0u, 7777ULL + cfg_i, true, false, ConvSpec{}, true, 0u, ARCH_MLP, false);
         net.has_obs_rms = true;
+        randomize_biases(ctx, net, 31337ULL + cfg_i);
 
         Pcg32 rng;
         pcg32_seed(&rng, 55555ULL + cfg_i, 1111ULL);
@@ -1312,33 +1331,83 @@ static bool verify_fused_mlp_rollout(const MetalCtx& ctx) {
     return all_ok;
 }
 
+// One FlashPPO parity case: B rollout columns, T steps, a minibatch of MB columns starting at mb_off in the permutation.
+struct FlashParityCase {
+    const char* label;
+    uint32_t    hid, B, T, MB, mb_off, obs_dim, num_slices;
+    ActionSpec  as;
+    bool        use_mask, use_rms, use_symlog, contiguous;
+    bool        specialized = false;  // H=64 only: the trainer's pipeline with the case's shape as function constants
+    uint32_t    seed        = 0;      // weights and data; a specialized case shares its generic twin's
+};
+
+static std::vector<FlashParityCase> flash_parity_cases() {
+    std::vector<FlashParityCase> cases;
+    // Small cases: obs norm + symlog + shuffled perm, N_mb = 72 and 99 (not multiples of the 32-sample tile).
+    for (int cfg_i = 0; cfg_i < 4; ++cfg_i) {
+        const bool disc = (cfg_i % 2 == 0);
+        cases.push_back({"rms+symlog+perm", (cfg_i < 2) ? 64u : 128u, 16u, disc ? 8u : 9u, disc ? 9u : 11u, 3u,
+                         disc ? 37u : 18u, disc ? 4u : 5u,
+                         disc ? ActionSpec::discrete(5u) : ActionSpec::continuous_tanh(3u), disc, true, true, false});
+    }
+    // The benchmark configs' shapes at the default 40 slices (each leaves some slices without tiles): A = squared,
+    // one contiguous minibatch; B = duel_arena self-play, 2nd minibatch, action mask; C = breakout, 2nd minibatch.
+    cases.push_back({"A-shape contiguous", 64u, 256u, 16u, 256u, 0u,   16u, 40u, ActionSpec::discrete(4u), false, false, false, true});
+    cases.push_back({"B-shape perm+mask",  64u, 512u, 16u, 128u, 128u, 14u, 40u, ActionSpec::discrete(5u), true,  false, false, false});
+    cases.push_back({"C-shape perm",       64u, 256u, 32u, 128u, 128u, 37u, 40u, ActionSpec::discrete(3u), false, false, false, false});
+    // Obs wider than 40 (stride-64 path: the tile is reloaded in stage 5 instead of kept).
+    cases.push_back({"wide obs perm+rms",  64u, 256u, 8u,  128u, 128u, 61u, 40u, ActionSpec::discrete(6u), false, true,  false, false});
+    // Two masked branches, N_mb = 99: the CPU's chunks end in row counts that are not multiples of 4.
+    static constexpr uint32_t kTwoBranches[2] = {3u, 4u};
+    cases.push_back({"2 branches perm+mask", 64u, 16u, 9u, 11u, 3u, 18u, 5u, ActionSpec::multi_discrete(kTwoBranches, 2u),
+                     true, true, true, false});
+    // Seeds are fixed per case, so adding a case leaves the others' data unchanged. That matters: the clipped
+    // PPO losses are discontinuous, and an input with a sample right at a clip boundary can flip its branch between
+    // FlashPPO's fp16 activations and the fp32 reference, which this tolerance does not cover.
+    for (size_t i = 0; i < cases.size(); ++i) cases[i].seed = static_cast<uint32_t>(i);
+    // Every H=64 case again, on the same data, through the specialized pipeline the trainer uses.
+    const size_t generic_count = cases.size();
+    for (size_t i = 0; i < generic_count; ++i) {
+        if (cases[i].hid != 64u) continue;
+        FlashParityCase spec = cases[i];
+        spec.specialized = true;
+        cases.push_back(spec);
+    }
+    return cases;
+}
+
 static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
     // Verify SRAM-Fused FlashPPO (adv_stats_perm_p1 + flash_ppo_train_h64_f16 + flash_ppo_reduce)
     // directly against unfused FP16 PPO (gather + norm_obs + encode_train_forward + ppo_loss_grad_p1_f16 + encode_train_backward)
-    // on BOTH Discrete+Mask+Symlog+RMS AND ContinuousTanh+Symlog+RMS with shuffled perm & non-multiple-of-64 N_mb!
+    // on Discrete+Mask and ContinuousTanh, with and without obs norm + symlog, shuffled perm or contiguous minibatch.
     bool all_ok = true;
-    for (int cfg_i = 0; cfg_i < 4; ++cfg_i) {
-        const uint32_t HID     = (cfg_i < 2) ? 64u : 128u;
-        const uint32_t B       = 16u;
-        const uint32_t T       = (cfg_i % 2 == 0) ? 8u  : 9u;
-        const uint32_t MB      = (cfg_i % 2 == 0) ? 9u  : 11u; // N_mb = 72 & 99 (non-mult of 64!)
+    const std::vector<FlashParityCase> cases = flash_parity_cases();
+    CpuPpo cpu(3u, 64u);  // small chunks, so the cases' few hundred samples still spread over the threads
+    for (uint32_t cfg_i = 0; cfg_i < cases.size(); ++cfg_i) {
+        const FlashParityCase& c = cases[cfg_i];
+        const uint32_t HID     = c.hid;
+        const uint32_t B       = c.B;
+        const uint32_t T       = c.T;
+        const uint32_t MB      = c.MB;
         const uint32_t N_mb    = T * MB;
-        const uint32_t obs_dim = (cfg_i % 2 == 0) ? 37u : 18u;
-        const ActionSpec as    = (cfg_i % 2 == 0) ? ActionSpec::discrete(5u) : ActionSpec::continuous_tanh(3u);
+        const uint32_t obs_dim = c.obs_dim;
+        const ActionSpec as    = c.as;
         const uint32_t O       = as.actor_out_dim;
         const uint32_t act_str = as.action_stride();
-        const bool use_mask    = (cfg_i % 2 == 0);
+        const bool use_mask    = c.use_mask;
         const bool is_cont     = mp_is_continuous(as.action_type);
-        const uint32_t num_slices = (cfg_i % 2 == 0) ? 4u : 5u;
+        const uint32_t num_slices = c.num_slices;
 
         PufferNet net_ref, net_fl;
-        net_ref.init(ctx, obs_dim, HID, 1u, as, 0u, T, MB, 4242ULL + cfg_i, true, false, ConvSpec{}, true, 0u, ARCH_MLP, false);
-        net_fl.init (ctx, obs_dim, HID, 1u, as, 0u, T, MB, 4242ULL + cfg_i, true, false, ConvSpec{}, true, 0u, ARCH_MLP, false);
-        net_ref.has_obs_rms = true;
-        net_fl.has_obs_rms  = true;
+        net_ref.init(ctx, obs_dim, HID, 1u, as, 0u, T, MB, 4242ULL + c.seed, true, false, ConvSpec{}, c.use_symlog, 0u, ARCH_MLP, false);
+        net_fl.init (ctx, obs_dim, HID, 1u, as, 0u, T, MB, 4242ULL + c.seed, true, false, ConvSpec{}, c.use_symlog, 0u, ARCH_MLP, false);
+        net_ref.has_obs_rms = c.use_rms;
+        net_fl.has_obs_rms  = c.use_rms;
+        randomize_biases(ctx, net_ref, 31337ULL + c.seed);
+        randomize_biases(ctx, net_fl,  31337ULL + c.seed);
 
         Pcg32 rng;
-        pcg32_seed(&rng, 77777ULL + cfg_i, 31415ULL);
+        pcg32_seed(&rng, 77777ULL + c.seed, 31415ULL);
         auto rf = [&]() { return (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.7f; };
 
         for (uint32_t d = 0; d < obs_dim; ++d) {
@@ -1346,13 +1415,32 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
             net_ref.rms_mean.host_ptr[d]    = net_fl.rms_mean.host_ptr[d]    = m;
             net_ref.rms_inv_std.host_ptr[d] = net_fl.rms_inv_std.host_ptr[d] = istd;
         }
-        // Identical weights already initialized from identical seed & synced to weights_f16_arena!
+        // Identical weights (same init seed, same random biases), synced to weights_f16_arena.
 
         const uint32_t obs_pad = net_ref.obs_dim_pad;
+        // The trainer's specialized pipeline, for the cases that test it.
+        id<MTLComputePipelineState> pso_spec = nil;
+        if (c.specialized) {
+            FlashSpec spec;
+            spec.obs_dim_pad     = obs_pad;
+            spec.actor_out_dim   = O;
+            spec.minibatch       = MB;
+            spec.contiguous      = c.contiguous;
+            spec.use_obs_rms     = c.use_rms;
+            spec.use_symlog      = c.use_symlog;
+            spec.use_action_mask = use_mask;
+            spec.lane_loss       = flash_lane_loss(as);
+            pso_spec = flash_ppo_h64_specialized(ctx, spec);
+            if (!pso_spec) {
+                std::printf("  FLASHPPO SRAM PARITY [%s spec]: specialized pipeline unavailable | FAIL\n", c.label);
+                all_ok = false;
+                continue;
+            }
+        }
         Arena aux;
         Tensor obs32, obs16, actions, old_lp, old_val, dones, adv, ret, masks, perm;
         Tensor mb_act, mb_lp, mb_val, mb_dones, mb_adv, mb_ret, mb_masks;
-        Tensor adv_part, ppo_part, met_ref, met_fl;
+        Tensor adv_part, ppo_part, met_ref, met_fl, cpu_row;
         aux.reg(obs32,    {T * B, obs_pad});
         aux.reg(obs16,    {T * B, obs_pad}, sizeof(uint16_t));
         aux.reg(actions,  {T * B, act_str}, sizeof(uint32_t));
@@ -1374,12 +1462,13 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
         aux.reg(ppo_part, {128u * 21u});
         aux.reg_bytes(met_ref, sizeof(PpoMetricsBuf));
         aux.reg_bytes(met_fl,  sizeof(PpoMetricsBuf));
+        aux.reg(cpu_row, {static_cast<uint32_t>(net_fl.weights_arena.total_bytes / sizeof(float)) + 8u});
         aux.finalize(ctx.device, "flash_ppo_verify");
 
-        // Shuffled permutation of [0..B-1]
+        // Shuffled permutation of [0..B-1] (identity for a contiguous minibatch, which the fused kernel reads unpermuted)
         std::vector<uint32_t> pv(B);
         for (uint32_t b = 0; b < B; ++b) pv[b] = b;
-        for (uint32_t b = B - 1u; b > 0u; --b) {
+        for (uint32_t b = B - 1u; b > 0u && !c.contiguous; --b) {
             uint32_t j = pcg32_next(&rng) % (b + 1u);
             std::swap(pv[b], pv[j]);
         }
@@ -1399,9 +1488,17 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
             } else {
                 uint8_t* mr = masks.u8_ptr() + i * O;
                 for (uint32_t o = 0; o < O; ++o) mr[o] = 1u;
-                if (use_mask) mr[i % O] = 0u; // mask out 1 action per sample!
-                uint32_t chosen = (i + 1u) % O;
-                actions.i32_ptr()[i] = static_cast<int32_t>(chosen);
+                const uint32_t masked_out = i % O;
+                if (use_mask) mr[masked_out] = 0u; // mask out 1 action per sample!
+                // One legal action per branch (with one branch the data are as before: (i + 1) % O).
+                uint32_t off = 0;
+                for (uint32_t br = 0; br < as.action_branches; ++br) {
+                    const uint32_t bs = as.branch_sizes[br];
+                    uint32_t chosen = (i + 1u + br) % bs;
+                    if (use_mask && off + chosen == masked_out) chosen = (chosen + 1u) % bs;
+                    actions.i32_ptr()[i * act_str + br] = static_cast<int32_t>(chosen);
+                    off += bs;
+                }
             }
         }
 
@@ -1416,12 +1513,31 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
         pp.ent_coef        = 0.02f;
         pp.grad_scale      = 1.0f;
         pp.use_action_mask = use_mask ? 1u : 0u;
-        pp.use_symlog      = 1u;
+        pp.use_symlog      = c.use_symlog ? 1u : 0u;
         pp.kl_coef         = 0.0f;
         for (uint32_t k = 0; k < MAX_ACT_BRANCHES; ++k) pp.branch_sizes[k] = as.branch_sizes[k];
 
-        const uint32_t mb_off = 3u; // non-zero minibatch offset inside perm!
+        const uint32_t mb_off = c.mb_off; // minibatch offset inside perm
         const uint32_t padded_params = static_cast<uint32_t>(net_fl.weights_arena.total_bytes / sizeof(float));
+            FlashPpoParams fp{};
+            fp.B_total       = B;
+            fp.MB            = MB;
+            fp.mb_offset     = mb_off;
+            fp.obs_dim       = obs_dim;
+            fp.obs_dim_pad   = obs_pad;
+            fp.use_obs_rms   = c.use_rms ? 1u : 0u;
+            fp.contiguous    = c.contiguous ? 1u : 0u;
+            fp.num_slices    = num_slices;
+            fp.padded_params = padded_params;
+            fp.w_enc_off     = static_cast<uint32_t>(net_fl.W_enc.offset_bytes           >> 2u);
+            fp.b_enc_off     = static_cast<uint32_t>(net_fl.b_enc.offset_bytes           >> 2u);
+            fp.w_blk_off     = static_cast<uint32_t>(net_fl.layers[0].W_blk.offset_bytes >> 2u);
+            fp.b_blk_off     = static_cast<uint32_t>(net_fl.layers[0].b_blk.offset_bytes >> 2u);
+            fp.w_act_off     = static_cast<uint32_t>(net_fl.W_actor.offset_bytes         >> 2u);
+            fp.b_act_off     = static_cast<uint32_t>(net_fl.b_actor.offset_bytes         >> 2u);
+            fp.w_crt_off     = static_cast<uint32_t>(net_fl.W_critic.offset_bytes        >> 2u);
+            fp.b_crt_off     = static_cast<uint32_t>(net_fl.b_critic.offset_bytes        >> 2u);
+            fp.log_std_off   = static_cast<uint32_t>(net_fl.log_std.offset_bytes         >> 2u);
 
         @autoreleasepool {
             id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
@@ -1436,7 +1552,7 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
                 dispatch_1d(enc, ctx.pso("cast_f32_to_f16"), cnt);
 
                 // --- Reference Unfused FP16 PPO ---
-                GatherParams gp{T, B, MB, obs_dim, obs_pad, HID, 1u, mb_off, act_str, 1u, O, 0u};
+                GatherParams gp{T, B, MB, obs_dim, obs_pad, HID, 1u, mb_off, act_str, c.use_rms ? 1u : 0u, O, 0u};
                 [enc setBuffer:obs16.buf               offset:obs16.offset_bytes               atIndex:0];
                 [enc setBuffer:perm.buf                offset:perm.offset_bytes                atIndex:1];
                 [enc setBuffer:net_ref.t_obs.buf       offset:net_ref.t_obs.offset_bytes       atIndex:2];
@@ -1513,26 +1629,6 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
 
             // --- SRAM-Fused FlashPPO ---
             {
-                FlashPpoParams fp{};
-                fp.B_total       = B;
-                fp.MB            = MB;
-                fp.mb_offset     = mb_off;
-                fp.obs_dim       = obs_dim;
-                fp.obs_dim_pad   = obs_pad;
-                fp.use_obs_rms   = 1u;
-                fp.contiguous    = 0u;
-                fp.num_slices    = num_slices;
-                fp.padded_params = padded_params;
-                fp.w_enc_off     = static_cast<uint32_t>(net_fl.W_enc.offset_bytes           >> 2u);
-                fp.b_enc_off     = static_cast<uint32_t>(net_fl.b_enc.offset_bytes           >> 2u);
-                fp.w_blk_off     = static_cast<uint32_t>(net_fl.layers[0].W_blk.offset_bytes >> 2u);
-                fp.b_blk_off     = static_cast<uint32_t>(net_fl.layers[0].b_blk.offset_bytes >> 2u);
-                fp.w_act_off     = static_cast<uint32_t>(net_fl.W_actor.offset_bytes         >> 2u);
-                fp.b_act_off     = static_cast<uint32_t>(net_fl.b_actor.offset_bytes         >> 2u);
-                fp.w_crt_off     = static_cast<uint32_t>(net_fl.W_critic.offset_bytes        >> 2u);
-                fp.b_crt_off     = static_cast<uint32_t>(net_fl.b_critic.offset_bytes        >> 2u);
-                fp.log_std_off   = static_cast<uint32_t>(net_fl.log_std.offset_bytes         >> 2u);
-
                 id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
                 [enc setBuffer:adv.buf      offset:adv.offset_bytes      atIndex:0];
                 [enc setBuffer:perm.buf     offset:perm.offset_bytes     atIndex:1];
@@ -1561,13 +1657,15 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
                 [enc setBuffer:net_fl.t_dw_partials.buf     offset:net_fl.t_dw_partials.offset_bytes     atIndex:13];
                 [enc setBytes:&fp length:sizeof(fp) atIndex:14];
                 [enc setBytes:&pp length:sizeof(pp) atIndex:15];
-                dispatch_groups(enc, ctx.pso(net_fl.flash_ppo_kernel()), num_slices, net_fl.flash_ppo_threads());
+                dispatch_groups(enc, c.specialized ? pso_spec : ctx.pso(net_fl.flash_ppo_kernel()), num_slices,
+                                net_fl.flash_ppo_threads());
 
                 [enc setBuffer:net_fl.t_dw_partials.buf offset:net_fl.t_dw_partials.offset_bytes atIndex:0];
                 [enc setBuffer:net_fl.grads_arena.buf   offset:0                                  atIndex:1];
                 [enc setBuffer:met_fl.buf               offset:met_fl.offset_bytes               atIndex:2];
                 [enc setBytes:&fp length:sizeof(fp) atIndex:3];
                 [enc setBytes:&pp length:sizeof(pp) atIndex:4];
+                [enc setBuffer:net_fl.t_dw_partials.buf offset:net_fl.t_dw_partials.offset_bytes atIndex:5];
                 dispatch_1d(enc, ctx.pso("flash_ppo_reduce"), padded_params + 1u, 256u);
                 [enc endEncoding];
             }
@@ -1601,8 +1699,145 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
 
         bool ok = (rel_l2 < 3e-3) && (max_abs < 3e-3) && (met_diff < 3e-3);
         all_ok &= ok;
-        std::printf("  FLASHPPO SRAM PARITY [H=%u %s N=%u rms+symlog+perm]: grad_relL2=%.3e | max_abs=%.3e | met_diff=%.3e | %s\n",
-                    HID, as.describe().c_str(), N_mb, rel_l2, max_abs, met_diff, ok ? "PASS" : "FAIL");
+        std::printf("  FLASHPPO SRAM PARITY [H=%u %s N=%u %s%s]: grad_relL2=%.3e | max_abs=%.3e | met_diff=%.3e | %s\n",
+                    HID, as.describe().c_str(), N_mb, c.label, c.specialized ? " spec" : "", rel_l2, max_abs, met_diff,
+                    ok ? "PASS" : "FAIL");
+
+        // The minibatch split between FlashPPO and CpuPpo, whose row flash_ppo_reduce adds: all of it on the CPU,
+        // then a tile-aligned split like the trainer's, about 60% on the GPU. Each must match the reference as
+        // FlashPPO alone does. The adv stats are the ones the FlashPPO run above left in met_fl.
+        auto cpu_job = [&](uint32_t N_gpu, float* row) {
+            CpuPpoJob job;
+            job.obs          = obs16.ptr<uint16_t>();
+            job.actions      = actions.raw_ptr;
+            job.old_logprobs = old_lp.host_ptr;
+            job.old_values   = old_val.host_ptr;
+            job.advantages   = adv.host_ptr;
+            job.returns      = ret.host_ptr;
+            job.masks        = masks.u8_ptr();
+            job.perm         = perm.u32_ptr();
+            job.weights      = reinterpret_cast<const float*>([net_fl.weights_arena.buf contents]);
+            job.rms_mean     = net_fl.rms_mean.host_ptr;
+            job.rms_inv_std  = net_fl.rms_inv_std.host_ptr;
+            job.metrics      = met_fl.ptr<PpoMetricsBuf>();
+            job.fp           = fp;
+            job.pp           = pp;
+            job.hidden       = HID;
+            job.n_begin      = N_gpu;
+            job.n_end        = N_mb;
+            job.partial      = row;
+            return job;
+        };
+        auto encode_flash_part = [&](id<MTLComputeCommandEncoder> enc, uint32_t N_gpu) {
+            PpoLossParams pp_gpu = pp;
+            pp_gpu.N = N_gpu;
+            [enc setBuffer:obs16.buf                    offset:obs16.offset_bytes                    atIndex:0];
+            [enc setBuffer:actions.buf                  offset:actions.offset_bytes                  atIndex:1];
+            [enc setBuffer:old_lp.buf                   offset:old_lp.offset_bytes                   atIndex:2];
+            [enc setBuffer:old_val.buf                  offset:old_val.offset_bytes                  atIndex:3];
+            [enc setBuffer:adv.buf                      offset:adv.offset_bytes                      atIndex:4];
+            [enc setBuffer:ret.buf                      offset:ret.offset_bytes                      atIndex:5];
+            [enc setBuffer:masks.buf                    offset:masks.offset_bytes                    atIndex:6];
+            [enc setBuffer:perm.buf                     offset:perm.offset_bytes                     atIndex:7];
+            [enc setBuffer:net_fl.weights_f16_arena.buf offset:0                                     atIndex:8];
+            [enc setBuffer:net_fl.weights_arena.buf     offset:0                                     atIndex:9];
+            [enc setBuffer:net_fl.rms_mean.buf          offset:net_fl.rms_mean.offset_bytes          atIndex:10];
+            [enc setBuffer:net_fl.rms_inv_std.buf       offset:net_fl.rms_inv_std.offset_bytes       atIndex:11];
+            [enc setBuffer:met_fl.buf                   offset:met_fl.offset_bytes                   atIndex:12];
+            [enc setBuffer:net_fl.t_dw_partials.buf     offset:net_fl.t_dw_partials.offset_bytes     atIndex:13];
+            [enc setBytes:&fp length:sizeof(fp) atIndex:14];
+            [enc setBytes:&pp_gpu length:sizeof(pp_gpu) atIndex:15];
+            dispatch_groups(enc, c.specialized ? pso_spec : ctx.pso(net_fl.flash_ppo_kernel()), num_slices,
+                            net_fl.flash_ppo_threads());
+        };
+        auto encode_reduce_with_cpu = [&](id<MTLComputeCommandEncoder> enc, id<MTLBuffer> row_buf, size_t row_off) {
+            FlashPpoParams fp_split = fp;
+            fp_split.cpu_slices = 1u;
+            [enc setBuffer:net_fl.t_dw_partials.buf offset:net_fl.t_dw_partials.offset_bytes atIndex:0];
+            [enc setBuffer:net_fl.grads_arena.buf   offset:0                                  atIndex:1];
+            [enc setBuffer:met_fl.buf               offset:met_fl.offset_bytes               atIndex:2];
+            [enc setBytes:&fp_split length:sizeof(fp_split) atIndex:3];
+            [enc setBytes:&pp length:sizeof(pp) atIndex:4];
+            [enc setBuffer:row_buf                  offset:row_off                           atIndex:5];
+            dispatch_1d(enc, ctx.pso("flash_ppo_reduce"), padded_params + 1u, 256u);
+        };
+        auto check_split = [&](const char* how, uint32_t N_gpu) {
+            double sq_d = 0.0, max_d = 0.0;
+            for (uint32_t i = 0; i < padded_params; ++i) {
+                double d = static_cast<double>(g_fl[i]) - static_cast<double>(g_ref[i]);
+                sq_d  += d * d;
+                max_d  = std::max(max_d, std::fabs(d));
+            }
+            const double rel_s = std::sqrt(sq_d) / std::max(std::sqrt(sq_ref), 1e-12);
+            const double met_s = std::max({
+                std::fabs(static_cast<double>(mf->pg_loss   - mr->pg_loss)),
+                std::fabs(static_cast<double>(mf->vf_loss   - mr->vf_loss)),
+                std::fabs(static_cast<double>(mf->ent_loss  - mr->ent_loss)),
+                std::fabs(static_cast<double>(mf->approx_kl - mr->approx_kl)),
+                std::fabs(static_cast<double>(mf->clipfrac  - mr->clipfrac))
+            });
+            const bool ok_s = (rel_s < 3e-3) && (max_d < 3e-3) && (met_s < 3e-3);
+            all_ok &= ok_s;
+            std::printf("  FLASHPPO+CPU %s [H=%u %s N=%u %s%s, CPU %u-%u]: grad_relL2=%.3e | max_abs=%.3e | met_diff=%.3e | %s\n",
+                        how, HID, as.describe().c_str(), N_mb, c.label, c.specialized ? " spec" : "", N_gpu, N_mb, rel_s,
+                        max_d, met_s, ok_s ? "PASS" : "FAIL");
+        };
+        const uint32_t split_gpu = std::min(N_mb, ((N_mb * 3u / 5u) / 32u) * 32u);
+        for (const uint32_t N_gpu : {0u, split_gpu}) {
+            cpu.run(cpu_job(N_gpu, cpu_row.host_ptr));
+            @autoreleasepool {
+                id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                encode_flash_part(enc, N_gpu);
+                encode_reduce_with_cpu(enc, cpu_row.buf, cpu_row.offset_bytes);
+                [enc endEncoding];
+                [cmd commit];
+                [cmd waitUntilCompleted];
+            }
+            check_split("PARITY", N_gpu);
+        }
+
+        // The same split through CpuPpoShare, as the trainer runs it: a buffer that ends with the ready signal, the
+        // GPU's part in its own buffer, and the reduce in a buffer the share commits once the CPU's row is written.
+        // The first buffer is held until the reduce has been handed over, so a reduce committed without waiting for
+        // the CPU would run before the CPU even sees the ready signal. The job's permutation is a scratch copy, zeroed
+        // once submitted: the share must keep its own copy (a deferred job outlives the trainer's buffer).
+        {
+            std::memset([net_fl.grads_arena.buf contents], 0, static_cast<size_t>(padded_params) * sizeof(float));
+            CpuPpoShare share(ctx.device, padded_params + 8u, 2u, 0.4f);
+            CpuPpoJob job = cpu_job(split_gpu, share.row());
+            std::vector<uint32_t> scratch_perm(job.perm, job.perm + fp.mb_offset + fp.MB);
+            job.perm = scratch_perm.data();
+            const uint64_t v = share.submit(job, CpuShareKind::Sync, scratch_perm.data() + fp.mb_offset, fp.MB);
+            std::fill(scratch_perm.begin(), scratch_perm.end(), 0u);
+            @autoreleasepool {
+                id<MTLSharedEvent> gate = [ctx.device newSharedEvent];
+                id<MTLCommandBuffer> inputs = [ctx.queue commandBuffer];
+                [inputs encodeWaitForEvent:gate value:1u];
+                id<MTLBlitCommandEncoder> blit = [inputs blitCommandEncoder];  // GPU work after the gate, so the
+                [blit fillBuffer:net_fl.t_dw_partials.buf                       // buffers behind follow without a gap
+                           range:NSMakeRange(net_fl.t_dw_partials.offset_bytes, 4096u) value:0u];
+                [blit endEncoding];
+                [inputs encodeSignalEvent:share.ready_event() value:v];
+                [inputs commit];
+                id<MTLCommandBuffer> gpu_part = [ctx.queue commandBuffer];
+                id<MTLComputeCommandEncoder> enc = [gpu_part computeCommandEncoder];
+                encode_flash_part(enc, split_gpu);
+                [enc endEncoding];
+                share.set_gpu_part(v, gpu_part, split_gpu);
+                [gpu_part commit];
+                id<MTLCommandBuffer> reduce = [ctx.queue commandBuffer];
+                [reduce enqueue];
+                enc = [reduce computeCommandEncoder];
+                encode_reduce_with_cpu(enc, share.row_buffer(), 0u);
+                [enc endEncoding];
+                share.commit_after(v, reduce);
+                gate.signaledValue = 1u;
+                share.wait_committed(v);
+                [reduce waitUntilCompleted];
+            }
+            check_split("SHARE", split_gpu);
+        }
     }
     return all_ok;
 }

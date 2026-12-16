@@ -1,0 +1,17 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'breakout': arch=mlp(L=1,H=64) | obs=37 (mlp) | action=discrete(3) | agents/env=1 | obs_rms=off | symlog=off
+[metalpuffer] CPU share: 9 CPU threads train part of each FlashPPO minibatch (auto-balanced; the first minibatch's part one iteration late)
+[    1/  916] steps=  262144 | sps= 22633660 (r=3.79 g=0.07 t=7.18 s=0.50 ms) | ret= -1.000 len= 27.3 | pg= 0.0612 vf= 0.1169 ent=1.098 kl=0.0009 cf=0.000 gn=1.26 lr=3.0e-03
+[   95/  916] steps=24903680 | sps= 48294701 (r=2.37 g=0.07 t=2.81 s=0.00 ms) | ret=  3.236 len=225.4 | pg= 0.0012 vf= 0.0905 ent=0.950 kl=0.0022 cf=0.006 gn=0.09 lr=2.7e-03
+[  191/  916] steps=50069504 | sps= 49084769 (r=2.46 g=0.07 t=2.77 s=0.01 ms) | ret= 13.941 len=707.8 | pg=-0.0004 vf= 0.0523 ent=0.961 kl=0.0058 cf=0.073 gn=0.35 lr=2.4e-03
+[  285/  916] steps=74711040 | sps= 49077680 (r=2.44 g=0.08 t=2.82 s=0.00 ms) | ret= 18.520 len=908.0 | pg=-0.0023 vf= 0.0329 ent=0.933 kl=0.0002 cf=0.000 gn=0.04 lr=2.1e-03
+[  379/  916] steps=99352576 | sps= 49066800 (r=2.44 g=0.07 t=2.83 s=0.01 ms) | ret= 19.586 len=955.9 | pg=-0.0010 vf= 0.0307 ent=0.974 kl=0.0043 cf=0.043 gn=0.15 lr=1.8e-03
+[  472/  916] steps=123731968 | sps= 48958679 (r=2.47 g=0.07 t=2.85 s=0.00 ms) | ret= 19.773 len=958.8 | pg= 0.0022 vf= 0.0296 ent=0.967 kl=0.0002 cf=0.000 gn=0.05 lr=1.5e-03
+[  565/  916] steps=148111360 | sps= 48857858 (r=2.44 g=0.08 t=2.91 s=0.01 ms) | ret= 20.088 len=966.8 | pg=-0.0005 vf= 0.0263 ent=0.969 kl=0.0002 cf=0.000 gn=0.05 lr=1.2e-03
+[  656/  916] steps=171966464 | sps= 48664227 (r=2.53 g=0.07 t=2.99 s=0.20 ms) | ret= 20.508 len=972.2 | pg= 0.0007 vf= 0.0265 ent=0.945 kl=0.0015 cf=0.012 gn=0.05 lr=8.5e-04
+[  747/  916] steps=195821568 | sps= 48487478 (r=2.58 g=0.07 t=2.88 s=0.00 ms) | ret= 20.436 len=975.5 | pg= 0.0003 vf= 0.0241 ent=0.930 kl=0.0007 cf=0.001 gn=0.04 lr=5.6e-04
+[  837/  916] steps=219414528 | sps= 48295876 (r=2.57 g=0.07 t=2.97 s=0.01 ms) | ret= 20.434 len=984.9 | pg= 0.0043 vf= 0.0256 ent=0.954 kl=0.0002 cf=0.000 gn=0.03 lr=2.6e-04
+[  916/  916] steps=240123904 | sps= 48150707 (r=2.59 g=0.07 t=3.18 s=0.00 ms) | ret= 20.203 len=970.8 | pg=-0.0002 vf= 0.0247 ent=0.950 kl=0.0000 cf=0.000 gn=0.03 lr=6.0e-05
+[metalpuffer] Wrote structured JSONL metrics to final_s11_C_1.jsonl
+
+[metalpuffer] Finished breakout (gpu-mlp-fp16): steps=240123904 | time=4.99s | Total SPS=48150707 | Trained SPS=48150707 | final_ep_return=20.203 (peak=20.676) | ep_len=970.8 | approx_kl=0.00000 | NaNs=NO

@@ -1,0 +1,33 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'duel_arena': arch=mlp(L=1,H=64) | obs=14 (mlp) | action=discrete(5)+mask | agents/env=2 | obs_rms=off | symlog=off | SELF-PLAY LEAGUE
+[metalpuffer] CPU share: 9 CPU threads train part of each FlashPPO minibatch (auto-balanced; the first minibatch's part one iteration late)
+[    1/ 2289] steps=  131072 | sps= 26694457 (r=2.01 g=0.04 t=1.83 s=1.02 ms) | ret=  0.071 len= 14.4 | pg=-0.0010 vf= 0.4127 ent=1.475 kl=0.0000 cf=0.000 gn=0.03 lr=3.0e-03 | elo=1000(p=1,#0) | win_rate=0.512 | ko_rate=1.000
+[  246/ 2289] steps=32243712 | sps= 63606129 (r=1.22 g=0.04 t=0.87 s=0.04 ms) | ret=  0.601 len= 18.8 | pg= 0.0089 vf= 0.4529 ent=0.243 kl=0.0007 cf=0.006 gn=0.32 lr=2.7e-03 | elo=1387(p=12,#11) | win_rate=0.599 | ko_rate=0.998
+[  497/ 2289] steps=65142784 | sps= 64639044 (r=1.07 g=0.04 t=0.91 s=0.05 ms) | ret= -0.058 len= 15.1 | pg= 0.0093 vf= 0.3826 ent=0.184 kl=0.0005 cf=0.005 gn=0.54 lr=2.3e-03 | elo=1465(p=12,#11) | win_rate=0.490 | ko_rate=1.000
+[  749/ 2289] steps=98172928 | sps= 65033307 (r=1.12 g=0.04 t=0.82 s=0.03 ms) | ret= -0.088 len= 13.1 | pg=-0.0033 vf= 0.4940 ent=0.179 kl=0.0005 cf=0.005 gn=0.24 lr=2.0e-03 | elo=1601(p=12,#1) | win_rate=0.485 | ko_rate=1.000
+[ 1000/ 2289] steps=131072000 | sps= 65145595 (r=1.09 g=0.04 t=0.85 s=0.26 ms) | ret=  0.046 len= 20.0 | pg= 0.0021 vf= 0.3535 ent=0.183 kl=0.0004 cf=0.003 gn=0.25 lr=1.7e-03 | elo=1661(p=12,#5) | win_rate=0.508 | ko_rate=1.000
+[ 1248/ 2289] steps=163577856 | sps= 65119833 (r=1.10 g=0.04 t=0.90 s=0.08 ms) | ret=  0.299 len= 17.9 | pg=-0.0102 vf= 0.5054 ent=0.179 kl=0.0007 cf=0.006 gn=0.82 lr=1.4e-03 | elo=1729(p=12,#2) | win_rate=0.550 | ko_rate=1.000
+[ 1501/ 2289] steps=196739072 | sps= 65285622 (r=1.07 g=0.05 t=0.85 s=0.03 ms) | ret=  0.213 len= 14.5 | pg= 0.0310 vf= 0.5539 ent=0.149 kl=0.0001 cf=0.001 gn=1.61 lr=1.0e-03 | elo=1873(p=12,#10) | win_rate=0.534 | ko_rate=1.000
+[ 1751/ 2289] steps=229507072 | sps= 65284806 (r=1.12 g=0.04 t=0.83 s=0.04 ms) | ret=  0.240 len= 19.2 | pg=-0.0038 vf= 0.4138 ent=0.165 kl=0.0001 cf=0.001 gn=0.17 lr=7.1e-04 | elo=1908(p=12,#11) | win_rate=0.540 | ko_rate=1.000
+[ 2003/ 2289] steps=262537216 | sps= 65357878 (r=1.12 g=0.04 t=0.83 s=0.04 ms) | ret=  0.507 len= 12.2 | pg= 0.0037 vf= 0.4801 ent=0.149 kl=0.0001 cf=0.000 gn=0.72 lr=3.8e-04 | elo=2071(p=12,#9) | win_rate=0.584 | ko_rate=1.000
+[ 2253/ 2289] steps=295305216 | sps= 65376567 (r=1.09 g=0.03 t=0.90 s=0.03 ms) | ret=  3.033 len= 17.4 | pg=-0.0574 vf= 0.9542 ent=0.158 kl=0.0000 cf=0.000 gn=4.54 lr=6.0e-05 | elo=2113(p=12,#0) | win_rate=0.999 | ko_rate=1.000
+[ 2289/ 2289] steps=300023808 | sps= 65381116 (r=1.07 g=0.03 t=0.93 s=0.02 ms) | ret=  0.008 len= 14.8 | pg= 0.0008 vf= 0.4332 ent=0.141 kl=0.0000 cf=0.000 gn=0.46 lr=6.0e-05 | elo=2122(p=12,#8) | win_rate=0.501 | ko_rate=1.000
+[cpu-share] sync: 2288 jobs: share 0.102 | CPU 0.200 ms, GPU part 0.509 ms per job | CPU starts 60.2 us after the GPU part, commits 247.4 us before it ends | GPU waited in 94 jobs, 2.3 us per job on average (0 of them handed over after the CPU was done) | lead target 256 us
+[cpu-share] lag: 2287 jobs: share 0.623 | CPU 0.838 ms, GPU part 0.240 ms per job | CPU starts -948.5 us after the GPU part, commits 348.4 us before it ends | GPU waited in 97 jobs, 4.1 us per job on average (0 of them handed over after the CPU was done) | lead target 335 us
+[profile] GPU time per iteration over 2286 iterations (62 encoders/iter; samples at encoder boundaries, 1 GPU tick = 1.000 ns):
+[profile]   flash_ppo         0.749 ms/iter  39.2%
+[profile]   rollout_net       0.459 ms/iter  24.0%
+[profile]   rollout_opp       0.455 ms/iter  23.9%
+[profile]   env_step          0.116 ms/iter   6.1%
+[profile]   gae               0.034 ms/iter   1.8%
+[profile]   flash_reduce      0.027 ms/iter   1.4%
+[profile]   rollout_boot      0.021 ms/iter   1.1%
+[profile]   adv_stats         0.018 ms/iter   1.0%
+[profile]   grad_norm         0.010 ms/iter   0.5%
+[profile]   adamw             0.009 ms/iter   0.4%
+[profile]   rollout_copy      0.008 ms/iter   0.4%
+[profile]   opp_sync          0.002 ms/iter   0.1%
+[profile] sum    1.908 ms/iter | command buffers    2.000 ms/iter | coverage  95.4%
+[metalpuffer] Wrote structured JSONL metrics to final_B_1.jsonl
+
+[metalpuffer] Finished duel_arena (gpu-mlp-sp-fp16): steps=300023808 | time=4.59s | Total SPS=65381116 | Trained SPS=32690558 | final_ep_return=0.008 (peak=3.040) | ep_len=14.8 | approx_kl=0.00001 | NaNs=NO | Elo=2122 (pool=12) | win_rate=0.501 | ko_rate=1.000

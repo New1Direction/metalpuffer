@@ -1,0 +1,20 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'breakout': arch=mlp(L=1,H=64) | obs=37 (mlp) | action=discrete(3) | agents/env=1 | obs_rms=off | symlog=off
+[    1/  916] steps=  262144 | sps= 18343989 (r=4.19 g=0.07 t=9.39 s=0.58 ms) | ret= -1.000 len= 27.3 | pg=-0.0001 vf= 0.1522 ent=1.098 kl=0.0004 cf=0.000 gn=0.67 lr=3.0e-03
+[   71/  916] steps=18612224 | sps= 35780826 (r=2.32 g=0.06 t=4.77 s=0.01 ms) | ret=  1.367 len=138.6 | pg=-0.0009 vf= 0.0911 ent=0.981 kl=0.0007 cf=0.000 gn=0.14 lr=2.8e-03
+[  140/  916] steps=36700160 | sps= 35957939 (r=2.49 g=0.06 t=4.69 s=0.04 ms) | ret=  2.340 len=182.9 | pg=-0.0010 vf= 0.1036 ent=0.920 kl=0.0006 cf=0.000 gn=0.16 lr=2.5e-03
+[  210/  916] steps=55050240 | sps= 36102692 (r=2.39 g=0.06 t=4.75 s=0.01 ms) | ret=  4.504 len=283.8 | pg= 0.0001 vf= 0.0837 ent=0.910 kl=0.0000 cf=0.000 gn=0.14 lr=2.3e-03
+[  280/  916] steps=73400320 | sps= 36171409 (r=2.41 g=0.06 t=4.77 s=0.01 ms) | ret=  7.531 len=415.9 | pg=-0.0001 vf= 0.0670 ent=0.918 kl=0.0023 cf=0.019 gn=0.12 lr=2.1e-03
+[  349/  916] steps=91488256 | sps= 36097547 (r=2.39 g=0.06 t=4.83 s=0.05 ms) | ret= 17.143 len=846.7 | pg=-0.0004 vf= 0.0449 ent=0.968 kl=0.0010 cf=0.001 gn=0.10 lr=1.9e-03
+[  418/  916] steps=109576192 | sps= 36039513 (r=2.37 g=0.09 t=4.81 s=0.02 ms) | ret= 19.357 len=937.1 | pg=-0.0002 vf= 0.0324 ent=0.983 kl=0.0008 cf=0.000 gn=0.07 lr=1.6e-03
+[  487/  916] steps=127664128 | sps= 35990175 (r=2.68 g=0.06 t=4.67 s=0.15 ms) | ret= 19.619 len=951.0 | pg= 0.0000 vf= 0.0292 ent=0.966 kl=0.0001 cf=0.000 gn=0.07 lr=1.4e-03
+[  556/  916] steps=145752064 | sps= 35992087 (r=2.42 g=0.06 t=4.75 s=0.01 ms) | ret= 19.531 len=950.7 | pg= 0.0000 vf= 0.0285 ent=0.948 kl=0.0000 cf=0.000 gn=0.04 lr=1.2e-03
+[  626/  916] steps=164102144 | sps= 36016381 (r=2.43 g=0.06 t=4.77 s=0.01 ms) | ret= 20.033 len=973.8 | pg= 0.0001 vf= 0.0289 ent=0.904 kl=0.0005 cf=0.000 gn=0.04 lr=9.5e-04
+[  695/  916] steps=182190080 | sps= 35994533 (r=2.45 g=0.06 t=4.79 s=0.03 ms) | ret= 19.904 len=966.7 | pg=-0.0000 vf= 0.0269 ent=0.856 kl=0.0000 cf=0.000 gn=0.05 lr=7.3e-04
+[  764/  916] steps=200278016 | sps= 35965498 (r=2.51 g=0.06 t=4.79 s=0.01 ms) | ret= 20.043 len=967.9 | pg=-0.0000 vf= 0.0269 ent=0.878 kl=0.0000 cf=0.000 gn=0.03 lr=5.0e-04
+[  831/  916] steps=217841664 | sps= 35887479 (r=2.55 g=0.06 t=4.79 s=0.08 ms) | ret= 19.867 len=963.4 | pg=-0.0000 vf= 0.0276 ent=0.871 kl=0.0000 cf=0.000 gn=0.06 lr=2.8e-04
+[  900/  916] steps=235929600 | sps= 35883945 (r=2.44 g=0.06 t=4.78 s=0.03 ms) | ret= 20.076 len=962.8 | pg=-0.0000 vf= 0.0265 ent=0.865 kl=0.0000 cf=0.000 gn=0.03 lr=6.0e-05
+[  916/  916] steps=240123904 | sps= 35879883 (r=2.48 g=0.06 t=4.80 s=0.07 ms) | ret= 20.414 len=979.7 | pg=-0.0000 vf= 0.0259 ent=0.863 kl=0.0000 cf=0.000 gn=0.04 lr=6.0e-05
+[metalpuffer] Wrote structured JSONL metrics to final_s9_C_1.jsonl
+
+[metalpuffer] Finished breakout (gpu-mlp-fp16): steps=240123904 | time=6.69s | Total SPS=35879883 | Trained SPS=35879883 | final_ep_return=20.414 (peak=20.639) | ep_len=979.7 | approx_kl=0.00000 | NaNs=NO

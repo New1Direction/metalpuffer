@@ -1,0 +1,16 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'duel_arena': arch=mlp(L=1,H=64) | obs=14 (mlp) | action=discrete(5)+mask | agents/env=2 | obs_rms=off | symlog=off | SELF-PLAY LEAGUE
+[metalpuffer] CPU share: 9 CPU threads train part of each FlashPPO minibatch (auto-balanced; the first minibatch's part one iteration late)
+[    1/ 2289] steps=  131072 | sps= 29944491 (r=1.69 g=0.04 t=1.79 s=0.84 ms) | ret=  0.195 len= 14.6 | pg=-0.0036 vf= 0.4414 ent=1.475 kl=0.0000 cf=0.000 gn=0.05 lr=3.0e-03 | elo=1000(p=1,#0) | win_rate=0.532 | ko_rate=1.000
+[  285/ 2289] steps=37355520 | sps= 73940366 (r=0.92 g=0.04 t=0.73 s=0.02 ms) | ret=  0.194 len= 17.4 | pg= 0.0004 vf= 0.4547 ent=0.225 kl=0.0005 cf=0.004 gn=0.84 lr=2.6e-03 | elo=1354(p=12,#5) | win_rate=0.531 | ko_rate=0.998
+[  581/ 2289] steps=76152832 | sps= 75656315 (r=0.90 g=0.04 t=0.74 s=0.03 ms) | ret=  0.679 len= 17.0 | pg= 0.0044 vf= 0.6349 ent=0.188 kl=0.0007 cf=0.006 gn=0.29 lr=2.2e-03 | elo=1459(p=12,#11) | win_rate=0.613 | ko_rate=1.000
+[  877/ 2289] steps=114950144 | sps= 76294723 (r=0.91 g=0.04 t=0.70 s=0.02 ms) | ret=  0.165 len= 16.6 | pg=-0.0020 vf= 0.3967 ent=0.186 kl=0.0005 cf=0.005 gn=0.19 lr=1.9e-03 | elo=1575(p=12,#11) | win_rate=0.527 | ko_rate=1.000
+[ 1172/ 2289] steps=153616384 | sps= 76514415 (r=0.91 g=0.04 t=0.72 s=0.02 ms) | ret=  0.071 len= 18.8 | pg= 0.0015 vf= 0.3478 ent=0.197 kl=0.0005 cf=0.005 gn=0.41 lr=1.5e-03 | elo=1612(p=12,#11) | win_rate=0.512 | ko_rate=1.000
+[ 1467/ 2289] steps=192282624 | sps= 76671283 (r=0.93 g=0.04 t=0.74 s=0.04 ms) | ret=  0.183 len= 18.0 | pg= 0.0015 vf= 0.2921 ent=0.176 kl=0.0002 cf=0.001 gn=0.21 lr=1.1e-03 | elo=1627(p=12,#4) | win_rate=0.530 | ko_rate=1.000
+[ 1762/ 2289] steps=230948864 | sps= 76770093 (r=0.91 g=0.04 t=0.73 s=0.02 ms) | ret=  0.321 len= 15.5 | pg= 0.0023 vf= 0.5029 ent=0.155 kl=0.0001 cf=0.000 gn=0.47 lr=6.9e-04 | elo=1688(p=12,#8) | win_rate=0.554 | ko_rate=1.000
+[ 2060/ 2289] steps=270008320 | sps= 76955249 (r=0.90 g=0.04 t=0.73 s=0.02 ms) | ret=  0.111 len= 16.7 | pg=-0.0073 vf= 0.3775 ent=0.162 kl=0.0002 cf=0.001 gn=0.23 lr=3.0e-04 | elo=1804(p=12,#3) | win_rate=0.519 | ko_rate=1.000
+[ 2289/ 2289] steps=300023808 | sps= 76913371 (r=0.90 g=0.04 t=0.85 s=0.07 ms) | ret=  0.379 len= 18.5 | pg=-0.0020 vf= 0.4740 ent=0.165 kl=0.0000 cf=0.000 gn=0.29 lr=6.0e-05 | elo=1857(p=12,#3) | win_rate=0.563 | ko_rate=1.000
+[metalpuffer] Wrote structured JSONL metrics to F_s1030_B_1.jsonl
+[metalpuffer] Saved checkpoint to ckpt/F_s1030.ckpt (0.02 MB)
+
+[metalpuffer] Finished duel_arena (gpu-mlp-sp-fp16): steps=300023808 | time=3.90s | Total SPS=76913371 | Trained SPS=38456685 | final_ep_return=0.379 (peak=3.044) | ep_len=18.5 | approx_kl=0.00002 | NaNs=NO | Elo=1857 (pool=12) | win_rate=0.563 | ko_rate=1.000

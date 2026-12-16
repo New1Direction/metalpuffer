@@ -70,6 +70,18 @@ MP_INLINE bool mp_is_continuous(uint32_t t) {
 #define STATS_RING_SIZE   16384u
 #define STATS_RING_MASK   (STATS_RING_SIZE - 1u)
 
+// flash_ppo_train_h64_f16 specialization (shaders/ppo.metal, src/flash_spec.hpp): function-constant indices
+// and the bits of FLASH_FC_FLAGS.
+#define FLASH_FC_K_OBS          10
+#define FLASH_FC_O              11
+#define FLASH_FC_MB             12
+#define FLASH_FC_FLAGS          13
+#define FLASH_SPEC_CONTIGUOUS   1u
+#define FLASH_SPEC_OBS_RMS      2u
+#define FLASH_SPEC_SYMLOG       4u
+#define FLASH_SPEC_ACTION_MASK  8u
+#define FLASH_SPEC_LANE_LOSS    16u
+
 // ============================================================================
 // PCG32 Inline RNG (Bit-Exact Across C11 CPU & Metal GPU)
 // ============================================================================
@@ -260,7 +272,7 @@ typedef struct {
     uint32_t w_crt_off;
     uint32_t b_crt_off;
     uint32_t log_std_off;
-    uint32_t pad0;
+    uint32_t cpu_slices;     // 1 = flash_ppo_reduce adds CpuPpo's row (its buffer 5)
 } FlashPpoParams;
 
 typedef struct {

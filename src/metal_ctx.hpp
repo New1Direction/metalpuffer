@@ -393,6 +393,7 @@ struct RuntimeMetrics {
 
     double elapsed_sec        = 0.0;
     double total_sps          = 0.0;
+    double trained_sps        = 0.0; // counted steps the learner(s) train on, per second (self-play: half)
     double rollout_sps        = 0.0;
     double train_sps          = 0.0;
 
@@ -745,6 +746,17 @@ struct MetalCtx {
                     return false;
                 }
                 NSError* perr = nil;
+                if (fn.functionConstantsDictionary.count > 0) {
+                    // The generic pipeline of a kernel with optional function constants: none set.
+                    fn = [lib newFunctionWithName:[NSString stringWithUTF8String:kname]
+                                   constantValues:[[MTLFunctionConstantValues alloc] init]
+                                            error:&perr];
+                    if (!fn) {
+                        std::fprintf(stderr, "[metalpuffer] FATAL: Kernel '%s' without function constants: %s\n",
+                                     kname, perr ? [[perr localizedDescription] UTF8String] : "");
+                        return false;
+                    }
+                }
                 id<MTLComputePipelineState> pso = [device newComputePipelineStateWithFunction:fn error:&perr];
                 if (!pso) {
                     std::fprintf(stderr, "[metalpuffer] FATAL: Pipeline failed for '%s': %s\n",
@@ -768,6 +780,26 @@ struct MetalCtx {
             std::exit(1);
         }
         return it->second;
+    }
+
+    // Pipeline for a network kernel with uint function constants set ({index, value} pairs), compiled on demand.
+    // Returns nil, after printing why, if the kernel or its specialization is unavailable.
+    id<MTLComputePipelineState> pso_with_uint_constants(
+            const char* name, const std::vector<std::pair<uint32_t, uint32_t>>& constants) const {
+        if (!lib_nn) return nil;
+        MTLFunctionConstantValues* cv = [[MTLFunctionConstantValues alloc] init];
+        for (const auto& c : constants) {
+            const uint32_t v = c.second;
+            [cv setConstantValue:&v type:MTLDataTypeUInt atIndex:c.first];
+        }
+        NSError* err = nil;
+        id<MTLFunction> fn = [lib_nn newFunctionWithName:[NSString stringWithUTF8String:name] constantValues:cv error:&err];
+        id<MTLComputePipelineState> ps = fn ? [device newComputePipelineStateWithFunction:fn error:&err] : nil;
+        if (!ps) {
+            std::fprintf(stderr, "[metalpuffer] NOTE: specialized '%s' unavailable (%s); using the generic pipeline\n",
+                         name, err ? [[err localizedDescription] UTF8String] : "no network library");
+        }
+        return ps;
     }
 };
 

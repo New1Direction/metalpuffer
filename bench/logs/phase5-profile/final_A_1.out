@@ -1,0 +1,34 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'squared': arch=mlp(L=1,H=64) | obs=16 (mlp) | action=discrete(4) | agents/env=1 | obs_rms=off | symlog=off
+[metalpuffer] CPU share: 9 CPU threads train part of each FlashPPO minibatch (auto-balanced; the first minibatch's part one iteration late)
+[    1/ 1526] steps=  262144 | sps= 27621848 (r=2.96 g=0.07 t=5.53 s=0.92 ms) | ret=  0.878 len= 12.2 | pg= 0.1594 vf= 0.0086 ent=1.386 kl=-0.0000 cf=0.000 gn=0.09 lr=3.0e-03
+[  111/ 1526] steps=29097984 | sps= 56760989 (r=1.58 g=0.06 t=2.50 s=0.03 ms) | ret=  0.926 len=  7.4 | pg=-0.0050 vf= 0.0009 ent=0.286 kl=0.0012 cf=0.012 gn=0.03 lr=2.8e-03
+[  232/ 1526] steps=60817408 | sps= 59951893 (r=1.58 g=0.06 t=2.48 s=0.07 ms) | ret=  0.924 len=  7.6 | pg=-0.0331 vf= 0.0003 ent=0.070 kl=0.0001 cf=0.000 gn=0.04 lr=2.5e-03
+[  353/ 1526] steps=92536832 | sps= 61088682 (r=1.58 g=0.06 t=2.46 s=0.01 ms) | ret=  0.925 len=  7.5 | pg=-0.0083 vf= 0.0001 ent=0.049 kl=0.0000 cf=0.000 gn=0.01 lr=2.3e-03
+[  474/ 1526] steps=124256256 | sps= 61650590 (r=1.58 g=0.06 t=2.51 s=0.06 ms) | ret=  0.925 len=  7.5 | pg= 0.0080 vf= 0.0001 ent=0.026 kl=0.0000 cf=0.001 gn=0.01 lr=2.1e-03
+[  594/ 1526] steps=155713536 | sps= 61815458 (r=1.59 g=0.06 t=2.53 s=0.03 ms) | ret=  0.924 len=  7.6 | pg= 0.0107 vf= 0.0001 ent=0.009 kl=0.0000 cf=0.001 gn=0.01 lr=1.8e-03
+[  712/ 1526] steps=186646528 | sps= 61771960 (r=1.69 g=0.06 t=2.53 s=0.03 ms) | ret=  0.925 len=  7.5 | pg=-0.0006 vf= 0.0000 ent=0.007 kl=0.0000 cf=0.000 gn=0.00 lr=1.6e-03
+[  830/ 1526] steps=217579520 | sps= 61741425 (r=1.61 g=0.06 t=2.63 s=0.02 ms) | ret=  0.925 len=  7.5 | pg= 0.0015 vf= 0.0000 ent=0.003 kl=0.0000 cf=0.000 gn=0.01 lr=1.4e-03
+[  946/ 1526] steps=247988224 | sps= 61571533 (r=1.69 g=0.06 t=2.65 s=0.02 ms) | ret=  0.925 len=  7.5 | pg=-0.0405 vf= 0.0000 ent=0.010 kl=0.0000 cf=0.000 gn=0.02 lr=1.1e-03
+[ 1061/ 1526] steps=278134784 | sps= 61427411 (r=1.68 g=0.06 t=2.60 s=0.01 ms) | ret=  0.925 len=  7.5 | pg= 0.0134 vf= 0.0000 ent=0.004 kl=0.0000 cf=0.000 gn=0.01 lr=9.2e-04
+[ 1176/ 1526] steps=308281344 | sps= 61301765 (r=1.67 g=0.06 t=2.61 s=0.16 ms) | ret=  0.926 len=  7.4 | pg= 0.0091 vf= 0.0000 ent=0.007 kl=0.0000 cf=0.000 gn=0.01 lr=6.9e-04
+[ 1291/ 1526] steps=338427904 | sps= 61169423 (r=1.71 g=0.06 t=2.62 s=0.02 ms) | ret=  0.925 len=  7.5 | pg=-0.0028 vf= 0.0000 ent=0.006 kl=0.0000 cf=0.000 gn=0.00 lr=4.6e-04
+[ 1405/ 1526] steps=368312320 | sps= 61026698 (r=1.71 g=0.07 t=2.64 s=0.31 ms) | ret=  0.925 len=  7.5 | pg=-0.0093 vf= 0.0000 ent=0.017 kl=0.0000 cf=0.000 gn=0.01 lr=2.4e-04
+[ 1519/ 1526] steps=398196736 | sps= 60918876 (r=1.71 g=0.06 t=2.64 s=0.01 ms) | ret=  0.926 len=  7.4 | pg= 0.0011 vf= 0.0000 ent=0.011 kl=0.0000 cf=0.000 gn=0.01 lr=6.0e-05
+[ 1526/ 1526] steps=400031744 | sps= 60896751 (r=1.71 g=0.06 t=2.90 s=0.01 ms) | ret=  0.924 len=  7.6 | pg= 0.0007 vf= 0.0000 ent=0.010 kl=0.0000 cf=0.000 gn=0.00 lr=6.0e-05
+[cpu-share] lag: 1523 jobs: share 0.407 | CPU 3.667 ms, GPU part 2.505 ms per job | CPU starts -1640.1 us after the GPU part, commits 475.5 us before it ends | GPU waited in 72 jobs, 9.3 us per job on average (0 of them handed over after the CPU was done) | lead target 449 us
+[profile] GPU time per iteration over 1523 iterations (40 encoders/iter; samples at encoder boundaries, 1 GPU tick = 1.000 ns):
+[profile]   flash_ppo         2.503 ms/iter  58.8%
+[profile]   rollout_net       1.398 ms/iter  32.9%
+[profile]   env_step          0.172 ms/iter   4.0%
+[profile]   rollout_boot      0.073 ms/iter   1.7%
+[profile]   gae               0.061 ms/iter   1.4%
+[profile]   flash_reduce      0.017 ms/iter   0.4%
+[profile]   adv_stats         0.012 ms/iter   0.3%
+[profile]   rollout_copy      0.010 ms/iter   0.2%
+[profile]   grad_norm         0.005 ms/iter   0.1%
+[profile]   adamw             0.004 ms/iter   0.1%
+[profile] sum    4.255 ms/iter | command buffers    4.289 ms/iter | coverage  99.2%
+[metalpuffer] Wrote structured JSONL metrics to final_A_1.jsonl
+
+[metalpuffer] Finished squared (gpu-mlp-fp16): steps=400031744 | time=6.57s | Total SPS=60896751 | Trained SPS=60896751 | final_ep_return=0.924 (peak=0.927) | ep_len=7.6 | approx_kl=0.00000 | NaNs=NO

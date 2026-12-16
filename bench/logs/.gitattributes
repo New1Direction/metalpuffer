@@ -1,0 +1,4 @@
+*.out linguist-generated=true
+*.csv linguist-generated=true
+*.log linguist-generated=true
+*.gz linguist-generated=true

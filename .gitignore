@@ -12,3 +12,7 @@ sweeps/
 
 # macOS
 .DS_Store
+
+# Python benchmark helpers
+__pycache__/
+*.py[cod]

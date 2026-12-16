@@ -1,0 +1,31 @@
+96 jobs, 0 already done, 96 to run
+finished: 96 ok, 0 failed
+96 jobs, 0 already done, 96 to run
+finished: 96 ok, 0 failed
+96 evals: sequential 10 s, 3 workers 6 s
+parallel results differ from sequential; running sequentially
+1152 jobs, 0 already done, 1152 to run
+500/1152 done
+1000/1152 done
+finished: 1152 ok, 0 failed
+9120 jobs, 0 already done, 9120 to run
+500/9120 done
+1000/9120 done
+1500/9120 done
+2000/9120 done
+2500/9120 done
+3000/9120 done
+3500/9120 done
+4000/9120 done
+4500/9120 done
+5000/9120 done
+5500/9120 done
+6000/9120 done
+6500/9120 done
+7000/9120 done
+7500/9120 done
+8000/9120 done
+8500/9120 done
+9000/9120 done
+finished: 9120 ok, 0 failed
+evals done
