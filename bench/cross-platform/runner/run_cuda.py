@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -52,6 +53,7 @@ VENDORED_CONFIG = XP / "reference" / "pufferlib" / "config"
 BINARY = "./puffer"  # relative to the checkout, PufferLib's working directory: it reads config/ from there
 ENGINE = "pufferlib"
 STAGES = ("doctor", "fetch", "build", "parity", "tuning", "select", "confirmatory", "archive")
+CONFIGS = ("tracks.json", "search_space.json")  # copied into each session, which reads only its copies
 
 
 def run_pufferlib_job(job: jobs.Job, tracks: dict, session_dir: Path, checkout: Path, gpu_fields: list[str],
@@ -192,7 +194,7 @@ def _run_all(job_list: list[jobs.Job], tracks: dict, out_dir: Path, fields: list
 
 def stage_tuning(session_dir: Path, args: argparse.Namespace, state: dict) -> dict:
     fields = _preflight_runs(state)
-    tracks, space = jobs.load_tracks(), search.load_space()
+    tracks, space = _configs(session_dir)
     trials = jobs.tuning_jobs(tracks, space, ENGINE)
     _run_all(trials, tracks, session_dir / "tuning", fields,
              after=lambda run_dir: finish_trial(run_dir, tracks, args.workers))
@@ -201,7 +203,7 @@ def stage_tuning(session_dir: Path, args: argparse.Namespace, state: dict) -> di
 
 def stage_select(session_dir: Path, args: argparse.Namespace, state: dict) -> dict:
     _require(state, "tuning")
-    chosen = select_tuned.select(session_dir / "tuning", ENGINE, jobs.load_tracks(), search.load_space())
+    chosen = select_tuned.select(session_dir / "tuning", ENGINE, *_configs(session_dir))
     text = json.dumps(chosen, indent=1) + "\n"
     (session_dir / "tuned_pufferlib.json").write_text(text)
     (XP / "configs" / "tuned_pufferlib.json").write_text(text)
@@ -211,7 +213,7 @@ def stage_select(session_dir: Path, args: argparse.Namespace, state: dict) -> di
 def stage_confirmatory(session_dir: Path, args: argparse.Namespace, state: dict) -> dict:
     fields = _preflight_runs(state)
     _require(state, "select")
-    tracks = jobs.load_tracks()
+    tracks, _ = _configs(session_dir)
     tuned = json.loads((session_dir / "tuned_pufferlib.json").read_text())
     job_list = jobs.confirmatory_jobs(tracks, ENGINE, tuned)
     _run_all(job_list, tracks, session_dir / "confirmatory", fields)
@@ -238,6 +240,21 @@ def stage_archive(session_dir: Path, args: argparse.Namespace, state: dict) -> d
 STAGE_FUNCTIONS = {"doctor": stage_doctor, "fetch": stage_fetch, "build": stage_build, "parity": stage_parity,
                    "tuning": stage_tuning, "select": stage_select, "confirmatory": stage_confirmatory,
                    "archive": stage_archive}
+
+
+def start_session(session_dir: Path, argv: list[str]) -> None:
+    """A new session: its record, and copies of the configuration every stage reads from here on."""
+    session_dir.mkdir(parents=True, exist_ok=True)
+    for name in CONFIGS:
+        shutil.copy2(XP / "configs" / name, session_dir / name)
+    (session_dir / "session.json").write_text(json.dumps(
+        {"engine": ENGINE, "started_utc": utc_now(), "pin": upstream.pin(), "metalpuffer_git": envinfo.git_state(REPO),
+         "configs": {name: envinfo.sha256_file(session_dir / name) for name in CONFIGS}, "argv": argv, "stages": {}},
+        indent=1))
+
+
+def _configs(session_dir: Path) -> tuple[dict, dict]:
+    return jobs.load_tracks(session_dir / "tracks.json"), search.load_space(session_dir / "search_space.json")
 
 
 def _save_stage(session_dir: Path, stage: str, result: dict) -> dict:
@@ -275,11 +292,8 @@ def main() -> int:
     session_dir = RUNS / (args.session or f"cuda-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}")
     if (session_dir / "session.json").exists() and not args.resume:
         raise SystemExit(f"{session_dir} exists: pass --resume to continue it")
-    session_dir.mkdir(parents=True, exist_ok=True)
     if not (session_dir / "session.json").exists():
-        (session_dir / "session.json").write_text(json.dumps(
-            {"engine": ENGINE, "started_utc": utc_now(), "pin": upstream.pin(),
-             "metalpuffer_git": envinfo.git_state(REPO), "argv": sys.argv[1:], "stages": {}}, indent=1))
+        start_session(session_dir, sys.argv[1:])
     else:
         record_resume(session_dir, {"git": envinfo.git_state(REPO), "argv": sys.argv[1:]})
     state = json.loads((session_dir / "session.json").read_text())

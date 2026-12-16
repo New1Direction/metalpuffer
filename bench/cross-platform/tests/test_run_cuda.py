@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from runner import jobs, run_cuda, search  # noqa: E402
+from runner import envinfo, jobs, run_cuda, search, upstream  # noqa: E402
 from test_gpusampler import FAKE_SMI  # noqa: E402
 
 VENDORED_CONFIG = run_cuda.XP / "reference" / "pufferlib" / "config"
@@ -142,6 +142,20 @@ class RunJobTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "horizn"):
             self.run_job(replace(self.job, config_args=("--train.horizn=64",)))
         self.assertFalse((self.session / "defaults-s101" / "job.json").exists())
+
+
+class StartSessionTest(unittest.TestCase):
+    def test_a_new_session_keeps_copies_and_hashes_of_its_configuration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp) / "cuda-x"
+            run_cuda.start_session(session, ["--stages", "doctor"])
+            state = json.loads((session / "session.json").read_text())
+            for name in ("tracks.json", "search_space.json"):
+                committed = run_cuda.XP / "configs" / name
+                self.assertEqual((session / name).read_bytes(), committed.read_bytes())
+                self.assertEqual(state["configs"][name], envinfo.sha256_file(committed))
+            self.assertEqual((state["engine"], state["pin"], state["stages"]), ("pufferlib", upstream.pin(), {}))
+            self.assertEqual(state["argv"], ["--stages", "doctor"])
 
 
 if __name__ == "__main__":
