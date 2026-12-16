@@ -172,6 +172,38 @@ In Track B, each trial's checkpoints are evaluated in step order, and evaluation
 first reaches the tuning threshold. Then every checkpoint but two is deleted, after its SHA-256, size and time are
 recorded. The two kept are the final checkpoint and the first to reach the threshold.
 
+### Native evaluation (plan amendment 5)
+
+The evaluator plays every policy away from home: each engine trained in its own GPU env, and the reference env
+computes with the host CPU's arithmetic. The parity harness's `--mode native` (`parity/native_eval.hpp`) measures what
+that does to each engine's scores:
+- **What it plays:** the final checkpoint of each confirmatory Track C run, in its own engine's env on its own
+  platform's GPU, under the final-score protocol. `runner/native_eval.py` runs it on the Mac, and the CUDA runner's
+  native stage on the GPU machine.
+- **Pairing:** the policy is the evaluator's CPU code, with its sampler, random draws and launch coin flips. In the
+  same process every env is also played in the reference env, so each native episode has a paired reference
+  episode, and the harness records the step after which the two copies' states first differ.
+- **Observations** reach the policy in its engine's training format: fp16 for MetalPuffer, bf16 for PufferLib.
+- **Checks while it runs:** every reference episode's reward sum must equal the score PufferLib's code logged. On the
+  machine that ran the evaluation, the reference side must reproduce the evaluator's final score, and the runner
+  stops if it does not.
+- **Its results are a sensitivity analysis.** The primary analysis still uses the evaluator.
+
+How native mode was checked (`tests/test_native_eval.py`, on the host emulation of the CUDA harness, which is
+bit-identical to the reference; `tests/test_native_eval_metal.py`, on the Mac's GPU;
+`tests/test_native_eval_runner.py`):
+- On the emulation, both sides play the same episodes, and the reference side plays exactly the evaluator's.
+- On the Mac's GPU, the reference side still plays exactly the evaluator's episodes, for a uniform policy, a random
+  PufferLib policy and a trained MetalPuffer policy, and some native episodes part from it. Each of these checks
+  failed against a deliberately broken harness: launch coin flips drawn from the wrong seed, and divergence never
+  recorded.
+- A self-test option changes one env's first action on the native side only, and exactly that env is reported to
+  part, after its first step.
+- A step cap truncates both sides. A policy with a non-finite logit has no score. Options that would change how the
+  reference plays (`--trig-sub`, `--ref-ftz`) are refused.
+- The runner plays only each run's final checkpoint, with the final-score protocol, keeps no absolute path in its
+  results, and stops when the reference side does not reproduce this machine's evaluation.
+
 ## 4. Tuning (Track B)
 
 `runner/search.py` draws each parameter of trial i from its own stream: a hash of (20261216, i, parameter name). So:
@@ -266,6 +298,9 @@ The tests also cover the cases the brief names:
 - **Plan:** the session ran exactly the jobs, and the exact commands, that the committed configuration produces.
 - **Provenance (CUDA):** the pinned commit, every vendored file, the parity gate passed in exact matched mode, and
   every run's resolved configuration.
+- **Native evaluations (amendment 5):** each played its run's final checkpoint (by SHA-256). For a Metal
+  session, its reference side must reproduce the final evaluation made on the same machine. A CUDA session's
+  reference side ran on the GPU machine's CPU, so a difference there is reported, not failed.
 - **Re-evaluation:** checkpoints are drawn at random and evaluated again on this machine. For a Metal session, every
   field but run time must match. For CUDA's Track B, every kept checkpoint is evaluated again, and the report says
   whether the tuned trial would change.

@@ -43,6 +43,9 @@ bash bench/cross-platform/run_metal.sh tuning
 python3 bench/cross-platform/runner/select_tuned.py bench/cross-platform/runs/metal/<tuning session> metalpuffer --write
 bash bench/cross-platform/run_metal.sh confirmatory
 PYTHONPATH=bench/cross-platform python3 -m runner.evaluate bench/cross-platform/runs/metal/<confirmatory session>/*/
+PYTHONPATH=bench/cross-platform python3 -m runner.native_eval \
+    bench/cross-platform/runs/metal/<confirmatory session>/defaults-*/ \
+    bench/cross-platform/runs/metal/<confirmatory session>/tuned-*/
 bash bench/cross-platform/run_metal.sh sizes
 ```
 
@@ -50,6 +53,10 @@ bash bench/cross-platform/run_metal.sh sizes
 - **Selection:** writes `configs/tuned_metalpuffer.json`.
 - **Confirmatory:** Track A, the defaults and tuned arms of Track C, then the sustained block.
 - **Evaluation:** every checkpoint, after all training has finished.
+- **Native evaluation:** plan amendment 5. Each defaults and tuned run's final checkpoint is played in the Metal port
+  on this Mac's GPU, each env paired with the reference env, and the result goes to the run's `native.json`. Run it
+  after the evaluation, not alongside it: on the machine that ran the evaluation, its reference side must reproduce
+  the evaluator's final score, and it stops if it does not.
 - **Sizes:** exploratory (plan amendment 4). Track A at hidden sizes 32, 64, 128 and 256, three seeds each, after
   everything else.
 
@@ -96,6 +103,7 @@ bash bench/cross-platform/run_cuda.sh --install-deps
 | tuning | runs Track B |
 | select | picks the tuned configuration |
 | confirmatory | runs the confirmatory runs |
+| native | plays each defaults and tuned run's final checkpoint in breakout.cu on the GPU (plan amendment 5) |
 | sizes | runs the exploratory model-size block (plan amendment 4) |
 | archive | writes SHA256SUMS and a tarball, and prints the commands that copy the session back |
 
@@ -124,6 +132,8 @@ reported as pending. `verify.py` checks a session without trusting the machine t
 - its checksums;
 - that it ran exactly the planned jobs and commands;
 - for CUDA, its provenance;
+- that each native evaluation (amendment 5) played its run's final checkpoint, and, for a Metal session, that its
+  reference side reproduces the final evaluation;
 - a sample of evaluations, rerun here.
 
 ### Parity
