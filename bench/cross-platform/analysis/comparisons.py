@@ -237,6 +237,7 @@ def describe_engine(runs: Sequence[Run], n_boot: int = N_BOOT, seed: int = 0) ->
                      "rates": {m: _one_sample([getattr(r, m) for r in group], n_boot, seed)
                                for m in THROUGHPUT_METRICS},
                      "final_score": _one_sample([r.final_score for r in group], n_boot, seed),
+                     "train_return_end": _one_sample([r.train_return_end for r in group], n_boot, seed),
                      "native": _describe_native(group, n_boot, seed),
                      "thresholds": [summarize_threshold(group, t) for t in PRIMARY_THRESHOLDS + SECONDARY_THRESHOLDS]
                      if any(r.checkpoints for r in group) else [],

@@ -36,7 +36,7 @@ def write_metal_log(run_dir: Path, iters: int = 20, dt: float = 0.5, nan_from: i
     for i in range(1, iters + 1):
         loss = "nan" if nan_from is not None and i >= nan_from else "0.5"
         lines.append(f'{{"iter":{i},"steps":{i * BATCH},"elapsed_s":{i * dt:.4f},"sps":{BATCH / dt:.1f},'
-                     f'"rollout_ms":100.0,"train_ms":{300.0 + i},"vf_loss":{loss}}}')
+                     f'"rollout_ms":100.0,"train_ms":{300.0 + i},"vf_loss":{loss},"ep_return":{0.25 * i}}}')
     (run_dir / "train.jsonl").write_text("\n".join(lines) + "\n")
 
 
@@ -113,6 +113,9 @@ class MetalRunTest(unittest.TestCase):
         t, event = run.time_to(50.0, secondary=True)
         self.assertAlmostEqual(t, 6.0)
 
+    def test_the_training_return_is_the_last_one_the_engine_logged(self) -> None:
+        self.assertAlmostEqual(self.load().train_return_end, 0.25 * 20)  # MetalPuffer's ep_return
+
     def test_scores_and_the_final_score(self) -> None:
         run = self.load()
         self.assertEqual(run.final_score, 40.0)
@@ -186,6 +189,17 @@ class PufferRunTest(unittest.TestCase):
         self.assertAlmostEqual(run.training_s, 4.0)
         self.assertEqual(run.engine_metrics["env/score"][-1], 5.0)
         self.assertIsNone(run.final_score)  # no evaluations yet
+        self.assertIsNone(run.train_return_end)  # this log has no env/episode_return
+
+    def test_pufferlib_s_training_return_is_its_last_episode_return_bin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "track_a-s101"
+            write_job(run_dir, "pufferlib", "track_a", 101, wall_s=12.0, footprint=None)
+            log = run_dir / "logs" / "breakout" / "track_a-s101.ini"
+            log.parent.mkdir(parents=True)
+            log.write_text(PUFFER_LOG + "env/episode_return = 0,1.5,2.5,3.5,4.5,5.5\n")
+            run = runs.load_run(run_dir, budget_steps=BUDGET)
+        self.assertEqual(run.train_return_end, 5.5)
 
 
 class LoadSessionTest(unittest.TestCase):

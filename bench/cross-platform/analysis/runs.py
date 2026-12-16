@@ -19,6 +19,8 @@ Metrics:
 - **time_to(T):** primary, from launch to the modification time of the first checkpoint whose curve score reaches
   T. A run where no checkpoint reaches T is censored at exit. The secondary time subtracts startup_s. A checkpoint
   without a score (non-finite logits, amendment 1) reaches nothing.
+- **train_return_end:** the training episode return the engine logged last (TRAIN_RETURN_KEY). Descriptive, and
+  not in the plan: it shows whether a run without evaluations, such as Track A's, learned at all.
 - **peak_memory_bytes:** the physical footprint where it was measured (macOS, amendment 1), otherwise the resident
   set. CUDA device memory comes from the GPU samplers.
 """
@@ -37,6 +39,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runner import logs, upstream  # noqa: E402
 
 STEADY_FROM = 0.1  # the steady-state window starts at this fraction of the budget
+# Each engine's training episode return in its own log. In Breakout an episode's return is its score.
+# MetalPuffer: ep_return, the mean over its most recent finished episodes (src/ppo.mm). PufferLib: the env's
+# episode_return, averaged over the episodes of a logging interval (pufferl.cu prefixes env stats with "env/").
+TRAIN_RETURN_KEY = {"metalpuffer": "ep_return", "pufferlib": "env/episode_return"}
 PUFFER_METRICS = "metrics"
 
 
@@ -103,6 +109,12 @@ class Run:
     @property
     def non_training_s(self) -> float | None:
         return self.wall_s - self.training_s if self.training_s is not None else None
+
+    @property
+    def train_return_end(self) -> float | None:
+        """The training episode return the engine logged last: its own figure, not the evaluator's."""
+        values = self.engine_metrics.get(TRAIN_RETURN_KEY.get(self.engine, ""), [])
+        return float(values[-1]) if values and values[-1] is not None else None
 
     @property
     def steady_sps(self) -> float | None:

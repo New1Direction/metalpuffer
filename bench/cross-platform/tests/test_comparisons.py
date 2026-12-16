@@ -157,6 +157,18 @@ class EngineSummaryTest(unittest.TestCase):
         got = comparisons.describe_engine([bare], n_boot=N_BOOT)
         self.assertIsNone(got["track_a"]["secondary_time"])
 
+    def test_each_arm_is_described_by_the_training_return_its_engine_logged_last(self) -> None:
+        metal = [dataclasses.replace(run("metalpuffer", "track_a", s), engine_metrics={"ep_return": [0.5, 6.0 + s]})
+                 for s in range(3)]
+        bare = dataclasses.replace(run("metalpuffer", "track_a", 9), engine_metrics={})
+        got = comparisons.describe_engine([*metal, bare], n_boot=N_BOOT)["track_a"]["train_return_end"]
+        self.assertEqual((got["describe"]["n"], got["missing"]), (3, 1))
+        self.assertAlmostEqual(got["describe"]["mean"], 7.0)
+        puffer = [dataclasses.replace(run("pufferlib", "track_a", s),
+                                      engine_metrics={"env/episode_return": [1.0, 40.0 + s]}) for s in range(3)]
+        got = comparisons.describe_engine(puffer, n_boot=N_BOOT)["track_a"]["train_return_end"]
+        self.assertAlmostEqual(got["describe"]["mean"], 41.0)
+
 
 def both_engines(engine: str, speed: float, arms: tuple[str, ...] = ("defaults", "tuned")) -> list[Run]:
     runs = [run(engine, "track_a", s, sps=speed * (1e6 + 1e4 * s), wall=50.0 / speed) for s in range(5)]

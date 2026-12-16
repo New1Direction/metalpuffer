@@ -322,6 +322,9 @@ def _engine_rows(analysis: dict, engine: str, marks: dict[str, str]) -> list[Row
         rows += _rate_rows(f"{name}, {kind}", arm)
         if final := _described(f"{name}, {kind}: final score", arm["final_score"], _num, "without a score"):
             rows.append((final[0], final[1] + note, final[2]))
+        if trained := _described(f"{name}, {kind}: training return at the end, from the engine's own log (not the "
+                                 f"evaluator; descriptive)", arm["train_return_end"], _num, "without it"):
+            rows.append(trained)
         rows += _threshold_rows(f"{name}, {kind}", arm, note)
         if kind in comparisons.ARMS:
             rows += _native_rows(f"{name}, {kind}", arm.get("native"))

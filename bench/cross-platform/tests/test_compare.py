@@ -50,7 +50,7 @@ def metal_run(session: Path, kind: str, seed: int, sps: float, scores: list[floa
     per_rollout_ms = 1000.0 * BATCH / sps  # 80% rollout, then GAE, training and synchronisation
     lines = [json.dumps({"iter": i, "steps": i * BATCH, "elapsed_s": i * BATCH / sps,
                          "rollout_ms": 0.8 * per_rollout_ms, "gae_ms": 0.0, "train_ms": 0.2 * per_rollout_ms,
-                         "sync_ms": 0.0}) for i in range(1, ROLLOUTS + 1)]
+                         "sync_ms": 0.0, "ep_return": 6.5}) for i in range(1, ROLLOUTS + 1)]
     (run_dir / "train.jsonl").write_text("\n".join(lines) + "\n")
     if scores:
         evals_json(run_dir, sps, scores)
@@ -197,6 +197,14 @@ class CompareTest(unittest.TestCase):
                 if r.startswith("| MetalPuffer (M4), defaults: reached 20, Kaplan-Meier median time from the engine's")]
         self.assertEqual(len(rows), 1, rows)
         self.assertTrue(rows[0].endswith("| calculated |"), rows)
+
+    def test_each_arm_reports_the_training_return_its_engine_logged_last_as_measured(self) -> None:
+        got = compare.analyse(self.metal, None, n_boot=200)
+        self.assertAlmostEqual(got["metalpuffer"]["arms"]["track_a"]["train_return_end"]["describe"]["mean"], 6.5)
+        rows = [r for r in compare.summary_markdown(got).splitlines()
+                if r.startswith("| MetalPuffer (M4), track_a: training return at the end")]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertTrue(rows[0].endswith("| measured |"), rows)
 
     def test_a_resource_missing_from_every_run_is_reported_pending_not_dropped(self) -> None:
         fill(self.cuda, partial(cuda_run, board=False), 40e6)  # the board sampler failed throughout
