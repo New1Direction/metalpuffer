@@ -114,11 +114,55 @@ PufferLib's Admiral has a native CUDA env (`ocean/admiral/admiral.cu`) and a CPU
 | Can PufferLib train it on its GPU env as configured? | **No.** `pufferl.cu:1842-1845` asserts that GPU envs support neither self-play nor several policies. `config/admiral.ini` sets `num_policies = 2` and `[selfplay] enabled = 1`, so upstream trains Admiral on its CPU env. |
 | Can MetalPuffer train it? | **Not without a core change.** Multi-discrete actions are limited to 8 branches and 32 logits in total (`shaders/common.h:35-36`, `ActionSpec::valid` in `src/metal_ctx.hpp`). Admiral needs 15 branches and 65 logits. |
 | Reference | `reference/admiral_ref` compiles `admiral.cu` verbatim under the host CUDA emulation. `tests/test_admiral_ref.c` checks values worked out by hand from the source. |
-| Curriculum | It is global device state (`d_curriculum`), shared by all envs and updated by a single-thread kernel after every step. Purposeful play changed it within 1M transitions; random and sticky play never did in 4.2M. Fixed-curriculum parity is therefore like-for-like only under random and sticky play. |
+| Port | `examples/puffer_admiral.metal`. It is a separate env, not a MetalPuffer plugin, because the plugin contract cannot express its actions. `parity/admiral_parity.mm` compiles it in safe math mode with precise math functions and drives it the way `pufferl.cu` drives `admiral.cu`. |
+| Curriculum | It is global device state (`d_curriculum`), shared by all envs and updated by a single-thread kernel after every step. In the battery, purposeful play first raised the mastered level after 5 steps and reached level 9 of 20 by step 1,024; random and sticky play never moved it. Free-running comparisons are therefore like-for-like only under random and sticky play. |
 
-As configured, neither engine can train Admiral on a GPU env, and no Metal port exists yet. A port would need different things depending on its use:
-- **Parity and env-only throughput:** the port alone; MetalPuffer's trainer is not involved.
-- **Training:** MetalPuffer's action limits raised, which is a core change for the owner to decide, and a PufferLib configuration other than upstream's: its CPU env, or self-play turned off.
+As configured, neither engine can train Admiral on a GPU env, so the port serves parity and env-only throughput, and MetalPuffer's trainer is not involved. Training it would need two things:
+- MetalPuffer's action limits raised, which is a core change for the owner to decide;
+- a PufferLib configuration other than upstream's: its CPU env, or self-play turned off.
+
+#### Parity of the port
+
+`parity/run_admiral_parity.py` compares the port with `admiral.cu` compiled verbatim for the CPU (`reference/admiral_ref`). Results are in `results/parity/admiral/`.
+
+- **Logic.** The reference is given the GPU's value of every `sinf`, `cosf`, `hypotf`, `asinf`, `sqrtf`, `fmodf` and `remainderf` call, and flushes subnormals to zero, as Apple GPUs do. Under those conditions every compared value is bit-identical: state, logs, rewards, terminal flags, observations and the shared curriculum. That holds in four settings:
+  - in lockstep;
+  - with every ship started at a wall;
+  - with the curriculum started at its last levels;
+  - in free-running trajectories.
+- **Numerics.** Without that matching, the values differ for two reasons:
+  1. Metal's `precise::sin`, `precise::cos` and `asin` differ from the host libm in 43%, 43% and 39% of calls, by up to 3 ulp. The port computes `hypotf` as the square root of a sum of squares, which differs in 15% of calls, by 1 ulp. `sqrt`, `fmod` and `remainder` never differed.
+  2. The Metal compiler fuses multiply-adds even in safe math mode. The port rounds each product explicitly (`ADM_R`), so it matches a reference compiled without contraction. Two runs measured the alternatives, out of 1,048,576 matched transitions each:
+     - with those barriers removed, only 3,643 stayed bit-identical;
+     - against a reference compiled with contraction (`-ffp-contract=fast` with FMA, as nvcc does by default), 9,626 did.
+
+  No subnormal value appeared in any state, observation or reward, so flushing them changes nothing: a matched run without the flush was bit-identical too.
+
+  In natural lockstep the differences were in float fields only: ship velocity, speed and position (positions by at most 32 ulp), the wind, health, score, rewards, episode returns and observations.
+  - No integer or flag field differed: kills, ticks, levels, shot timers and the random generator's state. No terminal flag differed, and the curriculum never differed.
+  - One hit differed. In one transition, under sticky play, a cannon hit landed in one implementation and not the other. Every other health difference was at most 5.4×10⁻⁷, and every other reward difference at most 3.9×10⁻⁷.
+  - That count came from a rerun of the natural lockstep runs with an instrumented harness, which the battery does not include.
+
+  Trajectories diverge at the reset already: only 67 of 2,048 games start bit-identical. After that the two runs are different samples from the same distribution, which the free-running equivalence tests check.
+- **CUDA.** `cuda/admiral_parity_cuda.cu` runs the same battery against `admiral.cu` on an NVIDIA GPU. It has been tested only on the host emulation of the CUDA runtime, so CUDA parity is **pending** until it runs on a GPU.
+- **Latest Metal battery (measured).** It ran on the M4 with `parity/run_admiral_parity.py --backend metal --skip-speed "machine busy"` at commit 4a05e0b. Its report is `results/parity/admiral/metal/20261216T190022Z-4a05e0b/parity_report.json`.
+  - **Matched:** 10,223,616 transitions, all bit-identical.
+    - 3,932,160 were in lockstep: 1,048,576 per policy, 262,144 with every ship started at a wall, and 524,288 with the curriculum started at mastered levels 19 and 20.
+    - 6,291,456 were free-running: 2,048 games for 1,024 steps per policy. No game diverged, so all 356,027 episodes were identical.
+  - **Natural lockstep:** 3,276,800 transitions without the matching. 8,585 were bit-identical, and rewards differed in 255,643. No terminal flag differed.
+  - **Free-running equivalence:** 15 tests of per-episode statistics: length, kills, each team's return and damage, under each policy. Their margins are ±2% of the reference mean, with Holm's correction.
+    - Under random and sticky play the curriculum stayed put, so their 10 tests are like-for-like. 4 found identical samples (lengths and kills), 2 were shown equivalent (damage), 4 were inconclusive (returns), and none was shown different.
+    - The returns are inconclusive because of their spread, not because of a difference. Under random play they average 0.51 with an SD of 1.32. With 35,306 episodes per side, the 90% interval of the difference is ±0.016 against a margin of ±0.010, while the measured difference is 7×10⁻¹¹. About 90,000 episodes per side would be needed, and about 420,000 under sticky play, whose returns average 0.19.
+    - Purposeful play moved the curriculum, so its 5 tests are not like-for-like and are not counted.
+  - **Env-only throughput: not measured.** The machine was busy with other work, so the speed runs were left out.
+- **Upstream behavior the port keeps.**
+  - At the last curriculum levels, upstream's GPU and CPU envs assign levels differently. The port follows the GPU env:
+    - When the mastered level is 19 of 20, the CPU env puts every game on level 20 (`curriculum_level_for_env`, `admiral.h:149-150`). The GPU env still spreads games 100 and up over levels 1 to 19, because `gpu_curriculum_level_for_env` (`admiral.cu:101-107`) lacks that first line.
+    - Once all 20 levels are mastered, the CPU env keeps every game on level 20 (`admiral.h:453-454`). The GPU env cycles games through all levels by the count of finished games (`admiral.cu:666-668`).
+    - Play rarely gets there, so the battery starts the curriculum at 19 and at 20 for one run each. Both runs were bit-identical. Two broken ports that take the CPU env's rules are reported by those runs and by no other.
+  - A ship sunk during a step still moves and fires later in that step. The step skips ships by `health_old` (`admiral.cu:562`), which is updated only after the step (`admiral.cu:616-618`).
+  - The wall rule is rare in natural play: a ship clamped at the edge stops and loses 0.25 health (`admiral.cu:595-606`). Random, sticky and purposeful play gave 86, 36 and 446 wall hits in 1,048,576 transitions each. The wall scenario gives 56,530 and 55,596 in 131,072 transitions.
+  - The shared curriculum couples the games: one game's mastery wins change the level that every game is given next.
 
 PufferLib's third native CUDA env, `robot_arm` (a 3,678-line `.cuh` plus a 3D model), was judged too large to port in this work.
 
