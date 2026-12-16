@@ -338,3 +338,23 @@ physical footprint. Peak memory is now measured as follows:
   the closest analogue of the footprint. Tables name which measure each number is.
 
 Trials 01, 19 and 12 ran before this change and have no footprint. Track B does not use memory.
+
+### 2. 2026-12-16: where PufferLib's Track B trials are evaluated
+
+Made before any CUDA run.
+
+The tuned arm has to be chosen inside the CUDA session. Only then can it run on the same GPU as the other arms,
+interleaved with them, as section 6 requires. If every trial's checkpoints went to the Mac for evaluation, the arms
+would be split across two sessions, perhaps on two different rented machines. So:
+- **Track B on CUDA.** PufferLib's 24 trials are evaluated on the CUDA machine's CPU. The evaluator is built there
+  from the same source and follows the same protocol: the curve protocol, stopping at the first crossing. The trials
+  are development data and are reported as such.
+- **Cross-machine check.** The evaluator is not bit-identical across machines. The reference env calls the host's
+  libm for `sinf` and `cosf`, and compilers fuse multiply-adds in different places, so in this chaotic game episodes
+  can part ways. `verify.py` re-evaluates on the Mac the checkpoints that pruning keeps: each trial's final checkpoint
+  and its first to reach the tuning threshold. It reports every difference, and whether the selection would have
+  changed.
+- **Confirmatory runs.** Every confirmatory checkpoint of both engines is still evaluated on the Mac, as section 5
+  requires.
+- **Known risk.** If the tuned arm's network is large, its checkpoints may be too large to copy in full. Any change of
+  procedure that this forces will be a further dated amendment, made before those runs are evaluated.
