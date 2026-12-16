@@ -5,9 +5,10 @@
 <h1 align="center">metalpuffer</h1>
 
 <p align="center">
-  <strong>Native reinforcement learning on Apple silicon</strong><br/>
-  C11, Objective-C++ and Metal Shading Language, inspired by <a href="https://github.com/PufferAI/PufferLib">PufferLib</a>.
+  <strong>Native reinforcement learning on Apple silicon</strong>
 </p>
+
+MetalPuffer is a standalone reinforcement learning engine for Apple Silicon, written in C11, Objective-C++ and Metal. It is inspired by Joseph Suarez's [PufferLib](https://github.com/PufferAI/PufferLib) (upstream) and is Ocean-compatible. It is not a fork and not a replacement for PufferLib.
 
 Train a policy, evaluate a checkpoint or add your own simulation in C11 or Metal. The trainer uses only macOS system frameworks.
 
