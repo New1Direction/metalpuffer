@@ -9,8 +9,9 @@ runs.
 | `run_profile.py` | Runs each confirmatory arm's exact command, shortened and with `MP_PROFILE_KERNELS=1`, and records the GPU time of each phase of an iteration |
 | `phases.py` | Builds those commands from `runner/jobs.py`, reads the engine's profile output, groups the phases and computes the layer products' rates |
 | `gemm_reference.mm` | Times Apple's MPS fp16 GEMM on the MinGRU layers' matrix shapes (each arm's, and Track A's at hidden 128), with the weight gradient also into fp32 as MetalPuffer's MPS path writes it, and on a 4096³ product as the GPU's practical ceiling |
-| `speed_compare.py` | Runs configurations with and without one engine option, alternately, and compares their steady-state rates as the benchmark defines them |
+| `speed_compare.py` | Runs configurations with and without one engine option, alternately in a balanced order, and compares their steady-state rates as the benchmark defines them |
 | `learning_check.py` | Reruns the tuned arm's confirmatory seeds with one engine option on, launched and recorded as `run_metal.py` does, for the learning-quality check |
+| `learning_compare.py` | The learning-quality check's analysis: each seed's final score against the frozen run of the same seed, and PLAN.md's three conditions. It refuses runs other than the plan's |
 
 ## Commands
 
@@ -23,12 +24,18 @@ clang++ -O2 -std=c++20 -fobjc-arc bench/cross-platform/optimization/gemm_referen
     -o bench/cross-platform/build/gemm_reference -framework Metal -framework MetalPerformanceShaders -framework Foundation
 bench/cross-platform/build/gemm_reference > bench/cross-platform/results/profile/<name>/gemm_reference.jsonl
 
-# Speed of an engine option against the default path, 3 interleaved repeats
+# Speed of an engine option against the default path, 4 interleaved repeats in a balanced order
 python3 bench/cross-platform/optimization/speed_compare.py --option MP_MPS_GEMM=1 --out <dir>
 
-# The learning-quality check of an engine option, then its evaluation
+# The learning-quality check of an engine option; sealing its session (learning_check.py does not), evaluating it,
+# and the plan's analysis
 python3 bench/cross-platform/optimization/learning_check.py --option MP_MPS_GEMM=1 --seeds 101 130
+(cd bench/cross-platform && python3 -c "from pathlib import Path; from runner.sums import write_sums; \
+    write_sums(Path('runs/metal/<session>'))")
 PYTHONPATH=bench/cross-platform python3 -m runner.evaluate bench/cross-platform/runs/metal/<session>/tuned-*/
+python3 bench/cross-platform/optimization/learning_compare.py \
+    --baseline bench/cross-platform/runs/metal/confirmatory-20261216 \
+    --option bench/cross-platform/runs/metal/<session> --out <dir>
 ```
 
 ## How the profile works

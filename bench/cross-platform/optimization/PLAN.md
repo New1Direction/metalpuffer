@@ -87,3 +87,24 @@ The profile section says the drop past 32,768 rows is 2.3–3.8 times. The measu
 at hidden 256 the forward product falls from 3.55 to 2.10 TFLOPS (1.7 times), and at hidden 128 the input-gradient
 product from 3.71 to 1.83 (2.0 times). `gemm_reference.mm` now times both sides of the limit at hidden 32, 64, 128 and
 256. Nothing in the checks above depends on the figure.
+
+## Note (2026-12-16, after a code review, before any learning-check result was seen)
+
+- **The analysis's inputs.** `learning_compare.py` now refuses to give a verdict unless the runs are the ones this plan
+  describes:
+  - the 30 seeds;
+  - each launched with the option, with the engine reporting the MPS path;
+  - every run on both sides scored at every checkpoint by the plan's evaluator build, with the benchmark's protocol.
+  The measures and the three conditions are unchanged.
+- **The speed comparison** now runs 4 repeats in a balanced order: even repeats reverse the configurations and run the
+  option first. It keeps the arms' commands whole, checkpoint saves included, and changes only the budget. It no
+  longer reports the engine's logged update time, which is a moving average that keeps part of the first iteration's.
+- **The option's scope.** It moves the training products of every fp16 network onto the MPS path, not only the
+  MinGRU's. The 32,768 limit counts minibatch samples, so products with a row per sample and entity, or per sample
+  and position in a convolution, can still exceed 32,768 rows and run slower. The gradient checks passed with 49
+  networks on the MPS path; speed was measured on the MinGRU configurations only.
+- **Switching it on.** The option is on whenever the variable is set, as with the engine's other `MP_` switches, so
+  `MP_MPS_GEMM=0` turns it on too.
+- **First use.** Networks on the option's path do not warm MPS's kernels at start-up, so the first update pays their
+  first-use cost inside the timed run. That can only lengthen the option's times to thresholds; the steady-state
+  window starts after it.
