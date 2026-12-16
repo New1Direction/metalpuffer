@@ -33,7 +33,10 @@ REF_CFLAGS := -std=c11 -O2 -Wall -Wno-unused-function -Wno-unknown-pragmas -Dpuf
 	-Ireference/shim -I$(UPSTREAM)/src -Ireference -I$(B)
 
 PARITY_CXXFLAGS := -O2 -std=c++20 -fobjc-arc -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
-	-I../../src -Ireference -Iparity
+	-I../../src -Ireference -Iparity -Ieval
+# The evaluator's policy code (mk/eval.mk builds it), linked into the Breakout parity harnesses for --mode native.
+EVAL_POLICY_OBJS := $(B)/eval_policy.o $(B)/eval_policy_puffer.o $(B)/eval_policy_mpw.o
+NATIVE_EVAL_DEPS := parity/native_eval.hpp eval/eval_policy.h eval/eval_protocol.h $(EVAL_POLICY_OBJS)
 METAL_LDFLAGS := -framework Metal -framework Foundation
 
 REF_ALL := $(B)/test_breakout_ref_strict $(B)/test_breakout_ref_fma
@@ -65,8 +68,8 @@ $(B)/test_breakout_ref_%: tests/test_breakout_ref.c $(B)/breakout_ref_%.o
 
 # Run from the repository root: the harness finds examples/, shaders/ and the vendored configs from there.
 $(B)/breakout_parity_%: parity/breakout_parity.mm parity/parity_core.hpp parity/parity_common.h \
-		$(B)/breakout_ref_%.o ../../src/metal_ctx.hpp
-	$(CXX) $(PARITY_CXXFLAGS) -DREF_MODE='"$*"' $< $(B)/breakout_ref_$*.o $(METAL_LDFLAGS) -o $@
+		$(B)/breakout_ref_%.o ../../src/metal_ctx.hpp $(NATIVE_EVAL_DEPS)
+	$(CXX) $(PARITY_CXXFLAGS) -DREF_MODE='"$*"' $< $(B)/breakout_ref_$*.o $(EVAL_POLICY_OBJS) $(METAL_LDFLAGS) -o $@
 
 $(B)/trig_check: parity/trig_check.mm parity/trig_common.hpp
 	@mkdir -p $(B)
@@ -82,7 +85,7 @@ EMU := $(B)/emu
 EMU_SED := sed -E 's/([A-Za-z_][A-Za-z0-9_]*)<<<([^>]*)>>>/puf_emu_launch(\1, puf_emu_cfg{\2})/g'
 EMU_CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
 	-Wno-missing-field-initializers -Wno-c99-extensions -Wno-unknown-pragmas \
-	-Icuda/emu -Icuda/shim -Ireference/shim -I$(EMU) -I$(UPSTREAM)/src -Ireference -Iparity
+	-Icuda/emu -Icuda/shim -Ireference/shim -I$(EMU) -I$(UPSTREAM)/src -Ireference -Iparity -Ieval
 
 $(EMU)/ocean/breakout/breakout.cu: $(UPSTREAM)/ocean/breakout/breakout.cu
 	@mkdir -p $(@D)
@@ -95,8 +98,9 @@ $(EMU)/breakout_parity_cuda_emu.cpp: cuda/breakout_parity_cuda.cu
 	@if grep -q '<<<' $@; then echo "a kernel launch was not rewritten in $@"; exit 1; fi
 
 $(B)/breakout_parity_cuda_emu_%: $(EMU)/breakout_parity_cuda_emu.cpp $(EMU)/ocean/breakout/breakout.cu \
-		parity/parity_core.hpp parity/parity_common.h cuda/emu/cuda_runtime.h cuda/shim/raylib.h $(B)/breakout_ref_%.o
-	$(CXX) $(EMU_CXXFLAGS) -ffp-contract=off -DREF_MODE='"$*"' $< $(B)/breakout_ref_$*.o -lm -o $@
+		parity/parity_core.hpp parity/parity_common.h cuda/emu/cuda_runtime.h cuda/shim/raylib.h $(B)/breakout_ref_%.o \
+		$(NATIVE_EVAL_DEPS)
+	$(CXX) $(EMU_CXXFLAGS) -ffp-contract=off -DREF_MODE='"$*"' $< $(B)/breakout_ref_$*.o $(EVAL_POLICY_OBJS) -lm -o $@
 
 cuda-emu: $(B)/breakout_parity_cuda_emu_strict
 

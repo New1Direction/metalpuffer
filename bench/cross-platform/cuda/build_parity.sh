@@ -24,17 +24,20 @@ if ! cmp -s "$puffer/ocean/breakout/breakout.cu" "$xp/reference/pufferlib/ocean/
     exit 1
 fi
 
-make -C "$xp" ref-objs test-ref
+make -C "$xp" ref-objs test-ref eval-objs
 mkdir -p "$out"
 
 nvcc_flags=(-O2 --threads 0 "-arch=$arch" -std=c++17
     -Xcompiler=-Wno-narrowing --diag-suppress=2361 --diag-suppress=111 --diag-suppress=128)
-includes=(-I"$here/shim" -I"$puffer" -I"$puffer/src" -I"$xp/reference" -I"$xp/parity")
+includes=(-I"$here/shim" -I"$puffer" -I"$puffer/src" -I"$xp/reference" -I"$xp/parity" -I"$xp/eval")
+# The evaluator's policy code, for the harness's --mode native (BENCHMARK_PLAN.md, amendment 5).
+eval_objs=("$xp/build/eval_policy.o" "$xp/build/eval_policy_puffer.o" "$xp/build/eval_policy_mpw.o")
 
 for mode in strict fma; do
     echo "building breakout_parity_cuda_$mode"
     "$nvcc_bin" "${nvcc_flags[@]}" "${includes[@]}" -DREF_MODE="\"$mode\"" \
-        "$here/breakout_parity_cuda.cu" "$xp/build/breakout_ref_$mode.o" -lm -o "$out/breakout_parity_cuda_$mode"
+        "$here/breakout_parity_cuda.cu" "$xp/build/breakout_ref_$mode.o" "${eval_objs[@]}" -lm \
+        -o "$out/breakout_parity_cuda_$mode"
 done
 echo "building trig_check_cuda"
 "$nvcc_bin" "${nvcc_flags[@]}" -I"$xp/parity" "$here/trig_check_cuda.cu" -o "$out/trig_check_cuda"

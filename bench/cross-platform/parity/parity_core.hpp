@@ -10,6 +10,8 @@
 //             which each env diverges, every finished episode and per-env totals
 //   edge      single transitions (a few steps) from adversarial states: brick corners, walls, paddle edges,
 //             balls lost in each frame of the skip, last bricks of a board, random states
+//   speed     env-only throughput of the implementation under test, with a replay check
+//   native    a policy plays every env in both, one episode each, as the evaluator plays it (native_eval.hpp)
 //
 // C++17, so that nvcc and clang++ both compile it.
 #pragma once
@@ -29,6 +31,7 @@
 extern "C" {
 #include "parity_common.h"
 }
+#include "eval_protocol.h"
 
 #ifndef REF_MODE
 #define REF_MODE "unknown"
@@ -56,6 +59,11 @@ struct Opts {
     std::string episodes_csv;
     std::string env_csv;  // free mode: per-env totals over the run, one row per env
     std::string mismatch_log;
+    // native mode: the policy, as breakout_eval's --policy, and the evaluator's step cap and PufferLib policy shape
+    std::string eval_policy;
+    int max_steps = EVAL_DEFAULT_MAX_STEPS;
+    EvalPolicyOptions popt = {EVAL_PUFFER_DEFAULT_HIDDEN, EVAL_PUFFER_DEFAULT_LAYERS};
+    bool native_self_test = false;  // change the native side's first action of env 0 on purpose: env 0 must diverge
 };
 
 inline const char* const POLICY_NAMES[] = {"random", "sticky", "tracker", "mixed"};
@@ -64,6 +72,8 @@ inline const char* const POLICY_NAMES[] = {"random", "sticky", "tracker", "mixed
     std::fprintf(stderr, "breakout_parity: %s\n", msg);
     std::exit(2);
 }
+
+inline void check_native_options(const Opts& o);  // native_eval.hpp
 
 inline Opts parse(int argc, char** argv) {
     Opts o;
@@ -101,11 +111,17 @@ inline Opts parse(int argc, char** argv) {
         else if (a == "--mismatch-log") o.mismatch_log = next();
         else if (a == "--trig-sub") o.trig_sub = true;
         else if (a == "--ref-ftz") o.ref_ftz = true;
+        else if (a == "--eval-policy") o.eval_policy = next();
+        else if (a == "--max-steps") o.max_steps = std::atoi(next().c_str());
+        else if (a == "--puffer-hidden") o.popt.puffer_hidden = std::atoi(next().c_str());
+        else if (a == "--puffer-layers") o.popt.puffer_layers = std::atoi(next().c_str());
+        else if (a == "--native-self-test") o.native_self_test = true;
         else die(("unknown option " + a).c_str());
     }
-    if (o.mode != "lockstep" && o.mode != "free" && o.mode != "edge" && o.mode != "speed") {
-        die("--mode must be lockstep, free, edge or speed");
+    if (o.mode != "lockstep" && o.mode != "free" && o.mode != "edge" && o.mode != "speed" && o.mode != "native") {
+        die("--mode must be lockstep, free, edge, speed or native");
     }
+    if (o.mode == "native") check_native_options(o);
     if (o.envs <= 0 || o.steps < 0 || o.edge_cases < 0 || o.edge_steps <= 0) die("sizes must be positive");
     if (o.mode == "speed") {
         if (o.steps <= 0 || o.repeats <= 0) die("speed mode needs positive --steps and --repeats");
@@ -740,6 +756,9 @@ std::string run_speed(const Opts& o, M& m, bool* replay_identical) {
 //   std::vector<uint8_t> save_state(); void load_state(const std::vector<uint8_t>&)
 //                                      every env's state, observations, rewards and terminals
 template <typename M>
+std::string run_native(const Opts& o, M& m);  // native_eval.hpp, included at the end of this file
+
+template <typename M>
 int parity_main(M& m, int argc, char** argv) {
     Opts o = parse(argc, argv);
     init_both(o, m);
@@ -750,13 +769,15 @@ int parity_main(M& m, int argc, char** argv) {
     if (o.mode == "lockstep") body = run_lockstep(o, m, log);
     else if (o.mode == "free") body = run_free(o, m);
     else if (o.mode == "speed") body = run_speed(o, m, &replay_identical);
+    else if (o.mode == "native") body = run_native(o, m);
     else body = run_edge(o, m, log);
     char head[1024];
     std::snprintf(head, sizeof(head),
         "{\"tool\":\"breakout_parity\",\"backend\":\"%s\",\"mode\":\"%s\",\"reference_build\":\"%s\","
         "\"device\":\"%s\",\"obs\":\"%s\",\"policy\":\"%s\",\"envs\":%d,\"steps\":%d,\"seed\":%" PRIu64 ","
         "\"edge_cases_per_kind\":%d,\"edge_steps\":%d,\"reference_ftz\":%s,\"trig_substituted\":%s,\"result\":",
-        m.kind(), o.mode.c_str(), REF_MODE, m.device_name().c_str(), m.obs_name(), POLICY_NAMES[o.policy], o.envs,
+        m.kind(), o.mode.c_str(), REF_MODE, m.device_name().c_str(), m.obs_name(),
+        o.mode == "native" ? "eval_policy" : POLICY_NAMES[o.policy], o.envs,
         o.steps, o.seed, o.edge_cases, o.edge_steps, o.ref_ftz ? "true" : "false", o.trig_sub ? "true" : "false");
     std::string out = std::string(head) + body + "}\n";
     if (!o.json_out.empty()) {
@@ -771,3 +792,5 @@ int parity_main(M& m, int argc, char** argv) {
 }
 
 }  // namespace parity
+
+#include "native_eval.hpp"

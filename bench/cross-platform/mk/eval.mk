@@ -23,5 +23,11 @@ $(B)/breakout_eval: eval/breakout_eval.c eval/eval_protocol.h $(B)/eval_policy.o
 $(B)/eval_logits: eval/eval_logits.c $(B)/eval_policy.o $(B)/eval_policy_puffer.o $(B)/eval_policy_mpw.o
 	$(CC) $(EVAL_CFLAGS) $^ -lm -o $@
 
-.PHONY: eval
+# The evaluator on the strict reference build, for tests that compare it with the strict parity harnesses
+# (tests/test_native_eval.py). The benchmark's evaluator is the fma build above.
+$(B)/breakout_eval_strict: eval/breakout_eval.c eval/eval_protocol.h $(EVAL_POLICY_OBJS) $(B)/breakout_ref_strict.o
+	$(CC) $(EVAL_CFLAGS) $(filter-out %.h,$^) -lm -o $@
+
+.PHONY: eval eval-objs
 eval: $(B)/breakout_eval $(B)/eval_logits
+eval-objs: $(EVAL_POLICY_OBJS)
