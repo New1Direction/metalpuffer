@@ -6,12 +6,14 @@ Run from the repository root: python3 bench/cross-platform/tests/test_gpusampler
 from __future__ import annotations
 
 import math
+import os
 import stat
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -20,7 +22,7 @@ from runner import gpusampler  # noqa: E402
 # Prints one CSV line per --loop-ms period until killed; "clocks_event_reasons.active" is unknown to it, like older
 # drivers, and "power.draw" reads 400 W.
 FAKE_SMI = """#!/usr/bin/env python3
-import sys, time
+import os, sys, time
 args = sys.argv[1:]
 query = next(a.split("=", 1)[1] for a in args if a.startswith("--query-"))
 if "clocks_event_reasons.active" in query:
@@ -35,6 +37,7 @@ def line():
 if loop is None:
     print(line())
     sys.exit(0)
+time.sleep(float(os.environ.get("FAKE_SMI_DELAY_S", "0")))  # a slow start, as a real nvidia-smi has
 while True:
     print(line(), flush=True)
     time.sleep(loop / 1000)
@@ -69,6 +72,26 @@ class GpuSamplerTest(unittest.TestCase):
         self.assertEqual(samples[0]["power.draw"], 400.0)
         self.assertIsNone(samples[0]["memory.used"])  # [N/A]
         self.assertEqual(samples[0]["timestamp"], "2026/12/16 10:00:00.000")
+
+    def test_entering_waits_for_the_first_board_sample(self) -> None:
+        # A run's energy needs a sample at or before its launch, which comes right after entering.
+        out = self.dir / "gpu.csv"
+        with mock.patch.dict(os.environ, {"FAKE_SMI_DELAY_S": "0.5"}):
+            with gpusampler.GpuSampler(out, ["power.draw"], interval_ms=50, nvidia_smi=str(self.smi)):
+                launch = time.time()
+                time.sleep(0.2)
+        samples = gpusampler.read_samples(out)
+        self.assertTrue(samples)
+        self.assertLessEqual(samples[0]["host_time"], launch)
+
+    def test_a_sampler_that_never_samples_stops_and_says_so(self) -> None:
+        with mock.patch.dict(os.environ, {"FAKE_SMI_DELAY_S": "60"}):
+            started = time.time()
+            with self.assertRaisesRegex(RuntimeError, "no sample"):
+                with gpusampler.GpuSampler(self.dir / "gpu.csv", ["power.draw"], interval_ms=50,
+                                           nvidia_smi=str(self.smi), first_sample_timeout_s=0.5):
+                    pass
+        self.assertLess(time.time() - started, 10.0)  # the silent nvidia-smi was stopped, not waited for
 
     def test_the_run_s_device_memory_is_sampled_too(self) -> None:
         apps = self.dir / "apps.csv"

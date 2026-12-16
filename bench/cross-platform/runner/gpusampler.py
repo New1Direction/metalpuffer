@@ -29,6 +29,7 @@ FALLBACKS = {"clocks_event_reasons.active": "clocks_throttle_reasons.active"}  #
 APP_FIELDS = ("pid", "used_memory")
 MISSING = {"[N/A]", "N/A", "[Not Supported]", "Not Supported", ""}
 STOP_TIMEOUT_S = 5.0
+FIRST_SAMPLE_TIMEOUT_S = 10.0  # the longest wait for nvidia-smi's first sample
 
 
 def _queries(nvidia_smi: str, field: str) -> bool:
@@ -57,17 +58,21 @@ def _utc_offset_s() -> float:
 
 
 class GpuSampler:
-    """A context manager: nvidia-smi loops run for the duration of the block."""
+    """A context manager: nvidia-smi loops run for the duration of the block. Entering returns only once the first
+    board sample is written, so a run launched inside the block has a sample before its launch; a sampler that
+    gives none within first_sample_timeout_s is stopped and raises RuntimeError."""
 
     def __init__(self, out_csv: Path, fields: list[str], interval_ms: int = 100, nvidia_smi: str = "nvidia-smi",
-                 apps_csv: Path | None = None, apps_interval_ms: int = 1000) -> None:
+                 apps_csv: Path | None = None, apps_interval_ms: int = 1000,
+                 first_sample_timeout_s: float = FIRST_SAMPLE_TIMEOUT_S) -> None:
         self.loops = [("--query-gpu", list(fields), interval_ms, out_csv)]
         if apps_csv is not None:
             self.loops.append(("--query-compute-apps", list(APP_FIELDS), apps_interval_ms, apps_csv))
         self.nvidia_smi = nvidia_smi
+        self.first_sample_timeout_s = first_sample_timeout_s
         self.running: list[tuple[subprocess.Popen, threading.Thread]] = []
 
-    def _start(self, flag: str, fields: list[str], interval_ms: int, out: Path) -> None:
+    def _start(self, flag: str, fields: list[str], interval_ms: int, out: Path) -> threading.Event:
         prefix = ["stdbuf", "-oL"] if shutil.which("stdbuf") else []
         cmd = [*prefix, self.nvidia_smi, f"{flag}={','.join(fields)}", "--format=csv,noheader,nounits",
                f"--loop-ms={interval_ms}"]
@@ -75,6 +80,7 @@ class GpuSampler:
         sink.write(f"# utc_offset_s={_utc_offset_s():.0f} interval_ms={interval_ms} command={' '.join(cmd)}\n")
         sink.write("host_time," + ",".join(fields) + "\n")
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        first = threading.Event()
 
         def copy() -> None:
             assert proc.stdout is not None
@@ -82,14 +88,18 @@ class GpuSampler:
                 for line in proc.stdout:
                     sink.write(f"{time.time():.6f},{line.strip()}\n")
                     sink.flush()
+                    first.set()
 
         reader = threading.Thread(target=copy, daemon=True)
         reader.start()
         self.running.append((proc, reader))
+        return first
 
     def __enter__(self) -> GpuSampler:
-        for flag, fields, interval_ms, out in self.loops:
-            self._start(flag, fields, interval_ms, out)
+        first = [self._start(flag, fields, interval_ms, out) for flag, fields, interval_ms, out in self.loops]
+        if not first[0].wait(self.first_sample_timeout_s):  # the board loop; the apps loop is empty when idle
+            self.__exit__(None, None, None)
+            raise RuntimeError(f"{self.nvidia_smi} gave no sample within {self.first_sample_timeout_s:g} s")
         return self
 
     def __exit__(self, *exc: object) -> None:
