@@ -1,0 +1,2186 @@
+{
+ "schema_version": 1,
+ "generated_utc": "20261216T205809Z",
+ "backend": "metal",
+ "subject": "the Metal port (examples/puffer_admiral.metal) on an Apple GPU vs PufferLib ocean/admiral/admiral.cu compiled for the host CPU",
+ "upstream": {
+  "manifest": {
+   "repository": "https://github.com/PufferAI/PufferLib",
+   "branch": "5.0",
+   "commit": "64e45702080a4fd60873ba0fbd0de6f08a16520b",
+   "fetched": "2026-12-15 (the head of branch 5.0 on that date)"
+  },
+  "files": [
+   {
+    "file": "LICENSE",
+    "sha256": "24dae53fbe9da4b15693499b043783c7572b894ac9a5dbc6889856a409c24dee",
+    "matches": true
+   },
+   {
+    "file": "ocean/breakout/breakout.cu",
+    "sha256": "d8b4a3cf307f9b467158b9cacd434c8d02297f0fb2b1b48bc71fbfcf05ce85df",
+    "matches": true
+   },
+   {
+    "file": "ocean/breakout/breakout.h",
+    "sha256": "8b7f025ee65a93295e311b8942dcc6bb4239d80de21dc5d381ec5ddab8840d34",
+    "matches": true
+   },
+   {
+    "file": "ocean/squared/squared.h",
+    "sha256": "4cc51430cb7565be5fabfdecf3df914c92344d1715a6bc6682dbd8597416a9f0",
+    "matches": true
+   },
+   {
+    "file": "src/pufferenv.h",
+    "sha256": "3324a670791e2b3e46cbe7d10d9233d52fbc258e0d7e37d5b0c470e580de880c",
+    "matches": true
+   },
+   {
+    "file": "src/ini.h",
+    "sha256": "cd4c83ba12ba40a7bef03ad810246cc0a5880f81e8566f6ac5a089b5c598859f",
+    "matches": true
+   },
+   {
+    "file": "config/default.ini",
+    "sha256": "7f493977f49f2537a59c18c2a283f062e5d6063d9e130c2d15f6be075cda1084",
+    "matches": true
+   },
+   {
+    "file": "config/breakout.ini",
+    "sha256": "ba73db9127cbe9222e7dffec14399cd132065e9cf4a858e58ac553c62d847f17",
+    "matches": true
+   },
+   {
+    "file": "config/squared.ini",
+    "sha256": "4e671fdeefb0fe2a39e7305d9d30ed12627e6083a5ef4e871223d5d1afee2a2d",
+    "matches": true
+   },
+   {
+    "file": "src/puffercpu.c",
+    "sha256": "6bbcd2d5f37e133972f9bb6df45e3412b8b856893c23764e1ce77582550a7adf",
+    "matches": true
+   },
+   {
+    "file": "ocean/admiral/admiral.cu",
+    "sha256": "5dc859bfdc66203e324eaee9fc4ec91271f44422cc1ac28a5270093ad4ebe3bf",
+    "matches": true
+   },
+   {
+    "file": "ocean/admiral/admiral.h",
+    "sha256": "efd70c950736a0b3b8dcadac87f0ed437753cd2807fd6bee552266d04e93c3a1",
+    "matches": true
+   },
+   {
+    "file": "config/admiral.ini",
+    "sha256": "c1f118b8719d06353c80413821b630c77144e73c78dd6152ebb96a571ae10f5e",
+    "matches": true
+   }
+  ]
+ },
+ "environment": {
+  "metalpuffer_commit": "fbedbc073037dad38821cf95d65792a8ff1cbb10",
+  "tracked_files_modified": false,
+  "os": "26.5.1",
+  "os_build": "25F80",
+  "machine": "arm64",
+  "cpu": "Apple M4",
+  "memory_bytes": 17179869184,
+  "clang": [
+   "Apple clang version 21.0.0 (clang-2100.1.1.101)"
+  ],
+  "python": "3.15.2",
+  "metal_compile_options": "MTLMathModeSafe, MTLMathFloatingPointFunctionsPrecise (GpuMetalPlugin::load)",
+  "reference_builds": {
+   "fma": "clang -O2 -ffp-contract=fast (contracts a*b+c into FMA, as nvcc and the Metal compiler may)",
+   "strict": "clang -O2 -ffp-contract=off"
+  }
+ },
+ "declared": {
+  "matched_means": "--math-sub --ref-ftz",
+  "exact_build": "strict",
+  "equivalence_margin": "+-2% of the reference mean",
+  "alpha": 0.05,
+  "multiple_comparisons": "Holm across all equivalence tests",
+  "bootstrap_resamples": 1000,
+  "curriculum": "free-running statistics are like-for-like only while the mastered level stays put; equivalence verdicts count only those runs",
+  "speed": "measured"
+ },
+ "quick": false,
+ "summary": {
+  "matched_all_exact": true,
+  "failed": [],
+  "natural_lockstep": {
+   "lockstep_natural_random": {
+    "transitions": 1048576,
+    "exact": 2235,
+    "state_mismatch": 1025756,
+    "obs_only_mismatch": 20543,
+    "groups": {
+     "ships.vx": {
+      "values": 2793457,
+      "max_ulp": 840895631
+     },
+     "ships.speed": {
+      "values": 442016,
+      "max_ulp": 841209609
+     },
+     "ships.health": {
+      "values": 102597,
+      "max_ulp": 4096
+     },
+     "ships.health_old": {
+      "values": 102597,
+      "max_ulp": 4096
+     },
+     "ships.vy": {
+      "values": 2732040,
+      "max_ulp": 824005375
+     },
+     "obs.ships": {
+      "values": 27428390,
+      "max_ulp": 820039144
+     },
+     "obs.relative": {
+      "values": 36214267,
+      "max_ulp": 834231585
+     },
+     "obs.sail": {
+      "values": 20103498,
+      "max_ulp": 1729730970
+     },
+     "wind_vy": {
+      "values": 24717,
+      "max_ulp": 2048
+     },
+     "obs.global": {
+      "values": 93374,
+      "max_ulp": 1639
+     },
+     "wind_vx": {
+      "values": 24384,
+      "max_ulp": 512
+     },
+     "episode_return": {
+      "values": 63154,
+      "max_ulp": 524288
+     },
+     "score": {
+      "values": 59103,
+      "max_ulp": 13107
+     },
+     "reward": {
+      "values": 115936,
+      "max_ulp": 65536
+     },
+     "ships.y": {
+      "values": 25491,
+      "max_ulp": 6
+     },
+     "ships.x": {
+      "values": 25488,
+      "max_ulp": 6
+     }
+    }
+   },
+   "lockstep_natural_sticky": {
+    "transitions": 1048576,
+    "exact": 2224,
+    "state_mismatch": 1023851,
+    "obs_only_mismatch": 22469,
+    "groups": {
+     "ships.vx": {
+      "values": 2741312,
+      "max_ulp": 840895631
+     },
+     "ships.speed": {
+      "values": 466424,
+      "max_ulp": 841209609
+     },
+     "ships.health": {
+      "values": 59358,
+      "max_ulp": 864669
+     },
+     "ships.health_old": {
+      "values": 59358,
+      "max_ulp": 864669
+     },
+     "ships.vy": {
+      "values": 2624164,
+      "max_ulp": 824005375
+     },
+     "obs.ships": {
+      "values": 26649218,
+      "max_ulp": 820039144
+     },
+     "obs.relative": {
+      "values": 35277339,
+      "max_ulp": 1660074562
+     },
+     "obs.sail": {
+      "values": 18975357,
+      "max_ulp": 1703726284
+     },
+     "wind_vy": {
+      "values": 24524,
+      "max_ulp": 2048
+     },
+     "obs.global": {
+      "values": 92668,
+      "max_ulp": 1639
+     },
+     "wind_vx": {
+      "values": 24205,
+      "max_ulp": 512
+     },
+     "episode_return": {
+      "values": 46317,
+      "max_ulp": 5947249
+     },
+     "score": {
+      "values": 45150,
+      "max_ulp": 3214597
+     },
+     "reward": {
+      "values": 76471,
+      "max_ulp": 2024158112
+     },
+     "ships.y": {
+      "values": 25047,
+      "max_ulp": 6
+     },
+     "ships.x": {
+      "values": 25175,
+      "max_ulp": 6
+     }
+    }
+   },
+   "lockstep_natural_purposeful": {
+    "transitions": 1048576,
+    "exact": 3326,
+    "state_mismatch": 1014528,
+    "obs_only_mismatch": 30564,
+    "groups": {
+     "ships.vx": {
+      "values": 3596923,
+      "max_ulp": 785162731
+     },
+     "obs.ships": {
+      "values": 31120418,
+      "max_ulp": 764452314
+     },
+     "obs.relative": {
+      "values": 36126594,
+      "max_ulp": 834231585
+     },
+     "obs.sail": {
+      "values": 19253824,
+      "max_ulp": 1704565147
+     },
+     "ships.vy": {
+      "values": 3537398,
+      "max_ulp": 767004834
+     },
+     "wind_vy": {
+      "values": 23216,
+      "max_ulp": 98304
+     },
+     "obs.global": {
+      "values": 86864,
+      "max_ulp": 78643
+     },
+     "wind_vx": {
+      "values": 23190,
+      "max_ulp": 8192
+     },
+     "ships.speed": {
+      "values": 416073,
+      "max_ulp": 785495831
+     },
+     "episode_return": {
+      "values": 39068,
+      "max_ulp": 1887437
+     },
+     "score": {
+      "values": 40348,
+      "max_ulp": 1887437
+     },
+     "reward": {
+      "values": 64404,
+      "max_ulp": 1887437
+     },
+     "ships.health": {
+      "values": 76620,
+      "max_ulp": 131072
+     },
+     "ships.health_old": {
+      "values": 76620,
+      "max_ulp": 131072
+     },
+     "ships.y": {
+      "values": 44431,
+      "max_ulp": 8
+     },
+     "ships.x": {
+      "values": 44973,
+      "max_ulp": 32
+     },
+     "log.score": {
+      "values": 15,
+      "max_ulp": 1
+     },
+     "log.episode_return": {
+      "values": 7,
+      "max_ulp": 1
+     }
+    }
+   },
+   "lockstep_natural_edges_purposeful": {
+    "transitions": 131072,
+    "exact": 800,
+    "state_mismatch": 74197,
+    "obs_only_mismatch": 56001,
+    "groups": {
+     "obs.ships": {
+      "values": 2402556,
+      "max_ulp": 2347395
+     },
+     "obs.relative": {
+      "values": 2790935,
+      "max_ulp": 3037000
+     },
+     "obs.sail": {
+      "values": 1698940,
+      "max_ulp": 860671182
+     },
+     "ships.health": {
+      "values": 9656,
+      "max_ulp": 1024
+     },
+     "ships.health_old": {
+      "values": 9656,
+      "max_ulp": 1024
+     },
+     "episode_return": {
+      "values": 3689,
+      "max_ulp": 240
+     },
+     "score": {
+      "values": 3482,
+      "max_ulp": 16
+     },
+     "reward": {
+      "values": 7814,
+      "max_ulp": 4608
+     },
+     "ships.speed": {
+      "values": 29781,
+      "max_ulp": 1717988
+     },
+     "ships.vx": {
+      "values": 240466,
+      "max_ulp": 1660782
+     },
+     "ships.vy": {
+      "values": 216144,
+      "max_ulp": 1758591
+     },
+     "wind_vx": {
+      "values": 2585,
+      "max_ulp": 512
+     },
+     "obs.global": {
+      "values": 9830,
+      "max_ulp": 409
+     },
+     "ships.y": {
+      "values": 2380,
+      "max_ulp": 4
+     },
+     "wind_vy": {
+      "values": 2575,
+      "max_ulp": 8
+     },
+     "ships.x": {
+      "values": 2503,
+      "max_ulp": 4
+     },
+     "log.score": {
+      "values": 5,
+      "max_ulp": 1
+     },
+     "log.episode_return": {
+      "values": 2,
+      "max_ulp": 1
+     }
+    }
+   }
+  },
+  "free": {
+   "free_matched_random": {
+    "games_never_diverged": 2048,
+    "trajectory_never_diverged": 2048,
+    "first_trajectory_divergence_step": null,
+    "fixed_curriculum": true,
+    "reference_episodes": {
+     "episodes": 143608,
+     "mean_ticks": 13.204675,
+     "mean_kills": 2.136455,
+     "mean_adv_kills": 2.133795,
+     "adv_win_rate": 0.89793,
+     "draw_rate": 0.101714,
+     "team0_win_rate": 0.449717,
+     "mean_return_team0": 0.504313,
+     "mean_return_team1": 0.510817,
+     "mean_damage": 1.916006,
+     "episodes_by_level": [
+      133942,
+      662,
+      2048,
+      640,
+      773,
+      940,
+      539,
+      233,
+      1546,
+      130,
+      1056,
+      128,
+      100,
+      69,
+      102,
+      236,
+      235,
+      66,
+      67,
+      96
+     ]
+    },
+    "impl_episodes": {
+     "episodes": 143608,
+     "mean_ticks": 13.204675,
+     "mean_kills": 2.136455,
+     "mean_adv_kills": 2.133795,
+     "adv_win_rate": 0.89793,
+     "draw_rate": 0.101714,
+     "team0_win_rate": 0.449717,
+     "mean_return_team0": 0.504313,
+     "mean_return_team1": 0.510817,
+     "mean_damage": 1.916006,
+     "episodes_by_level": [
+      133942,
+      662,
+      2048,
+      640,
+      773,
+      940,
+      539,
+      233,
+      1546,
+      130,
+      1056,
+      128,
+      100,
+      69,
+      102,
+      236,
+      235,
+      66,
+      67,
+      96
+     ]
+    }
+   },
+   "free_natural_random": {
+    "games_never_diverged": 0,
+    "trajectory_never_diverged": 0,
+    "first_trajectory_divergence_step": {
+     "min": -1,
+     "p10": -1,
+     "median": -1,
+     "p90": 0,
+     "max": 1
+    },
+    "fixed_curriculum": true,
+    "reference_episodes": {
+     "episodes": 35306,
+     "mean_ticks": 11.960658,
+     "mean_kills": 2.138248,
+     "mean_adv_kills": 2.136719,
+     "adv_win_rate": 0.899309,
+     "draw_rate": 0.100578,
+     "team0_win_rate": 0.45083,
+     "mean_return_team0": 0.511772,
+     "mean_return_team1": 0.519437,
+     "mean_damage": 1.913282,
+     "episodes_by_level": [
+      33121,
+      163,
+      512,
+      160,
+      188,
+      218,
+      123,
+      40,
+      384,
+      32,
+      256,
+      32,
+      4,
+      1,
+      1,
+      34,
+      36,
+      0,
+      1,
+      0
+     ]
+    },
+    "impl_episodes": {
+     "episodes": 35306,
+     "mean_ticks": 11.960658,
+     "mean_kills": 2.138248,
+     "mean_adv_kills": 2.136719,
+     "adv_win_rate": 0.899309,
+     "draw_rate": 0.100578,
+     "team0_win_rate": 0.45083,
+     "mean_return_team0": 0.511772,
+     "mean_return_team1": 0.519437,
+     "mean_damage": 1.913282,
+     "episodes_by_level": [
+      33121,
+      163,
+      512,
+      160,
+      188,
+      218,
+      123,
+      40,
+      384,
+      32,
+      256,
+      32,
+      4,
+      1,
+      1,
+      34,
+      36,
+      0,
+      1,
+      0
+     ]
+    }
+   },
+   "free_matched_sticky": {
+    "games_never_diverged": 2048,
+    "trajectory_never_diverged": 2048,
+    "first_trajectory_divergence_step": null,
+    "fixed_curriculum": true,
+    "reference_episodes": {
+     "episodes": 142966,
+     "mean_ticks": 13.253592,
+     "mean_kills": 1.495272,
+     "mean_adv_kills": 1.49204,
+     "adv_win_rate": 0.806863,
+     "draw_rate": 0.192598,
+     "team0_win_rate": 0.404278,
+     "mean_return_team0": 0.179492,
+     "mean_return_team1": 0.178601,
+     "mean_damage": 1.225344,
+     "episodes_by_level": [
+      133925,
+      640,
+      2048,
+      640,
+      642,
+      599,
+      462,
+      225,
+      1536,
+      128,
+      1056,
+      128,
+      98,
+      64,
+      97,
+      225,
+      227,
+      64,
+      66,
+      96
+     ]
+    },
+    "impl_episodes": {
+     "episodes": 142966,
+     "mean_ticks": 13.253592,
+     "mean_kills": 1.495272,
+     "mean_adv_kills": 1.49204,
+     "adv_win_rate": 0.806863,
+     "draw_rate": 0.192598,
+     "team0_win_rate": 0.404278,
+     "mean_return_team0": 0.179492,
+     "mean_return_team1": 0.178601,
+     "mean_damage": 1.225344,
+     "episodes_by_level": [
+      133925,
+      640,
+      2048,
+      640,
+      642,
+      599,
+      462,
+      225,
+      1536,
+      128,
+      1056,
+      128,
+      98,
+      64,
+      97,
+      225,
+      227,
+      64,
+      66,
+      96
+     ]
+    }
+   },
+   "free_natural_sticky": {
+    "games_never_diverged": 0,
+    "trajectory_never_diverged": 0,
+    "first_trajectory_divergence_step": {
+     "min": -1,
+     "p10": -1,
+     "median": -1,
+     "p90": 0,
+     "max": 2
+    },
+    "fixed_curriculum": true,
+    "reference_episodes": {
+     "episodes": 35161,
+     "mean_ticks": 11.985694,
+     "mean_kills": 1.498507,
+     "mean_adv_kills": 1.496459,
+     "adv_win_rate": 0.811439,
+     "draw_rate": 0.188391,
+     "team0_win_rate": 0.406957,
+     "mean_return_team0": 0.189549,
+     "mean_return_team1": 0.191242,
+     "mean_damage": 1.223333,
+     "episodes_by_level": [
+      33122,
+      160,
+      512,
+      160,
+      160,
+      140,
+      98,
+      34,
+      384,
+      32,
+      256,
+      32,
+      1,
+      0,
+      2,
+      33,
+      35,
+      0,
+      0,
+      0
+     ]
+    },
+    "impl_episodes": {
+     "episodes": 35161,
+     "mean_ticks": 11.985694,
+     "mean_kills": 1.498507,
+     "mean_adv_kills": 1.496459,
+     "adv_win_rate": 0.811439,
+     "draw_rate": 0.188391,
+     "team0_win_rate": 0.406957,
+     "mean_return_team0": 0.189549,
+     "mean_return_team1": 0.191241,
+     "mean_damage": 1.223331,
+     "episodes_by_level": [
+      33122,
+      160,
+      512,
+      160,
+      160,
+      140,
+      98,
+      34,
+      384,
+      32,
+      256,
+      32,
+      1,
+      0,
+      2,
+      33,
+      35,
+      0,
+      0,
+      0
+     ]
+    }
+   },
+   "free_matched_purposeful": {
+    "games_never_diverged": 2048,
+    "trajectory_never_diverged": 2048,
+    "first_trajectory_divergence_step": null,
+    "fixed_curriculum": false,
+    "reference_episodes": {
+     "episodes": 69453,
+     "mean_ticks": 26.951665,
+     "mean_kills": 4.663989,
+     "mean_adv_kills": 4.662851,
+     "adv_win_rate": 0.94556,
+     "draw_rate": 0.054353,
+     "team0_win_rate": 0.473025,
+     "mean_return_team0": 0.88389,
+     "mean_return_team1": 0.885607,
+     "mean_damage": 2.073721,
+     "episodes_by_level": [
+      7891,
+      5600,
+      9292,
+      3819,
+      5325,
+      6262,
+      5266,
+      3728,
+      9974,
+      5172,
+      1302,
+      128,
+      105,
+      69,
+      103,
+      2525,
+      2661,
+      69,
+      66,
+      96
+     ]
+    },
+    "impl_episodes": {
+     "episodes": 69453,
+     "mean_ticks": 26.951665,
+     "mean_kills": 4.663989,
+     "mean_adv_kills": 4.662851,
+     "adv_win_rate": 0.94556,
+     "draw_rate": 0.054353,
+     "team0_win_rate": 0.473025,
+     "mean_return_team0": 0.88389,
+     "mean_return_team1": 0.885607,
+     "mean_damage": 2.073721,
+     "episodes_by_level": [
+      7891,
+      5600,
+      9292,
+      3819,
+      5325,
+      6262,
+      5266,
+      3728,
+      9974,
+      5172,
+      1302,
+      128,
+      105,
+      69,
+      103,
+      2525,
+      2661,
+      69,
+      66,
+      96
+     ]
+    }
+   },
+   "free_natural_purposeful": {
+    "games_never_diverged": 0,
+    "trajectory_never_diverged": 0,
+    "first_trajectory_divergence_step": {
+     "min": -1,
+     "p10": -1,
+     "median": -1,
+     "p90": 0,
+     "max": 7
+    },
+    "fixed_curriculum": false,
+    "reference_episodes": {
+     "episodes": 31523,
+     "mean_ticks": 13.784729,
+     "mean_kills": 4.854424,
+     "mean_adv_kills": 4.854392,
+     "adv_win_rate": 0.974051,
+     "draw_rate": 0.025949,
+     "team0_win_rate": 0.486914,
+     "mean_return_team0": 0.840397,
+     "mean_return_team1": 0.847042,
+     "mean_damage": 1.807768,
+     "episodes_by_level": [
+      3605,
+      4017,
+      6383,
+      2914,
+      3665,
+      4177,
+      3569,
+      659,
+      829,
+      53,
+      309,
+      32,
+      6,
+      1,
+      3,
+      639,
+      660,
+      2,
+      0,
+      0
+     ]
+    },
+    "impl_episodes": {
+     "episodes": 31523,
+     "mean_ticks": 13.784729,
+     "mean_kills": 4.854424,
+     "mean_adv_kills": 4.854392,
+     "adv_win_rate": 0.974051,
+     "draw_rate": 0.025949,
+     "team0_win_rate": 0.486914,
+     "mean_return_team0": 0.840397,
+     "mean_return_team1": 0.847042,
+     "mean_damage": 1.807768,
+     "episodes_by_level": [
+      3605,
+      4017,
+      6383,
+      2914,
+      3665,
+      4177,
+      3569,
+      659,
+      829,
+      53,
+      309,
+      32,
+      6,
+      1,
+      3,
+      639,
+      660,
+      2,
+      0,
+      0
+     ]
+    }
+   }
+  },
+  "curriculum_moved_in": [
+   "free_matched_purposeful",
+   "free_natural_purposeful"
+  ],
+  "equivalence_verdicts": {
+   "identical": 4,
+   "equivalent": 2,
+   "different": 0,
+   "inconclusive": 4,
+   "not_tested": 0
+  },
+  "math_device_vs_host": {
+   "sinf": {
+    "calls": 108105432,
+    "differ": 46728591,
+    "max_ulp": 3
+   },
+   "cosf": {
+    "calls": 108105432,
+    "differ": 46887909,
+    "max_ulp": 3
+   },
+   "hypotf": {
+    "calls": 69279125,
+    "differ": 10551677,
+    "max_ulp": 1
+   },
+   "asinf": {
+    "calls": 70740757,
+    "differ": 27388916,
+    "max_ulp": 3
+   },
+   "sqrtf": {
+    "calls": 36041724,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "fmodf": {
+    "calls": 317838,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "remainderf": {
+    "calls": 447283,
+    "differ": 0,
+    "max_ulp": 0
+   }
+  },
+  "subnormals": {
+   "lockstep_matched_random": {
+    "pre_state": 0,
+    "post_state_obs_or_reward": 0
+   },
+   "lockstep_matched_sticky": {
+    "pre_state": 0,
+    "post_state_obs_or_reward": 0
+   },
+   "lockstep_matched_purposeful": {
+    "pre_state": 0,
+    "post_state_obs_or_reward": 0
+   },
+   "lockstep_matched_edges_random": {
+    "pre_state": 0,
+    "post_state_obs_or_reward": 0
+   },
+   "lockstep_matched_edges_purposeful": {
+    "pre_state": 0,
+    "post_state_obs_or_reward": 0
+   },
+   "lockstep_matched_mastered_19_purposeful": {
+    "pre_state": 0,
+    "post_state_obs_or_reward": 0
+   },
+   "lockstep_matched_mastered_20_purposeful": {
+    "pre_state": 0,
+    "post_state_obs_or_reward": 0
+   },
+   "lockstep_natural_random": {
+    "pre_state": 0,
+    "post_state_obs_or_reward": 0
+   },
+   "lockstep_natural_sticky": {
+    "pre_state": 0,
+    "post_state_obs_or_reward": 0
+   },
+   "lockstep_natural_purposeful": {
+    "pre_state": 0,
+    "post_state_obs_or_reward": 0
+   },
+   "lockstep_natural_edges_purposeful": {
+    "pre_state": 0,
+    "post_state_obs_or_reward": 0
+   },
+   "lockstep_math_only_purposeful": {
+    "pre_state": 0,
+    "post_state_obs_or_reward": 0
+   },
+   "lockstep_matched_fma_purposeful": {
+    "pre_state": 0,
+    "post_state_obs_or_reward": 0
+   },
+   "lockstep_matched_no_fp_barrier_purposeful": {
+    "pre_state": 0,
+    "post_state_obs_or_reward": 0
+   }
+  },
+  "env_only": {
+   "measured": true,
+   "valid": true,
+   "median_agent_steps_per_s": 10367199.2,
+   "median_game_steps_per_s": 5183599.6,
+   "agent_steps_per_s": [
+    10373579.5,
+    10371325.9,
+    10367199.2,
+    10366389.4,
+    10349834.3
+   ],
+   "submission": "one Metal command buffer per block; each step dispatches the step, curriculum and observe kernels",
+   "steps_per_block": 2048,
+   "repeats": 5,
+   "replay_identical": true,
+   "device": "Apple M4"
+  }
+ },
+ "runs": [
+  {
+   "name": "lockstep_matched_random",
+   "expect": "exact",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 512 --policy random --math-sub --ref-ftz --mismatch-log <out>/lockstep_matched_random.mismatches.jsonl",
+   "wall_seconds": 32.439
+  },
+  {
+   "name": "lockstep_matched_sticky",
+   "expect": "exact",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 512 --policy sticky --math-sub --ref-ftz --mismatch-log <out>/lockstep_matched_sticky.mismatches.jsonl",
+   "wall_seconds": 29.936
+  },
+  {
+   "name": "lockstep_matched_purposeful",
+   "expect": "exact",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 512 --policy purposeful --math-sub --ref-ftz --mismatch-log <out>/lockstep_matched_purposeful.mismatches.jsonl",
+   "wall_seconds": 26.016
+  },
+  {
+   "name": "lockstep_matched_edges_random",
+   "expect": "exact",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 64 --policy random --scenario edges --math-sub --ref-ftz --mismatch-log <out>/lockstep_matched_edges_random.mismatches.jsonl",
+   "wall_seconds": 3.502
+  },
+  {
+   "name": "lockstep_matched_edges_purposeful",
+   "expect": "exact",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 64 --policy purposeful --scenario edges --math-sub --ref-ftz --mismatch-log <out>/lockstep_matched_edges_purposeful.mismatches.jsonl",
+   "wall_seconds": 2.486
+  },
+  {
+   "name": "lockstep_matched_mastered_19_purposeful",
+   "expect": "exact",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 128 --policy purposeful --mastered-level 19 --math-sub --ref-ftz --mismatch-log <out>/lockstep_matched_mastered_19_purposeful.mismatches.jsonl",
+   "wall_seconds": 7.71
+  },
+  {
+   "name": "lockstep_matched_mastered_20_purposeful",
+   "expect": "exact",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 128 --policy purposeful --mastered-level 20 --math-sub --ref-ftz --mismatch-log <out>/lockstep_matched_mastered_20_purposeful.mismatches.jsonl",
+   "wall_seconds": 7.409
+  },
+  {
+   "name": "lockstep_natural_random",
+   "expect": "measure",
+   "verdict": "measured",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 512 --policy random --mismatch-log <out>/lockstep_natural_random.mismatches.jsonl",
+   "wall_seconds": 40.226
+  },
+  {
+   "name": "lockstep_natural_sticky",
+   "expect": "measure",
+   "verdict": "measured",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 512 --policy sticky --mismatch-log <out>/lockstep_natural_sticky.mismatches.jsonl",
+   "wall_seconds": 38.544
+  },
+  {
+   "name": "lockstep_natural_purposeful",
+   "expect": "measure",
+   "verdict": "measured",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 512 --policy purposeful --mismatch-log <out>/lockstep_natural_purposeful.mismatches.jsonl",
+   "wall_seconds": 40.834
+  },
+  {
+   "name": "lockstep_natural_edges_purposeful",
+   "expect": "measure",
+   "verdict": "measured",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 64 --policy purposeful --scenario edges --mismatch-log <out>/lockstep_natural_edges_purposeful.mismatches.jsonl",
+   "wall_seconds": 3.466
+  },
+  {
+   "name": "lockstep_math_only_purposeful",
+   "expect": "measure",
+   "verdict": "measured",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 512 --policy purposeful --math-sub --mismatch-log <out>/lockstep_math_only_purposeful.mismatches.jsonl",
+   "wall_seconds": 25.954
+  },
+  {
+   "name": "lockstep_matched_fma_purposeful",
+   "expect": "measure",
+   "verdict": "measured",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_fma --mode lockstep --agents 4096 --steps 512 --policy purposeful --math-sub --ref-ftz --mismatch-log <out>/lockstep_matched_fma_purposeful.mismatches.jsonl",
+   "wall_seconds": 39.713
+  },
+  {
+   "name": "lockstep_matched_no_fp_barrier_purposeful",
+   "expect": "measure",
+   "verdict": "measured",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 512 --policy purposeful --math-sub --ref-ftz --port <out>/lockstep_matched_no_fp_barrier_purposeful.metal --mismatch-log <out>/lockstep_matched_no_fp_barrier_purposeful.mismatches.jsonl",
+   "wall_seconds": 39.672
+  },
+  {
+   "name": "free_matched_random",
+   "expect": "never_diverge",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode free --agents 4096 --steps 1024 --policy random --math-sub --ref-ftz --mismatch-log <out>/free_matched_random.mismatches.jsonl",
+   "wall_seconds": 67.473
+  },
+  {
+   "name": "free_natural_random",
+   "expect": "measure",
+   "verdict": "measured",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode free --agents 4096 --steps 256 --policy random --episodes-csv <out>/free_natural_random.episodes.csv --mismatch-log <out>/free_natural_random.mismatches.jsonl",
+   "wall_seconds": 1.734
+  },
+  {
+   "name": "free_matched_sticky",
+   "expect": "never_diverge",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode free --agents 4096 --steps 1024 --policy sticky --math-sub --ref-ftz --mismatch-log <out>/free_matched_sticky.mismatches.jsonl",
+   "wall_seconds": 60.64
+  },
+  {
+   "name": "free_natural_sticky",
+   "expect": "measure",
+   "verdict": "measured",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode free --agents 4096 --steps 256 --policy sticky --episodes-csv <out>/free_natural_sticky.episodes.csv --mismatch-log <out>/free_natural_sticky.mismatches.jsonl",
+   "wall_seconds": 1.637
+  },
+  {
+   "name": "free_matched_purposeful",
+   "expect": "never_diverge",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode free --agents 4096 --steps 1024 --policy purposeful --math-sub --ref-ftz --mismatch-log <out>/free_matched_purposeful.mismatches.jsonl",
+   "wall_seconds": 58.087
+  },
+  {
+   "name": "free_natural_purposeful",
+   "expect": "measure",
+   "verdict": "measured",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode free --agents 4096 --steps 256 --policy purposeful --episodes-csv <out>/free_natural_purposeful.episodes.csv --mismatch-log <out>/free_natural_purposeful.mismatches.jsonl",
+   "wall_seconds": 2.954
+  },
+  {
+   "name": "self_test_lockstep",
+   "expect": "detects",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 4 --policy random --math-sub --ref-ftz --self-test --mismatch-log <out>/self_test_lockstep.mismatches.jsonl",
+   "wall_seconds": 0.312
+  },
+  {
+   "name": "speed_env_only",
+   "expect": "speed",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode speed --agents 4096 --steps 2048 --repeats 5 --mismatch-log <out>/speed_env_only.mismatches.jsonl",
+   "wall_seconds": 14.395
+  },
+  {
+   "name": "speed_self_test",
+   "expect": "replay_fails",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/admiral_parity_strict --mode speed --agents 4096 --steps 16 --repeats 1 --speed-self-test --mismatch-log <out>/speed_self_test.mismatches.jsonl",
+   "wall_seconds": 0.078
+  }
+ ],
+ "equivalence": [
+  {
+   "run": "free_natural_random",
+   "metric": "episode_ticks",
+   "reference": {
+    "n": 35306,
+    "mean": 11.960658245057497,
+    "sd": 13.467221273899645,
+    "se": 0.07167269542020728,
+    "median": 10.0,
+    "q25": 10.0,
+    "q75": 10.0,
+    "iqr": 0.0,
+    "min": 7.0,
+    "max": 246.0
+   },
+   "impl": {
+    "n": 35306,
+    "mean": 11.960658245057497,
+    "sd": 13.467221273899645,
+    "se": 0.07167269542020728,
+    "median": 10.0,
+    "q25": 10.0,
+    "q75": 10.0,
+    "iqr": 0.0,
+    "min": 7.0,
+    "max": 246.0
+   },
+   "margin": 0.23921316490114994,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": true,
+   "tost": {
+    "diff": 0.0,
+    "ci": [
+     -0.16672537001148402,
+     0.16672537001148402
+    ],
+    "p_lower": 0.009138238907016092,
+    "p_upper": 0.009138238907016092,
+    "p": 0.009138238907016092,
+    "equivalent": true
+   },
+   "welch": {
+    "t": 0.0,
+    "df": 70610.0,
+    "p": 1.0
+   },
+   "ks": {
+    "d": 0.0,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 623256818.0,
+    "p": 1.0,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.19028918597405592,
+    0.19609344020846264
+   ],
+   "like_for_like": true,
+   "tost_p_holm": 0.07310591125612874,
+   "welch_p_holm": 1.0,
+   "equivalent": false,
+   "verdict": "identical"
+  },
+  {
+   "run": "free_natural_random",
+   "metric": "episode_kills",
+   "reference": {
+    "n": 35306,
+    "mean": 2.1382484563530277,
+    "sd": 1.2656521447440763,
+    "se": 0.006735814228728937,
+    "median": 2.0,
+    "q25": 1.0,
+    "q75": 3.0,
+    "iqr": 2.0,
+    "min": 0.0,
+    "max": 6.0
+   },
+   "impl": {
+    "n": 35306,
+    "mean": 2.1382484563530277,
+    "sd": 1.2656521447440763,
+    "se": 0.006735814228728937,
+    "median": 2.0,
+    "q25": 1.0,
+    "q75": 3.0,
+    "iqr": 2.0,
+    "min": 0.0,
+    "max": 6.0
+   },
+   "margin": 0.042764969127060556,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": true,
+   "tost": {
+    "diff": 0.0,
+    "ci": [
+     -0.015668883568969633,
+     0.015668883568969633
+    ],
+    "p_lower": 3.577752654372884e-06,
+    "p_upper": 3.577752654372884e-06,
+    "p": 3.577752654372884e-06,
+    "equivalent": true
+   },
+   "welch": {
+    "t": 0.0,
+    "df": 70610.0,
+    "p": 1.0
+   },
+   "ks": {
+    "d": 0.0,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 623256818.0,
+    "p": 1.0,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.01841046847561323,
+    0.019005268226363725
+   ],
+   "like_for_like": true,
+   "tost_p_holm": 4.293303185247461e-05,
+   "welch_p_holm": 1.0,
+   "equivalent": true,
+   "verdict": "identical"
+  },
+  {
+   "run": "free_natural_random",
+   "metric": "episode_return_team0",
+   "reference": {
+    "n": 35306,
+    "mean": 0.511772090908147,
+    "sd": 1.3210703458354949,
+    "se": 0.007030750486682833,
+    "median": -0.213625982,
+    "q25": -0.604542017,
+    "q75": 1.7589529725,
+    "iqr": 2.3634949895,
+    "min": -4.03998021,
+    "max": 4.49485756
+   },
+   "impl": {
+    "n": 35306,
+    "mean": 0.5117720908403396,
+    "sd": 1.3210703464158815,
+    "se": 0.007030750489771656,
+    "median": -0.213625982,
+    "q25": -0.604542017,
+    "q75": 1.75895301,
+    "iqr": 2.363495027,
+    "min": -4.03998026,
+    "max": 4.49485763
+   },
+   "margin": 0.01023544181816294,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": false,
+   "tost": {
+    "diff": -6.780742634049375e-11,
+    "ci": [
+     -0.016354965787118432,
+     0.01635496565150358
+    ],
+    "p_lower": 0.15164444023225704,
+    "p_upper": 0.15164443702899233,
+    "p": 0.15164444023225704,
+    "equivalent": false
+   },
+   "welch": {
+    "t": -6.8196263059621094e-09,
+    "df": 70610.0,
+    "p": 1.0
+   },
+   "ks": {
+    "d": 0.0004815045601314224,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 623257465.0,
+    "p": 0.9998095358654691,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.01931857301139871,
+    0.01965118540435639
+   ],
+   "like_for_like": true,
+   "tost_p_holm": 0.8198309489152106,
+   "welch_p_holm": 1.0,
+   "equivalent": false,
+   "verdict": "inconclusive"
+  },
+  {
+   "run": "free_natural_random",
+   "metric": "episode_return_team1",
+   "reference": {
+    "n": 35306,
+    "mean": 0.5194365396598657,
+    "sd": 1.3191139162175949,
+    "se": 0.007020338347365973,
+    "median": -0.2140715065,
+    "q25": -0.600000024,
+    "q75": 1.7608019725,
+    "iqr": 2.3608019964999998,
+    "min": -3.83300032,
+    "max": 4.49485748
+   },
+   "impl": {
+    "n": 35306,
+    "mean": 0.5194365394041054,
+    "sd": 1.319113916609695,
+    "se": 0.007020338349452733,
+    "median": -0.2140715585,
+    "q25": -0.600000024,
+    "q75": 1.7608019875,
+    "iqr": 2.3608020115,
+    "min": -3.83300021,
+    "max": 4.49485752
+   },
+   "margin": 0.010388730793197314,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": false,
+   "tost": {
+    "diff": -2.557603018260579e-10,
+    "ci": [
+     -0.016330745205173212,
+     0.01633074469365261
+    ],
+    "p_lower": 0.14769459679722585,
+    "p_upper": 0.14769458490983906,
+    "p": 0.14769459679722585,
+    "equivalent": false
+   },
+   "welch": {
+    "t": -2.5760844392991416e-08,
+    "df": 70610.0,
+    "p": 1.0
+   },
+   "ks": {
+    "d": 0.0003682093695122642,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 623254868.0,
+    "p": 0.9994256608794108,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.019231223070404913,
+    0.02078104959807956
+   ],
+   "like_for_like": true,
+   "tost_p_holm": 0.8198309489152106,
+   "welch_p_holm": 1.0,
+   "equivalent": false,
+   "verdict": "inconclusive"
+  },
+  {
+   "run": "free_natural_random",
+   "metric": "episode_damage",
+   "reference": {
+    "n": 35306,
+    "mean": 1.913282061561239,
+    "sd": 0.5633584851150361,
+    "se": 0.0029981998732205757,
+    "median": 1.9693427049999999,
+    "q25": 1.66260481,
+    "q75": 2.2398695925,
+    "iqr": 0.5772647824999999,
+    "min": 0.0,
+    "max": 8.44529819
+   },
+   "impl": {
+    "n": 35306,
+    "mean": 1.9132820606826657,
+    "sd": 0.5633584841701037,
+    "se": 0.0029981998681916358,
+    "median": 1.9693419950000002,
+    "q25": 1.66260517,
+    "q75": 2.2398695925,
+    "iqr": 0.5772644224999999,
+    "min": 0.0,
+    "max": 8.44529915
+   },
+   "margin": 0.03826564123122478,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": false,
+   "tost": {
+    "diff": -8.785732141802782e-10,
+    "ci": [
+     -0.006974427889572614,
+     0.006974426132426186
+    ],
+    "p_lower": 9.227532593373538e-20,
+    "p_upper": 9.227497709253267e-20,
+    "p": 9.227532593373538e-20,
+    "equivalent": true
+   },
+   "welch": {
+    "t": -2.0720602505043347e-07,
+    "df": 70610.00000000001,
+    "p": 1.0
+   },
+   "ks": {
+    "d": 0.0003398855718574746,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 623260727.5,
+    "p": 0.9988483876806118,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.008350517518254118,
+    0.00844383496032332
+   ],
+   "like_for_like": true,
+   "tost_p_holm": 1.2918545630722953e-18,
+   "welch_p_holm": 1.0,
+   "equivalent": true,
+   "verdict": "equivalent"
+  },
+  {
+   "run": "free_natural_sticky",
+   "metric": "episode_ticks",
+   "reference": {
+    "n": 35161,
+    "mean": 11.985694377293024,
+    "sd": 13.489875068334236,
+    "se": 0.07194114050488487,
+    "median": 10.0,
+    "q25": 10.0,
+    "q75": 10.0,
+    "iqr": 0.0,
+    "min": 5.0,
+    "max": 256.0
+   },
+   "impl": {
+    "n": 35161,
+    "mean": 11.985694377293024,
+    "sd": 13.489875068334236,
+    "se": 0.07194114050488487,
+    "median": 10.0,
+    "q25": 10.0,
+    "q75": 10.0,
+    "iqr": 0.0,
+    "min": 5.0,
+    "max": 256.0
+   },
+   "margin": 0.23971388754586048,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": true,
+   "tost": {
+    "diff": 0.0,
+    "ci": [
+     -0.16734983734082226,
+     0.16734983734082226
+    ],
+    "p_lower": 0.00923437127002736,
+    "p_upper": 0.00923437127002736,
+    "p": 0.00923437127002736,
+    "equivalent": true
+   },
+   "welch": {
+    "t": 0.0,
+    "df": 70320.0,
+    "p": 1.0
+   },
+   "ks": {
+    "d": 0.0,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 618147960.5,
+    "p": 1.0,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.19499303205255822,
+    0.2039895054179356
+   ],
+   "like_for_like": true,
+   "tost_p_holm": 0.07310591125612874,
+   "welch_p_holm": 1.0,
+   "equivalent": false,
+   "verdict": "identical"
+  },
+  {
+   "run": "free_natural_sticky",
+   "metric": "episode_kills",
+   "reference": {
+    "n": 35161,
+    "mean": 1.4985068684053355,
+    "sd": 1.0857722385990443,
+    "se": 0.005790394112449156,
+    "median": 1.0,
+    "q25": 1.0,
+    "q75": 2.0,
+    "iqr": 1.0,
+    "min": 0.0,
+    "max": 6.0
+   },
+   "impl": {
+    "n": 35161,
+    "mean": 1.4985068684053355,
+    "sd": 1.0857722385990443,
+    "se": 0.005790394112449156,
+    "median": 1.0,
+    "q25": 1.0,
+    "q75": 2.0,
+    "iqr": 1.0,
+    "min": 0.0,
+    "max": 6.0
+   },
+   "margin": 0.029970137368106713,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": true,
+   "tost": {
+    "diff": 0.0,
+    "ci": [
+     -0.013469643462099737,
+     0.013469643462099737
+    ],
+    "p_lower": 0.0001262640594508227,
+    "p_upper": 0.0001262640594508227,
+    "p": 0.0001262640594508227,
+    "equivalent": true
+   },
+   "welch": {
+    "t": 0.0,
+    "df": 70320.0,
+    "p": 1.0
+   },
+   "ks": {
+    "d": 0.0,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 618147960.5,
+    "p": 1.0,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.01621256505787664,
+    0.01567717072893262
+   ],
+   "like_for_like": true,
+   "tost_p_holm": 0.0013889046539590495,
+   "welch_p_holm": 1.0,
+   "equivalent": true,
+   "verdict": "identical"
+  },
+  {
+   "run": "free_natural_sticky",
+   "metric": "episode_return_team0",
+   "reference": {
+    "n": 35161,
+    "mean": 0.18954942815435272,
+    "sd": 1.0635701243903506,
+    "se": 0.005671990835198468,
+    "median": -0.318091825,
+    "q25": -0.604389697,
+    "q75": 1.09091621,
+    "iqr": 1.695305907,
+    "min": -3.3703239,
+    "max": 4.49485764
+   },
+   "impl": {
+    "n": 35161,
+    "mean": 0.18954942810841588,
+    "sd": 1.0635701245295133,
+    "se": 0.005671990835940618,
+    "median": -0.318091825,
+    "q25": -0.604389697,
+    "q75": 1.09091622,
+    "iqr": 1.695305917,
+    "min": -3.37032382,
+    "max": 4.49485762
+   },
+   "margin": 0.0037909885630870543,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": false,
+   "tost": {
+    "diff": -4.593683766707102e-11,
+    "ci": [
+     -0.01319421321895076,
+     0.013194213127077085
+    ],
+    "p_lower": 0.31824682793179115,
+    "p_upper": 0.3182468238503291,
+    "p": 0.31824682793179115,
+    "equivalent": false
+   },
+   "welch": {
+    "t": -5.7267810125772e-09,
+    "df": 70319.99999999999,
+    "p": 1.0
+   },
+   "ks": {
+    "d": 0.00048349023065328065,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 618157543.5,
+    "p": 0.9971593346906914,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.015600776954593703,
+    0.016571386900041327
+   ],
+   "like_for_like": true,
+   "tost_p_holm": 0.8198309489152106,
+   "welch_p_holm": 1.0,
+   "equivalent": false,
+   "verdict": "inconclusive"
+  },
+  {
+   "run": "free_natural_sticky",
+   "metric": "episode_return_team1",
+   "reference": {
+    "n": 35161,
+    "mean": 0.19124201089687295,
+    "sd": 1.0623654643986193,
+    "se": 0.005665566415899791,
+    "median": -0.321733017,
+    "q25": -0.600000024,
+    "q75": 1.08004262,
+    "iqr": 1.6800426439999998,
+    "min": -3.29978123,
+    "max": 4.47668954
+   },
+   "impl": {
+    "n": 35161,
+    "mean": 0.19124127791592363,
+    "sd": 1.0623659117428577,
+    "se": 0.005665568801574568,
+    "median": -0.321733018,
+    "q25": -0.600000024,
+    "q75": 1.08004265,
+    "iqr": 1.680042674,
+    "min": -3.29978123,
+    "max": 4.47668955
+   },
+   "margin": 0.0038248402179374592,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": false,
+   "tost": {
+    "diff": -7.329809493250572e-07,
+    "ci": [
+     -0.013180004409838561,
+     0.013178538447939911
+    ],
+    "p_lower": 0.31658274216324755,
+    "p_upper": 0.31651761108616905,
+    "p": 0.31658274216324755,
+    "equivalent": false
+   },
+   "welch": {
+    "t": -9.148170766667713e-05,
+    "df": 70319.99999998754,
+    "p": 0.9999270071273877
+   },
+   "ks": {
+    "d": 0.0009954210631096954,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 618159591.5,
+    "p": 0.9965522146143424,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.015496625947269539,
+    0.015113403815716919
+   ],
+   "like_for_like": true,
+   "tost_p_holm": 0.8198309489152106,
+   "welch_p_holm": 1.0,
+   "equivalent": false,
+   "verdict": "inconclusive"
+  },
+  {
+   "run": "free_natural_sticky",
+   "metric": "episode_damage",
+   "reference": {
+    "n": 35161,
+    "mean": 1.2233325727417173,
+    "sd": 0.5731990014331763,
+    "se": 0.003056854840424837,
+    "median": 1.20858002,
+    "q25": 0.864228249,
+    "q75": 1.56459427,
+    "iqr": 0.700366021,
+    "min": 0.0,
+    "max": 7.38441277
+   },
+   "impl": {
+    "n": 35161,
+    "mean": 1.223331106713792,
+    "sd": 0.5731975042528389,
+    "se": 0.0030568468560024115,
+    "median": 1.20858002,
+    "q25": 0.864228249,
+    "q75": 1.56459427,
+    "iqr": 0.700366021,
+    "min": 0.0,
+    "max": 7.38441277
+   },
+   "margin": 0.024466651454834346,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": false,
+   "tost": {
+    "diff": -1.4660279252787234e-06,
+    "ci": [
+     -0.007112327610442202,
+     0.0071093955545916444
+    ],
+    "p_lower": 7.631053040167877e-09,
+    "p_upper": 7.60096929032325e-09,
+    "p": 7.631053040167877e-09,
+    "equivalent": true
+   },
+   "welch": {
+    "t": -0.00033911968193618003,
+    "df": 70319.99999952025,
+    "p": 0.9997294178334518
+   },
+   "ks": {
+    "d": 0.0003128466198344757,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 618151325.5,
+    "p": 0.9990026279558895,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.008276819199467694,
+    0.00830109257058048
+   ],
+   "like_for_like": true,
+   "tost_p_holm": 9.92036895221824e-08,
+   "welch_p_holm": 1.0,
+   "equivalent": true,
+   "verdict": "equivalent"
+  },
+  {
+   "run": "free_natural_purposeful",
+   "metric": "episode_ticks",
+   "reference": {
+    "n": 31523,
+    "mean": 13.784728610855566,
+    "sd": 12.660761381629275,
+    "se": 0.07130928020225723,
+    "median": 10.0,
+    "q25": 8.0,
+    "q75": 16.0,
+    "iqr": 8.0,
+    "min": 1.0,
+    "max": 240.0
+   },
+   "impl": {
+    "n": 31523,
+    "mean": 13.784728610855566,
+    "sd": 12.660761381629275,
+    "se": 0.07130928020225723,
+    "median": 10.0,
+    "q25": 8.0,
+    "q75": 16.0,
+    "iqr": 8.0,
+    "min": 1.0,
+    "max": 240.0
+   },
+   "margin": 0.27569457221711136,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": true,
+   "tost": {
+    "diff": 0.0,
+    "ci": [
+     -0.16588025294113304,
+     0.16588025294113304
+    ],
+    "p_lower": 0.003131250855410635,
+    "p_upper": 0.003131250855410635,
+    "p": 0.003131250855410635,
+    "equivalent": true
+   },
+   "welch": {
+    "t": 0.0,
+    "df": 63044.0,
+    "p": 1.0
+   },
+   "ks": {
+    "d": 0.0,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 496849764.5,
+    "p": 1.0,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.2041184214700368,
+    0.19535180661738966
+   ],
+   "like_for_like": false,
+   "tost_p_holm": 0.03131250855410635,
+   "welch_p_holm": 1.0,
+   "equivalent": true,
+   "verdict": "identical"
+  },
+  {
+   "run": "free_natural_purposeful",
+   "metric": "episode_kills",
+   "reference": {
+    "n": 31523,
+    "mean": 4.854423754084319,
+    "sd": 0.815763548526955,
+    "se": 0.004594629794153057,
+    "median": 5.0,
+    "q25": 5.0,
+    "q75": 5.0,
+    "iqr": 0.0,
+    "min": 0.0,
+    "max": 6.0
+   },
+   "impl": {
+    "n": 31523,
+    "mean": 4.854423754084319,
+    "sd": 0.815763548526955,
+    "se": 0.004594629794153057,
+    "median": 5.0,
+    "q25": 5.0,
+    "q75": 5.0,
+    "iqr": 0.0,
+    "min": 0.0,
+    "max": 6.0
+   },
+   "margin": 0.09708847508168639,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": true,
+   "tost": {
+    "diff": 0.0,
+    "ci": [
+     -0.01068806683033732,
+     0.01068806683033732
+    ],
+    "p_lower": 1.075058279873174e-50,
+    "p_upper": 1.075058279873174e-50,
+    "p": 1.075058279873174e-50,
+    "equivalent": true
+   },
+   "welch": {
+    "t": 0.0,
+    "df": 63044.0,
+    "p": 1.0
+   },
+   "ks": {
+    "d": 0.0,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 496849764.5,
+    "p": 1.0,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.012471052882022682,
+    0.013387050724867677
+   ],
+   "like_for_like": false,
+   "tost_p_holm": 1.612587419809761e-49,
+   "welch_p_holm": 1.0,
+   "equivalent": true,
+   "verdict": "identical"
+  },
+  {
+   "run": "free_natural_purposeful",
+   "metric": "episode_return_team0",
+   "reference": {
+    "n": 31523,
+    "mean": 0.8403969312377314,
+    "sd": 1.9478486325307007,
+    "se": 0.01097087921823235,
+    "median": 0.114758968,
+    "q25": -1.0,
+    "q75": 2.24485755,
+    "iqr": 3.24485755,
+    "min": -2.13549829,
+    "max": 4.49485779
+   },
+   "impl": {
+    "n": 31523,
+    "mean": 0.8403969309172199,
+    "sd": 1.947848632650919,
+    "se": 0.010970879218909456,
+    "median": 0.114759147,
+    "q25": -1.0,
+    "q75": 2.24485755,
+    "iqr": 3.24485755,
+    "min": -2.13549829,
+    "max": 4.49485776
+   },
+   "margin": 0.016807938624754628,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": false,
+   "tost": {
+    "diff": -3.2051150622436353e-10,
+    "ci": [
+     -0.02552055269297757,
+     0.025520552051954557
+    ],
+    "p_lower": 0.13933458389114362,
+    "p_upper": 0.13933457472434418,
+    "p": 0.13933458389114362,
+    "equivalent": false
+   },
+   "welch": {
+    "t": -2.0657948646077976e-08,
+    "df": 63044.00000000001,
+    "p": 1.0
+   },
+   "ks": {
+    "d": 0.0012689147606509534,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 496826589.0,
+    "p": 0.9918937413394527,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.0282690294189459,
+    0.030234405221092334
+   ],
+   "like_for_like": false,
+   "tost_p_holm": 0.8198309489152106,
+   "welch_p_holm": 1.0,
+   "equivalent": false,
+   "verdict": "inconclusive"
+  },
+  {
+   "run": "free_natural_purposeful",
+   "metric": "episode_return_team1",
+   "reference": {
+    "n": 31523,
+    "mean": 0.8470420549455376,
+    "sd": 1.9413276916589042,
+    "se": 0.010934151284912003,
+    "median": 0.114837885,
+    "q25": -1.0,
+    "q75": 2.24485755,
+    "iqr": 3.24485755,
+    "min": -2.13549829,
+    "max": 4.49485782
+   },
+   "impl": {
+    "n": 31523,
+    "mean": 0.8470420544083346,
+    "sd": 1.9413276916009607,
+    "se": 0.010934151284585648,
+    "median": 0.114837855,
+    "q25": -1.0,
+    "q75": 2.24485755,
+    "iqr": 3.24485755,
+    "min": -2.13549829,
+    "max": 4.49485782
+   },
+   "margin": 0.016940841098910753,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": false,
+   "tost": {
+    "diff": -5.372030598138622e-10,
+    "ci": [
+     -0.025435116078220632,
+     0.025435115003814512
+    ],
+    "p_lower": 0.13663849148586843,
+    "p_upper": 0.13663847627542836,
+    "p": 0.13663849148586843,
+    "equivalent": false
+   },
+   "welch": {
+    "t": -3.4740686915351236e-08,
+    "df": 63044.00000000001,
+    "p": 1.0
+   },
+   "ks": {
+    "d": 0.0012371918916346794,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 496919331.5,
+    "p": 0.9756669408774309,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.02886870328647198,
+    0.029675983813752003
+   ],
+   "like_for_like": false,
+   "tost_p_holm": 0.8198309489152106,
+   "welch_p_holm": 1.0,
+   "equivalent": false,
+   "verdict": "inconclusive"
+  },
+  {
+   "run": "free_natural_purposeful",
+   "metric": "episode_damage",
+   "reference": {
+    "n": 31523,
+    "mean": 1.8077676243710448,
+    "sd": 1.8142706325981581,
+    "se": 0.010218527069816692,
+    "median": 1.34728241,
+    "q25": 0.100000381,
+    "q75": 2.50000024,
+    "iqr": 2.399999859,
+    "min": 0.0,
+    "max": 8.05382824
+   },
+   "impl": {
+    "n": 31523,
+    "mean": 1.8077676270008185,
+    "sd": 1.814270638650441,
+    "se": 0.010218527103905,
+    "median": 1.34728241,
+    "q25": 0.100000381,
+    "q75": 2.50000024,
+    "iqr": 2.399999859,
+    "min": 0.0,
+    "max": 8.05382824
+   },
+   "margin": 0.0361553524874209,
+   "margin_rule": "+-2% of the reference mean",
+   "identical_samples": false,
+   "tost": {
+    "diff": 2.629773732110152e-09,
+    "ci": [
+     -0.023770421827024317,
+     0.02377042708657178
+    ],
+    "p_lower": 0.006177758760417619,
+    "p_upper": 0.006177765110325294,
+    "p": 0.006177765110325294,
+    "equivalent": true
+   },
+   "welch": {
+    "t": 1.8197640649721036e-07,
+    "df": 63044.000000000015,
+    "p": 1.0
+   },
+   "ks": {
+    "d": 0.0006661802493417504,
+    "p": 1.0,
+    "method": "asymptotic"
+   },
+   "mann_whitney": {
+    "u": 496871633.5,
+    "p": 0.9922894750911125,
+    "method": "normal"
+   },
+   "diff_ci95_bootstrap": [
+    -0.030148818314408115,
+    0.027309222617738604
+   ],
+   "like_for_like": false,
+   "tost_p_holm": 0.055599885992927645,
+   "welch_p_holm": 1.0,
+   "equivalent": false,
+   "verdict": "inconclusive"
+  }
+ ]
+}

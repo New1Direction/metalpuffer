@@ -1,0 +1,555 @@
+{
+ "tool": "admiral_parity",
+ "backend": "metal",
+ "mode": "lockstep",
+ "reference_build": "strict",
+ "device": "Apple M4",
+ "policy": "sticky",
+ "agents": 4096,
+ "games": 2048,
+ "steps": 512,
+ "seed": 1,
+ "reference_ftz": false,
+ "math_substituted": false,
+ "self_test": false,
+ "scenario": "none",
+ "reset_math": {
+  "steps": 0,
+  "device_values": 0,
+  "reference_passes": 0,
+  "max_passes_in_a_step": 0,
+  "override_misses": 0,
+  "device_vs_host": {
+   "sinf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "cosf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "hypotf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "asinf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "sqrtf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "fmodf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "remainderf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   }
+  }
+ },
+ "result": {
+  "initial": {
+   "games": {
+    "transitions": 2048,
+    "exact": 67,
+    "state_mismatch": 1590,
+    "log_mismatch": 0,
+    "obs_mismatch": 1979,
+    "obs_only_mismatch": 391,
+    "obs_values_differing": 148506,
+    "reward_mismatch": 0,
+    "terminal_mismatch": 0,
+    "groups": {
+     "ships.vx": {
+      "values": 4345,
+      "max_ulp": 3072
+     },
+     "ships.vy": {
+      "values": 3385,
+      "max_ulp": 32
+     },
+     "obs.ships": {
+      "values": 43800,
+      "max_ulp": 4342
+     },
+     "obs.sail": {
+      "values": 40875,
+      "max_ulp": 13421773
+     },
+     "obs.relative": {
+      "values": 60943,
+      "max_ulp": 11863
+     },
+     "wind_vy": {
+      "values": 752,
+      "max_ulp": 256
+     },
+     "obs.global": {
+      "values": 2888,
+      "max_ulp": 205
+     },
+     "wind_vx": {
+      "values": 775,
+      "max_ulp": 192
+     },
+     "ships.y": {
+      "values": 1217,
+      "max_ulp": 4
+     },
+     "ships.x": {
+      "values": 1324,
+      "max_ulp": 6
+     }
+    }
+   },
+   "curriculum_identical": true
+  },
+  "steps": {
+   "transitions": 1048576,
+   "exact": 2224,
+   "state_mismatch": 1023851,
+   "log_mismatch": 0,
+   "obs_mismatch": 1046271,
+   "obs_only_mismatch": 22469,
+   "obs_values_differing": 80994582,
+   "reward_mismatch": 74555,
+   "terminal_mismatch": 0,
+   "groups": {
+    "ships.vx": {
+     "values": 2741312,
+     "max_ulp": 840895631
+    },
+    "ships.speed": {
+     "values": 466424,
+     "max_ulp": 841209609
+    },
+    "ships.health": {
+     "values": 59358,
+     "max_ulp": 864669
+    },
+    "ships.health_old": {
+     "values": 59358,
+     "max_ulp": 864669
+    },
+    "ships.vy": {
+     "values": 2624164,
+     "max_ulp": 824005375
+    },
+    "obs.ships": {
+     "values": 26649218,
+     "max_ulp": 820039144
+    },
+    "obs.relative": {
+     "values": 35277339,
+     "max_ulp": 1660074562
+    },
+    "obs.sail": {
+     "values": 18975357,
+     "max_ulp": 1703726284
+    },
+    "wind_vy": {
+     "values": 24524,
+     "max_ulp": 2048
+    },
+    "obs.global": {
+     "values": 92668,
+     "max_ulp": 1639
+    },
+    "wind_vx": {
+     "values": 24205,
+     "max_ulp": 512
+    },
+    "episode_return": {
+     "values": 46317,
+     "max_ulp": 5947249
+    },
+    "score": {
+     "values": 45150,
+     "max_ulp": 3214597
+    },
+    "reward": {
+     "values": 76471,
+     "max_ulp": 2024158112
+    },
+    "ships.y": {
+     "values": 25047,
+     "max_ulp": 6
+    },
+    "ships.x": {
+     "values": 25175,
+     "max_ulp": 6
+    }
+   }
+  },
+  "coverage": {
+   "episode_end": 70678,
+   "timeout_end": 70291,
+   "kill_end": 387,
+   "level_change": 0,
+   "shot_fired": 3354029,
+   "enemy_damaged": 439241,
+   "kill": 107267,
+   "wall_hit": 36,
+   "dead_ship_steps": 668369,
+   "mastered_level_up": 0
+  },
+  "first_divergence": {
+   "step": -1,
+   "game": 0,
+   "first": {
+    "kind": "state",
+    "field": "ships[5].vx",
+    "ref": -0.174589619,
+    "impl": -0.174589604,
+    "ulp": 1
+   },
+   "values_differing": 105,
+   "values": [
+    {
+     "kind": "state",
+     "field": "ships[5].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[5].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[6].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[6].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[7].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[7].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[8].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[8].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[9].vx",
+     "ref": -0.174589619,
+     "impl": -0.174589604,
+     "ulp": 1
+    },
+    {
+     "kind": "state",
+     "field": "ships[9].vy",
+     "ref": 0.249694392,
+     "impl": 0.249694407,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][60].ship5.vx",
+     "ref": -0.0308462232,
+     "impl": -0.0308462214,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][61].ship5.vy",
+     "ref": 0.0441156179,
+     "impl": 0.0441156216,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][67].ship5.heading_cos",
+     "ref": -0.573029518,
+     "impl": -0.573029459,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][68].ship5.heading_sin",
+     "ref": 0.819534719,
+     "impl": 0.819534779,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][71].ship6.vx",
+     "ref": -0.0308462232,
+     "impl": -0.0308462214,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][72].ship6.vy",
+     "ref": 0.0441156179,
+     "impl": 0.0441156216,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][78].ship6.heading_cos",
+     "ref": -0.573029518,
+     "impl": -0.573029459,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][79].ship6.heading_sin",
+     "ref": 0.819534719,
+     "impl": 0.819534779,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][82].ship7.vx",
+     "ref": -0.0308462232,
+     "impl": -0.0308462214,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][83].ship7.vy",
+     "ref": 0.0441156179,
+     "impl": 0.0441156216,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][89].ship7.heading_cos",
+     "ref": -0.573029518,
+     "impl": -0.573029459,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][90].ship7.heading_sin",
+     "ref": 0.819534719,
+     "impl": 0.819534779,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][93].ship8.vx",
+     "ref": -0.0308462232,
+     "impl": -0.0308462214,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][94].ship8.vy",
+     "ref": 0.0441156179,
+     "impl": 0.0441156216,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][100].ship8.heading_cos",
+     "ref": -0.573029518,
+     "impl": -0.573029459,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][101].ship8.heading_sin",
+     "ref": 0.819534719,
+     "impl": 0.819534779,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][104].ship9.vx",
+     "ref": -0.0308462232,
+     "impl": -0.0308462214,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][105].ship9.vy",
+     "ref": 0.0441156179,
+     "impl": 0.0441156216,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][111].ship9.heading_cos",
+     "ref": -0.573029518,
+     "impl": -0.573029459,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][112].ship9.heading_sin",
+     "ref": 0.819534719,
+     "impl": 0.819534779,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][167].sail0.incidence",
+     "ref": 0.0345354974,
+     "impl": 0.0345355012,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][172].sail1.incidence",
+     "ref": 0.0345354974,
+     "impl": 0.0345355012,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][177].sail2.incidence",
+     "ref": 0.0345354974,
+     "impl": 0.0345355012,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][182].sail3.incidence",
+     "ref": 0.0345354974,
+     "impl": 0.0345355012,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[0][187].sail4.incidence",
+     "ref": 0.0345354974,
+     "impl": 0.0345355012,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][5].ship0.vx",
+     "ref": 0.0308462232,
+     "impl": 0.0308462214,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][6].ship0.vy",
+     "ref": -0.0441156179,
+     "impl": -0.0441156216,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][12].ship0.heading_cos",
+     "ref": 0.573029518,
+     "impl": 0.573029459,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][13].ship0.heading_sin",
+     "ref": -0.819534719,
+     "impl": -0.819534779,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][16].ship1.vx",
+     "ref": 0.0308462232,
+     "impl": 0.0308462214,
+     "ulp": 1
+    }
+   ]
+  },
+  "curriculum_steps_differing": 0,
+  "mastered_level_start": 0,
+  "mastered_level_end": 0,
+  "mastered_level_moved": false,
+  "subnormals": {
+   "pre_state": 0,
+   "post_state_obs_or_reward": 0
+  },
+  "math": {
+   "steps": 0,
+   "device_values": 0,
+   "reference_passes": 0,
+   "max_passes_in_a_step": 0,
+   "override_misses": 0,
+   "device_vs_host": {
+    "sinf": {
+     "calls": 0,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "cosf": {
+     "calls": 0,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "hypotf": {
+     "calls": 0,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "asinf": {
+     "calls": 0,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "sqrtf": {
+     "calls": 0,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "fmodf": {
+     "calls": 0,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "remainderf": {
+     "calls": 0,
+     "differ": 0,
+     "max_ulp": 0
+    }
+   }
+  }
+ },
+ "command": "bench/cross-platform/build/admiral_parity_strict --mode lockstep --agents 4096 --steps 512 --policy sticky --mismatch-log <out>/lockstep_natural_sticky.mismatches.jsonl",
+ "wall_seconds": 38.544
+}

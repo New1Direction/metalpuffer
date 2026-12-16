@@ -145,7 +145,8 @@ As configured, neither engine can train Admiral on a GPU env, so the port serves
 
   Trajectories diverge at the reset already: only 67 of 2,048 games start bit-identical. After that the two runs are different samples from the same distribution, which the free-running equivalence tests check.
 - **CUDA.** `cuda/admiral_parity_cuda.cu` runs the same battery against `admiral.cu` on an NVIDIA GPU. It has been tested only on the host emulation of the CUDA runtime, so CUDA parity is **pending** until it runs on a GPU.
-- **Latest Metal battery (measured).** It ran on the M4 with `parity/run_admiral_parity.py --backend metal --skip-speed "machine busy"` at commit 4a05e0b. Its report is `results/parity/admiral/metal/20261216T190022Z-4a05e0b/parity_report.json`.
+- **Latest Metal battery (measured).** It ran on the M4 with `parity/run_admiral_parity.py --backend metal` at commit fbedbc0. Its report is `results/parity/admiral/metal/20261216T205809Z-fbedbc0/parity_report.json`.
+  - An earlier battery at commit 4a05e0b (`results/parity/admiral/metal/20261216T190022Z-4a05e0b/`) left out the speed runs because the machine was busy. Every other run's results, and every summary and equivalence test, were the same in both, apart from wall times.
   - **Matched:** 10,223,616 transitions, all bit-identical.
     - 3,932,160 were in lockstep: 1,048,576 per policy, 262,144 with every ship started at a wall, and 524,288 with the curriculum started at mastered levels 19 and 20.
     - 6,291,456 were free-running: 2,048 games for 1,024 steps per policy. No game diverged, so all 356,027 episodes were identical.
@@ -154,7 +155,7 @@ As configured, neither engine can train Admiral on a GPU env, so the port serves
     - Under random and sticky play the curriculum stayed put, so their 10 tests are like-for-like. 4 found identical samples (lengths and kills), 2 were shown equivalent (damage), 4 were inconclusive (returns), and none was shown different.
     - The returns are inconclusive because of their spread, not because of a difference. Under random play they average 0.51 with an SD of 1.32. With 35,306 episodes per side, the 90% interval of the difference is ±0.016 against a margin of ±0.010, while the measured difference is 7×10⁻¹¹. About 90,000 episodes per side would be needed, and about 420,000 under sticky play, whose returns average 0.19.
     - Purposeful play moved the curriculum, so its 5 tests are not like-for-like and are not counted.
-  - **Env-only throughput: not measured.** The machine was busy with other work, so the speed runs were left out.
+  - **Env-only throughput:** 10.37M agent steps/s, or 5.18M game steps/s, with two ships per game. This is the median of 5 timed blocks of 2,048 steps, with 4,096 agents (2,048 games) under random actions, after a replay check. Each block is one Metal command buffer, and each step dispatches the step, curriculum and observe kernels. The port is compiled as MetalPuffer compiles its envs: safe math mode, precise functions.
 - **Upstream behavior the port keeps.**
   - At the last curriculum levels, upstream's GPU and CPU envs assign levels differently. The port follows the GPU env:
     - When the mastered level is 19 of 20, the CPU env puts every game on level 20 (`curriculum_level_for_env`, `admiral.h:149-150`). The GPU env still spreads games 100 and up over levels 1 to 19, because `gpu_curriculum_level_for_env` (`admiral.cu:101-107`) lacks that first line.

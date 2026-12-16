@@ -1,0 +1,88 @@
+{
+ "tool": "admiral_parity",
+ "backend": "metal",
+ "mode": "speed",
+ "reference_build": "strict",
+ "device": "Apple M4",
+ "policy": "random",
+ "agents": 4096,
+ "games": 2048,
+ "steps": 2048,
+ "seed": 1,
+ "reference_ftz": false,
+ "math_substituted": false,
+ "self_test": false,
+ "scenario": "none",
+ "reset_math": {
+  "steps": 0,
+  "device_values": 0,
+  "reference_passes": 0,
+  "max_passes_in_a_step": 0,
+  "override_misses": 0,
+  "device_vs_host": {
+   "sinf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "cosf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "hypotf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "asinf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "sqrtf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "fmodf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "remainderf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   }
+  }
+ },
+ "result": {
+  "submission": "one Metal command buffer per block; each step dispatches the step, curriculum and observe kernels",
+  "steps_per_block": 2048,
+  "warmup_blocks": 1,
+  "repeats": 5,
+  "agent_steps_per_block": 8388608,
+  "median_agent_steps_per_s": 10367199.2,
+  "median_game_steps_per_s": 5183599.6,
+  "replayed_steps": 12288,
+  "replay_identical": true,
+  "self_test": false,
+  "block_seconds": [
+   0.808651,
+   0.808827,
+   0.809149,
+   0.809212,
+   0.810507
+  ],
+  "agent_steps_per_s": [
+   10373579.5,
+   10371325.9,
+   10367199.2,
+   10366389.4,
+   10349834.3
+  ]
+ },
+ "command": "bench/cross-platform/build/admiral_parity_strict --mode speed --agents 4096 --steps 2048 --repeats 5 --mismatch-log <out>/speed_env_only.mismatches.jsonl",
+ "wall_seconds": 14.395
+}
