@@ -12,6 +12,8 @@ The stages run in this order:
   tuning        Track B: 24 trials, each evaluated on this machine's CPU and pruned (plan amendment 2)
   select        picks the tuned configuration by the plan's objective
   confirmatory  Track A, defaults and tuned arms, 30 runs each in one shuffled order, then the sustained block
+  native        plan amendment 5: plays each defaults and tuned run's final checkpoint in breakout.cu on this GPU
+                (runner/native_eval.py, with the parity harness the parity stage built)
   sizes         exploratory (plan amendment 4): Track A at hidden sizes 32 to 256, three seeds each
   archive       SHA256SUMS over the session, a tarball of its records, and the commands to copy it to the Mac
 
@@ -36,6 +38,7 @@ import sys
 import tarfile
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
@@ -44,7 +47,8 @@ XP = HERE.parent
 REPO = XP.parent.parent
 sys.path.insert(0, str(XP))
 
-from runner import doctor, envinfo, gpusampler, jobs, procs, search, select_tuned, upstream  # noqa: E402
+from runner import (doctor, envinfo, gpusampler, jobs, native_eval, procs, search, select_tuned,  # noqa: E402
+                    upstream)
 from runner.session import (GAP_S, MAX_SWAP_GROWTH, MIN_FREE_DISK, finish_trial, needs_training,  # noqa: E402
                             record_resume, set_aside, summarize, utc_now, write_sums)
 
@@ -53,8 +57,10 @@ CHECKOUT = RUNS / "pufferlib"
 VENDORED_CONFIG = XP / "reference" / "pufferlib" / "config"
 BINARY = "./puffer"  # relative to the checkout, PufferLib's working directory: it reads config/ from there
 ENGINE = "pufferlib"
-STAGES = ("doctor", "fetch", "build", "parity", "tuning", "select", "confirmatory", "sizes", "archive")
+STAGES = ("doctor", "fetch", "build", "parity", "tuning", "select", "confirmatory", "native", "sizes", "archive")
 CONFIGS = ("tracks.json", "search_space.json")  # copied into each session, which reads only its copies
+NATIVE_HARNESS = XP / "build" / "breakout_parity_cuda_fma"  # amendment 5's tool, built by the parity stage
+NATIVE_KINDS = ("defaults", "tuned")  # the Track C arms; Track A keeps no checkpoints
 
 
 def run_pufferlib_job(job: jobs.Job, tracks: dict, session_dir: Path, checkout: Path, gpu_fields: list[str],
@@ -94,6 +100,8 @@ def dry_run(tracks: dict, space: dict, tuned: dict | None) -> list[str]:
         cmd = jobs.command(tracks, job, BINARY, Path("<run>"))
         jobs.check_pufferlib_overrides(cmd, VENDORED_CONFIG)
         lines.append(f"confirmatory {job.job_id} {' '.join(cmd)}")
+    lines.append(f"native {NATIVE_HARNESS.relative_to(REPO)} --mode native: the final checkpoint of each "
+                 f"confirmatory {' and '.join(NATIVE_KINDS)} run, under the final-score protocol")
     for job in jobs.sizes_jobs(tracks, ENGINE):
         cmd = jobs.command(tracks, job, BINARY, Path("<run>"))
         jobs.check_pufferlib_overrides(cmd, VENDORED_CONFIG)
@@ -225,6 +233,27 @@ def stage_confirmatory(session_dir: Path, args: argparse.Namespace, state: dict)
     return {"order": [j.job_id for j in job_list]}
 
 
+def play_native(confirmatory: Path, tracks: dict, harness: Path, workers: int) -> dict:
+    """Plays the final checkpoint of each Track C run that has no native.json yet, so that a resumed stage
+    picks up where it stopped."""
+    todo = [run_dir for run_dir in sorted(p for p in confirmatory.iterdir() if (p / "job.json").exists())
+            if json.loads((run_dir / "job.json").read_text())["job"]["kind"] in NATIVE_KINDS
+            and not (run_dir / "native.json").exists()]
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        outs = list(pool.map(lambda d: native_eval.native_run(d, tracks, harness=harness, host_engine=ENGINE),
+                             todo))
+    for run_dir, out in zip(todo, outs):
+        print(native_eval.summary_line(run_dir, out), flush=True)
+    return {"harness_sha256": envinfo.sha256_file(harness), "played": [d.name for d in todo]}
+
+
+def stage_native(session_dir: Path, args: argparse.Namespace, state: dict) -> dict:
+    _preflight_runs(state)
+    _require(state, "confirmatory")
+    tracks, _ = _configs(session_dir)
+    return play_native(session_dir / "confirmatory", tracks, NATIVE_HARNESS, args.workers)
+
+
 def stage_sizes(session_dir: Path, args: argparse.Namespace, state: dict) -> dict:
     fields = _preflight_runs(state)
     _require(state, "confirmatory")
@@ -253,7 +282,7 @@ def stage_archive(session_dir: Path, args: argparse.Namespace, state: dict) -> d
 
 STAGE_FUNCTIONS = {"doctor": stage_doctor, "fetch": stage_fetch, "build": stage_build, "parity": stage_parity,
                    "tuning": stage_tuning, "select": stage_select, "confirmatory": stage_confirmatory,
-                   "sizes": stage_sizes, "archive": stage_archive}
+                   "native": stage_native, "sizes": stage_sizes, "archive": stage_archive}
 
 
 def start_session(session_dir: Path, argv: list[str]) -> None:

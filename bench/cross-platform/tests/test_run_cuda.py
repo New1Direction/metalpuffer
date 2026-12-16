@@ -23,7 +23,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from runner import envinfo, jobs, run_cuda, search, upstream  # noqa: E402
+from test_evaluate import touch, write_job  # noqa: E402
 from test_gpusampler import FAKE_SMI  # noqa: E402
+from test_native_eval_runner import STAND_IN  # noqa: E402
 
 VENDORED_CONFIG = run_cuda.XP / "reference" / "pufferlib" / "config"
 FAKE_PUFFER = """#!/usr/bin/env python3
@@ -164,6 +166,50 @@ class StartSessionTest(unittest.TestCase):
                 self.assertEqual(state["configs"][name], envinfo.sha256_file(committed))
             self.assertEqual((state["engine"], state["pin"], state["stages"]), ("pufferlib", upstream.pin(), {}))
             self.assertEqual(state["argv"], ["--stages", "doctor"])
+
+
+class NativeStageTest(unittest.TestCase):
+    """Amendment 5 on the CUDA machine: the final checkpoint of every confirmatory Track C run, played in breakout.cu
+    by the parity harness (here a stand-in that reports what it was asked)."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.confirmatory = root / "confirmatory"
+        for kind in ("track_a", "defaults", "tuned"):
+            run = self.confirmatory / f"{kind}-s101"
+            write_job(run, "pufferlib", run.name)
+            recorded = json.loads((run / "job.json").read_text())
+            (run / "job.json").write_text(json.dumps({**recorded, "job": {**recorded["job"], "kind": kind}}))
+            if kind != "track_a":  # Track A keeps no checkpoints
+                touch(run / "checkpoints" / "breakout" / run.name / f"{2_097_152:016d}.bin", 2000.0)
+        self.harness = executable(root / "harness", STAND_IN)
+        (root / "harness.json").write_text(json.dumps({"ref": 10.0, "nat": 11.0, "exit": 0, "diverged": []}))
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_every_track_c_run_is_played_once_and_a_resumed_stage_skips_what_it_played(self) -> None:
+        tracks = jobs.load_tracks()
+        first = run_cuda.play_native(self.confirmatory, tracks, self.harness, workers=2)
+        self.assertEqual(sorted(first["played"]), ["defaults-s101", "tuned-s101"])
+        self.assertEqual(first["harness_sha256"], envinfo.sha256_file(self.harness))
+        for name in ("defaults-s101", "tuned-s101"):
+            native = json.loads((self.confirmatory / name / "native.json").read_text())
+            self.assertEqual((native["engine"], native["checkpoint"]["steps"]), ("pufferlib", 2_097_152))
+        self.assertFalse((self.confirmatory / "track_a-s101" / "native.json").exists())
+        self.assertEqual(run_cuda.play_native(self.confirmatory, tracks, self.harness, workers=2)["played"], [])
+
+    def test_native_play_follows_the_confirmatory_runs_and_comes_before_the_size_sweep(self) -> None:
+        stages = list(run_cuda.STAGES)
+        self.assertEqual(stages.index("native"), stages.index("confirmatory") + 1)
+        self.assertLess(stages.index("native"), stages.index("sizes"))
+
+    def test_the_dry_run_names_the_native_stage(self) -> None:
+        lines = run_cuda.dry_run(jobs.load_tracks(), search.load_space(), tuned=None)
+        native = [line for line in lines if line.startswith("native ")]
+        self.assertEqual(len(native), 1)
+        self.assertIn("breakout_parity_cuda_fma --mode native", native[0])
 
 
 if __name__ == "__main__":

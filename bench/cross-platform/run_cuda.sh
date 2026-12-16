@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The CUDA side of the benchmark, in one command, on a Linux machine with one NVIDIA GPU (an RTX 5090 in the plan).
 # From the repository root:
-#   bash bench/cross-platform/run_cuda.sh                  check, fetch, build, gate on parity, tune, run, archive
+#   bash bench/cross-platform/run_cuda.sh                  check, fetch, build, gate on parity, tune, run,
+#                                                          play the final checkpoints natively, archive
 #   bash bench/cross-platform/run_cuda.sh --install-deps   the same, installing missing Debian/Ubuntu packages first
 #   bash bench/cross-platform/run_cuda.sh --resume --session NAME   continue a session that stopped
 #   bash bench/cross-platform/run_cuda.sh --dry-run        print every planned command (no GPU needed)
