@@ -146,6 +146,17 @@ class FigureTest(unittest.TestCase):
         self.assertEqual(len(chart.rows), 14)
         self.assertTrue(any("1 run without a final score" in t for t in texts(chart.svg)))
 
+    def test_speed_against_quality_does_not_call_runs_without_checkpoints_failures(self) -> None:
+        # Track A writes no checkpoints by design, so it has no final score: that is neither a crash nor divergence.
+        groups = metal_only()
+        groups["metalpuffer"]["track_a"] = [make_run(f"track_a-{s}", [], kind="track_a", seed=s) for s in (101, 102)]
+        chart = charts.speed_quality_chart(groups)
+        words = texts(chart.svg)
+        self.assertEqual(len(chart.rows), 10)  # the defaults and tuned runs
+        self.assertFalse(any("crash" in t for t in words), words)
+        self.assertTrue(any("2 runs write no checkpoints" in t for t in words), words)
+        self.assertNotIn("Track A: matched", words)  # no Track A mark is drawn, so its key is left out
+
     def test_energy_keeps_each_platform_on_its_own_axis_and_scope(self) -> None:
         groups = metal_only()
         energy = {r.job_id: {"package_j_per_m_steps": 40.0} for arm in groups["metalpuffer"].values() for r in arm}

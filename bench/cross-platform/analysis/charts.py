@@ -306,13 +306,15 @@ def reach_chart(groups: Groups, thresholds: Sequence[float] = PRIMARY_THRESHOLDS
 def speed_quality_chart(groups: Groups) -> Chart:
     points = [(e, arm, r) for e in ENGINES for arm, _ in ARMS for r in groups.get(e.key, {}).get(arm, [])]
     shown = [(e, arm, r) for e, arm, r in points if r.final_score is not None and r.steady_sps is not None]
-    skipped = len(points) - len(shown)
+    # Track A writes no checkpoints (plan, section 5), so the evaluator never scores it: not a failure.
+    unevaluated = sum(arm == "track_a" and r.final_score is None for _, arm, r in points)
+    skipped = len(points) - len(shown) - unevaluated
     x_ticks = svg.nice_ticks(0, max([r.steady_sps / 1e6 for *_, r in shown] or [1.0]) * 1.05)
     y_ticks = svg.nice_ticks(0, max([r.final_score for *_, r in shown] or [1.0]) * 1.05)
     box = svg.Box(MARGIN + 46, 140, WIDTH - 2 * MARGIN - 46 - 20, 340)
     x = svg.Scale(x_ticks[0], x_ticks[-1], box.x, box.right)
     y = svg.Scale(y_ticks[0], y_ticks[-1], box.bottom, box.y)
-    arm_keys = [(name, "neutral", SHAPES[arm]) for arm, name in ARMS]
+    arm_keys = [(name, "neutral", SHAPES[arm]) for arm, name in ARMS if any(a == arm for _, a, _ in shown)]
     body = [*svg.legend(MARGIN, 74, engine_keys(groups, "circle")), *svg.legend(MARGIN, 98, arm_keys),
             *svg.y_axis(box, y, y_ticks, "final score"),
             *svg.x_axis(box, x, x_ticks, "million agent steps per second, steady state")]
@@ -322,6 +324,10 @@ def speed_quality_chart(groups: Groups) -> Chart:
                         f"final score {r.final_score:.1f}") for e, arm, r in shown]
     caption = ["Each mark is one run: its steady-state rate (measured) against its final score, the mean of 1,024 "
                "episodes of its final checkpoint, eval seed 900002 (measured)."]
+    if unevaluated:
+        caption.append(f"{unevaluated} run{'s' if unevaluated != 1 else ''} write{'s' if unevaluated == 1 else ''} no "
+                       f"checkpoints (Track A, by design), so {'it has' if unevaluated == 1 else 'they have'} no final "
+                       f"score and {'is' if unevaluated == 1 else 'are'} not drawn.")
     if skipped:
         caption.append(f"{skipped} run{'s' if skipped != 1 else ''} without a final score "
                        f"{'is' if skipped == 1 else 'are'} not drawn: a crash, or a policy that diverged.")
