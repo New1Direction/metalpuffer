@@ -11,14 +11,15 @@ ADM_UPSTREAM := $(UPSTREAM)/ocean/admiral
 ADM_EMU_SRC := $(EMU)/ocean/admiral/admiral.cu
 ADM_CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -ffp-contract=off
 ADM_REF_INC := -Icuda/emu -Icuda/admiral_shim -I$(EMU) -I$(ADM_UPSTREAM) -I$(UPSTREAM)/src -Ireference
+ADM_REF_DEPS := reference/admiral_ref.cpp reference/admiral_ref.h reference/admiral_env_view.hpp $(ADM_EMU_SRC) \
+	$(ADM_UPSTREAM)/admiral.h cuda/emu/cuda_runtime.h cuda/admiral_shim/raylib.h
 
 $(ADM_EMU_SRC): $(ADM_UPSTREAM)/admiral.cu
 	@mkdir -p $(@D)
 	$(EMU_SED) $< > $@
 	@if grep -q '<<<' $@; then echo "a kernel launch was not rewritten in $@"; exit 1; fi
 
-$(B)/admiral_ref_strict.o: reference/admiral_ref.cpp reference/admiral_ref.h $(ADM_EMU_SRC) \
-		$(ADM_UPSTREAM)/admiral.h cuda/emu/cuda_runtime.h cuda/admiral_shim/raylib.h
+$(B)/admiral_ref_strict.o: $(ADM_REF_DEPS)
 	$(CXX) $(ADM_CXXFLAGS) $(ADM_REF_INC) -c $< -o $@
 
 $(B)/test_admiral_ref.o: tests/test_admiral_ref.c reference/admiral_ref.h
