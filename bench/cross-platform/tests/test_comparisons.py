@@ -7,6 +7,7 @@ Run from the repository root: python3 bench/cross-platform/tests/test_comparison
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import unittest
 from pathlib import Path
@@ -135,6 +136,26 @@ class EngineSummaryTest(unittest.TestCase):
         self.assertIn("median_ci95", got["defaults"]["final_score"])
         first = got["defaults"]["thresholds"][0]
         self.assertEqual((first["threshold"], first["reached"], first["n"]), (20.0, 3, 4))
+
+    def test_each_primary_threshold_is_also_timed_from_the_engine_clock_zero(self) -> None:
+        # Section 5's secondary time: the primary time less the run's startup, over the runs that have a startup.
+        def with_startup(r: Run, startup: float) -> Run:
+            first = Checkpoint(100_000, r.launch_wall + startup + r.engine_time_at(100_000), False, 0.0)
+            return dataclasses.replace(r, checkpoints=(first, *r.checkpoints))
+
+        runs = [with_startup(run("metalpuffer", "defaults", s, crossing=10.0 + s), 2.0) for s in range(3)]
+        runs.append(dataclasses.replace(run("metalpuffer", "defaults", 9, crossing=12.0), log_points=()))
+        got = comparisons.describe_engine(runs, n_boot=N_BOOT)["defaults"]["secondary_time"]
+        self.assertEqual(got["missing"], 1)  # no engine log, so no startup to subtract
+        self.assertEqual([t["threshold"] for t in got["thresholds"]], list(comparisons.PRIMARY_THRESHOLDS))
+        first = got["thresholds"][0]
+        self.assertEqual((first["time"], first["n"], first["reached"]), ("secondary", 3, 3))
+        self.assertEqual(first["km_median"], stats.km_median([8.0, 9.0, 10.0], [1, 1, 1]))
+
+    def test_an_arm_without_checkpoints_has_no_secondary_time(self) -> None:
+        bare = dataclasses.replace(run("metalpuffer", "track_a", 1), checkpoints=())
+        got = comparisons.describe_engine([bare], n_boot=N_BOOT)
+        self.assertIsNone(got["track_a"]["secondary_time"])
 
 
 def both_engines(engine: str, speed: float, arms: tuple[str, ...] = ("defaults", "tuned")) -> list[Run]:

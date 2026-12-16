@@ -5,6 +5,7 @@ Run from the repository root: python3 bench/cross-platform/tests/test_timing.py
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import unittest
 from pathlib import Path
@@ -12,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from analysis import timing  # noqa: E402
-from analysis.runs import Run  # noqa: E402
+from analysis.runs import Checkpoint, Run  # noqa: E402
 
 BATCH = 131_072
 ITERS = 100
@@ -122,6 +123,29 @@ class MissingTest(unittest.TestCase):
         got = timing.breakdown(make_run("metalpuffer", (), {}))
         self.assertIsNone(got["rollout_ms"])
         self.assertIsNone(got["physics_frames_per_s"])
+
+
+class OutsideTheClockTest(unittest.TestCase):
+    """Cold start and the rest of the time outside the engine's clock, reported apart from the steady rate (plan
+    section 7)."""
+
+    def test_time_outside_the_engine_clock_is_wall_time_less_the_clock(self) -> None:
+        r = metal_run()
+        self.assertAlmostEqual(timing.breakdown(r)["non_training_s"], r.wall_s - r.log_points[-1][1])
+
+    def test_cold_start_is_anchored_on_the_first_checkpoint(self) -> None:
+        r = metal_run()
+        steps = BATCH * 10
+        first = Checkpoint(steps=steps, mtime=r.launch_wall + 2.5 + r.engine_time_at(steps), final=False, score=None)
+        later = Checkpoint(steps=BUDGET, mtime=r.exit_wall - 0.1, final=True, score=None)
+        got = timing.breakdown(dataclasses.replace(r, checkpoints=(first, later)))
+        self.assertAlmostEqual(got["startup_s"], 2.5)
+
+    def test_a_run_without_checkpoints_has_no_cold_start(self) -> None:
+        self.assertNotIn("startup_s", timing.breakdown(metal_run()))
+
+    def test_a_run_without_an_engine_log_has_no_time_outside_its_clock(self) -> None:
+        self.assertIsNone(timing.breakdown(make_run("metalpuffer", (), {}))["non_training_s"])
 
 
 if __name__ == "__main__":

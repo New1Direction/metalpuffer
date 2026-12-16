@@ -172,6 +172,32 @@ class CompareTest(unittest.TestCase):
         for what in ("optimizer samples per second", "physics frames per second", "rollout rate"):
             self.assertTrue(any(what in r for r in rows), what)
 
+    def test_cold_start_and_time_outside_the_engine_clock_are_reported_apart_from_the_steady_rate(self) -> None:
+        got = compare.analyse(self.metal, None, n_boot=200)
+        timing = got["metalpuffer"]["timing"]
+        self.assertAlmostEqual(timing["defaults"]["startup_s"]["median"], STARTUP)
+        self.assertAlmostEqual(timing["track_a"]["non_training_s"]["median"], STARTUP + 1.0)
+        self.assertNotIn("startup_s", timing["track_a"])  # no checkpoint to anchor the engine's clock on
+        rows = [r for r in compare.summary_markdown(got).splitlines() if "flagged" not in r]
+        cold = [r for r in rows if r.startswith("| MetalPuffer (M4), defaults: cold start")]
+        self.assertEqual(len(cold), 1)
+        self.assertTrue(cold[0].endswith("| calculated |"), cold)
+        self.assertFalse(any(r.startswith("| MetalPuffer (M4), track_a: cold start") for r in rows))
+        outside = [r for r in rows if "time outside the engine's clock" in r]
+        self.assertEqual(len(outside), 3, outside)  # Track A, defaults and tuned
+        self.assertTrue(all(r.endswith("| calculated |") for r in outside), outside)
+
+    def test_the_secondary_time_to_each_primary_threshold_is_reported(self) -> None:
+        got = compare.analyse(self.metal, None, n_boot=200)
+        arm = got["metalpuffer"]["arms"]["defaults"]
+        self.assertEqual(arm["secondary_time"]["missing"], 0)
+        primary = arm["thresholds"][0]["km_median"]["median"]
+        self.assertAlmostEqual(arm["secondary_time"]["thresholds"][0]["km_median"]["median"], primary - STARTUP)
+        rows = [r for r in compare.summary_markdown(got).splitlines()
+                if r.startswith("| MetalPuffer (M4), defaults: reached 20, Kaplan-Meier median time from the engine's")]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertTrue(rows[0].endswith("| calculated |"), rows)
+
     def test_a_resource_missing_from_every_run_is_reported_pending_not_dropped(self) -> None:
         fill(self.cuda, partial(cuda_run, board=False), 40e6)  # the board sampler failed throughout
         summary = compare.summary_markdown(compare.analyse(self.metal, self.cuda, n_boot=200))
@@ -290,6 +316,8 @@ class CompareTest(unittest.TestCase):
         self.assertTrue(any(r.startswith("| Track A steady_sps: MetalPuffer / PufferLib") and "unadjusted" in r
                             for r in rows), rows)
         self.assertTrue(any(r.startswith("| tuned T=") for r in rows), rows)
+        self.assertTrue(any(r.startswith("| MetalPuffer (M4), tuned: reached 20, Kaplan-Meier median time from the "
+                                         "engine's") for r in rows), rows)
         self.assertFalse(any("final score" in r for r in rows), rows)
 
     def test_a_flagged_run_that_is_not_in_the_session_is_refused(self) -> None:

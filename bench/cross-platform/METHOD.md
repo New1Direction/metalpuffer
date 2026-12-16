@@ -145,8 +145,19 @@ differences, which a bin mean preserves when the rate is steady.
 Steady-state SPS is Δ steps / Δ time, from the first log point at or after 10% of the budget to the last. End-to-end
 SPS is the budget over the process's wall time.
 
+Cold start is reported apart from the steady state (`analysis/timing.py`):
+- **Cold start:** from launch to the zero of the engine's clock. It is a checkpoint's file time, less the engine's
+  clock at that checkpoint's step, less the launch time, so only runs that write checkpoints have one.
+- **Time outside the engine's clock:** the process's wall time less the engine's clock at its last log point, so
+  setup, compiles before the clock, final saves and teardown. Every run has one.
+- **Compile:** neither engine logs it on its own. MetalPuffer compiles its shader libraries from source and
+  creates its generic pipelines before its clock starts (`src/metal_ctx.hpp`); pipelines specialized with function
+  constants are compiled on first use, within it, so the first iterations are slower. PufferLib's graph capture
+  is left out of its clock, so a capture before the first checkpoint falls in its cold start.
+
 Time to threshold uses neither engine's clock. It is a checkpoint file's modification time minus the process launch
-time, so both sides are timed with the same host clock.
+time, so both sides are timed with the same host clock. The secondary time (plan §5) subtracts the run's cold start,
+so it runs from the zero of the engine's clock. It is described for each primary threshold and never tested.
 
 ### Sessions
 

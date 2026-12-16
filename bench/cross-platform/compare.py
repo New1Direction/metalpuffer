@@ -55,7 +55,11 @@ TIMING_ROWS = (("rollout_ms", "rollout time per rollout (ms)", lambda x: f"{x:.2
                ("replay_factor", "optimizer samples per agent step", lambda x: f"{x:.3f}", "calculated",
                 "calculated"),
                ("optimizer_samples_per_s", "optimizer samples per second", lambda x: f"{x / 1e6:.2f}M",
-                "calculated", "calculated"))
+                "calculated", "calculated"),
+               ("startup_s", "cold start: launch to the engine's clock (s)", lambda x: f"{x:.2f}", "calculated",
+                "calculated"),
+               ("non_training_s", "time outside the engine's clock (s)", lambda x: f"{x:.2f}", "calculated",
+                "calculated"))
 TIMING_DETAIL = ("source", "rollout_parts")  # per-run detail kept in analysis.json, not summarized
 # Amendment 5's rows for each Track C arm: (key of the arm's "native" summary, what, label).
 NATIVE_ROWS = (("score", "native final score", "measured"),
@@ -170,7 +174,7 @@ def _without(flagged: set[str], side: dict, loaded: dict[str, list[runs.Run]], n
     comparison = comparisons.cross_engine(kept, loaded["pufferlib"], n_boot, seed)
     if comparison["status"] == "calculated":
         comparison = {k: comparison[k] for k in ("status", "a", "b", "throughput", "time_to_threshold")}
-    arms = {kind: {k: arm[k] for k in ("n", "completed", "rates", "thresholds")}
+    arms = {kind: {k: arm[k] for k in ("n", "completed", "rates", "thresholds", "secondary_time")}
             for kind, arm in comparisons.describe_engine(kept, n_boot, seed).items()}
     return {"label": FLAGGED_LABEL, "n_kept": len(kept), "arms": arms,
             "timing": _by_kind(side["per_run_timing"], kept, lambda k: k not in TIMING_DETAIL),
@@ -258,12 +262,17 @@ def _rate_rows(prefix: str, arm: dict, suffix: str = "") -> list[Row]:
 
 
 def _threshold_rows(prefix: str, arm: dict, note: str, suffix: str = "") -> list[Row]:
+    """Each threshold's success count and Kaplan-Meier median from launch, then section 5's secondary time to each
+    primary threshold, from the zero of the engine's clock."""
+    secondary = arm.get("secondary_time") or {"thresholds": [], "missing": 0}
     rows = []
-    for t in arm["thresholds"]:
+    for t, since in [(t, "") for t in arm["thresholds"]] + [(t, " from the engine's clock")
+                                                            for t in secondary["thresholds"]]:
         median = t["km_median"]["median"]
-        rows.append((f"{prefix}: reached {t['threshold']:g}, Kaplan-Meier median time{suffix}",
+        without = f", {secondary['missing']} without a startup time" if since and secondary["missing"] else ""
+        rows.append((f"{prefix}: reached {t['threshold']:g}, Kaplan-Meier median time{since}{suffix}",
                      f"{t['reached']}/{t['n']}, median {'not reached' if median is None else f'{median:.1f} s'}"
-                     f"{note}", "calculated"))
+                     f"{without}{note}", "calculated"))
     return rows
 
 

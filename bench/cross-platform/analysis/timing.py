@@ -2,7 +2,15 @@
 section 8: rollout and update time, inference rate, optimizer samples, physics frames).
 
 Everything here covers the steady-state window that Run.steady_sps uses: from the first log point at or after 10% of
-the budget (runs.STEADY_FROM) to the last.
+the budget (runs.STEADY_FROM) to the last. Two figures cover what lies outside the engine's clock instead, so that cold
+start is reported apart from the steady state (section 7):
+- startup_s, the cold start: from launch to the zero of the engine's clock (Run.startup_s). It is anchored on the first
+  checkpoint, so only runs that write checkpoints have it. MetalPuffer compiles its shader libraries before its
+  clock starts and some pipelines on first use within it (METHOD.md, Clocks), and logs no separate compile time.
+  PufferLib leaves CUDA graph capture out of its clock, so a capture before the first checkpoint falls in its cold
+  start.
+- non_training_s: the process's wall time less the engine's clock at its last log point, so setup, compiles before
+  the clock, final saves and teardown.
 
 - MetalPuffer logs each iteration's rollout, GAE, training and synchronisation times (train.jsonl: rollout_ms,
   gae_ms, train_ms, sync_ms), so its breakdown is measured.
@@ -104,6 +112,9 @@ def breakdown(run: Run) -> dict:
     else:
         out = _metal(run, start) if run.engine == "metalpuffer" else _puffer(run, start, sps)
     factor = replay_factor(run)
+    outside = {"non_training_s": run.non_training_s}
+    if run.checkpoints:  # the cold start's anchor; a run without checkpoints has none, rather than a missing one
+        outside["startup_s"] = run.startup_s
     return {**out, "replay_factor": factor,
             "physics_frames_per_s": FRAMES_PER_STEP * sps if sps is not None else None,
-            "optimizer_samples_per_s": factor * sps if factor is not None and sps is not None else None}
+            "optimizer_samples_per_s": factor * sps if factor is not None and sps is not None else None, **outside}

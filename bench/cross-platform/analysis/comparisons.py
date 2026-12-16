@@ -217,8 +217,20 @@ def _describe_native(group: Sequence[Run], n_boot: int, seed: int) -> dict | Non
                                                   seed)}
 
 
+def _secondary_time(group: Sequence[Run]) -> dict | None:
+    """Section 5's secondary time to each primary threshold: the primary time less the run's startup, so from the zero
+    of the engine's clock. Described only, never tested. A run without a startup time (no checkpoint or engine log
+    point to anchor it on) is counted as missing; None for an arm without checkpoints."""
+    if not any(r.checkpoints for r in group):
+        return None
+    timed = [r for r in group if r.startup_s is not None]
+    return {"missing": len(group) - len(timed),
+            "thresholds": [summarize_threshold(timed, t, secondary=True) for t in PRIMARY_THRESHOLDS] if timed else []}
+
+
 def describe_engine(runs: Sequence[Run], n_boot: int = N_BOOT, seed: int = 0) -> dict:
-    """One engine on its own: rates and final scores per arm, and every threshold of both ladders."""
+    """One engine on its own: rates and final scores per arm, every threshold of both ladders, and the secondary
+    time to each primary threshold."""
     out = {}
     for kind, group in sorted(_by_kind(runs).items()):
         out[kind] = {"n": len(group), "completed": sum(r.completed for r in group),
@@ -227,7 +239,8 @@ def describe_engine(runs: Sequence[Run], n_boot: int = N_BOOT, seed: int = 0) ->
                      "final_score": _one_sample([r.final_score for r in group], n_boot, seed),
                      "native": _describe_native(group, n_boot, seed),
                      "thresholds": [summarize_threshold(group, t) for t in PRIMARY_THRESHOLDS + SECONDARY_THRESHOLDS]
-                     if any(r.checkpoints for r in group) else []}
+                     if any(r.checkpoints for r in group) else [],
+                     "secondary_time": _secondary_time(group)}
     return out
 
 
