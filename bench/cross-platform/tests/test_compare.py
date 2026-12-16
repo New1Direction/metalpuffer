@@ -173,6 +173,16 @@ class CompareTest(unittest.TestCase):
         self.assertTrue(rows)
         self.assertTrue(all(line.endswith("| estimated |") for line in rows))
 
+    def test_charts_are_drawn_from_the_same_runs_with_cuda_pending(self) -> None:
+        got = compare.analyse(self.metal, None, n_boot=200)
+        out = Path(self.tmp.name) / "charts"
+        names = {p.name for p in compare.draw_charts(self.metal, None, got, out)}
+        self.assertTrue({"sps.svg", "sps.csv", "return_vs_time.svg", "time_to_target.svg"} <= names, names)
+        self.assertNotIn("energy.svg", names)  # no power capture and no CUDA board energy: nothing to draw
+        drawn = sum(got["metalpuffer"]["arms"][arm]["n"] for arm in ("track_a", "defaults", "tuned"))
+        self.assertEqual(len((out / "sps.csv").read_text().splitlines()) - 1, drawn)
+        self.assertIn("pending", (out / "sps.svg").read_text())
+
     def test_the_analysis_is_strict_json(self) -> None:
         got = compare.analyse(self.metal, None, n_boot=200)
         json.loads(json.dumps(compare.strict(got), allow_nan=False))

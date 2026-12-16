@@ -761,6 +761,18 @@ def _loglog_band(surv: float, greenwood: float, z: float) -> tuple[float, float]
     return surv ** spread, surv ** (1.0 / spread)
 
 
+def kaplan_meier_band(times: Floats, events: Sequence[int], alpha: float = 0.05
+                      ) -> list[tuple[float, float, float | None, float | None]]:
+    """Kaplan-Meier estimate with its pointwise (1 - alpha) log(-log) Greenwood band, as (t, S(t), lower, upper) at
+    each distinct event time. lower and upper are None where S(t) is 0 or 1, where the band is undefined."""
+    z = norm_ppf(1.0 - _alpha(alpha) / 2.0)
+    out: list[tuple[float, float, float | None, float | None]] = []
+    for t, surv, _, _, greenwood in _km_rows(_survival_data(times, events)):
+        lower, upper = _loglog_band(surv, greenwood, z) or (None, None)
+        out.append((t, surv, lower, upper))
+    return out
+
+
 def _first_at_or_below_half(curve: list[tuple[float, float]]) -> float | None:
     """The first t whose value is <= 0.5 (compared after snapping), or None."""
     return next((t for t, v in curve if round(v - 0.5, TIE_DECIMALS) <= 0.0), None)

@@ -488,6 +488,21 @@ class SurvivalTests(Case):
         self.close(stats.kaplan_meier(KM_T, KM_E), self.KM_A)
         self.close(stats.kaplan_meier(KM_T2, KM_E2), self.KM_ALL)
 
+    def test_kaplan_meier_band_matches_lifelines(self):
+        # lifelines 0.30.3: KaplanMeierFitter().fit(KM_T, KM_E, alpha=0.05).confidence_interval_survival_function_,
+        # whose default is the same log(-log) Greenwood band.
+        expected = [(12.0, 0.9333333333333331, 0.6126412437748727, 0.9903322366500168),
+                    (18.0, 0.8666666666666667, 0.5639120057089515, 0.9648844959164715),
+                    (25.0, 0.8, 0.4998239816557543, 0.9307172940541176),
+                    (31.0, 0.7272727272727274, 0.42523151727322506, 0.8881678063671772),
+                    (40.0, 0.5818181818181817, 0.2940689202793407, 0.7868967176122039),
+                    (55.0, 0.4848484848484847, 0.20447579523891513, 0.7188115925184677),
+                    (63.0, 0.38787878787878777, 0.13256501552164174, 0.6415465876992692),
+                    (77.0, 0.2909090909090909, 0.07514346543320374, 0.5548707130819907)]
+        self.close(stats.kaplan_meier_band(KM_T, KM_E), expected)
+        last = stats.kaplan_meier_band(KM_T2, KM_E2)[-1]
+        self.assertEqual((last[1], last[2], last[3]), (0.0, None, None))  # S = 0: the band is undefined
+
     def test_km_median(self):
         self.assertEqual(stats.km_median(KM_T, KM_E), {"median": 55.0, "lo": 25.0, "hi": None})
         self.assertEqual(stats.km_median(KM_T2, KM_E2), {"median": 12.0, "lo": 8.0, "hi": 21.0})

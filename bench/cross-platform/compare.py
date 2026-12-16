@@ -7,6 +7,7 @@ writes what RESULTS.md quotes. Needs no GPU and nothing outside the standard lib
 A side without a session is pending, and so is every comparison. The output is two files:
 - <out>/analysis.json: every number, in strict JSON;
 - <out>/summary.md: the tables, each row labelled measured, calculated, estimated or pending.
+With --charts <dir>, the report's charts as well: an SVG and a CSV for each (analysis/charts.py).
 
 Labels:
 - measured: read from the runner, the engines' logs, the samplers or the evaluator, and summaries of those over runs;
@@ -28,7 +29,7 @@ from pathlib import Path
 XP = Path(__file__).resolve().parent
 sys.path.insert(0, str(XP))
 
-from analysis import comparisons, resources, runs, timing  # noqa: E402
+from analysis import charts, comparisons, resources, runs, timing  # noqa: E402
 from runner import envinfo, jobs, powermetrics  # noqa: E402
 
 NAMES = {"metalpuffer": "MetalPuffer (M4)", "pufferlib": "PufferLib (RTX 5090)"}
@@ -79,10 +80,14 @@ def _sustained(loaded: list[runs.Run]) -> dict | None:
     return {"steady_sps_in_order": rates, "last_over_first": last / first if first and last else None}
 
 
+def _load(session: Path) -> runs.Session:
+    tracks = _tracks(session)
+    return runs.load_session(session, budget_for=lambda batch: jobs.budget_steps(tracks, batch))
+
+
 def describe_side(session: Path, engine: str, n_boot: int, seed: int,
                   power: list[powermetrics.Sample] | None = None) -> tuple[dict, list[runs.Run]]:
-    tracks = _tracks(session)
-    loaded = runs.load_session(session, budget_for=lambda batch: jobs.budget_steps(tracks, batch))
+    loaded = _load(session)
     strays = sorted({r.engine for r in loaded.runs} - {engine})
     if strays:
         raise SystemExit(f"{session} holds {', '.join(strays)} runs, not only {engine} runs")
@@ -120,6 +125,17 @@ def analyse(metal: Path | None, cuda: Path | None, n_boot: int = comparisons.N_B
         out["metalpuffer"]["power_capture"] = capture
     out["comparison"] = comparisons.cross_engine(loaded["metalpuffer"], loaded["pufferlib"], n_boot, seed)
     return out
+
+
+def draw_charts(metal: Path | None, cuda: Path | None, analysis: dict, out: Path) -> list[Path]:
+    """The report's charts, from the same sessions as the analysis and the per-run energy it found."""
+    groups: dict[str, dict[str, list[runs.Run]]] = {}
+    for engine, session in (("metalpuffer", metal), ("pufferlib", cuda)):
+        groups[engine] = {}
+        for run in _load(session).runs if session is not None else ():
+            groups[engine].setdefault(run.kind, []).append(run)
+    per_run = {engine: analysis[engine].get("per_run_resources", {}) for engine in groups}
+    return charts.render(groups, per_run, out)
 
 
 def strict(value: object) -> object:
@@ -258,12 +274,16 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=XP / "results" / "confirmatory")
     parser.add_argument("--n-boot", type=int, default=comparisons.N_BOOT)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--charts", type=Path, help="also draw the report's charts into this directory")
     args = parser.parse_args()
     analysis = analyse(args.metal, args.cuda, args.n_boot, args.seed, args.metal_power)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "analysis.json").write_text(json.dumps(strict(analysis), indent=1, allow_nan=False) + "\n")
     (args.out / "summary.md").write_text(summary_markdown(analysis))
     print(f"wrote {args.out / 'analysis.json'} and {args.out / 'summary.md'}")
+    if args.charts is not None:
+        written = draw_charts(args.metal, args.cuda, analysis, args.charts)
+        print(f"wrote {len(written) // 2} charts to {args.charts}")
     return 0
 
 

@@ -1,0 +1,175 @@
+"""Tests for the report's charts (analysis/charts.py): what each chart computes from runs, and that every chart is
+valid SVG with a CSV twin, draws a platform without runs as pending, and never invents a value.
+
+Run from the repository root: python3 bench/cross-platform/tests/test_charts.py
+"""
+
+from __future__ import annotations
+
+import csv
+import math
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from analysis import charts  # noqa: E402
+from analysis.runs import Checkpoint, Run  # noqa: E402
+
+NS = "{http://www.w3.org/2000/svg}"
+LAUNCH = 1_000.0
+
+
+def make_run(job_id: str, ckpts: list[tuple[int, float, float | None]], kind: str = "defaults",
+             engine: str = "metalpuffer", seed: int = 101, exit_after: float = 100.0, final: float | None = None,
+             train_s: float = 10.0) -> Run:
+    """A run with checkpoints given as (steps, seconds after launch, score)."""
+    return Run(job_id=job_id, engine=engine, kind=kind, seed=seed, batch=131_072, budget_steps=10_000_000,
+               launch_wall=LAUNCH, exit_wall=LAUNCH + exit_after, wall_s=exit_after, returncode=0, killed_reason=None,
+               user_cpu_s=1.0, sys_cpu_s=1.0, max_rss_bytes=1, peak_footprint_bytes=None,
+               log_points=((0, 0.0), (1_000_000, 1.0), (10_000_000, train_s)), engine_metrics={},
+               checkpoints=tuple(Checkpoint(s, LAUNCH + t, False, sc) for s, t, sc in ckpts), final_score=final)
+
+
+def texts(svg_text: str) -> list[str]:
+    return [t.text or "" for t in ET.fromstring(svg_text).iter(f"{NS}text")]
+
+
+class CurveTest(unittest.TestCase):
+    def test_the_step_curve_averages_the_scored_runs_at_each_checkpoint(self) -> None:
+        a = make_run("a", [(1_000_000, 10, 10.0), (2_000_000, 20, 20.0)])
+        b = make_run("b", [(1_000_000, 12, 30.0), (2_000_000, 22, None)])  # diverged at 2M: no score
+        first, second = charts.curve_by_steps([a, b])
+        self.assertEqual((first.x, first.n, first.mean), (1_000_000, 2, 20.0))
+        half_width = 12.706204736174705 * math.sqrt(200) / math.sqrt(2)  # t(0.975, 1) * SD / sqrt(n)
+        self.assertAlmostEqual(first.hi - first.mean, half_width, places=6)
+        self.assertAlmostEqual(first.mean - first.lo, half_width, places=6)
+        self.assertEqual((second.x, second.n, second.mean, second.lo, second.hi), (2_000_000, 1, 20.0, 20.0, 20.0))
+
+    def test_a_run_holds_its_newest_checkpoint_from_when_it_was_written(self) -> None:
+        r = make_run("a", [(1_000_000, 10, 5.0), (2_000_000, 20, 8.0)], exit_after=25)
+        self.assertEqual([charts.score_at(r, t) for t in (9.9, 10, 19.9, 20, 1_000)], [None, 5.0, 5.0, 8.0, 8.0])
+
+    def test_the_time_curve_starts_when_every_run_has_a_policy(self) -> None:
+        a = make_run("a", [(1_000_000, 10, 10.0), (2_000_000, 20, 20.0)], exit_after=30)
+        b = make_run("b", [(1_000_000, 15, 30.0), (2_000_000, 40, 50.0)], exit_after=45)
+        points = charts.curve_by_time([a, b], points=7)
+        self.assertEqual(points[0].x, 15)
+        self.assertEqual(points[-1].x, 45)
+        self.assertTrue(all(p.n == 2 for p in points))
+        at = {p.x: p.mean for p in points}
+        self.assertEqual(at[15], 20.0)  # a: 10, b: 30
+        self.assertEqual(at[25], 25.0)  # a: 20, b: 30
+        self.assertEqual(at[45], 35.0)  # a: 20 (held after exit), b: 50
+
+    def test_runs_without_any_score_are_left_out_of_the_time_curve(self) -> None:
+        self.assertEqual(charts.curve_by_time([make_run("a", [(1_000_000, 10, None)])]), [])
+
+
+class ReachTest(unittest.TestCase):
+    def test_the_share_reaching_a_threshold_is_one_minus_kaplan_meier(self) -> None:
+        group = [make_run(f"r{i}", [(1_000_000, t, 60.0 if reached else 10.0)], exit_after=t)
+                 for i, (t, reached) in enumerate(((10, True), (20, True), (30, False), (40, True)))]
+        curve = charts.reach_curve(group, 50.0)
+        self.assertEqual([(p.t, p.share) for p in curve], [(0.0, 0.0), (10, 0.25), (20, 0.5), (40, 1.0)])
+        self.assertTrue(curve[1].lo < 0.25 < curve[1].hi)
+        self.assertEqual((curve[-1].lo, curve[-1].hi), (None, None))  # undefined where every run has reached it
+
+    def test_time_units_switch_to_minutes_for_long_runs(self) -> None:
+        self.assertEqual(charts.time_unit(299), (1.0, "seconds"))
+        self.assertEqual(charts.time_unit(4_000), (60.0, "minutes"))
+
+
+def metal_only() -> dict[str, dict[str, list[Run]]]:
+    group: dict[str, list[Run]] = {}
+    for kind, base in (("track_a", 5.0), ("defaults", 60.0), ("tuned", 120.0)):
+        group[kind] = [make_run(f"{kind}-{s}", [(1_000_000, 10 + s % 3, base / 2), (2_000_000, 20 + s % 3, base)],
+                                kind=kind, seed=s, exit_after=30 + s % 3, final=base + s % 5, train_s=8 + s % 4)
+                       for s in range(101, 106)]
+    return {"metalpuffer": group, "pufferlib": {}}
+
+
+class FigureTest(unittest.TestCase):
+    def test_every_chart_is_valid_svg_with_a_csv_and_marks_the_missing_platform_pending(self) -> None:
+        groups = metal_only()
+        energy = {r.job_id: {"package_j_per_m_steps": 40.0 + r.seed % 3} for arm in groups["metalpuffer"].values()
+                  for r in arm}
+        with tempfile.TemporaryDirectory() as tmp:
+            written = charts.render(groups, {"metalpuffer": energy, "pufferlib": {}}, Path(tmp))
+            names = sorted(p.name for p in written)
+            self.assertEqual(names, sorted(f"{n}.{ext}" for n in charts.CHARTS if n != "model_size"
+                                           for ext in ("svg", "csv")))
+            for path in written:
+                if path.suffix == ".svg":
+                    body = path.read_text()
+                    self.assertNotIn("nan", body.lower())
+                    self.assertTrue(any("pending" in t for t in texts(body)), path.name)
+
+    def test_the_throughput_csv_has_one_row_per_run(self) -> None:
+        chart = charts.sps_chart(metal_only())
+        self.assertEqual(len(chart.rows), 15)
+        self.assertEqual(chart.header[:4], ("engine", "arm", "seed", "job_id"))
+        row = next(r for r in chart.rows if r[3] == "track_a-101")
+        self.assertAlmostEqual(row[4], 9_000_000 / (8 + 101 % 4 - 1))
+
+    def test_interval_bars_stay_on_the_axis_and_empty_arms_say_so(self) -> None:
+        skewed = [make_run(f"d-{s}", [], seed=s, train_s=t) for s, t in ((101, 2.0), (102, 2.0), (103, 2.0),
+                                                                          (104, 500.0))]
+        chart = charts.sps_chart({"metalpuffer": {"defaults": skewed}, "pufferlib": {}})
+        bars = [float(r.get("x")) for r in ET.fromstring(chart.svg).iter(f"{NS}rect")
+                if "bar" in (r.get("class") or "")]
+        self.assertEqual(len(bars), 1)
+        self.assertGreaterEqual(bars[0], charts.STRIP_LEFT)  # the t interval's lower end is below 0 here
+        words = texts(chart.svg)
+        self.assertIn("no runs in this arm", words)  # Track A and tuned: MetalPuffer ran, but not these arms
+        self.assertIn(charts.PENDING, words)  # PufferLib: nothing ran
+
+    def test_learning_curves_are_clipped_to_their_panels(self) -> None:
+        chart = charts.return_chart(metal_only(), "steps")
+        root = ET.fromstring(chart.svg)
+        clipped = [g for g in root.iter(f"{NS}g") if g.get("clip-path")]
+        self.assertEqual(len(clipped), 3)  # one per arm
+        for g in clipped:
+            self.assertTrue(any("band" in (p.get("class") or "") for p in g.iter(f"{NS}path")))
+        ids = [c.get("id") for c in root.iter(f"{NS}clipPath")]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_speed_against_quality_skips_runs_without_a_final_score_and_says_so(self) -> None:
+        groups = metal_only()
+        runs = groups["metalpuffer"]["tuned"]
+        groups["metalpuffer"]["tuned"] = [*runs[:-1], make_run("tuned-x", [], kind="tuned", final=None)]
+        chart = charts.speed_quality_chart(groups)
+        self.assertEqual(len(chart.rows), 14)
+        self.assertTrue(any("1 run without a final score" in t for t in texts(chart.svg)))
+
+    def test_energy_keeps_each_platform_on_its_own_axis_and_scope(self) -> None:
+        groups = metal_only()
+        energy = {r.job_id: {"package_j_per_m_steps": 40.0} for arm in groups["metalpuffer"].values() for r in arm}
+        chart = charts.energy_chart(groups, {"metalpuffer": energy, "pufferlib": {}})
+        words = " ".join(texts(chart.svg))
+        self.assertIn("estimated", words)
+        self.assertIn("not comparable", words)
+        self.assertIsNone(charts.energy_chart(groups, {"metalpuffer": {}, "pufferlib": {}}))
+
+    def test_the_model_size_chart_needs_measured_points(self) -> None:
+        self.assertIsNone(charts.model_size_chart([]))
+        chart = charts.model_size_chart([("metalpuffer", 32, 101, 5.6e6), ("metalpuffer", 64, 101, 4.1e6)])
+        self.assertEqual(len(chart.rows), 2)
+        self.assertTrue(any("pending" in t for t in texts(chart.svg)))
+
+    def test_csv_files_round_trip(self) -> None:
+        chart = charts.sps_chart(metal_only())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.csv"
+            charts.write_csv(path, chart)
+            with open(path, newline="") as f:
+                rows = list(csv.reader(f))
+        self.assertEqual(tuple(rows[0]), chart.header)
+        self.assertEqual(len(rows), 16)
+
+
+if __name__ == "__main__":
+    unittest.main()
