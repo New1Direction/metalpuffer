@@ -86,8 +86,8 @@ The parity harness is `parity/breakout_parity.mm`, sharing `parity/parity_core.h
 | Target placement | `rand_r() % 121`, redrawn while it is the centre; glibc's generator on Linux; env i's generator starts at i whatever the run seed | same: glibc's algorithm, same seeding | PCG32 |
 
 **Parity of the port.** `parity/squared_parity.mm` compares it with `squared.h` compiled unmodified (`reference/squared_ref.c`, with glibc's `rand_r`). Every observation value, reward, terminal and episode record was bit-identical:
-- 17,519,712 transitions on the Apple M4, with fp16 and fp32 observations;
-- every combination of agent cell, target cell, tick and action (2,468,400 transitions).
+- 17,583,712 transitions on the Apple M4, with fp16 and fp32 observations. They include every combination of agent cell, target cell, tick and action (2,468,400 transitions), and a run whose env count leaves the last threadgroup partly empty.
+- The machine-readable report, from `parity/run_squared_parity.py` at commit fe02822: `results/parity/squared/metal/20261216T144108Z-fe02822/parity_report.json`.
 
 Squared's state has no floating point, so the question that is open for Breakout on CUDA does not arise here. Upstream steps Squared on the CPU.
 
