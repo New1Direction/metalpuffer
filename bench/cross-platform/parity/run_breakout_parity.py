@@ -315,7 +315,8 @@ def summarise(records: list[dict], tests: list[dict]) -> dict:
     exact_runs = [r for r in records if r["expect"] in ("exact", "never_diverge")]
     lock_nat = [r for r in records if r["name"].startswith("lockstep_natural_")]
     transitions = lambda rs: sum(r["result"]["steps"]["transitions"] for r in rs)  # noqa: E731
-    matched_lock = [r for r in records if r["name"].startswith("lockstep_matched_")]
+    # Only the runs expected to match exactly: the strict-reference run is under matched inputs but is measured
+    matched_lock = [r for r in records if r["name"].startswith("lockstep_matched_") and r["expect"] == "exact"]
     free_matched = [r for r in records if r["name"].startswith("free_matched_")]
     tost_tests = [t for t in tests if t.get("tost")]
     adjusted = stats.holm([t["tost"]["p"] for t in tost_tests]) if tost_tests else []

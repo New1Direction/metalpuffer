@@ -50,6 +50,24 @@ class SpeedRunTest(unittest.TestCase):
         self.assertIsNone(bp.env_only([]))
 
 
+def lockstep_record(name: str, expect: str, transitions: int, float_only: int) -> dict:
+    steps = {"transitions": transitions, "exact": transitions - float_only, "float_only": float_only, "discrete": 0,
+             "subnormal_inputs": 0}
+    verdict = "pass" if expect == "exact" else "measured"
+    return {"name": name, "expect": expect, "verdict": verdict, "reasons": [], "command": "harness",
+            "result": {"steps": steps}}
+
+
+class SummaryTest(unittest.TestCase):
+    def test_only_runs_expected_to_match_exactly_count_as_matched_lockstep_transitions(self) -> None:
+        records = [lockstep_record("lockstep_matched_random_fp16", "exact", 100, 0),
+                   lockstep_record("lockstep_matched_mixed_fp32", "exact", 100, 0),
+                   lockstep_record("lockstep_matched_strict_ref_mixed", "measure", 50, 5)]
+        summary = bp.summarise(records, [])
+        self.assertTrue(summary["matched_all_exact"])
+        self.assertEqual(summary["matched_lockstep_transitions"], 200)
+
+
 @unittest.skipUnless(sys.platform == "darwin" and HARNESS.exists(), "needs the Metal harness (make -C bench/cross-platform)")
 class MetalSpeedModeTest(unittest.TestCase):
     """The Metal harness's speed mode: one command buffer per block, each dispatch on its own action slice."""
