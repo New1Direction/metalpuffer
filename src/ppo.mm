@@ -2312,6 +2312,26 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         dash.update(m, env0, is_last);
     };
 
+    // --save-every: the weights after `iters_done` iterations, saved as <save_path>.<steps>. Every command buffer
+    // that writes them goes to ctx.queue, which runs them in order, so an empty buffer completes after them all.
+    auto save_due = [&](uint32_t iters_done) {
+        return cfg.save_every_iters > 0u && iters_done > 0u && (iters_done % cfg.save_every_iters) == 0u;
+    };
+    auto save_periodic = [&](uint32_t iters_done) {
+        id<MTLCommandBuffer> fence = [ctx.queue commandBuffer];
+        [fence commit];
+        [fence waitUntilCompleted];
+        char suffix[32];
+        std::snprintf(suffix, sizeof suffix, ".%012llu",
+                      static_cast<unsigned long long>(static_cast<uint64_t>(iters_done) * steps_per_iter));
+        for (uint32_t p = 0; p < num_pols; ++p) {
+            const std::string base = (p == 0u) ? cfg.save_path : (cfg.save_path + ".p" + std::to_string(p));
+            if (!nets[p].save_checkpoint(base + suffix)) {
+                std::fprintf(stderr, "[metalpuffer] ERROR: could not save checkpoint %s%s\n", base.c_str(), suffix);
+            }
+        }
+    };
+
     if (cfg.backend == BackendType::GPU && !cfg.async_mode) {
         // 1-Deep Pipelined Synchronous GPU Execution (Single-CmdBuf steady state + split timing probe every 32 iters).
         // Self-play too: league stats (opponent sampling, Elo) run one iteration behind the GPU.
@@ -2369,6 +2389,10 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         };
 
         for (uint32_t it = 0; it < total_iters; ++it) {
+            if (save_due(it)) {  // before iteration it commits anything: the weights are those after it iterations
+                if (prevTrain && prev_after_v != 0u) cpu_share->wait_committed(prev_after_v);
+                save_periodic(it);
+            }
             id<MTLCommandBuffer> curRoll = nil, curGae = nil, curTrain = nil, curFirst = nil, curTrainFirst = nil;
             uint64_t cur_after_v = 0;
             const uint32_t buf_idx = it & 1u;
@@ -2438,6 +2462,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             }
         }
         finish_prev_gpu(true, nil);
+        if (!m.had_nan && save_due(m.iteration)) save_periodic(m.iteration);
     } else {
         for (uint32_t it = 0; it < total_iters; ++it) {
             @autoreleasepool {
@@ -2537,6 +2562,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     }
                 }
                 finish_iter_metrics(it, buf_idx, cur_lr, opp_id, iter_rollout_ms, iter_gae_ms, iter_train_ms, iter_sync_ms, (it + 1u == total_iters), nil);
+                if (!m.had_nan && save_due(it + 1u)) save_periodic(it + 1u);
                 run_dist_sync(it, (it + 1u == total_iters));
                 if (m.had_nan) {
                     std::fprintf(stderr, "\n[metalpuffer] ERROR: NaN detected at iteration %u!\n", it + 1u);

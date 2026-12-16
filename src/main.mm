@@ -346,6 +346,7 @@ static void print_usage() {
         "  --seed <u64>            Random seed (default: 42)\n"
         "  --save <path>           Save binary weights (+ obs_rms/symlog/conv/entity) checkpoint\n"
         "  --save-best <path>      Auto-save best-performing checkpoint during training\n"
+        "  --save-every <N>        Also save <save path>.<steps> every N iterations (needs --save)\n"
         "  --log <path.jsonl>      Write zero-alloc structured JSONL metrics per iteration\n"
         "  --load <path>           Load binary weights checkpoint at startup\n"
         "  --export-infer <path>   Export standalone runtime weights (.json for JS / .mpw for C11)\n"
@@ -610,6 +611,15 @@ int main(int argc, char** argv) {
             cfg.save_path = need_val("--save");
         } else if (a == "--save-best") {
             cfg.save_best_path = need_val("--save-best");
+        } else if (a == "--save-every") {
+            const char* v = need_val("--save-every");
+            char* end = nullptr;
+            const unsigned long n = std::strtoul(v, &end, 10);
+            if (end == v || *end != '\0' || n == 0ul || n > 0xFFFFFFFFul) {
+                std::fprintf(stderr, "--save-every needs a positive number of iterations, got '%s'\n", v);
+                return 1;
+            }
+            cfg.save_every_iters = static_cast<uint32_t>(n);
         } else if (a == "--log") {
             cfg.log_path = need_val("--log");
         } else if (a == "--load") {
@@ -646,6 +656,11 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "Unknown option: %s (try --help)\n", a.c_str());
             return 1;
         }
+    }
+
+    if (cfg.save_every_iters > 0u && cfg.save_path.empty()) {
+        std::fprintf(stderr, "--save-every needs --save <path>: periodic checkpoints are named <path>.<steps>\n");
+        return 1;
     }
 
     if (!init_env_name.empty()) {

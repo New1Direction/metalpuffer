@@ -356,6 +356,7 @@ struct EngineConfig {
     uint64_t    seed               = 42ULL;
     std::string save_path;
     std::string save_best_path;
+    uint32_t    save_every_iters   = 0;     // --save-every N: also save <save_path>.<steps> every N iterations
     std::string log_path;
     std::string load_path;
     std::string export_infer_path;
