@@ -1,8 +1,9 @@
 # Phase 9: MP_MPS_GEMM, measured
 
 These are the exploratory results of the brief's Phase 9 (`optimization/PLAN.md`). They are kept apart from the
-frozen confirmatory results and do not change them. Every number here was measured on the M4 Mac mini that ran the
-confirmatory session, unless it is labelled calculated.
+frozen confirmatory results and do not change them. Every number here was measured, unless it is labelled calculated.
+They come from the Mac that ran the confirmatory session: the learning check's records hold no machine identifiers, but
+its model, chip, memory, firmware and OS build match that session's.
 
 | Path | What it holds |
 |---|---|
@@ -10,6 +11,8 @@ confirmatory session, unless it is labelled calculated.
 | `profile_default/`, `profile_mps/` | `run_profile.py`: GPU time by phase on each confirmatory arm's configuration, without and with the option |
 | `gemm_reference.jsonl` | `gemm_reference.mm`: Apple's MPS fp16 GEMM on the layers' shapes, on a 4096³ product, and on both sides of the 32,768-row limit at hidden 32 to 256 |
 | `learning_check/` | `learning_compare.py`: the pre-registered learning-quality check, 30 seeds with the option against the frozen runs of the same seeds |
+| `gradcheck/` | `./metalpuffer --test-grad`, the engine's gradient checks, with the measured binary: `default.log` without the option, `mps.log` with it |
+| `identity/` | `check.py` and its `output.txt`: the measured binary's default path against the frozen binary |
 | `SHA256SUMS` | the SHA-256 of each of these files |
 
 ## Provenance
@@ -19,11 +22,14 @@ confirmatory session, unless it is labelled calculated.
   - The learning check's `session.json` records it. The post-run script checked it before the timed runs.
   - The commits after `bd5930d` change tools, tests and comments only. Rebuilding from `2aa45f7` after the timed
     runs, and again after a later comment fix, gave the same bytes.
-- **The default path is unchanged.** With the option off, this binary's final weights match the frozen binary's
-  (`52a5e2d0…`) byte for byte. This was checked on each arm's first-seed command, shortened, and checked again after
-  these runs.
-- **Tools.** The speed comparison, the profiles and the analysis ran from `2aa45f7`. The speed and profile JSON
-  files count one dirty path: this directory, which was untracked while it was being written.
+- **The default path is unchanged.** With the option off, this binary's saved weights match the frozen binary's
+  (`52a5e2d0…`) byte for byte on each arm's first-seed command, shortened (`identity/output.txt`, run after these
+  measurements).
+- **Correctness.** The engine's gradient checks pass with the measured binary, with and without the option. With it,
+  49 networks take the MPS path (`gradcheck/`, run after these measurements).
+- **Tools.** The speed comparison and the profiles record commit `2aa45f7`, and the analysis ran from the same
+  checkout. The speed and profile JSON files count one dirty path: this directory, which was untracked while it was
+  being written.
 - **Evaluator.** `325e9821d40668e4d890d8535198f98af18e8644a05a2b69ab8811d22ae98665`, the same build the confirmatory
   session used.
 - **Seal.** The learning check's session, `runs/metal/optcheck-20261216T220622Z`, was sealed after its last run and
@@ -31,13 +37,15 @@ confirmatory session, unless it is labelled calculated.
   - before scoring: `6f955fc28fe6eead131fcfe95920be2689139d063f3b1dffecb466baea5a13c2`;
   - after scoring: `7cb5ddabbe6aee03a0bda9db06cfb5377319a1a02bc7609021a610b1fb01022a`.
 
-  Like the confirmatory sessions, it is not in git, because its records hold the Mac's serial number, hardware UUID
-  and host name.
+  Like every session, it is not in git: `runs/` is ignored, and its checkpoints take 0.4 GB. Unlike the confirmatory
+  sessions, its records hold no machine identifiers (`142fbd7` removed them).
 - **The machine.**
   - The power log shows no sleep from 21:55 UTC, before the learning check began, to the end.
   - `caffeinate` covered the check from 22:29 UTC, partway through its tenth run, and covered every later step.
   - The Mac was in use (a browser, at times playing video) during the learning check and the first minutes of the
-    speed comparison.
+    speed comparison, although the plan has the learning check run on an otherwise idle Mac. Its verdict uses final
+    scores at a fixed step budget, which do not depend on wall time, so only its time rows can be affected. The
+    speed comparison's balanced order spreads any slowdown over both modes.
 
 ## Commands
 
@@ -58,6 +66,14 @@ PYTHONPATH=bench/cross-platform python3 -m runner.evaluate bench/cross-platform/
 python3 bench/cross-platform/optimization/learning_compare.py \
     --baseline <the frozen session, runs/metal/confirmatory-20261216 on bench/pufferlib-parity> \
     --option bench/cross-platform/runs/metal/optcheck-20261216T220622Z --out <this dir>/learning_check
+```
+
+After the measurements, the two checks:
+
+```sh
+./metalpuffer --test-grad > <this dir>/gradcheck/default.log 2>&1
+MP_MPS_GEMM=1 ./metalpuffer --test-grad > <this dir>/gradcheck/mps.log 2>&1
+python3 <this dir>/identity/check.py <frozen checkout> <new scratch dir> > <this dir>/identity/output.txt
 ```
 
 - The timed runs came before the scoring, which loads the CPU.
@@ -86,7 +102,7 @@ median over the default's (calculated). Each run's rate is in `speed/summary.md`
 
 ### GPU time
 
-**Without the option** (measured times, calculated shares):
+**Without the option**, as shares of the timed GPU time (measured times, calculated shares):
 
 | Group | tuned | defaults | Track A |
 |---|---|---|---|
