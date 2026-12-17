@@ -1,6 +1,6 @@
 """Integration tests for the MP_MPS_GEMM engine option (optimization/PLAN.md, change 1).
 
-Apple's fp16 MPS GEMM slows down by 1.7-3.8 times once a product has more than 32,768 rows (optimization/PLAN.md),
+Apple's fp16 MPS GEMM slows down by 1.5-4.5 times once a product has more than 32,768 rows (optimization/PLAN.md),
 so the option takes the MPS path only for minibatches of at most 32,768 samples.
 
 Run from the repository root after `make`: python3 bench/cross-platform/tests/test_mps_gemm.py

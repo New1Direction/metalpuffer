@@ -108,3 +108,15 @@ product from 3.71 to 1.83 (2.0 times). `gemm_reference.mm` now times both sides 
 - **First use.** Networks on the option's path do not warm MPS's kernels at start-up, so the first update pays their
   first-use cost inside the timed run. That can only lengthen the option's times to thresholds; the steady-state
   window starts after it.
+
+## Erratum (2026-12-16, after the results)
+
+The boundary measurements committed with the results
+(`bench/cross-platform/results/optimization/20261216T231628Z-2aa45f7/gemm_reference.jsonl`) put the drop past 32,768
+rows at 1.5–4.5 times, wider than either range above:
+- at hidden 32 the forward product falls from 2.39 to 0.54 TFLOPS (4.5 times);
+- at hidden 256 the input-gradient product falls from 3.81 to 2.53 (1.5 times).
+
+The development runs did not time the hidden-256 input-gradient product at the limit, and they measured the small
+hidden-32 forward product below it at 1.90 TFLOPS. The engine comment and the test's docstring now give 1.5–4.5 times.
+Nothing in the checks depends on the figure.
