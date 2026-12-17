@@ -1,6 +1,7 @@
 """Checks benchmark sessions without trusting the machine that ran them (BENCHMARK_PLAN.md, amendment 2).
 
     python3 bench/cross-platform/verify.py SESSION [SESSION ...] [--reevaluate N] [--seed S] [--out FILE]
+        [--amended-parity SESSION]
 
 A SESSION is a Metal session (runs/metal/<name>) or a CUDA session copied to the Mac (runs/cuda/<name>). The checks:
 - sums: every file matches the session's SHA256SUMS; none is missing and none is unlisted.
@@ -9,6 +10,13 @@ A SESSION is a Metal session (runs/metal/<name>) or a CUDA session copied to the
   reruns an interrupted job later.
 - provenance (CUDA): PufferLib ran at the pinned commit with every vendored file verified, the parity gate passed in
   exact matched mode, and every run resolved exactly the configuration it was asked for.
+- amendment 8 (CUDA, --amended-parity SESSION): for a session whose parity gate failed, SESSION is the separate session
+  that ran only the doctor, fetch, build and parity stages, with amendment 8's battery, and the archive stage, which
+  hashes its records. Its gate must have passed and its battery must be the committed plan's; it must have run at
+  the pinned PufferLib, from committed code whose parity sources are this checkout's, on the same machine
+  configuration. The records hold no host identifiers, so that means the same GPU with its driver and limits, CPU
+  model, kernel, OS and compilers. If it passes, the failed gate stops counting as a problem; the report's
+  provenance keeps it, as the original reading.
 - native (amendment 5): each Track C run's native evaluation played its final checkpoint. For a Metal session,
   evaluated here, its reference side must reproduce the final evaluation; for a CUDA session, whose reference side
   ran on the GPU machine's CPU, a difference is reported. Track C runs without one are listed.
@@ -26,9 +34,11 @@ import argparse
 import json
 import random
 import re
+import subprocess
 import sys
 from dataclasses import asdict
 from pathlib import Path
+from types import ModuleType
 
 XP = Path(__file__).resolve().parent
 REPO = XP.parent.parent
@@ -41,6 +51,15 @@ from runner.session import utc_now  # noqa: E402
 TIMING_KEYS = ("wall_s",)  # the only evaluator fields allowed to differ between two evaluations
 BINARIES = {"metalpuffer": "./metalpuffer", "pufferlib": "./puffer"}
 NATIVE_KINDS = ("defaults", "tuned")  # amendment 5: the Track C arms, whose final checkpoints are played natively
+GATE_FAILED = "parity: the gate did not pass, so no CUDA result is comparable"
+# Amendment 8's parity-only session: the stages it may not run, the battery expectations that gate, the machine
+# records compared whole (envinfo.linux_cuda) and the sources its parity code comes from
+TRAINING_STAGES = ("tuning", "select", "confirmatory", "native", "sizes")
+GATED = ("exact", "no_discrete", "never_diverge")
+MACHINE_PROBES = ("nvidia_smi_csv", "uname", "os_release", "nvcc", "gcc")
+PARITY_SOURCES = ("bench/cross-platform/parity", "bench/cross-platform/cuda", "bench/cross-platform/reference",
+                  "bench/cross-platform/Makefile")
+NAMED_FILES = 5  # how many differing files a problem names
 
 
 def _with_run_placeholder(cmd: list[str], job_id: str) -> list[str]:
@@ -92,24 +111,28 @@ def check_runs(group: Path, planned: list[jobs.Job], tracks: dict, binary: str) 
     return {"problems": problems, "notes": notes}
 
 
+def _fetch_problems(fetch: dict | None) -> list[str]:
+    """PufferLib must have run at the pinned commit with every vendored file verified."""
+    if fetch is None:
+        return ["fetch: never ran"]
+    pin, problems = upstream.pin(), []
+    if fetch.get("head") != pin["commit"]:
+        problems.append(f"fetch: PufferLib ran at {fetch.get('head')}, not the pinned {pin['commit']}")
+    vendored = len(upstream.read_manifest(upstream.MANIFEST)[1])
+    if fetch.get("files_verified") != vendored:
+        problems.append(f"fetch: {fetch.get('files_verified')} of the {vendored} vendored files were verified")
+    return problems
+
+
 def check_cuda_provenance(session_dir: Path) -> list[str]:
     state = json.loads((session_dir / "session.json").read_text())
-    stages, pin = state.get("stages", {}), upstream.pin()
-    problems = []
-    fetch = stages.get("fetch")
-    if fetch is None:
-        problems.append("fetch: never ran")
-    else:
-        if fetch.get("head") != pin["commit"]:
-            problems.append(f"fetch: PufferLib ran at {fetch.get('head')}, not the pinned {pin['commit']}")
-        vendored = len(upstream.read_manifest(upstream.MANIFEST)[1])
-        if fetch.get("files_verified") != vendored:
-            problems.append(f"fetch: {fetch.get('files_verified')} of the {vendored} vendored files were verified")
+    stages = state.get("stages", {})
+    problems = _fetch_problems(stages.get("fetch"))
     parity = stages.get("parity")
     if parity is None:
         problems.append("parity: never ran, so no CUDA result is comparable")
     elif not (parity.get("passed") is True and (parity.get("summary") or {}).get("matched_all_exact") is True):
-        problems.append("parity: the gate did not pass, so no CUDA result is comparable")
+        problems.append(GATE_FAILED)
     for part in ("tuning", "confirmatory"):
         if not (session_dir / part).is_dir():
             continue
@@ -120,6 +143,105 @@ def check_cuda_provenance(session_dir: Path) -> list[str]:
             elif mismatches:
                 problems.append(f"{job_id}: resolved a different configuration: {mismatches}")
     return problems
+
+
+def _breakout_battery() -> ModuleType:
+    """parity/run_breakout_parity.py, whose plan an amendment 8 session must have run."""
+    if str(XP / "parity") not in sys.path:
+        sys.path.insert(0, str(XP / "parity"))
+    import run_breakout_parity  # noqa: E402  (parity/ is a directory of scripts, not a package)
+
+    return run_breakout_parity
+
+
+def _cpu_model(machine: dict) -> str | None:
+    lines = (machine.get("cpu") or {}).get("stdout", "").splitlines()
+    return next((line.split(":", 1)[1].strip() for line in lines if line.startswith("Model name:")), None)
+
+
+def machine_differences(a: dict, b: dict) -> list[str]:
+    """The fields in which two machine records (envinfo.linux_cuda) differ, by name only: the GPU with its driver and
+    limits, the kernel, the OS, the compilers, and the CPU model (not all of lscpu, whose clock readings change)."""
+    named = [k for k in MACHINE_PROBES if (a.get(k) or {}).get("stdout") != (b.get(k) or {}).get("stdout")]
+    return named + (["cpu model"] if _cpu_model(a) != _cpu_model(b) else [])
+
+
+def _machine_problems(original_stages: dict, amended_stages: dict) -> list[str]:
+    original, amended = ((stages.get("doctor") or {}).get("environment")
+                         for stages in (original_stages, amended_stages))
+    if original is None or amended is None:
+        return ["machine: a session has no machine record (its doctor stage)"]
+    differ = machine_differences(original, amended)
+    return [f"machine: the two sessions' records differ in {', '.join(differ)}"] if differ else []
+
+
+def _amended_gate_problems(amended_dir: Path, parity: dict | None) -> list[str]:
+    """The gate must have passed, with the committed plan's full CUDA battery, every gated run passing."""
+    if parity is None:
+        return ["parity: never ran (a failed gate is not saved)"]
+    summary, problems = parity.get("summary") or {}, []
+    if not (parity.get("passed") is True and summary.get("matched_all_exact") is True
+            and summary.get("matched_no_discrete") is True):
+        problems.append("parity: the amended gate did not pass")
+    report_path = amended_dir / parity["report"]
+    if not report_path.exists():
+        return [*problems, f"parity: its report {parity['report']} is missing"]
+    report = json.loads(report_path.read_text())
+    runs = report.get("runs", [])
+    planned = [(r["name"], r["expect"]) for r in _breakout_battery().plan("cuda", False)]
+    ran = [(r["name"], r["expect"]) for r in runs]
+    if (report.get("backend"), report.get("quick"), ran) != ("cuda", False, planned):
+        problems.append("parity: the battery is not the full CUDA battery the committed plan defines")
+    return problems + [f"parity: {r['name']} did not pass ({r['verdict']})" for r in runs
+                       if r["expect"] in GATED and r["verdict"] != "pass"]
+
+
+def _git_problems(git: dict) -> list[str]:
+    """The session must have run committed code whose parity sources are this checkout's."""
+    if git.get("status_porcelain"):
+        return ["git: it ran from a tree with uncommitted changes"]
+    commit = git.get("commit") or ""
+    done = subprocess.run(["git", "diff", "--name-only", commit, "HEAD", "--", *PARITY_SOURCES], cwd=REPO,
+                          capture_output=True, text=True)
+    if not commit or done.returncode != 0:
+        return [f"git: its commit {commit[:12]} is not in this repository"]
+    changed = done.stdout.split()
+    if not changed:
+        return []
+    more = f" and {len(changed) - NAMED_FILES} more" if len(changed) > NAMED_FILES else ""
+    return [f"git: the parity code at {commit[:12]} differs from this checkout's in "
+            f"{', '.join(changed[:NAMED_FILES])}{more}"]
+
+
+def check_amended_parity(session_dir: Path, amended_dir: Path) -> list[str]:
+    """BENCHMARK_PLAN.md amendment 8: what keeps amended_dir, the separate parity-only session, from making
+    session_dir's CUDA results comparable. Empty when nothing does."""
+    if not (amended_dir / "session.json").exists():
+        return [f"{amended_dir}: no session.json"]
+    state = json.loads((amended_dir / "session.json").read_text())
+    stages = state.get("stages", {})
+    problems = check_sums(amended_dir)
+    if state.get("engine") != "pufferlib":
+        problems.append("not a CUDA session")
+    trained = [s for s in TRAINING_STAGES if s in stages]
+    if trained:
+        problems.append(f"not a parity-only session: it also ran {', '.join(trained)}")
+    original = json.loads((session_dir / "session.json").read_text()).get("stages", {})
+    problems += _fetch_problems(stages.get("fetch"))
+    problems += _amended_gate_problems(amended_dir, stages.get("parity"))
+    problems += _machine_problems(original, stages)
+    return problems + _git_problems(state.get("metalpuffer_git") or {})
+
+
+def _counted_provenance(report: dict) -> list[str]:
+    """The provenance problems that count. Under amendment 8 a passing parity-only session replaces the failed gate,
+    and one that does not pass adds its own problems; report["provenance"] keeps the original reading either way."""
+    amendment = report.get("amendment_8")
+    if amendment is None:
+        return report["provenance"]
+    if amendment["comparable"]:
+        return [p for p in report["provenance"] if p != GATE_FAILED]
+    return [*report["provenance"], *(f"amendment 8: {p}" for p in amendment["problems"])]
 
 
 def _native_problems(run_dir: Path, native: dict, engine: str) -> tuple[list[str], bool]:
@@ -239,7 +361,7 @@ def session_groups(session_dir: Path, engine: str, state: dict) -> dict[str, tup
     return {part: (session_dir / part, part) for part in CUDA_GROUPS if (session_dir / part).is_dir()}
 
 
-def verify_session(session_dir: Path, n: int = 0, seed: int = 0) -> dict:
+def verify_session(session_dir: Path, n: int = 0, seed: int = 0, amended: Path | None = None) -> dict:
     state = json.loads((session_dir / "session.json").read_text())
     engine = state.get("engine", "metalpuffer")
     tracks = _config(session_dir, "tracks.json")
@@ -253,9 +375,12 @@ def verify_session(session_dir: Path, n: int = 0, seed: int = 0) -> dict:
         report["groups"][name] = result
     if engine == "pufferlib":
         report["provenance"] = check_cuda_provenance(session_dir)
+        if amended is not None:
+            found = check_amended_parity(session_dir, amended)
+            report["amendment_8"] = {"session": str(amended), "problems": found, "comparable": not found}
         if n and (session_dir / "tuning").is_dir() and (session_dir / "tuned_pufferlib.json").exists():
             report["selection"] = check_selection(session_dir)
-    problems = [*report["sums"], *report["provenance"],
+    problems = [*report["sums"], *_counted_provenance(report),
                 *(p for g in report["groups"].values() for p in g["problems"]),
                 *(p for g in report["groups"].values() for p in g.get("native", {}).get("problems", []))]
     if engine == "metalpuffer":  # evaluated on this machine, so a re-evaluation must match exactly
@@ -271,18 +396,26 @@ def main() -> int:
     parser.add_argument("--reevaluate", type=int, default=0, metavar="N")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--amended-parity", type=Path, metavar="SESSION",
+                        help="amendment 8: the parity-only session that ran the amended CUDA battery")
     args = parser.parse_args()
     report = {"verified_utc": utc_now(), "git": envinfo.git_state(REPO),
               "evaluator_sha256": envinfo.sha256_file(evaluate.EVALUATOR) if evaluate.EVALUATOR.exists() else None,
               "sessions": {}}
     for session_dir in args.sessions:
-        result = verify_session(session_dir, args.reevaluate, args.seed)
+        result = verify_session(session_dir, args.reevaluate, args.seed, args.amended_parity)
         report["sessions"][str(session_dir)] = result
         notes = [n for g in result["groups"].values() for n in g["notes"]]
         count = len(result["problems"])
         print(f"{session_dir}: {'ok' if not count else f'{count} problems'}")
         for line in [*result["problems"], *(f"note: {n}" for n in notes)]:
             print(f"  {line}")
+        if "amendment_8" in result:
+            a = result["amendment_8"]
+            if a["comparable"] and GATE_FAILED in result["provenance"]:
+                print(f"  original reading: {GATE_FAILED}")
+            print(f"  amendment 8 ({a['session']}): " + ("the unfused gate passed on the same machine configuration, "
+                  "so the results are comparable under it" if a["comparable"] else "not comparable under it either"))
         if "selection" in result:
             s = result["selection"]
             print(f"  selection: trial {s['chosen_there']} on the GPU machine, trial {s['chosen_here']} here"
