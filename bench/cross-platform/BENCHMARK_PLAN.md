@@ -68,10 +68,10 @@ normalization, value clipping, GAE recomputation, MinGRU cell, initialization an
 different algorithms on one task.
 
 - PufferLib: `puffer train --headless --base.async=0 --train.replay_ratio=1 --base.eval_episodes=0 --base.seed=S
-  --sweep.downsample=100`, run from the PufferLib checkout. `./build.sh breakout --cu` compiles the env into `puffer`,
-  which reads `config/` relative to its working directory. It accepts unknown keys silently, so the runner checks
-  every override against the vendored `default.ini` and `breakout.ini` before a run. Afterwards it checks the
-  resolved configuration that PufferLib writes into its run log.
+  --sweep.downsample=100` (64 from amendment 9), run from the PufferLib checkout. `./build.sh breakout --cu`
+  compiles the env into `puffer`, which reads `config/` relative to its working directory. It accepts unknown keys
+  silently, so the runner checks every override against the vendored `default.ini` and `breakout.ini` before a run.
+  Afterwards it checks the resolved configuration that PufferLib writes into its run log.
 - MetalPuffer: `metalpuffer --env-metal examples/puffer_breakout.metal --num-envs 4096 --bptt 32 --arch mingru
   --hidden 32 --layers 4 --minibatches 2 --epochs 1 --total-steps 54919168 --gamma 0.96761483 --gae-lambda 0.982877254
   --clip-coef 0.81228894 --vf-coef 3.46657705 --ent-coef 0.00489364704 --max-grad-norm 1.10759413 --seed S --no-tui
@@ -80,7 +80,8 @@ different algorithms on one task.
 PufferLib's learning rate (0.0627) belongs to its Muon optimizer and does not carry over to AdamW. MetalPuffer keeps
 its default learning rate and schedule.
 
-`--sweep.downsample=100` changes only how finely PufferLib's log records its metrics, not training.
+`--sweep.downsample=100` (64 from amendment 9) changes only how finely PufferLib's log records its metrics, not
+training.
 `--base.eval_episodes=0` skips the 10,000-episode evaluation that PufferLib runs after training. Its own timing
 excludes that evaluation, but it would add to process time.
 
@@ -556,3 +557,65 @@ once, at the commit that implements this amendment, on the same machine with the
 separate session that runs only the doctor, fetch, build and parity stages. If it passes, the session's results are
 comparable under this amendment; if it does not, they are not comparable. RESULTS.md reports both readings: not
 comparable as pre-registered, and the reading under this amendment.
+
+### 9. 2026-12-17: PufferLib's log setting, canaries, and a new CUDA session
+
+Made on 2026-12-17. Session `cuda-20261217T165648Z` was then in its tuning stage: 6 of its 24 trials had trained,
+and it had made no selection and no confirmatory run. The owner approved it.
+
+Read before it was written, all from that session:
+- its log's stage headers and per-run lines;
+- each finished trial's exit code, wall time and `job.json`;
+- the last lines of trial 17's `stdout.log`: its training dashboard and the failed assertion;
+- the checkpoints each trial kept, and which of trial 17's checkpoints were being evaluated.
+
+Two results follow from those. Five trials kept one checkpoint each after pruning, so none of them reached the tuning
+threshold before its last checkpoint. Trial 17's first 30 checkpoints did not reach it. No `evals.json` was opened.
+
+**What happened.** Every PufferLib run in the session trained its whole budget and saved every checkpoint. Then it
+stopped at an assertion in `run_train`, `sweep.downsample must be in [1, TRAIN_RESULT_MAX_POINTS]`
+(src/pufferl.cu:3214).
+- At the pinned commit, `TRAIN_RESULT_MAX_POINTS` is 64 (src/pufferl.cu:2498). Section 5 passes
+  `--sweep.downsample=100`.
+- The process ended on SIGABRT (exit −6) before writing its run log, `<log_dir>/breakout/<run_id>.ini`
+  (src/pufferl.cu:3275 and 3367). All 6 finished trials ended this way.
+- Track B's selection uses only checkpoints and their file times (`runner/select_tuned.py`). Those were complete, so
+  the trials could still be ranked.
+- Without the run log, the analysis has no PufferLib clock: no steady-state rate, cold start or timing breakdown
+  (`analysis/runs.py`, `analysis/timing.py`). A run whose exit code is not 0 has not completed, so it has no
+  end-to-end rate either.
+- The runner's check of the resolved configuration (section 5) found no log. It recorded nothing and did not say so.
+- Left as it was, no PufferLib confirmatory run would have had a throughput figure. That is a fault of the harness,
+  not of PufferLib.
+
+Section 5 says the setting "changes only how finely PufferLib's log records its metrics, not training". That holds,
+but PufferLib accepts at most 64. No test checked the value against PufferLib's source, and this session's trials were
+the runner's first PufferLib training runs.
+
+**From now on:**
+- **The setting.** Every PufferLib run passes `--sweep.downsample=64`, the finest log PufferLib accepts at the pinned
+  commit. Its own default is 5. PufferLib reads the setting only after training (src/pufferl.cu:3213 and the run
+  log's `[metrics]`), so training is unchanged. METHOD.md's "100 here" becomes 64.
+- **Canaries.** Before the first pending run of tuning, confirmatory and sizes, the runner runs one canary of each
+  kind of job the stage will run.
+  - A canary has that kind's own arguments and a budget of 2,097,152 steps: at least two rollouts, and never more
+    than the stage's own budget.
+  - PufferLib must end it by itself with exit 0. Its run log's `[metrics]` must have `agent_steps` and `uptime`, read
+    as the analysis reads them. If the kind keeps checkpoints, the canary must have saved one.
+  - If a canary fails, the session stops before any measured run.
+  - Canaries are checks, not results. They are kept in `canary/<stage>/` and never analysed. The dry run lists them.
+- **Unchanged: a measured run that ends without a run log.** It is recorded and analysed as before: a run whose exit
+  code is not 0 has not completed. Under a given configuration, a crash is a result. The canaries separate it from a
+  fault of the harness.
+- **The session.** `cuda-20261217T165648Z` stops before its selection. Its records are kept and reported as a session
+  that was stopped. None of its trials is used.
+  - Before the new session, one run of each kind of job runs once on the same machine, outside any session, and the
+    Mac's analysis reads each one. RESULTS.md reports it.
+  - The new session runs every stage on the same rented machine, at the commit that implements this amendment, and
+    without `--continue-without-parity`. Training starts only if amendment 8's gate passes.
+- **Amendment 8's separate session is not needed.** The new session's own parity stage runs amendment 8's battery
+  before any training. RESULTS.md still reports both readings of that battery:
+  - section 3 as written, which holds the fused matched runs to bit-exactness;
+  - amendment 8.
+- **A large tuned network.** Amendment 2's known risk still holds: the tuned arm's checkpoints may be too large to
+  copy in full. The procedure for it will be a further amendment, written before the new session's selection is known.
