@@ -69,7 +69,8 @@ Measured on an Apple M4 Mac mini: 100 confirmatory runs, 30 in each of three arm
     repeats of measured runs).
   - **Learning.** It passed the pre-registered 30-seed learning check, which rules out a loss of 30 points but not a
     smaller one: the difference was −7.2, with an interval of −23.6 to +9.2.
-  - **Scope.** It is off by default, lives on a separate branch and changes no number above (section 11).
+  - **Scope.** It is off by default and changes no number above (section 11). It was developed on a separate branch,
+    `bench/metal-opt`, and merged into this one afterwards.
 
 **Pending:** every PufferLib measurement, and with them every comparison: the throughput ratio, the
 time-to-threshold and final-score tests, and CUDA parity. Section 13 gives the command to run on the GPU.
@@ -356,11 +357,11 @@ Measured, and calculated from measured times.
 ### After the freeze: Phase 9 (exploratory)
 
 Phase 9 profiled MetalPuffer and tested one optimization after the confirmatory results were frozen.
-- **Where it ran.** It ran on a separate branch, `bench/metal-opt`, which this branch does not include. It changes
-  no number above.
-- **Its plan,** `bench/cross-platform/optimization/PLAN.md` on that branch, was committed before its runs.
+- **Where it ran.** It ran on a separate branch, `bench/metal-opt`, merged into this branch afterwards (merge commit
+  `62d1dae`). It changes no number above.
+- **Its plan,** `bench/cross-platform/optimization/PLAN.md`, was committed on that branch before its runs.
 - **Its results, commands and provenance** are in `bench/cross-platform/results/optimization/20261216T231628Z-2aa45f7/`
-  there (commit `b21775b`).
+  (completed on that branch at commit `b21775b`).
 - **The machine.** It is the Mac that ran the confirmatory session. Phase 9's records hold no machine identifiers,
   but their model, chip, memory, firmware and OS build match.
 
@@ -450,7 +451,7 @@ The checks:
   final scores at a fixed step budget, which wall time does not affect. The speed comparison's balanced order spreads
   any slowdown over both modes.
 - **What stays the same.** The frozen results and the benchmark's rules are unchanged. The option is off by
-  default, and it exists only on `bench/metal-opt`.
+  default, and with it off the engine saved the frozen binary's weights in the default-path check above.
 
 **The brief's checklist:**
 
@@ -504,7 +505,7 @@ The checks:
     transitions (section 4). It changes the summary of later batteries, not the sealed report.
 
   The Admiral port and its battery also came after the Metal runs; they touch no training run. Phase 9 (section
-  11) came after them too, on a separate branch that this one does not include.
+  11) came after them too, on a separate branch, `bench/metal-opt`, that was merged into this one afterwards.
 
   None of them changes a pre-registered number.
 - Every limitation of the design: [METHOD.md](METHOD.md) §9.
@@ -540,7 +541,7 @@ python3 bench/cross-platform/verify.py bench/cross-platform/runs/metal/<confirma
 
 The Metal analysis in this report is reproduced, byte for byte, by the commands in
 [results/confirmatory/README.md](results/confirmatory/README.md), without a GPU. Phase 9's commands are in
-`bench/cross-platform/results/optimization/20261216T231628Z-2aa45f7/README.md` on the branch `bench/metal-opt`.
+[results/optimization/20261216T231628Z-2aa45f7/README.md](results/optimization/20261216T231628Z-2aa45f7/README.md).
 
 ## Appendix: three X posts (drafts, not posted)
 

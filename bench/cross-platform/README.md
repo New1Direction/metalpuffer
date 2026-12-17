@@ -78,18 +78,20 @@ sudo powermetrics --samplers cpu_power,gpu_power -i 250 -a 0 -o <capture file>
 
 ### CUDA
 
-This branch is not pushed anywhere. To get it onto the GPU machine, bundle it on the Mac:
+On the GPU machine, clone this branch from GitHub and run the script:
+
+```sh
+git clone -b bench/pufferlib-parity https://github.com/New1Direction/metalpuffer.git metalpuffer && cd metalpuffer
+bash bench/cross-platform/run_cuda.sh --install-deps
+```
+
+To run local commits that are not on GitHub yet, bundle the branch on the Mac and clone the bundle instead:
 
 ```sh
 git bundle create metalpuffer.bundle bench/pufferlib-parity
 scp metalpuffer.bundle <gpu machine>:
-```
-
-Then, on the GPU machine:
-
-```sh
+# then, on the GPU machine
 git clone -b bench/pufferlib-parity metalpuffer.bundle metalpuffer && cd metalpuffer
-bash bench/cross-platform/run_cuda.sh --install-deps
 ```
 
 `run_cuda.sh` runs these stages in order and records each in the session's `session.json`:
