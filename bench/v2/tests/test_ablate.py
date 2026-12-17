@@ -1,0 +1,134 @@
+"""Tests of the v2 ablation's run script: how a run is summarised, how rows are stored and how the gate decides."""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import ablate  # noqa: E402
+
+
+def line(it: int, ret: float, sps: float = 5.0e6, elapsed: float = 1.0, extra: str = "") -> str:
+    return (f'{{"iter":{it},"steps":{it * 131072},"elapsed_s":{elapsed},"sps":{sps},"ep_return":{ret},'
+            f'"vf_loss":0.01{extra}}}')
+
+
+class SummariseTest(unittest.TestCase):
+    def test_the_training_return_is_the_last_lines_ep_return(self) -> None:
+        out = ablate.summarise([line(1, 0.0), line(2, 750.5), line(3, 712.25, sps=5.5e6, elapsed=9.5)], "NaNs=NO")
+        self.assertEqual(out["train_return"], 712.25)
+        self.assertEqual(out["peak_return"], 750.5)
+        self.assertEqual(out["steps"], 3 * 131072)
+        self.assertEqual(out["sps"], 5.5e6)
+        self.assertEqual(out["wall_s"], 9.5)
+        self.assertFalse(out["nonfinite"])
+        self.assertFalse(out["stalled"])
+
+    def test_a_non_finite_value_in_any_line_marks_the_run(self) -> None:
+        out = ablate.summarise([line(1, 30.0, extra=',"pg_loss":nan'), line(2, 40.0)], "NaNs=NO")
+        self.assertTrue(out["nonfinite"])
+
+    def test_the_engines_own_nan_report_marks_the_run(self) -> None:
+        self.assertTrue(ablate.summarise([line(1, 30.0)], "x | NaNs=YES | y")["nonfinite"])
+
+    def test_a_run_that_ends_below_20_has_stalled(self) -> None:
+        self.assertTrue(ablate.summarise([line(1, 6.4)], "NaNs=NO")["stalled"])
+        self.assertFalse(ablate.summarise([line(1, 20.0)], "NaNs=NO")["stalled"])
+
+    def test_the_first_time_the_training_return_reaches_700_is_recorded(self) -> None:
+        out = ablate.summarise([line(1, 100.0, elapsed=1.0), line(2, 701.0, elapsed=2.5), line(3, 650.0, elapsed=4.0)],
+                               "NaNs=NO")
+        self.assertEqual(out["train_700_s"], 2.5)
+        self.assertEqual(out["train_700_steps"], 2 * 131072)
+        self.assertIsNone(ablate.summarise([line(1, 100.0)], "NaNs=NO")["train_700_s"])
+
+    def test_a_run_with_no_log_lines_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            ablate.summarise([], "NaNs=NO")
+
+
+class SeedsTest(unittest.TestCase):
+    def test_a_range_and_a_list_are_both_read(self) -> None:
+        self.assertEqual(ablate.parse_seeds("301-305"), [301, 302, 303, 304, 305])
+        self.assertEqual(ablate.parse_seeds("301,305,401-402"), [301, 305, 401, 402])
+
+    def test_an_empty_or_backwards_range_is_refused(self) -> None:
+        for text in ("", "305-301", "abc"):
+            with self.assertRaises(ValueError):
+                ablate.parse_seeds(text)
+
+
+class StoreTest(unittest.TestCase):
+    def test_a_rows_records_are_kept_by_seed_and_its_flags_must_not_change(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            results = Path(tmp)
+            ablate.store(results, "A1", ["--clamp-rewards"], {"seed": 302, "train_return": 5.0})
+            ablate.store(results, "A1", ["--clamp-rewards"], {"seed": 301, "train_return": 7.0})
+            saved = json.loads((results / "A1.json").read_text())
+            self.assertEqual(saved["flags"], ["--clamp-rewards"])
+            self.assertEqual([r["seed"] for r in saved["runs"]], [301, 302])
+            with self.assertRaises(ValueError):
+                ablate.store(results, "A1", ["--lr", "0.01"], {"seed": 303, "train_return": 1.0})
+
+    def test_a_seed_already_recorded_is_refused_so_that_no_run_is_overwritten(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ablate.store(Path(tmp), "A1", [], {"seed": 301, "train_return": 5.0})
+            with self.assertRaises(ValueError):
+                ablate.store(Path(tmp), "A1", [], {"seed": 301, "train_return": 9.0})
+
+
+def gate_row(scores: list[float | None], **changes: bool) -> dict:
+    runs = [{"seed": 401 + i, "eval_score": s, "nonfinite": False, "stalled": False, "train_return": 700.0}
+            for i, s in enumerate(scores)]
+    return {"row": "W", "flags": [], "runs": [{**r, **changes} if i == 0 else r for i, r in enumerate(runs)]}
+
+
+class GateTest(unittest.TestCase):
+    def test_thirty_clean_runs_with_a_mean_of_700_pass(self) -> None:
+        ok, why = ablate.gate_phase1(gate_row([700.0] * 30))
+        self.assertTrue(ok, why)
+
+    def test_a_mean_below_700_fails(self) -> None:
+        ok, why = ablate.gate_phase1(gate_row([699.0] * 30))
+        self.assertFalse(ok)
+        self.assertIn("699", why)
+
+    def test_fewer_than_thirty_gate_seeds_fail(self) -> None:
+        self.assertFalse(ablate.gate_phase1(gate_row([800.0] * 29))[0])
+
+    def test_a_non_finite_or_stalled_or_unscored_run_fails_whatever_the_mean(self) -> None:
+        self.assertFalse(ablate.gate_phase1(gate_row([800.0] * 30, nonfinite=True))[0])
+        self.assertFalse(ablate.gate_phase1(gate_row([800.0] * 30, stalled=True))[0])
+        self.assertFalse(ablate.gate_phase1(gate_row([None] + [800.0] * 29))[0])
+
+    def test_only_the_gate_seeds_count(self) -> None:
+        row = gate_row([800.0] * 30)
+        dev = {"seed": 301, "eval_score": 0.0, "nonfinite": True, "stalled": True, "train_return": 0.0}
+        ok, why = ablate.gate_phase1({**row, "runs": [dev, *row["runs"]]})
+        self.assertTrue(ok, why)
+
+
+class TableTest(unittest.TestCase):
+    def test_a_row_shows_its_mean_range_failures_and_scored_count(self) -> None:
+        row = {"row": "A0", "flags": [], "runs": [
+            {"seed": 301, "train_return": 6.0, "sps": 5.0e6, "nonfinite": False, "stalled": True, "commit": "abc1234",
+             "swap_used_mb": 10.0},
+            {"seed": 302, "train_return": 8.0, "sps": 6.0e6, "nonfinite": False, "stalled": True, "commit": "abc1234",
+             "swap_used_mb": 30.0, "eval_score": 9.0}]}
+        text = ablate.table_line(row)
+        self.assertIn("| A0 |", text)
+        self.assertIn("7.0 (6.0–8.0)", text)
+        self.assertIn("9.0 (1 of 2)", text)
+        self.assertIn("2 stalled", text)
+        self.assertIn("abc1234", text)
+
+    def test_the_generated_region_is_replaced_and_the_rest_kept(self) -> None:
+        doc = "intro\n<!-- table:begin -->\nold\n<!-- table:end -->\noutro\n"
+        self.assertEqual(ablate.replace_table(doc, "new"), "intro\n<!-- table:begin -->\nnew\n<!-- table:end -->\noutro\n")
+        with self.assertRaises(ValueError):
+            ablate.replace_table("no markers", "new")
+
+
+if __name__ == "__main__":
+    unittest.main()

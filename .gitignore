@@ -16,3 +16,6 @@ sweeps/
 # Python benchmark helpers
 __pycache__/
 *.py[cod]
+
+# v2 ablation: raw logs and checkpoints (records are in bench/v2/results)
+bench/v2/runs/
