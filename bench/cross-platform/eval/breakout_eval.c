@@ -14,6 +14,13 @@
 //   - a policy that gives a non-finite logit for any decision it takes (a diverged network: NaN or infinite
 //     weights) has no softmax and so no score: the evaluator stops there, prints where it happened as JSON and
 //     exits with EXIT_NONFINITE
+
+// Under -std=c11, glibc declares clock_gettime and CLOCK_MONOTONIC only when a POSIX feature-test macro is set;
+// macOS declares them regardless. Setting it on Linux only keeps the Mac build byte-identical.
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "breakout_ref.h"
 #include "eval_policy.h"
 #include "eval_protocol.h"
