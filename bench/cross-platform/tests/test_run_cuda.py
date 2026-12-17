@@ -57,7 +57,9 @@ if abort == "all" or kv["base.run_id"] in abort.split(","):
     # PufferLib 64e4570 with --sweep.downsample above 64: an assertion after training, before the run log
     sys.stderr.write("puffer: src/pufferl.cu:3214: run_train: Assertion `points >= 1 && ...' failed.\\n")
     sys.stderr.flush()
-    os.abort()
+    # SIGABRT from a C program, as PufferLib's: os.abort() would crash the Python app itself, and macOS shows a
+    # crash dialog for each one
+    os.execv(os.environ["FAKE_PUFFER_ABORT_BIN"], ["abort_now"])
 drift = os.environ.get("FAKE_PUFFER_DRIFT")
 if drift:
     k, v = drift.split("=")
@@ -336,6 +338,22 @@ class CanaryTest(unittest.TestCase):
     """Amendment 9: before a stage's first run, one short run of each kind of job it will run must exit 0 and leave
     the run log the analysis reads; a measured run that leaves none is a result, recorded as it is."""
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        """The stand-in aborts through this C program, so the SIGABRT is a C program's, as PufferLib's is."""
+        cls.abort_tmp = tempfile.TemporaryDirectory()
+        source = Path(cls.abort_tmp.name) / "abort_now.c"
+        source.write_text("#include <stdlib.h>\nint main(void) { abort(); }\n")
+        cls.abort_bin = source.with_suffix("")
+        built = subprocess.run(["cc", "-O2", str(source), "-o", str(cls.abort_bin)], capture_output=True, text=True)
+        if built.returncode != 0:
+            cls.abort_tmp.cleanup()
+            raise RuntimeError(f"cc could not build the stand-in's abort program: {built.stderr}")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.abort_tmp.cleanup()
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
@@ -357,6 +375,7 @@ class CanaryTest(unittest.TestCase):
         self.job_list = [defaults, track_a, replace(defaults, job_id="defaults-s102", seed=102)]
         environ = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_PUFFER_")}
         environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+        environ["FAKE_PUFFER_ABORT_BIN"] = str(self.abort_bin)
         self.patches = [mock.patch.object(run_cuda, "CHECKOUT", checkout), mock.patch.object(run_cuda, "GAP_S", 0.0),
                         mock.patch.dict(os.environ, environ, clear=True)]
         for patch in self.patches:
