@@ -16,6 +16,10 @@ Runs, all from the same initial states (env i seeds its RNG with i + 1, as upstr
 "matched" runs give the reference the device's sin/cos values (and on Metal flush subnormals to zero, as Apple
 GPUs do; CUDA keeps them). They test that the logic is the same. "natural" runs change nothing and measure the
 real numeric differences.
+On CUDA (BENCHMARK_PLAN.md amendment 8) no host build of the reference fuses multiply-adds where nvcc does, so the
+matched runs that must be exact or never diverge run unfused on both sides: the "unfused" build, compiled with
+nvcc -fmad=false and linked with the strict reference. The matched runs of the build PufferLib trains with then
+check only that no integer field, brick, reward or terminal flag differs; their float differences are reported.
 
 Usage: python3 bench/cross-platform/parity/run_breakout_parity.py [--backend metal|cuda|cuda-emu] [--quick]
            [--out DIR] [--bin-dir DIR] [--no-build]
@@ -126,25 +130,39 @@ BACKENDS = {
     "metal": {"binary": "breakout_parity_{build}", "trig": "trig_check", "matched": ["--trig-sub", "--ref-ftz"],
               "obs": ["fp16", "fp32"], "primary": "fma", "builds": ["fma", "strict"]},
     "cuda": {"binary": "breakout_parity_cuda_{build}", "trig": "trig_check_cuda", "matched": ["--trig-sub"],
-             "obs": [None], "primary": "fma", "builds": ["fma", "strict"]},
+             "obs": [None], "primary": "fma", "builds": ["fma", "strict"], "logic": "unfused"},
     "cuda-emu": {"binary": "breakout_parity_cuda_emu_{build}", "trig": None, "matched": ["--trig-sub"],
                  "obs": [None], "primary": "strict", "builds": ["strict"]},
 }
 
 
+def matched_runs(name: str, expect: str, args: list, primary: str, logic: str | None) -> list[dict]:
+    """A matched run declared to be 'exact' or to 'never_diverge'. A backend with a logic build (amendment 8: CUDA,
+    unfused on both sides) moves that expectation to a twin of the run built that way; the run of the primary
+    build, the one PufferLib trains with, then checks only section 3's second condition ('no_discrete') or, when
+    free-running, is measured."""
+    if logic is None:
+        return [{"name": name, "build": primary, "expect": expect, "args": args}]
+    fused_expect = "no_discrete" if expect == "exact" else "measure"
+    return [{"name": name, "build": primary, "expect": fused_expect, "args": args},
+            {"name": name.replace("_matched_", "_matched_unfused_"), "build": logic, "expect": expect,
+             "args": list(args)}]
+
+
 def plan(backend: str, quick: bool) -> list[dict]:
-    """Every harness invocation, in order. expect='exact' runs must match bit for bit."""
+    """Every harness invocation, in order. expect='exact' runs must match bit for bit; 'no_discrete' runs may
+    differ in float fields only."""
     cfg = BACKENDS[backend]
     envs = 4096
     lock_steps, free_steps, edge_cases = (256, 512, 2048) if quick else (2048, 4096, 8192)
-    matched, primary = cfg["matched"], cfg["primary"]
+    matched, primary, logic = cfg["matched"], cfg["primary"], cfg.get("logic")
     runs: list[dict] = []
     for obs in cfg["obs"]:
         suffix, obs_args = (f"_{obs}", ["--obs", obs]) if obs else ("", [])
         for pol in POLICIES:
-            runs.append({"name": f"lockstep_matched_{pol}{suffix}", "build": primary, "expect": "exact",
-                         "args": ["--mode", "lockstep", "--envs", envs, "--steps", lock_steps, "--policy", pol,
-                                  *obs_args, *matched]})
+            runs += matched_runs(f"lockstep_matched_{pol}{suffix}", "exact",
+                                 ["--mode", "lockstep", "--envs", envs, "--steps", lock_steps, "--policy", pol,
+                                  *obs_args, *matched], primary, logic)
     for pol in POLICIES:
         runs.append({"name": f"lockstep_natural_{pol}", "build": primary, "expect": "measure",
                      "args": ["--mode", "lockstep", "--envs", envs, "--steps", lock_steps, "--policy", pol]})
@@ -158,14 +176,15 @@ def plan(backend: str, quick: bool) -> list[dict]:
                          "args": ["--mode", "lockstep", "--envs", envs, "--steps", max(256, lock_steps // 4),
                                   "--policy", "mixed", *matched]})
     for steps in (3, 16):
-        runs.append({"name": f"edge_matched_{steps}step", "build": primary, "expect": "exact",
-                     "args": ["--mode", "edge", "--envs", envs, "--edge-cases", edge_cases, "--edge-steps", steps,
-                              *matched]})
+        runs += matched_runs(f"edge_matched_{steps}step", "exact",
+                             ["--mode", "edge", "--envs", envs, "--edge-cases", edge_cases, "--edge-steps", steps,
+                              *matched], primary, logic)
     runs.append({"name": "edge_natural_3step", "build": primary, "expect": "measure",
                  "args": ["--mode", "edge", "--envs", envs, "--edge-cases", edge_cases, "--edge-steps", 3]})
     for pol in POLICIES:
-        runs.append({"name": f"free_matched_{pol}", "build": primary, "expect": "never_diverge",
-                     "args": ["--mode", "free", "--envs", envs, "--steps", free_steps, "--policy", pol, *matched]})
+        runs += matched_runs(f"free_matched_{pol}", "never_diverge",
+                             ["--mode", "free", "--envs", envs, "--steps", free_steps, "--policy", pol, *matched],
+                             primary, logic)
         runs.append({"name": f"free_natural_{pol}", "build": primary, "expect": "equivalent", "csv": True,
                      "args": ["--mode", "free", "--envs", envs, "--steps", free_steps, "--policy", pol]})
     trainer_obs = ["--obs", cfg["obs"][0]] if cfg["obs"][0] else []
@@ -177,22 +196,35 @@ def plan(backend: str, quick: bool) -> list[dict]:
     return runs
 
 
+DISCRETE = "an integer field, a brick, the reward or the terminal flag"
+
+
+def transition_tallies(result: dict) -> list[dict]:
+    """A lockstep run's step tally, or an edge run's tally for each kind of state."""
+    return [result["steps"]] if "steps" in result else [v for v in result.values() if isinstance(v, dict)]
+
+
 def check_run(spec: dict, result: dict) -> tuple[str, list[str]]:
     """Apply the run's declared expectation. Returns (verdict, reasons)."""
     reasons = []
     if spec["expect"] == "exact":
-        tallies = [result["steps"]] if "steps" in result else [v for v in result.values() if isinstance(v, dict)]
-        for t in tallies:
+        for t in transition_tallies(result):
             if t["exact"] != t["transitions"]:
                 reasons.append(f"{t['transitions'] - t['exact']} of {t['transitions']} transitions not exact")
         if "initial" in result and result["initial"]["exact"] != result["initial"]["transitions"]:
             reasons.append("initial states differ")
+    elif spec["expect"] == "no_discrete":
+        for t in transition_tallies(result):
+            if t["discrete"]:
+                reasons.append(f"{t['discrete']} of {t['transitions']} transitions differ in {DISCRETE}")
+        if "initial" in result and result["initial"]["discrete"]:
+            reasons.append(f"initial states differ in {DISCRETE}")
     elif spec["expect"] == "never_diverge":
         if result["envs_never_diverged"] != result["envs"]:
             reasons.append(f"{result['envs'] - result['envs_never_diverged']} envs diverged")
         if result["reference_episodes"] != result["impl_episodes"]:
             reasons.append("episode counts differ")
-    if spec["expect"] in ("exact", "never_diverge") and result.get("trig_override_misses", 0):
+    if spec["expect"] in ("exact", "no_discrete", "never_diverge") and result.get("trig_override_misses", 0):
         reasons.append(f"{result['trig_override_misses']} sin/cos calls had no Metal value")
     if spec["expect"] == "speed" and not result["replay_identical"]:
         reasons.append("the timed blocks did not end where a step-by-step replay of the same actions ends")
@@ -317,7 +349,9 @@ def summarise(records: list[dict], tests: list[dict]) -> dict:
     transitions = lambda rs: sum(r["result"]["steps"]["transitions"] for r in rs)  # noqa: E731
     # Only the runs expected to match exactly: the strict-reference run is under matched inputs but is measured
     matched_lock = [r for r in records if r["name"].startswith("lockstep_matched_") and r["expect"] == "exact"]
-    free_matched = [r for r in records if r["name"].startswith("free_matched_")]
+    free_matched = [r for r in records if r["name"].startswith("free_matched_") and r["expect"] == "never_diverge"]
+    # Amendment 8: on CUDA the matched runs of the build PufferLib trains with gate only discrete mismatches
+    no_discrete = [r for r in records if r["expect"] == "no_discrete"]
     tost_tests = [t for t in tests if t.get("tost")]
     adjusted = stats.holm([t["tost"]["p"] for t in tost_tests]) if tost_tests else []
     welch_adjusted = stats.holm([t["welch"]["p"] for t in tost_tests]) if tost_tests else []
@@ -328,6 +362,7 @@ def summarise(records: list[dict], tests: list[dict]) -> dict:
         t["verdict"] = classify(t)
     return {
         "matched_all_exact": all(r["verdict"] == "pass" for r in exact_runs),
+        "matched_no_discrete": all(r["verdict"] == "pass" for r in no_discrete),
         "matched_lockstep_transitions": transitions(matched_lock),
         "matched_free_transitions": sum(r["result"]["envs"] * r["result"]["steps"] for r in free_matched),
         "natural_lockstep_transitions": transitions(lock_nat),

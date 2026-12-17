@@ -6,6 +6,10 @@
 # it against reference/MANIFEST.sha256). Device code is compiled with the options PufferLib's build.sh uses for the
 # trainer's env: nvcc -O2 --threads 0 -arch=native -std=c++17, no fast math. Override the architecture with
 # NVCC_ARCH (for example sm_120 for an RTX 5090) when -arch=native cannot see the GPU.
+#
+# Builds: strict and fma, the device code as PufferLib compiles it (nvcc fuses multiply-adds by default) against the
+# reference without and with contraction; and unfused (BENCHMARK_PLAN.md amendment 8), the same with -fmad=false
+# against the strict reference, so that neither side fuses: the CUDA battery's logic gate.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,6 +43,11 @@ for mode in strict fma; do
         "$here/breakout_parity_cuda.cu" "$xp/build/breakout_ref_$mode.o" "${eval_objs[@]}" -lm \
         -o "$out/breakout_parity_cuda_$mode"
 done
+unfused_flags=(-fmad=false)
+echo "building breakout_parity_cuda_unfused"
+"$nvcc_bin" "${nvcc_flags[@]}" "${unfused_flags[@]}" "${includes[@]}" -DREF_MODE="\"strict\"" \
+    "$here/breakout_parity_cuda.cu" "$xp/build/breakout_ref_strict.o" "${eval_objs[@]}" -lm \
+    -o "$out/breakout_parity_cuda_unfused"
 echo "building trig_check_cuda"
 "$nvcc_bin" "${nvcc_flags[@]}" -I"$xp/parity" "$here/trig_check_cuda.cu" -o "$out/trig_check_cuda"
 
@@ -46,6 +55,7 @@ echo "building trig_check_cuda"
     echo "nvcc: $("$nvcc_bin" --version | tail -n 2 | tr '\n' ' ')"
     echo "arch: $arch"
     echo "flags: ${nvcc_flags[*]}"
+    echo "unfused: ${unfused_flags[*]}, against the strict reference (amendment 8)"
     echo "pufferlib: $(git -C "$puffer" rev-parse HEAD 2>/dev/null || echo unknown)"
 } > "$out/build_info_cuda.txt"
 echo "built into $out"
