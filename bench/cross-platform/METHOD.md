@@ -248,6 +248,9 @@ The spaces are PufferLib's own declared sweep ranges (`config/default.ini`), plu
 (plan, Track B). `runner/select_tuned.py` ranks the trials by the plan's objective and writes the winner's
 configuration. Trial results are development data, and no confirmatory analysis reuses them.
 
+On CUDA, only a trial whose network has hidden_size² × num_layers of at most 131,072 can be chosen, so that the
+rented machine can measure its tuned arm. The others are trained but not evaluated (plan amendment 10).
+
 ## 5. The CUDA side
 
 `run_cuda.sh` is one command that takes a bare Linux GPU machine to a sealed, portable archive. Every stage is

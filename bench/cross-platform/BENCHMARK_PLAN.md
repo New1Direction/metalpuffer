@@ -619,3 +619,30 @@ the runner's first PufferLib training runs.
   - amendment 8.
 - **A large tuned network.** Amendment 2's known risk still holds: the tuned arm's checkpoints may be too large to
   copy in full. The procedure for it will be a further amendment, written before the new session's selection is known.
+
+### 10. 2026-12-17: CUDA's tuned network is one the rented machine can measure
+
+- **What was measured.** The evaluator's cost per agent step on the GPU machine's CPU, with 15 evaluations at once,
+  from the stopped session's `evals.json`: 9 µs at hidden 32 × 1 layer, 50 at 64 × 3, 248 at 128 × 5, 278 at 128 × 6
+  and 2,606 at 512 × 5. It grows with hidden² × layers.
+  - Amendment 5's native play runs each of the 30 tuned runs' final checkpoints for 1,024 episodes, on 15 workers.
+    At the defaults run's episode length at the end of training (14,934 steps in the smoke check), that is an
+    estimated 2.4 h at 128 × 6 and 22 h at 512 × 5.
+  - Ten of the 24 trials (05, 06, 07, 08, 12, 14, 17, 18, 21 and 24) have larger networks: an estimated 5 to 100 h
+    of native play each. Trials 17 and 21 would also write an estimated 76 to 115 GB of checkpoints, more than the
+    machine's disk or the copy-back holds.
+- **The rule.** The owner chose it on 2026-12-17, before the new session's selection was known. CUDA's tuned
+  configuration is the best trial by Track B's objective among the trials whose hidden_size² × num_layers is at most
+  131,072 (128 × 8, or 256 × 2). That keeps the tuned arm's checkpoints within the copy-back and its native play
+  within about 3 h. MetalPuffer's selection is unchanged.
+  - A trial over the bound is trained as planned but not evaluated, since it cannot be chosen. Its `not_scored.json`
+    records why, and every checkpoint it wrote with each file's hash. Only its final checkpoint is kept.
+  - A trial evaluated before this amendment keeps its evaluation. It still cannot be chosen.
+  - `verify.py` leaves trials over the bound out when it checks the selection on the Mac.
+- **What it costs.** If PufferLib's best configuration is a larger network, the tuned arm understates PufferLib.
+  RESULTS.md says so next to the tuned figures, with every trial's training figures from its run log (rate and
+  training return), which need no evaluation.
+- **The session.** `cuda-20261217T212322Z` trained its first 6 trials under the plan as it stood. It was stopped
+  during trial 17's evaluation, which was not finished, and resumed at the commit that implements this amendment.
+  RESULTS.md reports this. Outside the benchmark, an operator's guard checks the pick against the same limits with
+  the trial's own measured evaluation speed, and stops the session if it is over them.
