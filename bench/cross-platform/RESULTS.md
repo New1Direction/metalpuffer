@@ -60,6 +60,16 @@ Measured on an Apple M4 Mac mini: 100 confirmatory runs, 30 in each of three arm
 - **Verification.** Every sealed file matches its recorded SHA-256. Every run executed the command its committed
   configuration produces. 43 randomly drawn checkpoints, evaluated again, matched in every field but wall time. The
   native harness's reference side, which shares the evaluator's policy code, reproduced all 60 final scores exactly.
+- **After the freeze (Phase 9, exploratory).**
+  - **Where the time goes.** MetalPuffer's profile puts 53–62% of the learning arms' timed GPU time in the MinGRU
+    layer products. Its kernels run them at 2.3–2.7 TFLOPS (calculated), where Apple's MPS reaches 3.2–3.7
+    (measured).
+  - **The change.** An opt-in switch sends those products to MPS for minibatches of up to 32,768 samples.
+  - **Speed.** It made the tuned arm 1.21 times as fast and the defaults arm 1.15 times (calculated from 4 balanced
+    repeats of measured runs).
+  - **Learning.** It passed the pre-registered 30-seed learning check, which rules out a loss of 30 points but not a
+    smaller one: the difference was −7.2, with an interval of −23.6 to +9.2.
+  - **Scope.** It is off by default, lives on a separate branch and changes no number above (section 11).
 
 **Pending:** every PufferLib measurement, and with them every comparison: the throughput ratio, the
 time-to-threshold and final-score tests, and CUDA parity. Section 13 gives the command to run on the GPU.
@@ -340,7 +350,120 @@ Measured, and calculated from measured times.
   the engine's clock, cold start included, is 0.04–0.32 s per run (medians by arm).
 - **The update takes 85–90% of each iteration in the configurations that learn.** That share covers GAE, the forward
   and backward passes, the optimizer and synchronisation together; the confirmatory logs split it no further.
+  Phase 9's profile, below, splits it.
 - PufferLib's profile (its rollout, inference, env and copy shares) is pending.
+
+### After the freeze: Phase 9 (exploratory)
+
+Phase 9 profiled MetalPuffer and tested one optimization after the confirmatory results were frozen.
+- **Where it ran.** It ran on a separate branch, `bench/metal-opt`, which this branch does not include. It changes
+  no number above.
+- **Its plan,** `bench/cross-platform/optimization/PLAN.md` on that branch, was committed before its runs.
+- **Its results, commands and provenance** are in `bench/cross-platform/results/optimization/20261216T231628Z-2aa45f7/`
+  there (commit `b21775b`).
+- **The machine.** It is the Mac that ran the confirmatory session. Phase 9's records hold no machine identifiers,
+  but their model, chip, memory, firmware and OS build match.
+
+**Where the GPU time goes.** Under `MP_PROFILE_KERNELS`, the engine timestamps every phase of an iteration on the
+GPU. The table covers each arm's confirmatory configuration with the option off. It ran on Phase 9's binary, whose
+profiler also times the MinGRU passes phase by phase; with the option off, that binary saves the same weights as the
+frozen binary, byte for byte. Times are measured; each share of the timed GPU time is calculated.
+
+| Phase group | Tuned | Defaults | Track A |
+|---|---|---|---|
+| MinGRU layer products: forward, input gradient, weight gradient | 61.6% | 52.6% | 30.4% |
+| MinGRU scans, forward and backward | 21.9% | 19.3% | 25.9% |
+| Rollout: the policy's step and the env's | 10.4% | 15.2% | 28.1% |
+| Input layer | 2.9% | 6.3% | 6.7% |
+| Heads and loss | 1.9% | 4.3% | 5.0% |
+| Minibatch gather | 1.2% | 1.8% | 3.7% |
+| Optimizer and advantages | 0.2% | 0.4% | 0.3% |
+| Timed GPU time per iteration | 12,380 ms | 60.4 ms | 23.2 ms |
+
+The profiler gives each kernel its own encoder, which adds a little GPU time. Its phases cover 97–99% of the command
+buffers' GPU time: 12,479 ms, 62.0 ms and 23.8 ms per iteration.
+
+**What the profile rules out (calculated).**
+- **The GPU has no idle time these runs can measure.** In every arm, with and without the option below, the GPU's busy time per
+  iteration in the profiled runs is 100–103% of the wall time per iteration in unprofiled runs. So host work, launch
+  overhead, synchronisation and CPU–GPU overlap are not where the time goes.
+- **The small phases are small.** The env's own step is at most 2.5% of GPU time, and the optimizer at most 0.4%.
+  With one GPU there is no gradient reduction.
+
+**Opportunities.** Those with a measured or estimated gain come first. The rest are ranked by their cost in the arms
+that learn.
+
+| Rank | Opportunity | Cost: share of timed GPU time (calculated) | Achievable gain | Status |
+|---|---|---|---|---|
+| 1 | Run the layer products in Apple's MPS GEMM | 53–62% in the arms that learn | MetalPuffer's kernels: 2.3–2.7 TFLOPS on those shapes (calculated). MPS: 3.2–3.7, and 3.80 on a 4096³ product (measured) | Implemented as `MP_MPS_GEMM=1`: 1.21× (tuned) and 1.15× (defaults), calculated from measured rates. Kept, off by default |
+| 2 | Split products of more than 32,768 rows into blocks, so that Track A can use MPS too | Track A's forward and input-gradient products: 21% | About 10% of Track A's GPU time, about 1.1× (estimated) | Not implemented |
+| 3 | Faster MinGRU scans | 19–26% | Not measured | Not attempted |
+| 4 | A faster policy step in the rollout | 10–28%; the env step itself at most 2.5% | Not measured | Not attempted |
+| 5 | Input layer, heads, loss, gather, optimizer | 6–16% together | Small | Not attempted |
+
+How rank 2's estimate was made:
+- **The method.** It re-times each product at MPS's measured rate on its shape and keeps the rest of the iteration as
+  measured.
+- **Its check.** The same calculation predicts the option's measured GPU time per iteration within 0.1% for the
+  defaults arm and 1.4% for the tuned arm.
+- **The weight gradients stay put.** Track A's weight gradients would stay on MetalPuffer's kernels, which run them
+  at 1.56 TFLOPS against MPS's 1.47.
+- **Why it waits.** Splitting the products touches dozens of MPS call sites, so the plan leaves it for later.
+
+**The change kept: `MP_MPS_GEMM=1`.**
+- **What it does.** For minibatches of at most 32,768 samples, the fp16 training passes run their products in Apple's
+  `MPSMatrixMultiplication`. The rollout is unchanged.
+- **Where it stays off.** Past 32,768 result rows MPS slows down 1.5–4.5 times (calculated from rates measured at
+  hidden 32–256). So larger minibatches, Track A's included, keep MetalPuffer's kernels, and the engine says so.
+
+The checks:
+- **Correctness.** The engine's gradient checks (`--test-grad`) pass with it on, with 49 networks on the MPS path
+  (`gradcheck/` in the results).
+- **Default path.** With the option off, each arm's saved weights equal the frozen binary's byte for byte. This was
+  checked on each arm's first-seed command, shortened (`identity/` in the results).
+- **Speed.** Each configuration ran 4 times with the option and 4 times without, in a balanced order. Medians are
+  measured; ratios are calculated.
+
+  | Configuration | Without (agent steps/s) | With | Ratio |
+  |---|---|---|---|
+  | Tuned | 0.337M | 0.409M | 1.21× |
+  | Defaults | 1.08M | 1.24M | 1.15× |
+  | Track A | 5.69M | 5.69M | option off |
+  | Track A's settings at hidden 128, minibatches of 32,768 samples (exploratory) | 1.05M | 1.22M | 1.17× |
+
+  In the tuned and defaults arms, every run with the option beat every run without it.
+- **Learning quality.** The plan wrote this check before the runs. The tuned arm's 30 seeds ran with the option and
+  were compared with the frozen runs of the same seeds.
+  - **What passed.** No run diverged or logged a non-finite value, and all 30 reached 50.
+  - **The scores.** The final score was 133.5 (SD 39.8), against 140.7 (SD 30.2).
+  - **The verdict.** The per-seed difference was −7.2: 95% t interval −23.6 to +9.2, BCa −22.2 to +9.0
+    (calculated). That is inside the −30 margin, so the option is kept.
+- **What the check does not show.** It rules out a loss of 30 points, about one baseline SD, but not a smaller one:
+  - the estimate is negative;
+  - 26 runs reached 100, against 28;
+  - the scores spread more.
+
+  A seed's two runs are also not one run with one change. MPS adds in a different order, so the two runs drift
+  apart.
+- **The Mac was not idle.** It was in use (a browser, at times playing video) during the learning check and the first
+  minutes of the speed comparison, although the plan has the check run on an otherwise idle Mac. The verdict uses
+  final scores at a fixed step budget, which wall time does not affect. The speed comparison's balanced order spreads
+  any slowdown over both modes.
+- **What stays the same.** The frozen results and the benchmark's rules are unchanged. The option is off by
+  default, and it exists only on `bench/metal-opt`.
+
+**The brief's checklist:**
+
+| Item | Status |
+|---|---|
+| Apple matrix ops, SIMD-group use | On the learning arms' shapes, MetalPuffer's SIMD-group kernels reach 2.3–2.7 TFLOPS (calculated) and MPS 3.2–3.7 (measured). On Track A's, the kernels reach 1.1–1.6 and MPS, past its 32,768-row limit, 0.5–1.5 (ranks 1 and 2) |
+| MinGRU scans | Ranked 3rd above by cost; no change tried |
+| Launch overhead, synchronisation, CPU–GPU overlap | No measurable idle GPU time (calculated, above) |
+| Gradient reduction | Does not apply: one GPU |
+| FlashPPO | Does not apply: MetalPuffer's fused PPO kernel serves one-layer MLPs, and every arm here is a MinGRU |
+| Fused env and policy | The env step is at most 2.5% of GPU time; not tried |
+| Register pressure, threadgroup memory, memory bandwidth, unified-memory contention | Not measured: they need GPU counters that this profile does not capture |
+| FP16 accumulation, persistent kernels | Not measured |
 
 ## 12. Regressions and limitations
 
@@ -377,10 +500,11 @@ Measured, and calculated from measured times.
     did not report;
   - `86d9f25`: the training return, which is descriptive and outside the plan;
   - `fbedbc0`: a fix to a chart caption that called Track A's unscored runs crashes;
-  - a fix to the Breakout battery's summary, which counted a measured run among the matched lockstep transitions
-    (section 4). It changes the summary of later batteries, not the sealed report.
+  - `6ad18cc`: a fix to the Breakout battery's summary, which counted a measured run among the matched lockstep
+    transitions (section 4). It changes the summary of later batteries, not the sealed report.
 
-  The Admiral port and its battery also came after the Metal runs; they touch no training run.
+  The Admiral port and its battery also came after the Metal runs; they touch no training run. Phase 9 (section
+  11) came after them too, on a separate branch that this one does not include.
 
   None of them changes a pre-registered number.
 - Every limitation of the design: [METHOD.md](METHOD.md) §9.
@@ -415,7 +539,8 @@ python3 bench/cross-platform/verify.py bench/cross-platform/runs/metal/<confirma
 ```
 
 The Metal analysis in this report is reproduced, byte for byte, by the commands in
-[results/confirmatory/README.md](results/confirmatory/README.md), without a GPU.
+[results/confirmatory/README.md](results/confirmatory/README.md), without a GPU. Phase 9's commands are in
+`bench/cross-platform/results/optimization/20261216T231628Z-2aa45f7/README.md` on the branch `bench/metal-opt`.
 
 ## Appendix: three X posts (drafts, not posted)
 
