@@ -1,0 +1,13 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'puffer_breakout': arch=mingru(L=2,H=128) | obs=118 (mlp) | action=discrete(3) | agents/env=1 | obs_rms=off | symlog=off
+[metalpuffer] MP_MPS_GEMM: fp16 training products in MPS
+[    1/   50] steps=   65536 | sps=   997356 (r=15.84 g=0.02 t=49.01 s=0.84 ms) | ret=  0.000 len=  0.0 | pg=-0.0020 vf= 0.0004 ent=1.096 kl=0.0023 cf=0.000 gn=0.03 lr=3.0e-03 | perf=0.000 | frames=0.000
+[   11/   50] steps=  720896 | sps=  1222810 (r=10.32 g=0.02 t=44.50 s=0.19 ms) | ret=  0.000 len=154.0 | pg=-0.0005 vf= 0.0204 ent=0.686 kl=0.0033 cf=0.019 gn=0.04 lr=2.4e-03 | perf=0.000 | frames=462.000
+[   21/   50] steps= 1376256 | sps=  1225973 (r=9.24 g=0.02 t=43.66 s=0.61 ms) | ret=  3.223 len=304.6 | pg=-0.0001 vf= 0.0227 ent=0.543 kl=0.0001 cf=0.000 gn=0.04 lr=1.8e-03 | perf=0.004 | frames=913.018
+[   31/   50] steps= 2031616 | sps=  1233443 (r=9.03 g=0.02 t=43.51 s=0.14 ms) | ret=  4.732 len=387.3 | pg=-0.0005 vf= 0.0391 ent=0.643 kl=0.0008 cf=0.002 gn=0.06 lr=1.2e-03 | perf=0.005 | frames=1160.760
+[   41/   50] steps= 2686976 | sps=  1234939 (r=9.26 g=0.02 t=43.19 s=0.32 ms) | ret=  5.307 len=417.9 | pg=-0.0001 vf= 0.0582 ent=0.559 kl=0.0004 cf=0.000 gn=0.14 lr=6.0e-04 | perf=0.006 | frames=1253.846
+[   50/   50] steps= 3276800 | sps=  1233393 (r=9.28 g=0.02 t=43.20 s=1.04 ms) | ret=  6.451 len=465.6 | pg=-0.0000 vf= 0.0481 ent=0.608 kl=0.0000 cf=0.000 gn=0.04 lr=6.0e-05 | perf=0.007 | frames=1397.164
+[metalpuffer] Wrote structured JSONL metrics to bench/cross-platform/build/speed_runs/20261216T231635Z-speed/defaults-option-r1/train.jsonl
+[metalpuffer] Saved checkpoint to bench/cross-platform/build/speed_runs/20261216T231635Z-speed/defaults-option-r1/ck (0.44 MB)
+
+[metalpuffer] Finished puffer_breakout (gpu-fp16): steps=3276800 | time=2.66s | Total SPS=1233393 | Trained SPS=1233393 | final_ep_return=6.451 (peak=7.102) | ep_len=465.6 | approx_kl=0.00000 | NaNs=NO | perf=0.007 | frames=1397.164

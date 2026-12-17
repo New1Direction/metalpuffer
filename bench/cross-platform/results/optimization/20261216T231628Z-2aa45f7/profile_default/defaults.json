@@ -1,0 +1,73 @@
+{
+ "arm": "defaults",
+ "command": [
+  "./metalpuffer",
+  "--env-metal",
+  "examples/puffer_breakout.metal",
+  "--no-tui",
+  "--total-steps",
+  "3276800",
+  "--seed",
+  "101",
+  "--log",
+  "bench/cross-platform/build/profile_runs/profile_default/defaults/train.jsonl"
+ ],
+ "env": {
+  "MP_PROFILE_KERNELS": "1"
+ },
+ "rollouts": 50,
+ "binary_sha256": "cfb2f94298c370c8d06d8bf2969d03d03631efa565531cd0b77da1a2fe911442",
+ "git_commit": "2aa45f781c423b5c074d55b148e5b68d83fd8d0f",
+ "git_dirty_paths": 1,
+ "profile": {
+  "config": {
+   "horizon": 16,
+   "envs": 4096,
+   "hidden": 128,
+   "layers": 2,
+   "epochs": 2,
+   "minibatches": 4,
+   "minibatch_samples": 16384
+  },
+  "iterations": 47,
+  "encoders_per_iter": 194,
+  "phases": {
+   "bwd_dw": 11.335,
+   "bwd_dx": 10.744,
+   "fwd_gemm": 9.707,
+   "roll_body": 7.936,
+   "bwd_scan": 7.738,
+   "fwd_scan": 3.956,
+   "bwd_enc": 2.091,
+   "fwd_in": 1.74,
+   "bwd_heads": 1.713,
+   "mb_gather": 1.116,
+   "roll_heads": 0.924,
+   "fwd_heads": 0.626,
+   "env_step": 0.307,
+   "ppo_loss": 0.244,
+   "adamw": 0.17,
+   "grad_norm": 0.076,
+   "gae": 0.019
+  },
+  "sum_ms": 60.443,
+  "command_buffer_ms": 62.046,
+  "coverage_pct": 97.4,
+  "dropped": null
+ },
+ "groups_ms": {
+  "layer_gemm": 31.786,
+  "rollout": 9.167,
+  "scan": 11.694,
+  "input_layer": 3.8310000000000004,
+  "heads_and_loss": 2.583,
+  "gather": 1.116,
+  "optimizer": 0.246,
+  "advantages": 0.019
+ },
+ "layer_gemm_tflops": {
+  "fwd_gemm": 2.654764991861543,
+  "bwd_dx": 2.398529763216679,
+  "bwd_dw": 2.273471881429201
+ }
+}
