@@ -1,0 +1,12 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'puffer_breakout': arch=mingru(L=5,H=128) | obs=118 (mlp) | action=discrete(3) | agents/env=1 | obs_rms=off | symlog=off
+[    1/    6] steps= 4194304 | sps=   340590 (r=1280.43 g=0.87 t=11015.36 s=18.04 ms) | ret=  1.904 len=244.1 | pg=-0.0032 vf= 0.0075 ent=1.067 kl=0.0327 cf=0.022 gn=0.01 lr=2.6e-03 | perf=0.002 | frames=731.471
+[    2/    6] steps= 8388608 | sps=   340307 (r=1280.08 g=0.88 t=11021.04 s=15.80 ms) | ret=  2.201 len=249.5 | pg=-0.0110 vf= 0.0182 ent=0.866 kl=0.0926 cf=0.109 gn=0.02 lr=2.2e-03 | perf=0.003 | frames=748.082
+[    3/    6] steps=12582912 | sps=   339732 (r=1281.31 g=0.88 t=11032.15 s=13.95 ms) | ret=  4.529 len=390.9 | pg=-0.0052 vf= 0.0174 ent=0.744 kl=0.0457 cf=0.046 gn=0.02 lr=1.7e-03 | perf=0.005 | frames=1172.641
+[    4/    6] steps=16777216 | sps=   338945 (r=1284.37 g=0.88 t=11047.89 s=14.98 ms) | ret=  6.992 len=514.8 | pg=-0.0062 vf= 0.0191 ent=0.720 kl=0.0337 cf=0.034 gn=0.04 lr=1.3e-03 | perf=0.008 | frames=1544.236
+[    5/    6] steps=20971520 | sps=   338634 (r=1286.65 g=0.88 t=11058.57 s=14.52 ms) | ret=  8.221 len=538.5 | pg=-0.0068 vf= 0.0227 ent=0.646 kl=0.0313 cf=0.035 gn=0.06 lr=8.6e-04 | perf=0.010 | frames=1615.709
+[    6/    6] steps=25165824 | sps=   338433 (r=1288.66 g=0.88 t=11070.32 s=12.34 ms) | ret=  8.941 len=500.7 | pg=-0.0065 vf= 0.0244 ent=0.592 kl=0.0263 cf=0.032 gn=0.09 lr=4.3e-04 | perf=0.010 | frames=1502.045
+[metalpuffer] Wrote structured JSONL metrics to bench/cross-platform/build/speed_runs/20261216T231635Z-speed/tuned-default-r4/train.jsonl
+[metalpuffer] Saved checkpoint to bench/cross-platform/build/speed_runs/20261216T231635Z-speed/tuned-default-r4/ck (1.01 MB)
+
+[metalpuffer] Finished puffer_breakout (gpu-fp16): steps=25165824 | time=74.36s | Total SPS=338433 | Trained SPS=338433 | final_ep_return=8.941 (peak=8.941) | ep_len=500.7 | approx_kl=0.02629 | NaNs=NO | perf=0.010 | frames=1502.045

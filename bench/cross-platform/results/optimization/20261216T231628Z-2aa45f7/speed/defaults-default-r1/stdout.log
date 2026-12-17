@@ -1,0 +1,13 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'puffer_breakout': arch=mingru(L=2,H=128) | obs=118 (mlp) | action=discrete(3) | agents/env=1 | obs_rms=off | symlog=off
+[    1/   50] steps=   65536 | sps=   914003 (r=16.99 g=0.03 t=53.94 s=0.75 ms) | ret=  0.000 len=  0.0 | pg=-0.0020 vf= 0.0004 ent=1.096 kl=0.0023 cf=0.000 gn=0.03 lr=3.0e-03 | perf=0.000 | frames=0.000
+[   10/   50] steps=  655360 | sps=  1064977 (r=10.92 g=0.02 t=51.89 s=0.18 ms) | ret=  0.000 len=154.0 | pg=-0.0005 vf= 0.0073 ent=0.765 kl=0.0019 cf=0.010 gn=0.04 lr=2.5e-03 | perf=0.000 | frames=462.000
+[   19/   50] steps= 1245184 | sps=  1072268 (r=9.53 g=0.02 t=51.46 s=0.26 ms) | ret=  2.785 len=287.7 | pg=-0.0001 vf= 0.0262 ent=0.579 kl=0.0000 cf=0.000 gn=0.08 lr=1.9e-03 | perf=0.003 | frames=861.832
+[   28/   50] steps= 1835008 | sps=  1074920 (r=9.23 g=0.02 t=51.48 s=0.07 ms) | ret=  4.414 len=374.7 | pg=-0.0001 vf= 0.0207 ent=0.666 kl=0.0001 cf=0.000 gn=0.03 lr=1.4e-03 | perf=0.005 | frames=1123.008
+[   37/   50] steps= 2424832 | sps=  1074923 (r=9.26 g=0.02 t=51.39 s=0.22 ms) | ret=  4.791 len=394.0 | pg=-0.0000 vf= 0.0329 ent=0.541 kl=0.0001 cf=0.000 gn=0.04 lr=8.4e-04 | perf=0.006 | frames=1181.428
+[   46/   50] steps= 3014656 | sps=  1075947 (r=9.30 g=0.02 t=51.33 s=0.06 ms) | ret=  6.164 len=455.7 | pg= 0.0000 vf= 0.0405 ent=0.630 kl=0.0000 cf=0.000 gn=0.06 lr=3.0e-04 | perf=0.007 | frames=1366.883
+[   50/   50] steps= 3276800 | sps=  1075446 (r=9.27 g=0.02 t=51.29 s=0.37 ms) | ret=  6.510 len=468.5 | pg=-0.0000 vf= 0.0486 ent=0.606 kl=0.0000 cf=0.000 gn=0.04 lr=6.0e-05 | perf=0.008 | frames=1405.816
+[metalpuffer] Wrote structured JSONL metrics to bench/cross-platform/build/speed_runs/20261216T231635Z-speed/defaults-default-r1/train.jsonl
+[metalpuffer] Saved checkpoint to bench/cross-platform/build/speed_runs/20261216T231635Z-speed/defaults-default-r1/ck (0.44 MB)
+
+[metalpuffer] Finished puffer_breakout (gpu-fp16): steps=3276800 | time=3.05s | Total SPS=1075446 | Trained SPS=1075446 | final_ep_return=6.510 (peak=7.170) | ep_len=468.5 | approx_kl=0.00001 | NaNs=NO | perf=0.008 | frames=1405.816

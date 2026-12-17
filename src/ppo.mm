@@ -761,7 +761,9 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     // Off by default; then prof_switch() is a no-op and every encoder is created exactly as before.
     KernelProfiler kprof;
     if (std::getenv("MP_PROFILE_KERNELS") != nullptr) {
-        const uint32_t enc_cap = T * (num_pols + 2u) + num_pols * (8u * cfg.update_epochs * cfg.num_minibatches + 4u) + 16u;
+        // Per minibatch: up to 8 encoders in ppo.mm's update paths, and 5 per layer plus 4 in the fp16 network passes.
+        const uint32_t per_mb  = 5u * net.num_layers + 12u;
+        const uint32_t enc_cap = T * (num_pols + 2u) + num_pols * (per_mb * cfg.update_epochs * cfg.num_minibatches + 4u) + 16u;
         if (cfg.backend != BackendType::GPU || cfg.async_mode) {
             std::fprintf(stderr, "[metalpuffer] WARNING: MP_PROFILE_KERNELS covers the GPU backend without --async only; ignored\n");
         } else if (!kprof.init(ctx.device, enc_cap)) {
@@ -769,6 +771,8 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         }
     }
     const bool prof_on = kprof.enabled();
+    // The networks time their own fp16 rollout body and training passes with the same profiler.
+    if (prof_on) for (uint32_t p = 0; p < num_pols; ++p) nets[p].kprof = &kprof;
     auto prof_switch = [&](__strong id<MTLComputeCommandEncoder>& enc, id<MTLCommandBuffer> cmd, const char* label) {
         if (!prof_on) return;
         if (enc) [enc endEncoding];
@@ -1162,7 +1166,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     h_state.buf, h_state.offset_bytes
                 );
                 if (has_cobs) eval_rollout_ctde_critic(cmd, net, sl, t, -1, sl.values.buf, sl.values.offset_bytes + tb_f32_off);
-                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                id<MTLComputeCommandEncoder> enc = prof_on ? kprof.encoder(cmd, "roll_heads") : [cmd computeCommandEncoder];
                 net.encode_rollout_heads_sample(
                     enc, x_final,
                     policy_rngs.buf, policy_rngs.offset_bytes,
@@ -1172,6 +1176,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     sl.masks.buf,    sl.masks.offset_bytes    + tb_mask_off,
                     has_mask, false
                 );
+                prof_switch(enc, cmd, "env_step");
                 [enc setBuffer:env_states.buf    offset:env_states.offset_bytes                             atIndex:0];
                 [enc setBuffer:sl.actions.buf    offset:sl.actions.offset_bytes + tb_act_off                atIndex:1];
                 [enc setBuffer:sl.obs.buf        offset:sl.obs.offset_bytes + (t + 1u) * step_obs_bytes     atIndex:2];
@@ -1776,7 +1781,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     const GatherParams gp{T, B, MB, obs_dim, obs_dim_pad, H, L, mbi * MB, act_stride, use_rms ? 1u : 0u, O, 0u};
 
                     {
-                        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                        id<MTLComputeCommandEncoder> enc = prof_on ? kprof.encoder(cmd, "mb_gather") : [cmd computeCommandEncoder];
                         if (!contiguous_mb) {
                             [enc setBuffer:sl.obs.buf           offset:sl.obs.offset_bytes           atIndex:0];
                             [enc setBuffer:perm_t.buf           offset:perm_off                      atIndex:1];
@@ -1867,7 +1872,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     pnet.encode_train_forward(cmd, u_dones);
 
                     {
-                        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                        id<MTLComputeCommandEncoder> enc = prof_on ? kprof.encoder(cmd, "ppo_loss") : [cmd computeCommandEncoder];
                         [enc setBuffer:pnet.t_logits.buf   offset:pnet.t_logits.offset_bytes   atIndex:0];
                         [enc setBuffer:pnet.t_values.buf   offset:pnet.t_values.offset_bytes   atIndex:1];
                         [enc setBuffer:u_actions.buf       offset:u_actions.offset_bytes       atIndex:2];
@@ -1906,12 +1911,13 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                             padded_params, 128u, cur_lr, beta1, beta2, 1e-5f,
                             cfg.weight_decay, cfg.max_grad_norm, bc1_inv, bc2_inv
                         };
-                        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                        id<MTLComputeCommandEncoder> enc = prof_on ? kprof.encoder(cmd, "grad_norm") : [cmd computeCommandEncoder];
                         [enc setBuffer:pnet.grads_arena.buf offset:0 atIndex:0];
                         [enc setBuffer:norm_partials.buf    offset:norm_partials.offset_bytes atIndex:1];
                         [enc setBytes:&ap length:sizeof(ap) atIndex:2];
                         dispatch_groups(enc, pso_norm_p1, 128u, 256u);
 
+                        prof_switch(enc, cmd, "adamw");
                         if (use_fp16) {
                             [enc setBuffer:pnet.weights_arena.buf     offset:0 atIndex:0];
                             [enc setBuffer:pnet.weights_f16_arena.buf offset:0 atIndex:1];
@@ -2573,7 +2579,13 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     }
 
     dist.close();
-    if (prof_on) kprof.print();
+    if (prof_on) {
+        // The update's shape, so a profile can be turned into rates without knowing the engine's defaults.
+        std::printf("[profile] config: horizon=%u envs=%u hidden=%u layers=%u epochs=%u minibatches=%u "
+                    "minibatch_samples=%u\n", T, B, net.hidden_size, net.num_layers, cfg.update_epochs,
+                    cfg.num_minibatches, N_mb);
+        kprof.print();
+    }
 
     if (log_fp) {
         std::fclose(log_fp);

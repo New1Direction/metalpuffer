@@ -1,0 +1,5 @@
+frozen: commit a0c312d, binary 52a5e2d0143010d96a7af8388787bf2d6944372b03a29f0468f89d5f31eef934
+measured: commit bf721d2, binary cfb2f94298c370c8d06d8bf2969d03d03631efa565531cd0b77da1a2fe911442
+track_a, 20 rollouts: identical weights, SHA-256 9b54b3a6b4b740f528448a298f614584a276ae1944b3e87b94f89278136f18bd
+defaults, 12 rollouts: identical weights, SHA-256 f660dd9a08c2dda271dfbc599042203cda7668300bf7269c6fa87ec40b2c35dc
+tuned, 2 rollouts: identical weights, SHA-256 7bb084beff42c61f723c8bce6f07ea1e61e971423b7d1021c7b4137455a5b072

@@ -30,7 +30,7 @@ from __future__ import annotations
 import bisect
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -39,6 +39,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runner import logs, upstream  # noqa: E402
 
 STEADY_FROM = 0.1  # the steady-state window starts at this fraction of the budget
+
+
+def steady_rate(log_points: Sequence[tuple[int, float]], budget_steps: int) -> float | None:
+    """Agent steps per second of engine time from the first (steps, engine seconds) point at or after STEADY_FROM of
+    the budget to the last point; None without such a window."""
+    start = next((p for p in log_points if p[0] >= STEADY_FROM * budget_steps), None)
+    if start is None:
+        return None
+    end = log_points[-1]
+    return (end[0] - start[0]) / (end[1] - start[1]) if end[1] > start[1] else None
 # Each engine's training episode return in its own log. In Breakout an episode's return is its score.
 # MetalPuffer: ep_return, the mean over its most recent finished episodes (src/ppo.mm). PufferLib: the env's
 # episode_return, averaged over the episodes of a logging interval (pufferl.cu prefixes env stats with "env/").
@@ -118,11 +128,7 @@ class Run:
 
     @property
     def steady_sps(self) -> float | None:
-        start = next((p for p in self.log_points if p[0] >= STEADY_FROM * self.budget_steps), None)
-        if start is None or not self.log_points:
-            return None
-        end = self.log_points[-1]
-        return (end[0] - start[0]) / (end[1] - start[1]) if end[1] > start[1] else None
+        return steady_rate(self.log_points, self.budget_steps)
 
     @property
     def end_to_end_sps(self) -> float | None:

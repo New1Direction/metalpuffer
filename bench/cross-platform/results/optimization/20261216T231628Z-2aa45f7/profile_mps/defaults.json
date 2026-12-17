@@ -1,0 +1,58 @@
+{
+ "arm": "defaults",
+ "command": [
+  "./metalpuffer",
+  "--env-metal",
+  "examples/puffer_breakout.metal",
+  "--no-tui",
+  "--total-steps",
+  "3276800",
+  "--seed",
+  "101",
+  "--log",
+  "bench/cross-platform/build/profile_runs/profile_mps/defaults/train.jsonl"
+ ],
+ "env": {
+  "MP_PROFILE_KERNELS": "1",
+  "MP_MPS_GEMM": "1"
+ },
+ "rollouts": 50,
+ "binary_sha256": "cfb2f94298c370c8d06d8bf2969d03d03631efa565531cd0b77da1a2fe911442",
+ "git_commit": "2aa45f781c423b5c074d55b148e5b68d83fd8d0f",
+ "git_dirty_paths": 1,
+ "profile": {
+  "config": {
+   "horizon": 16,
+   "envs": 4096,
+   "hidden": 128,
+   "layers": 2,
+   "epochs": 2,
+   "minibatches": 4,
+   "minibatch_samples": 16384
+  },
+  "iterations": 47,
+  "encoders_per_iter": 82,
+  "phases": {
+   "roll_body": 7.761,
+   "mb_gather": 1.1,
+   "roll_heads": 0.922,
+   "env_step": 0.299,
+   "ppo_loss": 0.219,
+   "adamw": 0.183,
+   "grad_norm": 0.074,
+   "gae": 0.02
+  },
+  "sum_ms": 10.579,
+  "command_buffer_ms": 53.13,
+  "coverage_pct": 19.9,
+  "dropped": null
+ },
+ "groups_ms": {
+  "rollout": 8.982,
+  "gather": 1.1,
+  "heads_and_loss": 0.219,
+  "optimizer": 0.257,
+  "advantages": 0.02
+ },
+ "layer_gemm_tflops": {}
+}
