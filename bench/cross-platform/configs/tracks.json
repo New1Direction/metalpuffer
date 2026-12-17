@@ -39,7 +39,7 @@
   },
   "pufferlib": {
     "command": ["train"],
-    "common": ["--headless", "--base.eval_episodes=0", "--sweep.downsample=100"],
+    "common": ["--headless", "--base.eval_episodes=0", "--sweep.downsample=64"],
     "defaults": {"args": [], "total_agents": 4096, "horizon": 32, "hidden_size": 32, "num_layers": 4},
     "track_a": {
       "args": ["--base.async=0", "--train.replay_ratio=1"],

@@ -139,8 +139,9 @@ pair:
   is excluded. Each log entry follows a stream synchronisation in `rollout_finish` and after training
   (`src/pufferl.cu`).
 
-PufferLib writes its metrics as bin means over at most `sweep.downsample` bins (100 here). The rates use bin
-differences, which a bin mean preserves when the rate is steady.
+PufferLib writes its metrics as bin means over at most `sweep.downsample` bins: 64 here, the most it accepts at the
+pinned commit (plan amendment 9). The plan's 100 made every run fail an assertion after training, before it wrote its
+log. The rates use bin differences, which a bin mean preserves when the rate is steady.
 
 Steady-state SPS is Δ steps / Δ time, from the first log point at or after 10% of the budget to the last. End-to-end
 SPS is the budget over the process's wall time.

@@ -291,5 +291,21 @@ class NativeStageTest(unittest.TestCase):
         self.assertIn("breakout_parity_cuda_fma --mode native", native[0])
 
 
+class PufferLibLogSettingTest(unittest.TestCase):
+    """Amendment 9: PufferLib 64e4570 asserts sweep.downsample <= TRAIN_RESULT_MAX_POINTS (#define, 64, at
+    src/pufferl.cu:2498) in run_train after training (:3214), before it writes the run log (:3275). A value above it
+    costs every run its log."""
+
+    PIN = "64e45702080a4fd60873ba0fbd0de6f08a16520b"  # a new pin must re-read the limit from its src/pufferl.cu
+    TRAIN_RESULT_MAX_POINTS = 64
+
+    def test_every_pufferlib_run_asks_for_a_log_the_pinned_commit_accepts(self) -> None:
+        self.assertEqual(upstream.pin()["commit"], self.PIN)
+        common = jobs.load_tracks()["pufferlib"]["common"]
+        values = [int(a.split("=", 1)[1]) for a in common if a.startswith("--sweep.downsample=")]
+        self.assertEqual(values, [64])  # the finest log PufferLib accepts: as close to the plan's 100 as it allows
+        self.assertLessEqual(values[0], self.TRAIN_RESULT_MAX_POINTS)
+
+
 if __name__ == "__main__":
     unittest.main()
