@@ -52,6 +52,12 @@ os.makedirs(ck, exist_ok=True)
 for e in range(epochs):
     if e == epochs - 1 or (e + 1) % interval == 0:
         open(os.path.join(ck, f"{(e + 1) * batch:016d}.bin"), "wb").write(b"\\0" * 64)
+abort = os.environ.get("FAKE_PUFFER_ABORT", "")
+if abort == "all" or kv["base.run_id"] in abort.split(","):
+    # PufferLib 64e4570 with --sweep.downsample above 64: an assertion after training, before the run log
+    sys.stderr.write("puffer: src/pufferl.cu:3214: run_train: Assertion `points >= 1 && ...' failed.\\n")
+    sys.stderr.flush()
+    os.abort()
 drift = os.environ.get("FAKE_PUFFER_DRIFT")
 if drift:
     k, v = drift.split("=")
@@ -66,7 +72,10 @@ with open(os.path.join(log_dir, kv["base.run_id"] + ".ini"), "w") as f:
     f.write("# PufferLib log v1\\n")
     for s, items in sections.items():
         f.write(f"\\n[{s}]\\n" + "".join(f"{n} = {v}\\n" for n, v in items.items()))
-    f.write("\\n[metrics]\\nagent_steps = 0\\n")
+    f.write("\\n[metrics]\\n")
+    if not os.environ.get("FAKE_PUFFER_NO_CLOCK"):
+        steps = epochs * batch
+        f.write(f"agent_steps = {steps // 2},{steps}\\nuptime = 0.5,1\\n")
 print("trained", epochs, "epochs")
 """
 
@@ -99,6 +108,19 @@ class DryRunTest(unittest.TestCase):
         sizes = [line for line in lines if line.startswith("sizes ")]
         self.assertEqual(len(sizes), 12)
         self.assertTrue(all("--policy.hidden_size=" in line for line in sizes))
+
+    def test_the_dry_run_lists_each_stages_canaries_before_its_runs(self) -> None:
+        lines = run_cuda.dry_run(self.tracks, self.space, tuned=None)
+        canaries = [line.split()[:3] for line in lines if line.startswith("canary ")]
+        self.assertEqual([c[:2] for c in canaries], [["canary", "tuning"], *[["canary", "confirmatory"]] * 3,
+                                                     ["canary", "sizes"]])
+        self.assertTrue(all(c[2].startswith("canary-") for c in canaries))
+        for stage in ("tuning", "confirmatory", "sizes"):
+            first_canary = next(i for i, line in enumerate(lines) if line.startswith(f"canary {stage} "))
+            first_run = next(i for i, line in enumerate(lines) if line.startswith(f"{stage} "))
+            self.assertLess(first_canary, first_run)
+        self.assertTrue(all(f"--train.total_timesteps={self.tracks['budget_steps']}" not in line
+                            for line in lines if line.startswith("canary ")))
 
     def test_the_size_sweep_runs_after_the_confirmatory_block_and_before_the_archive(self) -> None:
         stages = list(run_cuda.STAGES)
@@ -305,6 +327,104 @@ class PufferLibLogSettingTest(unittest.TestCase):
         values = [int(a.split("=", 1)[1]) for a in common if a.startswith("--sweep.downsample=")]
         self.assertEqual(values, [64])  # the finest log PufferLib accepts: as close to the plan's 100 as it allows
         self.assertLessEqual(values[0], self.TRAIN_RESULT_MAX_POINTS)
+
+
+FIELDS = ["timestamp", "power.draw"]
+
+
+class CanaryTest(unittest.TestCase):
+    """Amendment 9: before a stage's first run, one short run of each kind of job it will run must exit 0 and leave
+    the run log the analysis reads; a measured run that leaves none is a result, recorded as it is."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        checkout = root / "pufferlib"
+        shutil.copytree(VENDORED_CONFIG, checkout / "config")
+        executable(checkout / "puffer", FAKE_PUFFER)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        executable(bin_dir / "nvidia-smi", FAKE_SMI)
+        self.session = root / "session"
+        self.out_dir = self.session / "confirmatory"
+        self.batch = 4096 * 32
+        self.tracks = {**jobs.load_tracks(), "budget_steps": 64 * self.batch, "checkpoint_every_steps": 16 * self.batch}
+        defaults = jobs.Job(job_id="defaults-s101", kind="defaults", engine="pufferlib", seed=101, config_args=(),
+                            batch=self.batch, checkpoints=True, wall_limit_s=60.0,
+                            policy={"hidden_size": 32, "num_layers": 4})
+        track_a = replace(defaults, job_id="track_a-s101", kind="track_a",
+                          config_args=("--base.async=0", "--train.replay_ratio=1"), checkpoints=False)
+        self.job_list = [defaults, track_a, replace(defaults, job_id="defaults-s102", seed=102)]
+        environ = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_PUFFER_")}
+        environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+        self.patches = [mock.patch.object(run_cuda, "CHECKOUT", checkout), mock.patch.object(run_cuda, "GAP_S", 0.0),
+                        mock.patch.dict(os.environ, environ, clear=True)]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self) -> None:
+        for patch in reversed(self.patches):
+            patch.stop()
+        self.tmp.cleanup()
+
+    def run_stage(self) -> list[dict]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return run_cuda._run_all(self.job_list, self.tracks, self.out_dir, FIELDS)
+
+    def recorded(self, run_dir: Path) -> dict:
+        return json.loads((run_dir / "job.json").read_text())
+
+    @property
+    def canaries(self) -> Path:
+        return self.session / "canary" / "confirmatory"
+
+    def test_one_canary_of_each_kind_runs_before_the_first_measured_run(self) -> None:
+        canaries = self.run_stage()
+        self.assertEqual([c["job_id"] for c in canaries], ["canary-defaults-s101", "canary-track_a-s101"])
+        launched = {d.name: self.recorded(d)["record"]["launch_wall"]
+                    for d in (*self.canaries.iterdir(), *self.out_dir.iterdir())}
+        self.assertLess(max(launched[c["job_id"]] for c in canaries), min(launched[j.job_id] for j in self.job_list))
+        for c in canaries:
+            recorded = self.recorded(self.canaries / c["job_id"])
+            self.assertEqual((recorded["record"]["returncode"], recorded["resolved_config"]["mismatches"]), (0, []))
+            self.assertEqual(c["returncode"], 0)
+        self.assertEqual(sorted(p.name for p in self.out_dir.iterdir()), sorted(j.job_id for j in self.job_list))
+
+    def test_a_canary_runs_its_kinds_own_arguments_on_a_short_budget(self) -> None:
+        self.run_stage()
+        moved = ("--train.total_timesteps=", "--base.run_id=", "--base.checkpoint_dir=", "--base.log_dir=")
+        canary = self.recorded(self.canaries / "canary-track_a-s101")["command"]
+        measured = self.recorded(self.out_dir / "track_a-s101")["command"]
+        self.assertEqual([a for a in canary if not a.startswith(moved)], [a for a in measured if not a.startswith(moved)])
+        budget = run_cuda.CANARY_STEPS // self.batch * self.batch
+        self.assertIn(f"--train.total_timesteps={budget}", canary)
+        self.assertLess(budget, self.tracks["budget_steps"])
+
+    def test_a_canary_that_leaves_no_run_log_stops_the_stage_before_any_measured_run(self) -> None:
+        os.environ["FAKE_PUFFER_ABORT"] = "all"
+        with self.assertRaisesRegex(SystemExit, r"canary canary-defaults-s101 failed \(.*no run log"):
+            self.run_stage()
+        self.assertEqual(self.recorded(self.canaries / "canary-defaults-s101")["record"]["returncode"], -6)
+        self.assertFalse(any((self.out_dir / j.job_id / "job.json").exists() for j in self.job_list))
+
+    def test_a_canary_whose_run_log_has_no_clock_stops_the_stage(self) -> None:
+        os.environ["FAKE_PUFFER_NO_CLOCK"] = "1"
+        with self.assertRaisesRegex(SystemExit, "no agent_steps.*no uptime"):
+            self.run_stage()
+        self.assertFalse(any((self.out_dir / j.job_id / "job.json").exists() for j in self.job_list))
+
+    def test_a_measured_run_that_leaves_no_run_log_is_recorded_and_the_stage_goes_on(self) -> None:
+        os.environ["FAKE_PUFFER_ABORT"] = "defaults-s101"
+        self.run_stage()
+        recorded = self.recorded(self.out_dir / "defaults-s101")
+        self.assertEqual((recorded["record"]["returncode"], recorded["resolved_config"]["log"]), (-6, None))
+        self.assertEqual(self.recorded(self.out_dir / "defaults-s102")["record"]["returncode"], 0)
+
+    def test_no_canary_runs_when_every_run_of_the_stage_has_finished(self) -> None:
+        for job in self.job_list:
+            write_job(self.out_dir / job.job_id, "pufferlib", job.job_id)
+        self.assertEqual(self.run_stage(), [])
+        self.assertFalse(self.canaries.exists())
 
 
 if __name__ == "__main__":

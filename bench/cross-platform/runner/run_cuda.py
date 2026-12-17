@@ -19,6 +19,11 @@ The stages run in this order:
   sizes         exploratory (plan amendment 4): Track A at hidden sizes 32 to 256, three seeds each
   archive       SHA256SUMS over the session, a tarball of its records, and the commands to copy it to the Mac
 
+Before the first pending run of tuning, confirmatory and sizes, the stage runs one short canary of each kind of job it
+will run, with that kind's own arguments (plan amendment 9). PufferLib must end it by itself with exit 0 and leave the
+run log the analysis reads; otherwise the session stops before any measured run. Canaries are kept in canary/<stage>/
+and are never analysed.
+
 session.json records each stage as it finishes. --resume skips the stages that finished, and inside tuning and
 confirmatory it skips every run that finished. During every run, nvidia-smi samples the board every 100 ms and the
 GPU's processes every second (runner/gpusampler.py).
@@ -41,7 +46,7 @@ import tarfile
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -49,6 +54,7 @@ XP = HERE.parent
 REPO = XP.parent.parent
 sys.path.insert(0, str(XP))
 
+from analysis.runs import parse_puffer_metrics  # noqa: E402  (a canary's log is read as the analysis reads it)
 from runner import (doctor, envinfo, gpusampler, jobs, native_eval, procs, search, select_tuned,  # noqa: E402
                     upstream)
 from runner.session import (GAP_S, MAX_SWAP_GROWTH, MIN_FREE_DISK, finish_trial, needs_training,  # noqa: E402
@@ -63,6 +69,9 @@ STAGES = ("doctor", "fetch", "build", "parity", "tuning", "select", "confirmator
 CONFIGS = ("tracks.json", "search_space.json")  # copied into each session, which reads only its copies
 NATIVE_HARNESS = XP / "build" / "breakout_parity_cuda_fma"  # amendment 5's tool, built by the parity stage
 NATIVE_KINDS = ("defaults", "tuned")  # the Track C arms; Track A keeps no checkpoints
+CANARY_STEPS = 2_097_152  # amendment 9: a canary's budget, against a measured run's 55,000,000
+CANARY_MIN_ROLLOUTS = 2
+CANARY_CLOCK = ("agent_steps", "uptime")  # the run log's [metrics] keys the analysis reads PufferLib's clock from
 
 
 def run_pufferlib_job(job: jobs.Job, tracks: dict, session_dir: Path, checkout: Path, gpu_fields: list[str],
@@ -111,25 +120,40 @@ def admiral_dry_run() -> list[str]:
     return run_admiral_parity.dry_run("cuda", False, XP / "build", None)
 
 
+def _canary_lines(stage: str, job_list: list[jobs.Job], tracks: dict) -> list[str]:
+    lines = []
+    for job in canary_jobs(job_list):
+        cmd = jobs.command(canary_tracks(tracks, job), job, BINARY, Path("<canary>"))
+        jobs.check_pufferlib_overrides(cmd, VENDORED_CONFIG)
+        lines.append(f"canary {stage} {job.job_id} {' '.join(cmd)}")
+    return lines
+
+
 def dry_run(tracks: dict, space: dict, tuned: dict | None) -> list[str]:
     lines = [f"stages: {', '.join(STAGES)}"]
     commands = parity_commands(Path("<session>"))
     lines += [f"parity gate: {' '.join(cmd)}" for cmd in commands["gate"]]
     lines += [f"parity reported, not a gate: {' '.join(cmd)}" for cmd in commands["reported"]]
     lines += [f"parity reported, not a gate: admiral run {line}" for line in admiral_dry_run()]
-    for job in jobs.tuning_jobs(tracks, space, ENGINE):
+    trials = jobs.tuning_jobs(tracks, space, ENGINE)
+    lines += _canary_lines("tuning", trials, tracks)
+    for job in trials:
         cmd = jobs.command(tracks, job, BINARY, Path("<run>"))
         jobs.check_pufferlib_overrides(cmd, VENDORED_CONFIG)
         lines.append(f"tuning {job.job_id} {' '.join(cmd)}")
     if tuned is None:
         lines.append("confirmatory: the tuned arm (30 runs) joins the order once the select stage has chosen it")
-    for job in jobs.confirmatory_jobs(tracks, ENGINE, tuned, include_tuned=tuned is not None):
+    confirmatory = jobs.confirmatory_jobs(tracks, ENGINE, tuned, include_tuned=tuned is not None)
+    lines += _canary_lines("confirmatory", confirmatory, tracks)
+    for job in confirmatory:
         cmd = jobs.command(tracks, job, BINARY, Path("<run>"))
         jobs.check_pufferlib_overrides(cmd, VENDORED_CONFIG)
         lines.append(f"confirmatory {job.job_id} {' '.join(cmd)}")
     lines.append(f"native {NATIVE_HARNESS.relative_to(REPO)} --mode native: the final checkpoint of each "
                  f"confirmatory {' and '.join(NATIVE_KINDS)} run, under the final-score protocol")
-    for job in jobs.sizes_jobs(tracks, ENGINE):
+    sizes = jobs.sizes_jobs(tracks, ENGINE)
+    lines += _canary_lines("sizes", sizes, tracks)
+    for job in sizes:
         cmd = jobs.command(tracks, job, BINARY, Path("<run>"))
         jobs.check_pufferlib_overrides(cmd, VENDORED_CONFIG)
         lines.append(f"sizes {job.job_id} {' '.join(cmd)}")
@@ -252,27 +276,86 @@ def _preflight_runs(state: dict) -> list[str]:
     return _require(state, "doctor")["gpu_fields"]
 
 
+def canary_budget(tracks: dict, job: jobs.Job) -> int:
+    """A canary's step budget: CANARY_STEPS, never more than the stage's own budget, in whole rollouts, at least
+    CANARY_MIN_ROLLOUTS of them."""
+    return max(CANARY_MIN_ROLLOUTS, min(CANARY_STEPS, tracks["budget_steps"]) // job.batch) * job.batch
+
+
+def canary_jobs(job_list: list[jobs.Job]) -> list[jobs.Job]:
+    """The first job of each kind in job_list, renamed canary-<job id>: what a stage runs as its canaries."""
+    firsts: dict[str, jobs.Job] = {}
+    for job in job_list:
+        firsts.setdefault(job.kind, job)
+    return [replace(job, job_id=f"canary-{job.job_id}") for job in firsts.values()]
+
+
+def canary_tracks(tracks: dict, job: jobs.Job) -> dict:
+    return {**tracks, "budget_steps": canary_budget(tracks, job)}
+
+
+def canary_problems(out: dict, run_dir: Path) -> list[str]:
+    """What a canary lacks of a run the analysis can read: a run PufferLib ended by itself with exit 0, a run log
+    with the clock the analysis reads (analysis/runs.py), and a checkpoint if the kind keeps them."""
+    record, log = out["record"], out["resolved_config"]["log"]
+    problems = [f"it was stopped: {record['killed_reason']}"] if record["killed_reason"] else []
+    if record["returncode"] != 0:
+        problems.append(f"PufferLib exited {record['returncode']}")
+    if log is None:
+        problems.append("it left no run log")
+    else:
+        metrics = parse_puffer_metrics((run_dir / log).read_text())
+        problems += [f"its run log has no {key}" for key in CANARY_CLOCK if not metrics.get(key)]
+    if out["job"]["checkpoints"] and not any((run_dir / "checkpoints").rglob("*.bin")):
+        problems.append("it saved no checkpoint")
+    return problems
+
+
+def run_canaries(pending: list[jobs.Job], tracks: dict, out_dir: Path, fields: list[str]) -> list[dict]:
+    """Amendment 9: one canary per kind of job in a stage's pending runs, before the first of them, with that kind's
+    own arguments on a short budget. A canary that PufferLib does not finish cleanly, with a run log the analysis can
+    read, stops the session before any measured run. Canaries are checks, not results: they are kept in
+    canary/<stage>/ beside the stage's own directory, which the analysis and verify.py never read as runs."""
+    canary_dir = out_dir.parent / "canary" / out_dir.name
+    canary_dir.mkdir(parents=True, exist_ok=True)
+    results = []
+    for job in canary_jobs(pending):
+        out = run_pufferlib_job(job, canary_tracks(tracks, job), canary_dir, CHECKOUT, fields)
+        problems = canary_problems(out, canary_dir / job.job_id)
+        print(f"canary {summarize(job, out)}{'  failed: ' + '; '.join(problems) if problems else ''}", flush=True)
+        if problems:
+            raise SystemExit(f"canary {job.job_id} failed ({'; '.join(problems)}): no measured run of this stage "
+                             f"started (BENCHMARK_PLAN.md amendment 9)")
+        results.append({"job_id": job.job_id, "kind": job.kind, "returncode": out["record"]["returncode"],
+                        "wall_s": out["record"]["wall_s"], "log": out["resolved_config"]["log"]})
+    return results
+
+
 def _run_all(job_list: list[jobs.Job], tracks: dict, out_dir: Path, fields: list[str],
-             after: Callable[[Path], object] | None = None) -> None:
+             after: Callable[[Path], object] | None = None) -> list[dict]:
+    """Every pending job in order, after the stage's canaries; returns the canaries' records."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    pending = [job for job in job_list if needs_training(out_dir / job.job_id)]
+    canaries = run_canaries(pending, tracks, out_dir, fields) if pending else []
     for i, job in enumerate(job_list):
         run_dir = out_dir / job.job_id
         if needs_training(run_dir):
-            if i and job.kind != "sustained":
+            if (i or canaries) and job.kind != "sustained":
                 time.sleep(GAP_S)
             out = run_pufferlib_job(job, tracks, out_dir, CHECKOUT, fields)
             print(f"[{i + 1:3d}/{len(job_list)}] {summarize(job, out)}", flush=True)
         if after is not None:
             after(run_dir)
+    return canaries
 
 
 def stage_tuning(session_dir: Path, args: argparse.Namespace, state: dict) -> dict:
     fields = _preflight_runs(state)
     tracks, space = _configs(session_dir)
     trials = jobs.tuning_jobs(tracks, space, ENGINE)
-    _run_all(trials, tracks, session_dir / "tuning", fields,
-             after=lambda run_dir: finish_trial(run_dir, tracks, args.workers))
-    return {"trials": [j.job_id for j in trials]}
+    canaries = _run_all(trials, tracks, session_dir / "tuning", fields,
+                        after=lambda run_dir: finish_trial(run_dir, tracks, args.workers))
+    return {"trials": [j.job_id for j in trials], "canaries": canaries}
 
 
 def stage_select(session_dir: Path, args: argparse.Namespace, state: dict) -> dict:
@@ -290,8 +373,8 @@ def stage_confirmatory(session_dir: Path, args: argparse.Namespace, state: dict)
     tracks, _ = _configs(session_dir)
     tuned = json.loads((session_dir / "tuned_pufferlib.json").read_text())
     job_list = jobs.confirmatory_jobs(tracks, ENGINE, tuned)
-    _run_all(job_list, tracks, session_dir / "confirmatory", fields)
-    return {"order": [j.job_id for j in job_list]}
+    canaries = _run_all(job_list, tracks, session_dir / "confirmatory", fields)
+    return {"order": [j.job_id for j in job_list], "canaries": canaries}
 
 
 def play_native(confirmatory: Path, tracks: dict, harness: Path, workers: int) -> dict:
@@ -320,8 +403,8 @@ def stage_sizes(session_dir: Path, args: argparse.Namespace, state: dict) -> dic
     _require(state, "confirmatory")
     tracks, _ = _configs(session_dir)
     job_list = jobs.sizes_jobs(tracks, ENGINE)
-    _run_all(job_list, tracks, session_dir / "sizes", fields)
-    return {"order": [j.job_id for j in job_list]}
+    canaries = _run_all(job_list, tracks, session_dir / "sizes", fields)
+    return {"order": [j.job_id for j in job_list], "canaries": canaries}
 
 
 def stage_archive(session_dir: Path, args: argparse.Namespace, state: dict) -> dict:
