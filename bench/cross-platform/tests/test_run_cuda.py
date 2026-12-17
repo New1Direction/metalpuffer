@@ -446,5 +446,70 @@ class CanaryTest(unittest.TestCase):
         self.assertFalse(self.canaries.exists())
 
 
+class TuningLimitTest(unittest.TestCase):
+    """Amendment 10: a trial whose network is over select_tuned's limit cannot be chosen, so it is trained but not
+    evaluated; it keeps its final checkpoint and a record that says why. A trial evaluated before the amendment keeps
+    its evaluation."""
+
+    STEPS = (1_048_576, 2_097_152, 3_145_728)
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run_dir = Path(self.tmp.name) / "trial-17"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def trial(self, policy: dict, evaluated: bool = False) -> None:
+        ck = self.run_dir / "checkpoints" / "breakout" / "trial-17"
+        ck.mkdir(parents=True)
+        for steps in self.STEPS:
+            (ck / f"{steps:016d}.bin").write_bytes(b"\0" * 64)
+        job = {"job_id": "trial-17", "engine": "pufferlib", "seed": 17, "config_args": [], "batch": 1,
+               "policy": policy}
+        (self.run_dir / "job.json").write_text(json.dumps({"job": job, "record": {"launch_wall": 1000.0}}))
+        if evaluated:
+            (self.run_dir / "evals.json").write_text("{}")
+
+    def finish(self) -> tuple[dict, mock.MagicMock]:
+        with mock.patch.object(run_cuda, "finish_trial", return_value={"evaluated": True}) as evaluated:
+            out = run_cuda.finish_cuda_trial(self.run_dir, jobs.load_tracks(), 1)
+        return out, evaluated
+
+    def kept(self) -> list[str]:
+        return sorted(p.name for p in (self.run_dir / "checkpoints" / "breakout" / "trial-17").iterdir())
+
+    def test_a_trial_over_the_limit_is_not_evaluated_and_keeps_only_its_final_checkpoint(self) -> None:
+        self.trial({"hidden_size": 1024, "num_layers": 6})
+        out, evaluated = self.finish()
+        record = json.loads((self.run_dir / "not_scored.json").read_text())
+        evaluated.assert_not_called()
+        self.assertEqual(self.kept(), [f"{self.STEPS[-1]:016d}.bin"])
+        self.assertIn("amendment 10", record["reason"])
+        self.assertEqual([c["steps"] for c in record["checkpoints"]], list(self.STEPS))  # each with its hash
+        self.assertEqual(out, record)
+
+    def test_finishing_a_trial_over_the_limit_again_changes_nothing(self) -> None:
+        self.trial({"hidden_size": 1024, "num_layers": 6})
+        first, _ = self.finish()
+        again, evaluated = self.finish()
+        evaluated.assert_not_called()
+        self.assertEqual(again, first)
+
+    def test_a_trial_within_the_limit_is_evaluated_as_before(self) -> None:
+        self.trial({"hidden_size": 128, "num_layers": 8})
+        out, evaluated = self.finish()
+        evaluated.assert_called_once()
+        self.assertEqual(out, {"evaluated": True})
+        self.assertFalse((self.run_dir / "not_scored.json").exists())
+        self.assertEqual(len(self.kept()), len(self.STEPS))  # pruning is finish_trial's, as before
+
+    def test_a_trial_evaluated_before_the_amendment_keeps_its_evaluation(self) -> None:
+        self.trial({"hidden_size": 512, "num_layers": 5}, evaluated=True)
+        _, evaluated = self.finish()
+        evaluated.assert_called_once()
+        self.assertFalse((self.run_dir / "not_scored.json").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

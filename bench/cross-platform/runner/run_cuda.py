@@ -11,8 +11,9 @@ The stages run in this order:
   parity        builds and runs the CUDA parity battery; the session stops if it fails, the plan's gate (section 3).
                 Then the Admiral battery (PufferLib's admiral.cu against its CPU reference), whose result is
                 recorded and reported but gates nothing: the benchmark does not train Admiral
-  tuning        Track B: 24 trials, each evaluated on this machine's CPU and pruned (plan amendment 2)
-  select        picks the tuned configuration by the plan's objective
+  tuning        Track B: 24 trials, each evaluated on this machine's CPU and pruned (plan amendment 2); a trial whose
+                network is over amendment 10's limit is trained but not evaluated (finish_cuda_trial)
+  select        picks the tuned configuration by the plan's objective, among the trials within that limit
   confirmatory  Track A, defaults and tuned arms, 30 runs each in one shuffled order, then the sustained block
   native        plan amendment 5: plays each defaults and tuned run's final checkpoint in breakout.cu on this GPU
                 (runner/native_eval.py, with the parity harness the parity stage built)
@@ -55,8 +56,8 @@ REPO = XP.parent.parent
 sys.path.insert(0, str(XP))
 
 from analysis.runs import parse_puffer_metrics  # noqa: E402  (a canary's log is read as the analysis reads it)
-from runner import (doctor, envinfo, gpusampler, jobs, native_eval, procs, search, select_tuned,  # noqa: E402
-                    upstream)
+from runner import (doctor, envinfo, evaluate, gpusampler, jobs, native_eval, procs, search,  # noqa: E402
+                    select_tuned, upstream)
 from runner.session import (GAP_S, MAX_SWAP_GROWTH, MIN_FREE_DISK, finish_trial, needs_training,  # noqa: E402
                             record_resume, set_aside, summarize, utc_now, write_sums)
 
@@ -349,12 +350,35 @@ def _run_all(job_list: list[jobs.Job], tracks: dict, out_dir: Path, fields: list
     return canaries
 
 
+def finish_cuda_trial(run_dir: Path, tracks: dict, workers: int) -> dict:
+    """Amendment 10: a trial whose network is over select_tuned's limit cannot be chosen, so it is not evaluated,
+    unless that was done before the amendment. Its not_scored.json records why and every checkpoint it wrote, with
+    each file's hash; only the final checkpoint is kept. Every other trial is evaluated and pruned as before
+    (finish_trial). Safe to repeat."""
+    job = json.loads((run_dir / "job.json").read_text())["job"]
+    path = run_dir / "not_scored.json"
+    if not path.exists():
+        if (run_dir / "evals.json").exists() or select_tuned.within_limits(job["policy"]):
+            return finish_trial(run_dir, tracks, workers)
+        policy = job["policy"]
+        reason = (f"plan amendment 10: hidden_size {policy['hidden_size']} squared times num_layers "
+                  f"{policy['num_layers']} is over {select_tuned.TUNED_MAX_UNITS}, so the trial cannot be chosen")
+        cks = evaluate.pufferlib_checkpoints(run_dir, job["job_id"])
+        path.write_text(json.dumps({"run": job["job_id"], "evaluated": False, "reason": reason,
+                                    "checkpoints": [evaluate._record(ck, run_dir) for ck in cks]}, indent=1))
+    record = json.loads(path.read_text())
+    for rec in record["checkpoints"]:  # from the record, so an interrupted pass is finished by the next
+        if not rec["final"] and (run_dir / rec["file"]).exists():
+            (run_dir / rec["file"]).unlink()
+    return record
+
+
 def stage_tuning(session_dir: Path, args: argparse.Namespace, state: dict) -> dict:
     fields = _preflight_runs(state)
     tracks, space = _configs(session_dir)
     trials = jobs.tuning_jobs(tracks, space, ENGINE)
     canaries = _run_all(trials, tracks, session_dir / "tuning", fields,
-                        after=lambda run_dir: finish_trial(run_dir, tracks, args.workers))
+                        after=lambda run_dir: finish_cuda_trial(run_dir, tracks, args.workers))
     return {"trials": [j.job_id for j in trials], "canaries": canaries}
 
 
