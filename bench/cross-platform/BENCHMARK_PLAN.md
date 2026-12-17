@@ -499,3 +499,60 @@ Amendment 6 took the activity to have stopped at 07:47:40. It resumed at a lower
   every run.
 - From 08:07:22 until the session ends, nothing runs on the Mac but reads and edits of files, besides the desktop
   session's own processes and the operating agent's terminal.
+
+### 8. 2026-12-17: the CUDA parity gate tests the logic with fused multiply-adds off on both sides
+
+Made on 2026-12-17, after the CUDA parity gate failed and before any PufferLib training result was looked at. The
+owner approved it. Read before it was written: the parity reports and the diagnostics below. Not read: any line or
+file of a training run. From the failure on, the session's log was watched only for stage headers, a count of
+finished runs and errors, because each run's line gives its wall time for a fixed budget.
+
+**What happened.** The session `cuda-20261217T165648Z` ran the battery on one RTX 5090 (report
+`parity/20261217T165654Z`). Six runs failed their declared expectation:
+- lockstep, matched, 8,388,608 transitions each: 118 were not bit-exact with the tracker policy and 36 with the
+  mixed one; random and sticky were exact;
+- edge, matched, 24,576 transitions per kind of state at 3 steps and 131,072 at 16: 67 and 72 at brick corners; in
+  both, 110 at walls, 24 at the paddle, 1 with a lost ball, 1 at the last brick and 15 from random states;
+- free-running, matched: 178 of 4,096 envs diverged with the tracker policy and 53 with the mixed one.
+
+Every lockstep and edge difference was in float fields only: the ball's position, and at the paddle also its
+velocity, by up to 1,024 ulp. No integer field, brick, reward or terminal flag differed, and no observation differed
+where the state matched. The diverged free runs still ended the same episodes with the same scores on both sides:
+756 episodes with a mean score of 445.263228 (tracker), and 51,127 with 3.534512 (mixed). So section 3's second
+condition held and its first did not. As section 3 requires, the session stopped. It was resumed with
+`--continue-without-parity`, so under section 3 as written every CUDA result of it is not comparable. The battery it
+reran on resuming (`parity/20261217T170730Z`) reproduced every count.
+
+**Why** (measured on the same machine; the raw data are kept with the session's records). A matched run gives the
+reference the GPU's `sin` and `cos` values and builds it with `-ffp-contract=fast`, to fuse multiply-adds as nvcc
+does by default (`--fmad=true`, which is how PufferLib builds the env). On Linux the reference's compiler is GCC: the
+Makefile selects clang only on macOS. Scratch builds of the same harness then showed:
+- rebuilt as the session built it, the harness reproduced every count;
+- with the reference built by clang instead, the matched runs differed more: 4,870 tracker transitions, and 1,338
+  even with random actions;
+- with fused multiply-adds off on both sides (the harness and `breakout.cu` compiled with `nvcc -fmad=false`, the
+  reference with `-ffp-contract=off`), every matched run was bit-exact: all 33,554,432 lockstep transitions over the
+  four policies and all 933,888 edge transitions. In the tracker and mixed free runs, all 4,096 envs never diverged
+  over 4,096 steps.
+
+The logic is the same. What differs is which multiply-adds are fused, and no build of the reference reproduces
+nvcc's choices. The matched runs were meant to test the logic, and with fusion on they cannot.
+
+**From now on, for the CUDA backend:**
+- **The logic gate.** The matched runs that must be bit-exact (lockstep with all four policies, edge at 3 and 16
+  steps) or must never diverge (free-running with all four policies) run with fused multiply-adds off on both sides.
+  They use the build `unfused`: the harness and `breakout.cu` compiled with `-fmad=false` and linked with the strict
+  reference.
+- **The env PufferLib trains in.** The matched runs of the build PufferLib uses (nvcc's default fusion against the
+  `-ffp-contract=fast` reference) stay. Section 3's second condition is checked on them: no lockstep or edge
+  transition may differ in an integer field, a brick, the reward or the terminal flag. Their float-only differences
+  and the divergence of their free runs are reported, not gated.
+- **Unchanged:** the natural runs, the Metal and emulated batteries, and the native evaluation (amendment 5), which
+  plays the build PufferLib trains with.
+
+**Comparability (sections 3 and 10).** A CUDA session's results are comparable when its parity stage passes under
+this amendment. `cuda-20261217T165648Z` ran its gate before the amendment. For that session the amended battery runs
+once, at the commit that implements this amendment, on the same machine with the same PufferLib checkout, in a
+separate session that runs only the doctor, fetch, build and parity stages. If it passes, the session's results are
+comparable under this amendment; if it does not, they are not comparable. RESULTS.md reports both readings: not
+comparable as pre-registered, and the reading under this amendment.
