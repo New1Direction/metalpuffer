@@ -320,6 +320,8 @@ def check_selection(session_dir: Path, evaluator: Path = evaluate.EVALUATOR) -> 
     trials = []
     for run_dir in sorted(p for p in (session_dir / "tuning").iterdir() if (p / "evals.json").exists()):
         info = json.loads((run_dir / "job.json").read_text())
+        if not select_tuned.within_limits(info["job"]["policy"]):  # amendment 10: never a candidate on CUDA
+            continue
         evals = json.loads((run_dir / "evals.json").read_text())
         threshold, protocol = evals["tuning_threshold"], evals["protocol"]["curve"]
         crossing = evaluate.first_crossing(evals, threshold)

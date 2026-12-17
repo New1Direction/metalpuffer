@@ -5,6 +5,7 @@ Objective (BENCHMARK_PLAN.md, Track B):
   2. trials that never reach it rank below all that do, by the mean score of their final checkpoint, highest first;
      a trial with no evaluated checkpoint ranks last;
   3. remaining ties go to the lower trial number.
+On CUDA, only trials whose network is within amendment 10's limit are ranked (within_limits).
 
 Usage: python3 bench/cross-platform/runner/select_tuned.py SESSION_DIR ENGINE [--write]
 """
@@ -24,6 +25,13 @@ sys.path.insert(0, str(XP))
 from runner import evaluate, jobs, search  # noqa: E402
 
 TRIALS_EXPECTED = 24
+TUNED_MAX_UNITS = 131_072  # amendment 10: hidden_size squared times num_layers, at most hidden 128 x 8 or 256 x 2
+
+
+def within_limits(policy: dict) -> bool:
+    """Amendment 10: whether a PufferLib network is small enough for the GPU box to measure its tuned arm (its
+    checkpoints within the copy-back, its native play within about 3 h at the evaluator's measured speed)."""
+    return policy["hidden_size"] ** 2 * policy["num_layers"] <= TUNED_MAX_UNITS
 
 
 def trial_result(run_dir: Path, threshold: float) -> dict:
@@ -35,6 +43,7 @@ def trial_result(run_dir: Path, threshold: float) -> dict:
     final = next((c for c in reversed(evals["checkpoints"]) if c["final"]), None)
     final_score = evaluate.score(final["curve"]) if final is not None and "curve" in final else None
     return {"trial": job["seed"], "job_id": job["job_id"], "config_args": job["config_args"], "batch": job["batch"],
+            "policy": job.get("policy"),
             "time_to_threshold_s": crossing["mtime"] - record["launch_wall"] if crossing else None,
             "steps_to_threshold": crossing["steps"] if crossing else None,
             "final_score": final_score, "returncode": record["returncode"],
@@ -67,9 +76,16 @@ def select(session_dir: Path, engine: str, tracks: dict, space: dict) -> dict:
     trial_dirs = sorted(session_dir.glob("trial-*"))
     if len(trial_dirs) != TRIALS_EXPECTED or not all((d / "job.json").exists() for d in trial_dirs):
         raise ValueError(f"{session_dir}: expected {TRIALS_EXPECTED} finished trials, found {len(trial_dirs)}")
-    ranked = rank([trial_result(d, threshold) for d in trial_dirs])
+    results = [trial_result(d, threshold) for d in trial_dirs]
+    excluded = []
+    if engine == "pufferlib":  # amendment 10: a network the GPU box cannot measure is never the tuned one
+        excluded = sorted(r["trial"] for r in results if not within_limits(r["policy"]))
+        results = [r for r in results if within_limits(r["policy"])]
+    ranked = rank(results)
     out = tuned_config(engine, ranked[0], space)
     out.update({"session": session_dir.name, "threshold": threshold, "ranking": ranked})
+    if engine == "pufferlib":
+        out["excluded_over_limit"] = excluded
     return out
 
 

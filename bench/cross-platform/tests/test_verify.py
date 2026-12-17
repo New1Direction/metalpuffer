@@ -299,7 +299,8 @@ class NativeTest(unittest.TestCase):
                         report["problems"])
 
 
-def tuning_trial(tuning: Path, trial: int, crossing_steps: int, crossing_time: float, final_steps: int) -> None:
+def tuning_trial(tuning: Path, trial: int, crossing_steps: int, crossing_time: float, final_steps: int,
+                 policy: dict | None = None) -> None:
     """A PufferLib trial copied back from the GPU machine, pruned to its crossing and final checkpoints."""
     run_dir = tuning / f"trial-{trial:02d}"
     threshold = TRACKS["thresholds"]["primary"][TRACKS["thresholds"]["tuning_objective"]]
@@ -311,7 +312,7 @@ def tuning_trial(tuning: Path, trial: int, crossing_steps: int, crossing_time: f
                         "final": final, "curve": {"score_mean": threshold + 1.0 if not final else 60.0}})
     (run_dir / "job.json").write_text(json.dumps({
         "job": {"job_id": run_dir.name, "engine": "pufferlib", "seed": trial, "config_args": [], "batch": 1,
-                "policy": {"hidden_size": 32, "num_layers": 4}},
+                "policy": policy or {"hidden_size": 32, "num_layers": 4}},
         "record": {"launch_wall": 1000.0, "returncode": 0, "killed_reason": None, "wall_s": 100.0}}))
     (run_dir / "evals.json").write_text(json.dumps({"protocol": TRACKS["eval"], "tuning_threshold": threshold,
                                                     "checkpoints": records}))
@@ -346,6 +347,15 @@ class SelectionTest(unittest.TestCase):
         got = verify.check_selection(self.session, self.evaluator)
         self.assertEqual((got["chosen_here"], got["chosen_there"], got["changed"]), (2, 1, True))
         self.assertEqual(got["trials"][0]["crossing_holds_here"], False)
+
+    def test_a_trial_over_amendment_10s_limit_is_left_out_of_the_check(self) -> None:
+        over = int((self.threshold + 5) * 1e6)
+        (self.session / "tuned_pufferlib.json").write_text(json.dumps({"trial": 2}))
+        tuning_trial(self.session / "tuning", 1, over, 10.0, over + 1_000_000, {"hidden_size": 1024, "num_layers": 6})
+        tuning_trial(self.session / "tuning", 2, over, 20.0, over + 1_000_000)
+        got = verify.check_selection(self.session, self.evaluator)
+        self.assertEqual((got["chosen_here"], got["chosen_there"], got["changed"]), (2, 2, False))
+        self.assertEqual([t["trial"] for t in got["trials"]], [2])
 
 
 if __name__ == "__main__":

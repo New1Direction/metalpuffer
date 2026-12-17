@@ -20,7 +20,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from runner import evaluate, jobs, select_tuned, sums  # noqa: E402
+from runner import evaluate, jobs, search, select_tuned, sums  # noqa: E402
 
 TRACKS = jobs.load_tracks()
 THRESHOLD = TRACKS["thresholds"]["primary"]["intermediate"]
@@ -265,6 +265,46 @@ class SelectionTest(unittest.TestCase):
             result = select_tuned.trial_result(run_dir, THRESHOLD)
         self.assertAlmostEqual(result["time_to_threshold_s"], 20.0)
         self.assertIsNone(result["final_score"])
+
+    def test_amendment_10s_limit_admits_networks_up_to_hidden_128_by_8_layers(self) -> None:
+        self.assertTrue(select_tuned.within_limits({"hidden_size": 128, "num_layers": 8}))
+        self.assertTrue(select_tuned.within_limits({"hidden_size": 256, "num_layers": 2}))
+        self.assertFalse(select_tuned.within_limits({"hidden_size": 512, "num_layers": 1}))
+        self.assertFalse(select_tuned.within_limits({"hidden_size": 256, "num_layers": 3}))
+
+    def tuning_session(self, tmp: str, engine: str, fastest: int, second: int) -> Path:
+        """Every planned trial, finished; `fastest` reaches the threshold first, `second` next, the rest never."""
+        session = Path(tmp) / "tuning"
+        for job in jobs.tuning_jobs(TRACKS, search.load_space(), "pufferlib"):
+            run_dir = session / job.job_id
+            write_job(run_dir, engine, job.job_id, launch=1000.0, seed=job.seed)
+            info = json.loads((run_dir / "job.json").read_text())
+            info["job"]["policy"] = dict(job.policy)
+            (run_dir / "job.json").write_text(json.dumps(info))
+            reached = {fastest: 1005.0, second: 1030.0}.get(job.seed)
+            score = THRESHOLD if reached else 1.0
+            evals = {"tuning_threshold": THRESHOLD, "checkpoints": [
+                {"file": "a", "steps": 1, "mtime": reached or 1040.0, "final": True, "curve": {"score_mean": score}}]}
+            (run_dir / "evals.json").write_text(json.dumps(evals))
+        return session
+
+    def test_a_cuda_trial_over_amendment_10s_limit_is_never_selected(self) -> None:
+        over = sorted(j.seed for j in jobs.tuning_jobs(TRACKS, search.load_space(), "pufferlib")
+                      if not select_tuned.within_limits(j.policy))
+        with tempfile.TemporaryDirectory() as tmp:
+            chosen = select_tuned.select(self.tuning_session(tmp, "pufferlib", 17, 2), "pufferlib", TRACKS,
+                                         search.load_space())
+        self.assertEqual(over, [5, 6, 7, 8, 12, 14, 17, 18, 21, 24])
+        self.assertEqual(chosen["trial"], 2)
+        self.assertEqual(chosen["excluded_over_limit"], over)
+        self.assertNotIn(17, [r["trial"] for r in chosen["ranking"]])
+
+    def test_metalpuffers_selection_is_left_as_it_was(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chosen = select_tuned.select(self.tuning_session(tmp, "metalpuffer", 17, 2), "metalpuffer", TRACKS,
+                                         search.load_space())
+        self.assertEqual(chosen["trial"], 17)
+        self.assertNotIn("excluded_over_limit", chosen)
 
     def test_the_time_to_threshold_counts_from_process_launch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
