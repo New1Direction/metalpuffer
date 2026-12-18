@@ -43,6 +43,8 @@ The plan is `bench/v2/PLAN.md`, written before any run here. This file records e
 | L2-no-vfclip | `--clamp-rewards --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm` | 5 (301–305) | 676.7 (601.6–764.2) | not scored | 5.43M | 3769–3769 MB | none | 40eeeb6 |
 | L3-no-gae-recompute | `--clamp-rewards --vf-clip-coef 4.97819614 --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm` | 5 (301–305) | 615.7 (410.3–781.0) | not scored | 5.43M | 3769–3769 MB | none | 40eeeb6 |
 | L4-linear-schedule | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --no-adv-norm` | 5 (301–305) | 601.8 (429.3–707.8) | not scored | 5.42M | 3769–3769 MB | none | 40eeeb6 |
+| L4b-base | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout --fused-train-fwd` | 12 (301–312) | 802.5 (739.4–855.1) | 800.0 (12 of 12) | 6.55M | 0–0 MB | none | 6bf1fb6 |
+| L4b-fused-bwd | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout --fused-train-fwd --fused-train-bwd` | 12 (301–312) | 819.8 (763.3–840.8) | 805.2 (12 of 12) | 6.83M | 0–0 MB | none | 6bf1fb6 |
 | L6-adamw-lr0.03 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --lr 0.03 --lr-schedule cosine --no-adv-norm` | 5 (301–305) | 91.6 (49.3–145.6) | not scored | 5.63M | 3769–3769 MB | none | 40eeeb6 |
 | P1-gate | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1` | 30 (401–430) | 800.6 (727.2–851.4) | 798.9 (30 of 30) | 5.52M | 3497–3505 MB | none | 0ea03da |
 | Q1-quiet-base | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1` | 6 (301–306) | 823.1 (788.9–839.2) | not scored | 5.47M | 0–0 MB | none | 9f14d27 |
@@ -288,3 +290,88 @@ pair of columns runs the unfused kernel's loop over them.
   SIMD group runs it the threadgroup's other seven wait. A scan that combines steps in parallel (the state
   update is a chain of affine maps) would remove most of that, but it rounds differently from the sequential
   update, so it would need the learning check instead of identical checkpoints. Not tried yet.
+
+### Step 4b: a layer's backward pass in one dispatch (`--fused-train-bwd`)
+
+A layer's backward pass was four kernels: the scan over time (which wrote the gate gradients, 192 bytes a row, to
+device memory), the input gradient and the weight gradient (which each read them back), and the reduce of the
+weight gradient's partial sums. One kernel now does the scan, both products and the bias gradient for 64 rows per
+threadgroup, with the gate gradients in threadgroup memory. **Kept:** not the same bits, inside the bounds
+PLAN.md set before the kernel existed; the learning check passes; faster by a paired interval above zero. The
+gain is less than half of what I estimated.
+
+- **Not the same bits, by design.** The scan composes each 8-step chunk's affine maps in three rounds of lane
+  shuffles, and the gradient sums add in another order. The three checks of PLAN.md's "Step 4b's check", at
+  commit 6bf1fb6:
+  1. One layer: 28 of 426,240 gate gradients differ from the unfused kernels', none by more than one half-float
+     step.
+  2. Four layers: every gradient tensor is within 1e-3 of its largest magnitude. The worst is the gradient handed
+     to the encoder at 32 steps per sequence, 4.9e-4; the weight and bias gradients are within 4.7e-5.
+  3. `./metalpuffer --test-grad`, 28 of 28 rows pass. The two new rows on the matched shape (3 layers, hidden 32)
+     give 7.994e-4 unfused and 7.991e-4 fused, against a bound of 5e-3.
+- **The first run failed check 2, and my first response to that was wrong.** The gradient handed to the encoder
+  was 1.3e-3 to 1.5e-3 off. I amended the bound for that tensor (commit 02a41c6), then looked for a cause
+  instead and found one: the kernel kept the highway's share of the input gradient in a register, and fast math
+  dropped its rounding to half, which the unfused kernels perform by storing it. A quarter of every layer's
+  outputs were one half-float step off. The kernel now keeps the half's bits (through an exclusive-or with a
+  zero the compiler cannot see), the bias gradient sums gate gradients before their rounding as the unfused scan
+  does, and the amendment is withdrawn. PLAN.md has the record. No gradient-test, learning or speed result
+  existed at either point.
+- **Learning check: passes.** Seeds 301–312, saved and scored by the evaluator:
+
+| Row | Evaluator score, each seed | Mean |
+|---|---|---|
+| L4b-base (Phase 1's flags, `--fused-rollout --fused-train-fwd`) | 826, 840, 801, 832, 768, 821, 786, 811, 771, 766, 857, 721 | 800.0 |
+| L4b-fused-bwd (adds `--fused-train-bwd`) | 819, 789, 832, 857, 827, 721, 818, 783, 774, 832, 802, 808 | 805.2 |
+
+  Paired by seed: +5.2, 95% t interval −30.2 to +40.6, bootstrap interval −27.8 to +33.1, sign-flip p = 0.75
+  (`python3 bench/v2/ablate.py compare --base L4b-base --option L4b-fused-bwd --learning-check` prints
+  `LEARNING CHECK: PASS`). Twelve seeds cannot show that a difference under about 30 points is absent. The base
+  row's score is the same as `C12-winner`'s on each of the 12 seeds, as it should be: its two flags are
+  bit-identical.
+- **Speed, exploratory** (the same 24 runs; the cross-platform benchmark's scoring ran beside them on six CPU
+  processes; swap 0 MB):
+
+| Row | Steps/s, seeds 301–312 | Median |
+|---|---|---|
+| L4b-base | 6.607M, 6.620M, 6.593M, 6.593M, 6.416M, 6.324M, 6.351M, 6.325M, 6.324M, 6.504M, 6.610M, 6.625M | 6.55M |
+| L4b-fused-bwd | 7.019M, 7.010M, 6.987M, 6.671M, 6.632M, 6.618M, 6.625M, 6.628M, 6.634M, 7.012M, 7.016M, 7.006M | 6.83M |
+
+  Paired by seed: +0.330M steps/s (+5.1%), 95% t interval +0.260M to +0.401M, bootstrap interval +0.258M to
+  +0.381M, sign-flip p = 0.0005 (`… compare --base L4b-base --option L4b-fused-bwd --metric sps`). Run with
+  `bench/v2/pair.sh L4b-base L4b-fused-bwd 301 312 --save -- --fused-rollout --fused-train-fwd --
+  --fused-rollout --fused-train-fwd --fused-train-bwd`.
+- **Why the gain is small.** `MP_PROFILE_KERNELS` (exploratory): the kernel and its reduce take 7.64 ms of GPU
+  time per iteration, against 8.79 ms for the kernels they replace (scan 3.85, input gradient 2.88, weight
+  gradient 2.07). I had estimated about 4.5 ms by counting the products' arithmetic and the bytes read. Timing
+  the kernel with parts removed (exploratory; one profiled run each, in a copy of the sources; removals do not
+  add up, because the GPU overlaps work) shows what that count missed:
+
+| Removed from the kernel | ms per iteration |
+|---|---|
+| nothing | 7.62 to 7.67 |
+| the reduce of the partial sums | 7.33 |
+| the input-gradient product | 7.23 |
+| the weight-gradient product | 6.63 |
+| both products | 6.65 |
+| the loads of the layer's activations from device memory | 6.32 |
+| both products and those loads | 4.57 to 4.88 |
+| those, and the barriers | 3.98 |
+| those, and the copy of the weights into threadgroup memory | 4.20 |
+| products, loads, barriers, weight copy, scan shuffles, every write | 2.60 |
+| the same, and the gates' exponentials | 1.97 |
+| the same, and the first phase's arithmetic (gates and scan maps) | 1.06 |
+| the same, and the second phase's arithmetic (carry, gate gradients) | 1.53 |
+| the same, and the output's arithmetic | 2.22 |
+| everything: an empty kernel and the reduce | 0.21 to 0.30 |
+
+  The two products are 6.4 billion floating-point operations an iteration (calculated) and cost 1.0 ms when
+  removed alone, 1.4 to 1.7 ms once the loads are gone. The arithmetic done one element at a time (gates, their
+  gradients, the scan's maps) is about 3 ms: far fewer operations than the products, at a higher cost. My reading,
+  not measured: a SIMD group's matrix product does 512 multiply-adds in one operation, and everything else does
+  32. The loads are 1.3 to 2.1 ms, the barriers about 0.6, the weights' copy about 0.4, the reduce 0.3. So
+  counting operations and bytes overstates what fusing can win here: the per-element work is the larger share,
+  and the unfused scan kernel (3.85 ms) does the same per-element work.
+- **Two probes that did not help.** Fewer, larger threadgroups: 7.69 ms with 64 and 8.28 ms with 32, against
+  7.62 with 128. Taking the previous step's state from the neighbouring lane by a shuffle instead of loading it:
+  10.72 ms; I do not know why, and it is not kept.
