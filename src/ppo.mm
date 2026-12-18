@@ -1159,6 +1159,122 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             return;
         }
 
+        // ULTRA-FAST SINGLE-ENCODER MINGRU FUSED GPU ROLLOUT (--fused-rollout):
+        // Encodes copy_from_prev + h0_saved + ALL T steps (mingru_fused_rollout_sample_h32_f16 -> EnvStep)
+        // + optional Bootstrap inside ONE SINGLE MTLComputeCommandEncoder (eliminating 66 encoder teardowns
+        // and the 131,072-thread heads_sample_rollout_f16 kernel).
+        bool all_mingru_fused = use_fp16 && !net.is_mlp() && !has_frontend && !has_cobs &&
+                                net.fused_rollout && net.can_fuse_rollout() &&
+                                (!self_play || (opp_cur->fused_rollout && opp_cur->can_fuse_rollout()));
+        for (uint32_t p = 1; p < num_pols; ++p) {
+            all_mingru_fused = all_mingru_fused && nets[p].fused_rollout && nets[p].can_fuse_rollout();
+        }
+        if (all_mingru_fused) {
+            const uint32_t nslices = self_play ? 2u : (multi_pol ? num_pols : 1u);
+            const bool concurrent = !prof_on && (nslices > 1u);
+            id<MTLComputeCommandEncoder> enc = prof_on ? nil
+                : (concurrent ? [cmd computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]
+                              : [cmd computeCommandEncoder]);
+            auto barrier = [&]() { if (concurrent) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers]; };
+            if (self_play) {
+                prof_switch(enc, cmd, "opp_sync");
+                opp_cur->encode_sync_weights_to_fp16(enc);
+            }
+            if (copy_from_prev) {
+                prof_switch(enc, cmd, "rollout_copy");
+                uint32_t obs_cnt = B * slot_obs_cols;
+                [enc setBuffer:prev_sl.obs.buf offset:prev_sl.obs.offset_bytes + T * step_obs_bytes atIndex:0];
+                [enc setBuffer:sl.obs.buf      offset:sl.obs.offset_bytes                           atIndex:1];
+                [enc setBytes:&obs_cnt length:sizeof(obs_cnt) atIndex:2];
+                dispatch_1d(enc, pso_copy_f16, obs_cnt);
+
+                uint32_t dn_cnt = B;
+                [enc setBuffer:prev_sl.dones.buf offset:prev_sl.dones.offset_bytes + T * B * sizeof(float) atIndex:0];
+                [enc setBuffer:sl.dones.buf      offset:sl.dones.offset_bytes                              atIndex:1];
+                [enc setBytes:&dn_cnt length:sizeof(dn_cnt) atIndex:2];
+                dispatch_1d(enc, pso_copy_f32, dn_cnt);
+
+                if (has_mask) {
+                    uint32_t m_cnt = B * O;
+                    [enc setBuffer:prev_sl.masks.buf offset:prev_sl.masks.offset_bytes + T * step_mask_bytes atIndex:0];
+                    [enc setBuffer:sl.masks.buf      offset:sl.masks.offset_bytes                            atIndex:1];
+                    [enc setBytes:&m_cnt length:sizeof(m_cnt) atIndex:2];
+                    dispatch_1d(enc, pso_copy_u8, m_cnt);
+                }
+            }
+            {
+                if (!copy_from_prev) prof_switch(enc, cmd, "rollout_copy");
+                uint32_t h_cnt = L * B * H;
+                [enc setBuffer:h_state.buf     offset:h_state.offset_bytes     atIndex:0];
+                [enc setBuffer:sl.h0_saved.buf offset:sl.h0_saved.offset_bytes atIndex:1];
+                [enc setBytes:&h_cnt length:sizeof(h_cnt) atIndex:2];
+                dispatch_1d(enc, pso_copy_f16, h_cnt);
+            }
+
+            for (uint32_t t = 0; t < T; ++t) {
+                barrier();
+                const size_t tb_f32_off      = static_cast<size_t>(t) * B * sizeof(float);
+                const size_t tb_act_off      = static_cast<size_t>(t) * B * act_stride * sizeof(uint32_t);
+                const size_t tb_mask_off     = static_cast<size_t>(t) * step_mask_bytes;
+                const size_t next_tb_f32_off = static_cast<size_t>(t + 1u) * B * sizeof(float);
+
+                for (uint32_t sl_i = 0; sl_i < nslices; ++sl_i) {
+                    const PufferNet& pnet = (self_play && sl_i == 1u) ? *opp_cur : nets[sl_i];
+                    const size_t elem_off = static_cast<size_t>(sl_i) * rollout_batch;
+                    const size_t raw_off  = sl.obs.offset_bytes + t * step_obs_bytes +
+                                            ((nslices > 1u) ? (static_cast<size_t>(sl_i) * slice_obs_bytes) : 0u);
+                    prof_switch(enc, cmd, (self_play && sl_i == 1u) ? "rollout_opp" : "roll_body");
+                    pnet.encode_rollout_mingru_fused_sample(
+                        enc,
+                        sl.obs.buf,      raw_off,
+                        sl.dones.buf,    sl.dones.offset_bytes + tb_f32_off + elem_off * sizeof(float),
+                        h_state.buf,     h_state.offset_bytes + sl_i * slice_h_bytes, h_layer_stride,
+                        h_state.buf,     h_state.offset_bytes + sl_i * slice_h_bytes,
+                        policy_rngs.buf, policy_rngs.offset_bytes + elem_off * sizeof(Pcg32),
+                        sl.actions.buf,  sl.actions.offset_bytes  + tb_act_off + elem_off * act_stride * sizeof(uint32_t),
+                        sl.logprobs.buf, sl.logprobs.offset_bytes + tb_f32_off + elem_off * sizeof(float),
+                        sl.values.buf,   sl.values.offset_bytes   + tb_f32_off + elem_off * sizeof(float),
+                        sl.masks.buf,    sl.masks.offset_bytes    + tb_mask_off + elem_off * mask_cols,
+                        pnet.has_obs_rms, has_mask, false
+                    );
+                }
+                barrier();
+                prof_switch(enc, cmd, "env_step");
+                [enc setBuffer:env_states.buf    offset:env_states.offset_bytes                             atIndex:0];
+                [enc setBuffer:sl.actions.buf    offset:sl.actions.offset_bytes + tb_act_off                atIndex:1];
+                [enc setBuffer:sl.obs.buf        offset:sl.obs.offset_bytes + (t + 1u) * step_obs_bytes     atIndex:2];
+                [enc setBuffer:sl.rewards.buf    offset:sl.rewards.offset_bytes + tb_f32_off                atIndex:3];
+                [enc setBuffer:sl.dones.buf      offset:sl.dones.offset_bytes + next_tb_f32_off             atIndex:4];
+                [enc setBuffer:stats_tensor.buf  offset:stats_tensor.offset_bytes                           atIndex:5];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:6];
+                [enc setBuffer:sl.masks.buf      offset:sl.masks.offset_bytes + (t + 1u) * step_mask_bytes  atIndex:7];
+                [enc setBuffer:sl.critic_obs.buf offset:sl.critic_obs.offset_bytes + (t + 1u) * step_cobs_bytes atIndex:8];
+                dispatch_1d(enc, lenv.pso_env_step, gpu_step_threads);
+            }
+
+            if (!cfg.gae_recompute) {
+                barrier();
+                prof_switch(enc, cmd, "rollout_boot");
+                for (uint32_t pol = 0; pol < num_pols; ++pol) {
+                    const PufferNet& pnet = nets[pol];
+                    const size_t elem_off = static_cast<size_t>(pol) * rollout_batch;
+                    const size_t raw_off  = sl.obs.offset_bytes + T * step_obs_bytes +
+                                            ((nslices > 1u) ? (static_cast<size_t>(pol) * slice_obs_bytes) : 0u);
+                    pnet.encode_rollout_mingru_fused_boot(
+                        enc,
+                        sl.obs.buf,        raw_off,
+                        sl.dones.buf,      sl.dones.offset_bytes + (static_cast<size_t>(T) * B + elem_off) * sizeof(float),
+                        h_state.buf,       h_state.offset_bytes + pol * slice_h_bytes, h_layer_stride,
+                        h_boot.buf,        h_boot.offset_bytes  + pol * slice_h_bytes,
+                        sl.last_value.buf, sl.last_value.offset_bytes + elem_off * sizeof(float),
+                        pnet.has_obs_rms
+                    );
+                }
+            }
+            [enc endEncoding];
+            return;
+        }
+
         {
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             if (self_play && use_fp16) opp_cur->encode_sync_weights_to_fp16(enc);
@@ -1284,8 +1400,8 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             }
         }
 
-        // Bootstrap value on (obs[T], dones[T]) for all learner policy slices
-        for (uint32_t pol = 0; pol < num_pols; ++pol) {
+        // Bootstrap value on (obs[T], dones[T]) for all learner policy slices (unused under --gae-recompute)
+        for (uint32_t pol = 0; !cfg.gae_recompute && pol < num_pols; ++pol) {
             const int sl_arg = (self_play || multi_pol) ? static_cast<int>(pol) : -1;
             const size_t elem_off = static_cast<size_t>(pol) * rollout_batch;
             if (has_cobs) {
@@ -1521,6 +1637,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     }
 
     auto encode_gae = [&](id<MTLCommandBuffer> cmd, uint32_t slot_idx) {
+        if (cfg.gae_recompute && !rnd.enabled) return;
         RolloutSlot& sl = slots[slot_idx];
         id<MTLComputeCommandEncoder> enc = prof_on ? nil : [cmd computeCommandEncoder];
         prof_switch(enc, cmd, "gae");
@@ -1853,7 +1970,8 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     adam_steps[pol] += 1ULL;
                     const uint32_t m_idx = pol * total_updates_per_iter + e * cfg.num_minibatches + mbi;
                     const size_t metrics_off = met_t.offset_bytes + static_cast<size_t>(m_idx) * sizeof(PpoMetricsBuf);
-                    const GatherParams gp{T, B, MB, obs_dim, obs_dim_pad, H, L, mbi * MB, act_stride, use_rms ? 1u : 0u, O, 0u};
+                    const GatherParams gp{T, B, MB, obs_dim, obs_dim_pad, H, L, mbi * MB, act_stride, use_rms ? 1u : 0u, O,
+                                          cfg.gae_recompute ? 1u : 0u};
 
                     {
                         id<MTLComputeCommandEncoder> enc = prof_on ? kprof.encoder(cmd, "mb_gather") : [cmd computeCommandEncoder];

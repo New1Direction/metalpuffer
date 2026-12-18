@@ -213,8 +213,10 @@ kernel void gather_minibatch_scalars(
     lp_dst[tid]  = lp_src[src_idx];
     val_dst[tid] = val_src[src_idx];
     dn_dst[tid]  = dn_src[src_idx];
-    adv_dst[tid] = adv_src[src_idx];
-    ret_dst[tid] = ret_src[src_idx];
+    if (p.skip_adv_ret == 0u) {
+        adv_dst[tid] = adv_src[src_idx];
+        ret_dst[tid] = ret_src[src_idx];
+    }
 }
 
 kernel void gather_minibatch_h0(

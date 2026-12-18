@@ -8,52 +8,207 @@ static inline float2 fz_sigmoid2(float2 x) {
     return 1.0f / (1.0f + exp(-x));
 }
 
-// ============================================================================
-// MinGRU rollout body, hidden size 32: encoder and every MinGRU + highway layer for 64 envs per threadgroup, in
-// one dispatch. The layer inputs stay in threadgroup memory; only the recurrent state and the last layer's
-// output go to device memory. It replaces 1 + 2 * layers dispatches of 4,096 rows each, whose cost was the
-// dispatches themselves, not their arithmetic.
-//
-// The arithmetic repeats the unfused kernels step for step (sgm_64x64_bias_silu_f16, sgm_64x64_linear_f16,
-// mingru_highway_step_fwd_f16): the same 8-wide accumulation order, the projection rounded to half before the
-// bias is added, the same rounding of the state and the output.
-//
-// Threadgroup: 256 threads, 8 simdgroups. Simdgroup s owns envs m0 + 8s .. m0 + 8s + 7 and every column.
-// Threadgroup memory, 11,520 bytes:
-//   sX [64][36] half   the layer input, updated in place
-//   sW [96][36] half   the layer's weights; for the encoder it holds an obs block [64][36] and a weight block
-//                      [32][36]
-// ============================================================================
-kernel void mingru_fused_rollout_h32_f16(
-    device const half*          obs         [[buffer(0)]],
-    device const half*          weights_f16 [[buffer(1)]],
-    device const float*         weights_f32 [[buffer(2)]],
-    device const float*         done        [[buffer(3)]],
-    device const half*          h_prev      [[buffer(4)]],
-    device half*                h_new       [[buffer(5)]],
-    device half*                x_out       [[buffer(6)]],
-    constant FusedMinGRUParams& fp          [[buffer(7)]],
-    uint tgid [[threadgroup_position_in_grid]],
-    uint sgid [[simdgroup_index_in_threadgroup]],
-    uint lid  [[thread_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]
-) {
-    const uint B  = fp.B;
-    const uint m0 = tgid * 64u;
-    if (m0 >= B) return;
+static inline float fz_symexp(float x) {
+    return copysign(exp(min(fabs(x), 20.0f)) - 1.0f, x);
+}
 
-    // This thread's place in an 8x8 accumulator: row fr_r, columns fr_c and fr_c + 1.
+static inline half4 fz_load_obs4(
+    device const half*  obs,
+    device const float* rms_mean,
+    device const float* rms_inv_std,
+    uint gr, uint gc, uint B, uint obs_dim, uint K, uint use_obs_rms
+) {
+    if (gr >= B || gc >= K) return half4(0.0h);
+    half4 raw = *(device const half4*)(obs + (size_t)gr * K + gc);
+    if (use_obs_rms == 0u) return raw;
+    float4 v = float4(raw);
+    float4 out = float4(0.0f);
+    if (gc + 0u < obs_dim) out.x = clamp((v.x - rms_mean[gc + 0u]) * rms_inv_std[gc + 0u], -10.0f, 10.0f);
+    if (gc + 1u < obs_dim) out.y = clamp((v.y - rms_mean[gc + 1u]) * rms_inv_std[gc + 1u], -10.0f, 10.0f);
+    if (gc + 2u < obs_dim) out.z = clamp((v.z - rms_mean[gc + 2u]) * rms_inv_std[gc + 2u], -10.0f, 10.0f);
+    if (gc + 3u < obs_dim) out.w = clamp((v.w - rms_mean[gc + 3u]) * rms_inv_std[gc + 3u], -10.0f, 10.0f);
+    return half4(out);
+}
+
+static inline void fz_sample_from_head_outputs(
+    thread const float*    head_out,
+    device const float*    log_std_buf,
+    device const uint8_t*  action_masks,
+    device Pcg32*          rngs,
+    device void*           actions_raw,
+    device float*          logprobs,
+    device float*          values,
+    float                  val,
+    uint                   b,
+    constant SampleParams& p
+) {
+    Pcg32 rng = rngs[b];
+    if (mp_is_continuous(p.action_type)) {
+        uint D = p.action_branches;
+        bool squashed = (p.action_type == ACT_CONTINUOUS_TANH);
+        device float* act_f = (device float*)actions_raw + b * D;
+        float total_lp = 0.0f;
+        const float half_log_2pi = 0.9189385332f;
+        for (uint d = 0u; d < D; ++d) {
+            float mu = head_out[d];
+            float ls = clamp(log_std_buf[d], -4.0f, 1.5f);
+            float std_v = exp(ls);
+            float z = 0.0f;
+            if (p.deterministic == 0u) {
+                float u1 = max(pcg32_uniform(&rng), 1e-7f);
+                float u2 = pcg32_uniform(&rng);
+                z = sqrt(-2.0f * log(u1)) * cos(6.28318530718f * u2);
+            }
+            float pre_a = mu + std_v * z;
+            if (squashed) {
+                pre_a = clamp(pre_a, -5.0f, 5.0f);
+                float a = tanh(pre_a);
+                float u_eff = (pre_a - mu) / std_v;
+                float ax = fabs(pre_a);
+                float log_det = 2.0f * (0.69314718056f - ax - log(1.0f + exp(-2.0f * ax)));
+                act_f[d] = a;
+                total_lp += -0.5f * u_eff * u_eff - ls - half_log_2pi - log_det;
+            } else {
+                act_f[d] = pre_a;
+                total_lp += -0.5f * z * z - ls - half_log_2pi;
+            }
+        }
+        rngs[b] = rng;
+        logprobs[b] = total_lp;
+        if (p.skip_value == 0u) values[b] = val;
+    } else {
+        uint K = p.action_branches;
+        uint O = p.actor_out_dim;
+        device int32_t* act_i = (device int32_t*)actions_raw + b * K;
+        uint off = 0u;
+        float total_lp = 0.0f;
+        for (uint br = 0u; br < K; ++br) {
+            uint bs = p.branch_sizes[br];
+            bool any_legal = false;
+            if (p.use_action_mask != 0u) {
+                for (uint a = 0u; a < bs; ++a) {
+                    if (action_masks[b * O + off + a] != 0u) { any_legal = true; break; }
+                }
+            }
+            bool apply_mask = (p.use_action_mask != 0u) && any_legal;
+
+            float max_l = -1e30f;
+            uint argmax = 0u;
+            for (uint a = 0u; a < bs; ++a) {
+                if (apply_mask && action_masks[b * O + off + a] == 0u) continue;
+                float v = head_out[off + a];
+                if (v > max_l) { max_l = v; argmax = a; }
+            }
+            float sum_e = 0.0f;
+            float probs[MAX_ACT_HEAD_DIM];
+            for (uint a = 0u; a < bs; ++a) {
+                bool legal = !apply_mask || (action_masks[b * O + off + a] != 0u);
+                float e = legal ? exp(head_out[off + a] - max_l) : 0.0f;
+                probs[a] = e;
+                sum_e += e;
+            }
+            float lse = max_l + log(sum_e);
+            uint chosen = argmax;
+            if (p.deterministic == 0u) {
+                float inv_s = 1.0f / sum_e;
+                float u = pcg32_uniform(&rng);
+                float cdf = 0.0f;
+                for (uint a = 0u; a < bs; ++a) {
+                    if (probs[a] <= 0.0f) continue;
+                    cdf += probs[a] * inv_s;
+                    if (u < cdf) { chosen = a; break; }
+                }
+            }
+            act_i[br] = (int32_t)chosen;
+            total_lp += head_out[off + chosen] - lse;
+            off += bs;
+        }
+        rngs[b] = rng;
+        logprobs[b] = total_lp;
+        if (p.skip_value == 0u) values[b] = val;
+    }
+}
+
+// Pure scalar-register discrete categorical sampler for O <= 4 unmasked actions: zero thread-local arrays, bit-exact
+// with sample_from_head_outputs.
+static inline void fz_sample_discrete4(
+    float h0, float h1, float h2, float h3, float val, uint b, uint O,
+    constant SampleParams& p,
+    device Pcg32*          rngs,
+    device int32_t*        actions,
+    device float*          logprobs,
+    device float*          values
+) {
+    Pcg32 rng = rngs[b];
+    float max_l = h0;
+    uint argmax = 0u;
+    if (O > 1u && h1 > max_l) { max_l = h1; argmax = 1u; }
+    if (O > 2u && h2 > max_l) { max_l = h2; argmax = 2u; }
+    if (O > 3u && h3 > max_l) { max_l = h3; argmax = 3u; }
+
+    const float e0 = exp(h0 - max_l);
+    const float e1 = (O > 1u) ? exp(h1 - max_l) : 0.0f;
+    const float e2 = (O > 2u) ? exp(h2 - max_l) : 0.0f;
+    const float e3 = (O > 3u) ? exp(h3 - max_l) : 0.0f;
+
+    float sum_e = e0;
+    if (O > 1u) sum_e += e1;
+    if (O > 2u) sum_e += e2;
+    if (O > 3u) sum_e += e3;
+
+    const float lse = max_l + log(sum_e);
+    uint chosen = argmax;
+    if (p.deterministic == 0u) {
+        const float inv_s = 1.0f / sum_e;
+        const float u = pcg32_uniform(&rng);
+        float cdf = e0 * inv_s;
+        if (u < cdf) {
+            chosen = 0u;
+        } else if (O > 1u) {
+            cdf += e1 * inv_s;
+            if (u < cdf) {
+                chosen = 1u;
+            } else if (O > 2u) {
+                cdf += e2 * inv_s;
+                if (u < cdf) {
+                    chosen = 2u;
+                } else if (O > 3u) {
+                    cdf += e3 * inv_s;
+                    if (u < cdf) chosen = 3u;
+                }
+            }
+        }
+    }
+    const float chosen_h = (chosen == 0u) ? h0 : ((chosen == 1u) ? h1 : ((chosen == 2u) ? h2 : h3));
+    actions[b] = (int32_t)chosen;
+    rngs[b] = rng;
+    logprobs[b] = chosen_h - lse;
+    if (p.skip_value == 0u) values[b] = val;
+}
+
+static inline void mingru_fused_rollout_trunk_h32_f16(
+    device const half*          obs,
+    device const half*          weights_f16,
+    device const float*         weights_f32,
+    device const float*         done,
+    device const half*          h_prev,
+    device half*                h_new,
+    device half*                x_out,
+    device const float*         rms_mean,
+    device const float*         rms_inv_std,
+    constant FusedMinGRUParams& fp,
+    threadgroup half*           sX,
+    threadgroup half*           sW,
+    uint m0, uint sgid, uint lid, uint lane, bool write_x_out, bool allow_obs_rms
+) {
+    const uint B    = fp.B;
     const uint fq   = lane >> 2;
     const uint fr_r = (fq & 4u) + ((lane >> 1) & 3u);
     const uint fr_c = ((fq & 2u) << 1) + ((lane & 1u) << 1);
     const uint row  = sgid * 8u + fr_r;
     const uint b    = m0 + row;
 
-    threadgroup float4 sBuf4[720];
-    threadgroup half*  sX  = (threadgroup half*)sBuf4;
-    threadgroup half*  sW  = (threadgroup half*)(sBuf4 + 288);
-    threadgroup half*  sWe = sW + 64u * 36u;
-
+    threadgroup half* sWe = sW + 64u * 36u;
     simdgroup_float8x8 acc[12];
 
     // 1. Encoder: sX[64, 32] = SiLU(obs[m0 .. m0 + 63, :] @ W_enc^T + b_enc)
@@ -67,7 +222,8 @@ kernel void mingru_fused_rollout_h32_f16(
                 const uint gc = k0 + (idx & 7u) * 4u;
                 const uint gr = m0 + r;
                 *(threadgroup half4*)(sW + r * 36u + (idx & 7u) * 4u) =
-                    (gr < B && gc < K) ? *(device const half4*)(obs + (size_t)gr * K + gc) : half4(0.0h);
+                    fz_load_obs4(obs, rms_mean, rms_inv_std, gr, gc, B, fp.obs_dim, K,
+                                 allow_obs_rms ? fp.use_obs_rms : 0u);
             }
             {
                 const uint r  = lid >> 3;
@@ -107,6 +263,7 @@ kernel void mingru_fused_rollout_h32_f16(
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);  // the weights, and the last layer's writes to sX
 
+        #pragma unroll
         for (uint kk = 0u; kk < 32u; kk += 8u) {
             simdgroup_half8x8 af;
             simdgroup_load(af, sX + (sgid * 8u) * 36u + kk, 36u);
@@ -137,9 +294,157 @@ kernel void mingru_fused_rollout_h32_f16(
             *(threadgroup half2*)(sX + row * 36u + c) = x_new;
             if (b < B) {
                 *(device half2*)(h_new + h_base + c) = half2(h_val);
-                if (last) *(device half2*)(x_out + (size_t)b * 32u + c) = x_new;
+                if (last && write_x_out) *(device half2*)(x_out + (size_t)b * 32u + c) = x_new;
             }
         }
+    }
+}
+
+// ============================================================================
+// MinGRU rollout body, hidden size 32: encoder and every MinGRU + highway layer for 64 envs per threadgroup, in
+// one dispatch.
+// ============================================================================
+kernel void mingru_fused_rollout_h32_f16(
+    device const half*          obs         [[buffer(0)]],
+    device const half*          weights_f16 [[buffer(1)]],
+    device const float*         weights_f32 [[buffer(2)]],
+    device const float*         done        [[buffer(3)]],
+    device const half*          h_prev      [[buffer(4)]],
+    device half*                h_new       [[buffer(5)]],
+    device half*                x_out       [[buffer(6)]],
+    constant FusedMinGRUParams& fp          [[buffer(7)]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint sgid [[simdgroup_index_in_threadgroup]],
+    uint lid  [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    const uint m0 = tgid * 64u;
+    if (m0 >= fp.B) return;
+
+    threadgroup float4 sBuf4[720];
+    threadgroup half*  sX = (threadgroup half*)sBuf4;
+    threadgroup half*  sW = (threadgroup half*)(sBuf4 + 288);
+
+    mingru_fused_rollout_trunk_h32_f16(obs, weights_f16, weights_f32, done, h_prev, h_new, x_out, nullptr, nullptr,
+                                       fp, sX, sW, m0, sgid, lid, lane, true, false);
+}
+
+// ============================================================================
+// MinGRU rollout body + Actor/Critic heads + PCG32 sampling (or Critic bootstrap) in ONE dispatch.
+// Eliminates r_buf_a DRAM writes/reads and replaces the 131,072-thread heads_sample_rollout_f16 kernel with an
+// in-SRAM epilogue that matches its simd_sum reduction order and sampling bit for bit, executing 8 envs in parallel
+// across lanes 0..7 of each simdgroup.
+// ============================================================================
+kernel void mingru_fused_rollout_sample_h32_f16(
+    device const half*          obs          [[buffer(0)]],
+    device const half*          weights_f16  [[buffer(1)]],
+    device const float*         weights_f32  [[buffer(2)]],
+    device const float*         done         [[buffer(3)]],
+    device const half*          h_prev       [[buffer(4)]],
+    device half*                h_new        [[buffer(5)]],
+    device const float*         rms_mean     [[buffer(6)]],
+    device const float*         rms_inv_std  [[buffer(7)]],
+    device Pcg32*               rngs         [[buffer(8)]],
+    device void*                actions      [[buffer(9)]],
+    device float*               logprobs     [[buffer(10)]],
+    device float*               values       [[buffer(11)]],
+    device const uint8_t*       action_masks [[buffer(12)]],
+    constant FusedMinGRUParams& fp           [[buffer(13)]],
+    constant SampleParams&      sp           [[buffer(14)]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint sgid [[simdgroup_index_in_threadgroup]],
+    uint lid  [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    const uint B  = fp.B;
+    const uint m0 = tgid * 64u;
+    if (m0 >= B) return;
+
+    threadgroup float4 sBuf4[720];
+    threadgroup half*  sX = (threadgroup half*)sBuf4;
+    threadgroup half*  sW = (threadgroup half*)(sBuf4 + 288);
+
+    mingru_fused_rollout_trunk_h32_f16(obs, weights_f16, weights_f32, done, h_prev, h_new, nullptr, rms_mean,
+                                       rms_inv_std, fp, sX, sW, m0, sgid, lid, lane, false, true);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // 3. Actor & Critic Heads + PCG32 Sample (or Critic Bootstrap) directly from sX!
+    const float wc = float((weights_f16 + fp.w_crt_off)[lane]);
+    const float bc = weights_f32[fp.b_crt_off];
+    const uint  eb = m0 + sgid * 8u + lane;
+
+    if (fp.boot_only != 0u) {
+        float my_val = 0.0f;
+        for (uint r = 0u; r < 8u; ++r) {
+            const float xv = float(sX[(sgid * 8u + r) * 36u + lane]);
+            const float sv = simd_sum(xv * wc) + bc;
+            if (lane == r) my_val = sv;
+        }
+        if (lane < 8u && eb < B) {
+            if (sp.use_symlog != 0u) my_val = fz_symexp(my_val);
+            values[eb] = my_val;
+        }
+        return;
+    }
+
+    const uint O = sp.actor_out_dim;
+    device const half*  W_act = weights_f16 + fp.w_act_off;
+    device const float* b_act = weights_f32 + fp.b_act_off;
+
+    if (O <= 4u && !mp_is_continuous(sp.action_type) && sp.action_branches == 1u && sp.use_action_mask == 0u) {
+        const float wa0 = (0u < O) ? float(W_act[0u * 32u + lane]) : 0.0f;
+        const float wa1 = (1u < O) ? float(W_act[1u * 32u + lane]) : 0.0f;
+        const float wa2 = (2u < O) ? float(W_act[2u * 32u + lane]) : 0.0f;
+        const float wa3 = (3u < O) ? float(W_act[3u * 32u + lane]) : 0.0f;
+        const float ba0 = (0u < O) ? b_act[0u] : 0.0f;
+        const float ba1 = (1u < O) ? b_act[1u] : 0.0f;
+        const float ba2 = (2u < O) ? b_act[2u] : 0.0f;
+        const float ba3 = (3u < O) ? b_act[3u] : 0.0f;
+
+        float my_val = 0.0f, h0 = 0.0f, h1 = 0.0f, h2 = 0.0f, h3 = 0.0f;
+        for (uint r = 0u; r < 8u; ++r) {
+            const float xv = float(sX[(sgid * 8u + r) * 36u + lane]);
+            const float sv = simd_sum(xv * wc) + bc;
+            const float s0 = simd_sum(xv * wa0) + ba0;
+            const float s1 = (1u < O) ? (simd_sum(xv * wa1) + ba1) : 0.0f;
+            const float s2 = (2u < O) ? (simd_sum(xv * wa2) + ba2) : 0.0f;
+            const float s3 = (3u < O) ? (simd_sum(xv * wa3) + ba3) : 0.0f;
+            if (lane == r) {
+                my_val = sv;
+                h0 = s0; h1 = s1; h2 = s2; h3 = s3;
+            }
+        }
+        if (lane < 8u && eb < B) {
+            if (sp.use_symlog != 0u) my_val = fz_symexp(my_val);
+            fz_sample_discrete4(h0, h1, h2, h3, my_val, eb, O, sp, rngs, (device int32_t*)actions, logprobs, values);
+        }
+        return;
+    }
+
+    float my_val = 0.0f;
+    for (uint r = 0u; r < 8u; ++r) {
+        const float xv = float(sX[(sgid * 8u + r) * 36u + lane]);
+        const float sv = simd_sum(xv * wc) + bc;
+        if (lane == r) my_val = sv;
+    }
+    if (sp.use_symlog != 0u) my_val = fz_symexp(my_val);
+
+    float my_head[MAX_ACT_HEAD_DIM];
+    for (uint c0 = 0u; c0 < O; c0 += 8u) {
+        const uint cnt = min(8u, O - c0);
+        float wa[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        for (uint j = 0u; j < cnt; ++j) wa[j] = float(W_act[(c0 + j) * 32u + lane]);
+        for (uint r = 0u; r < 8u; ++r) {
+            const float xv = float(sX[(sgid * 8u + r) * 36u + lane]);
+            for (uint j = 0u; j < cnt; ++j) {
+                const float sa = simd_sum(xv * wa[j]) + b_act[c0 + j];
+                if (lane == r) my_head[c0 + j] = sa;
+            }
+        }
+    }
+    if (lane < 8u && eb < B) {
+        fz_sample_from_head_outputs(my_head, weights_f32 + fp.log_std_off, action_masks, rngs, actions, logprobs,
+                                    values, my_val, eb, sp);
     }
 }
 

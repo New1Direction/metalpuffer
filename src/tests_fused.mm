@@ -511,4 +511,103 @@ bool test_fused_rollout(const MetalCtx& ctx) {
     return report("fused_rollout", live && one_dispatch && x_diff.differing == 0 && h_diff.differing == 0, detail);
 }
 
+// --fused-rollout with inline heads + PCG32 sample / critic bootstrap: one dispatch gives the exact same actions,
+// logprobs, values, RNG state, recurrent state and bootstrap values as the unfused body + heads_sample + critic_boot.
+bool test_fused_rollout_sample(const MetalCtx& ctx) {
+    RolloutCase c(ctx);
+    Pcg32 host_rng;
+    pcg32_seed(&host_rng, 20261218ULL, 99ULL);
+    for (uint32_t a = 0; a < RolloutCase::O; ++a) c.net.b_actor.host_ptr[a] = (pcg32_uniform(&host_rng) * 2.0f - 1.0f) * 0.5f;
+    c.net.b_critic.host_ptr[0] = (pcg32_uniform(&host_rng) * 2.0f - 1.0f) * 0.5f;
+    c.net.sync_weights_to_fp16(ctx);
+
+    constexpr uint32_t B = RolloutCase::B;
+    Arena io;
+    Tensor rng_ref, rng_fuz, act_ref, act_fuz, lp_ref, lp_fuz, val_ref, val_fuz, boot_ref, boot_fuz, mask_t;
+    io.reg(rng_ref,  {B, 4u});
+    io.reg(rng_fuz,  {B, 4u});
+    io.reg(act_ref,  {B});
+    io.reg(act_fuz,  {B});
+    io.reg(lp_ref,   {B});
+    io.reg(lp_fuz,   {B});
+    io.reg(val_ref,  {B});
+    io.reg(val_fuz,  {B});
+    io.reg(boot_ref, {B});
+    io.reg(boot_fuz, {B});
+    io.reg(mask_t,   {B});
+    io.finalize(ctx.device, "fused_rollout_sample");
+
+    Pcg32* r0 = reinterpret_cast<Pcg32*>(rng_ref.host_ptr);
+    Pcg32* r1 = reinterpret_cast<Pcg32*>(rng_fuz.host_ptr);
+    for (uint32_t b = 0; b < B; ++b) {
+        pcg32_seed(&r0[b], 7777ULL + b, 33ULL + b);
+        r1[b] = r0[b];
+    }
+
+    const size_t h_stride = static_cast<size_t>(B) * RolloutCase::H * sizeof(half_t);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+        c.net.fused_rollout = false;
+        const Tensor* xf = c.net.encode_rollout_body(cmd, c.obs_t.buf, c.obs_t.offset_bytes, c.K, nil,
+                                                     c.done_t.buf, c.done_t.offset_bytes,
+                                                     c.h_layers.buf, c.h_layers.offset_bytes, h_stride,
+                                                     c.h_layers.buf, c.h_layers.offset_bytes);
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        c.net.encode_rollout_heads_sample(enc, xf, rng_ref.buf, rng_ref.offset_bytes,
+                                          act_ref.buf, act_ref.offset_bytes,
+                                          lp_ref.buf, lp_ref.offset_bytes,
+                                          val_ref.buf, val_ref.offset_bytes,
+                                          mask_t.buf, mask_t.offset_bytes, false, false);
+        c.net.encode_rollout_critic_boot(enc, xf, boot_ref.buf, boot_ref.offset_bytes);
+        [enc endEncoding];
+
+        // Fused sample step, then fused bootstrap from the starting recurrent state copy.
+        Tensor h_tmp;
+        Arena a2;
+        a2.reg(h_tmp, {RolloutCase::L, B, RolloutCase::H});
+        a2.finalize(ctx.device, "fused_rollout_boot_tmp");
+        std::memcpy(h_tmp.host_ptr, c.h_fused.host_ptr, static_cast<size_t>(RolloutCase::L) * B * RolloutCase::H * sizeof(half_t));
+
+        id<MTLComputeCommandEncoder> enc2 = [cmd computeCommandEncoder];
+        c.net.encode_rollout_mingru_fused_sample(enc2, c.obs_t.buf, c.obs_t.offset_bytes,
+                                                 c.done_t.buf, c.done_t.offset_bytes,
+                                                 c.h_fused.buf, c.h_fused.offset_bytes, h_stride,
+                                                 c.h_fused.buf, c.h_fused.offset_bytes,
+                                                 rng_fuz.buf, rng_fuz.offset_bytes,
+                                                 act_fuz.buf, act_fuz.offset_bytes,
+                                                 lp_fuz.buf, lp_fuz.offset_bytes,
+                                                 val_fuz.buf, val_fuz.offset_bytes,
+                                                 mask_t.buf, mask_t.offset_bytes,
+                                                 false, false, false);
+        c.net.encode_rollout_mingru_fused_boot(enc2, c.obs_t.buf, c.obs_t.offset_bytes,
+                                               c.done_t.buf, c.done_t.offset_bytes,
+                                               h_tmp.buf, h_tmp.offset_bytes, h_stride,
+                                               h_tmp.buf, h_tmp.offset_bytes,
+                                               boot_fuz.buf, boot_fuz.offset_bytes, false);
+        [enc2 endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+    }
+
+    size_t act_diff = 0, lp_diff = 0, val_diff = 0, boot_diff = 0, rng_diff = 0;
+    const int32_t* ar = reinterpret_cast<const int32_t*>(act_ref.host_ptr);
+    const int32_t* af = reinterpret_cast<const int32_t*>(act_fuz.host_ptr);
+    for (uint32_t b = 0; b < B; ++b) {
+        if (ar[b] != af[b]) ++act_diff;
+        if (std::memcmp(&lp_ref.host_ptr[b], &lp_fuz.host_ptr[b], sizeof(float)) != 0) ++lp_diff;
+        if (std::memcmp(&val_ref.host_ptr[b], &val_fuz.host_ptr[b], sizeof(float)) != 0) ++val_diff;
+        if (std::memcmp(&boot_ref.host_ptr[b], &boot_fuz.host_ptr[b], sizeof(float)) != 0) ++boot_diff;
+        if (r0[b].state != r1[b].state || r0[b].inc != r1[b].inc) ++rng_diff;
+    }
+    const Diff hd = compare(reinterpret_cast<const half_t*>(c.h_layers.host_ptr),
+                            reinterpret_cast<const half_t*>(c.h_fused.host_ptr),
+                            static_cast<size_t>(RolloutCase::L) * B * RolloutCase::H);
+    char detail[220];
+    std::snprintf(detail, sizeof(detail),
+                  "differ: act %zu, lp %zu, val %zu, boot %zu, rng %zu, state %zu",
+                  act_diff, lp_diff, val_diff, boot_diff, rng_diff, hd.differing);
+    const bool ok = (act_diff == 0 && lp_diff == 0 && val_diff == 0 && boot_diff == 0 && rng_diff == 0 && hd.differing == 0);
+    return report("fused_rollout_sample", ok, detail);
+}
+
 }  // namespace mp

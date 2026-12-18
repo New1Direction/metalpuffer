@@ -252,7 +252,8 @@ typedef struct {
     uint32_t pad0;
 } FusedRolloutParams;
 
-// mingru_fused_rollout_h32_f16 (shaders/fused.metal). Offsets count elements of the arena they index.
+// mingru_fused_rollout_h32_f16 / mingru_fused_rollout_sample_h32_f16 (shaders/fused.metal). Offsets count elements of
+// the arena they index.
 typedef struct {
     uint32_t B;
     uint32_t K;                // the observation row's length in halves (the encoder's padded input size)
@@ -262,6 +263,14 @@ typedef struct {
     uint32_t b_enc_off;
     uint32_t w_blk_off[8];
     uint32_t b_blk_off[8];
+    uint32_t obs_dim;          // logical obs_dim (for inline obs_rms)
+    uint32_t use_obs_rms;      // 1 = normalize & clamp(-10, 10)
+    uint32_t boot_only;        // 1 = critic bootstrap only (mingru_fused_rollout_sample_h32_f16)
+    uint32_t w_act_off;
+    uint32_t b_act_off;
+    uint32_t w_crt_off;
+    uint32_t b_crt_off;
+    uint32_t log_std_off;
 } FusedMinGRUParams;
 
 // mingru_fused_train_fwd_h32_f16 (shaders/fused.metal). Rows are time-major: row = t * MB + b. The *_off fields
@@ -455,7 +464,7 @@ typedef struct {
     uint32_t action_stride;
     uint32_t use_obs_rms;
     uint32_t actor_out_dim;
-    uint32_t pad0;
+    uint32_t skip_adv_ret;     // 1 = --gae-recompute overwrites mb_adv/mb_ret, so skip dead copies
 } GatherParams;
 
 typedef struct {

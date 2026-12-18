@@ -742,8 +742,8 @@ struct MetalCtx {
         }
 
         const char* opt_kernels[] = {"muon_step", "adamw_masked_clip_step"};
-        const char* fused_kernels[] = {"mingru_fused_rollout_h32_f16", "mingru_fused_train_fwd_h32_f16",
-                                       "mingru_fused_train_bwd_h32_f16"};
+        const char* fused_kernels[] = {"mingru_fused_rollout_h32_f16", "mingru_fused_rollout_sample_h32_f16",
+                                       "mingru_fused_train_fwd_h32_f16", "mingru_fused_train_bwd_h32_f16"};
 
         const char* env_kernels[] = {
             "copy_f32", "copy_f16",
@@ -1645,9 +1645,10 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_critic_boot        = nil;
     id<MTLComputePipelineState> pso_mlp_fused_h64      = nil;
     id<MTLComputePipelineState> pso_mlp_fused_h128     = nil;
-    id<MTLComputePipelineState> pso_mingru_fused_h32   = nil;
-    id<MTLComputePipelineState> pso_mingru_fused_fwd   = nil;
-    id<MTLComputePipelineState> pso_mingru_fused_bwd   = nil;
+    id<MTLComputePipelineState> pso_mingru_fused_h32    = nil;
+    id<MTLComputePipelineState> pso_mingru_fused_sample = nil;
+    id<MTLComputePipelineState> pso_mingru_fused_fwd    = nil;
+    id<MTLComputePipelineState> pso_mingru_fused_bwd    = nil;
 
     void init(
         const MetalCtx& ctx,
@@ -1768,6 +1769,32 @@ struct PufferNet {
     void encode_rollout_mlp_fused_boot(
         id<MTLComputeCommandEncoder> enc,
         id<MTLBuffer> obs_buf,     size_t obs_offset,
+        id<MTLBuffer> out_val_buf, size_t out_val_offset,
+        bool apply_obs_rms = false
+    ) const;
+
+    void encode_rollout_mingru_fused_sample(
+        id<MTLComputeCommandEncoder> enc,
+        id<MTLBuffer> obs_buf,  size_t obs_offset,
+        id<MTLBuffer> done_buf, size_t done_offset,
+        id<MTLBuffer> h_in_buf, size_t h_in_base_offset, size_t h_layer_stride_bytes,
+        id<MTLBuffer> h_out_buf, size_t h_out_base_offset,
+        id<MTLBuffer> rng_buf,  size_t rng_offset,
+        id<MTLBuffer> act_buf,  size_t act_offset,
+        id<MTLBuffer> lp_buf,   size_t lp_offset,
+        id<MTLBuffer> val_buf,  size_t val_offset,
+        id<MTLBuffer> mask_buf, size_t mask_offset,
+        bool apply_obs_rms = false,
+        bool use_action_mask = false,
+        bool deterministic = false
+    ) const;
+
+    void encode_rollout_mingru_fused_boot(
+        id<MTLComputeCommandEncoder> enc,
+        id<MTLBuffer> obs_buf,     size_t obs_offset,
+        id<MTLBuffer> done_buf,    size_t done_offset,
+        id<MTLBuffer> h_in_buf,    size_t h_in_base_offset, size_t h_layer_stride_bytes,
+        id<MTLBuffer> h_out_buf,   size_t h_out_base_offset,
         id<MTLBuffer> out_val_buf, size_t out_val_offset,
         bool apply_obs_rms = false
     ) const;

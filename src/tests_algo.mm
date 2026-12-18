@@ -374,6 +374,7 @@ int run_algo_tests(const MetalCtx& ctx) {
         test_muon_step(ctx, MuonScope::Trunk),
         test_muon_nonfinite(ctx),
         test_fused_rollout(ctx),
+        test_fused_rollout_sample(ctx),
         test_fused_flags(ctx),
         test_fused_train_fwd(ctx),
         test_fused_train_bwd(ctx),
