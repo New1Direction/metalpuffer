@@ -14,7 +14,7 @@ Train a policy, evaluate a checkpoint or add your own simulation in C11 or Metal
 
 [Build](#build) · [Training examples](#training-examples) · [CLI reference](#cli-flag-reference) · [Benchmark results](bench/RESULTS.md) · [Self-play study](bench/logs/h2h-b48/README.md)
 
-**Benchmark against PufferLib 5.0:** [the report](https://github.com/New1Direction/metalpuffer/blob/bench/pufferlib-parity/bench/cross-platform/RESULTS.md), on the `bench/pufferlib-parity` branch, compares MetalPuffer on an Apple M4 with PufferLib 5.0 on an RTX 5090, on Breakout. The M4 side is measured; the RTX 5090 side has not run yet.
+**Benchmark against PufferLib 5.0:** [the report](bench/cross-platform/RESULTS.md) compares MetalPuffer on an Apple M4 with PufferLib 5.0 on an RTX 5090, on Breakout.
 
 ## Quick start
 
