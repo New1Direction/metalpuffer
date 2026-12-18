@@ -264,6 +264,25 @@ weight gradient). 4c: whatever a new profile shows next. Each is a flag, off by 
 A speed reading taken with swap in use, or beside another heavy job, is exploratory and is labelled so. It decides
 what to try next, not what is reported.
 
+**Step 4b's check, written on 2026-12-18 before its kernel existed.** The fused backward cannot give the same bits,
+for two reasons known in advance. A layer's weight and bias gradients are sums over every row of the minibatch, and
+the fused kernel adds the rows in a different order (inside each threadgroup, then across threadgroups). And its
+scan over time treats each step as an affine map of the carried gradient and combines the maps in parallel, where
+the unfused kernel applies them one after another. So it takes the "not the same bits" route of rule 2, with the
+check made concrete here, at 8, 16, 32 and 64 steps per sequence and 37 sequences:
+
+1. On a one-layer network, where the fused kernel reads exactly what the unfused kernels read, every gate gradient
+   (the first point of difference) is within one half-float step of the unfused kernels' value.
+2. On the four-layer network, each gradient the backward pass produces (every layer's weights and biases, the
+   encoder's, the gradient handed to the encoder, the initial-state gradient) differs from the unfused kernels' by
+   at most 1e-3 of that tensor's largest magnitude. This bound is an addition to rule 2: "one half-float step"
+   speaks of values stored as halves, and the weight gradients are fp32 sums whose order changes. The measured
+   differences are reported with the result, whatever they are.
+3. `./metalpuffer --test-grad` gains rows that run the fused forward and backward against the fp64 reference, at
+   the threshold its other 16-bit rows use (5e-3).
+
+Then the learning check and the interleaved speed comparison, as rules 2 and 3 say.
+
 **The gate, run once on the final flags.** After a reboot, with swap at 0 MB, memory pressure green and no other
 heavy job: seeds 401–430, saved and scored. It passes if no run fails and the evaluator mean is at least 700; the
 median steps/s of the 30 runs is Phase 2's speed. Reported with it: the paired comparison with `P1-gate` on the
