@@ -295,6 +295,9 @@ inline bool parse_env_name(const std::string& s, EnvType& out) {
     return false;
 }
 
+// --init: how PufferNet's weights start. Uniform is PufferLib's rule (PufferNet::init_weights_uniform).
+enum class InitMode : uint32_t { Orthogonal = 0, Uniform = 1 };
+
 struct EngineConfig {
     EnvType     env                = EnvType::Squared;
     BackendType backend            = BackendType::GPU;
@@ -318,6 +321,7 @@ struct EngineConfig {
     // v2 learning options (bench/v2/PLAN.md); each default leaves the engine as it was. See algo_opts.hpp.
     bool        clamp_rewards      = false; // --clamp-rewards: advantages read rewards clamped to [-1, 1]
     float       vf_clip_coef       = 0.0f;  // --vf-clip-coef: the value loss's clip range; 0 uses clip_coef
+    InitMode    init_mode          = InitMode::Orthogonal; // --init orthogonal|uniform
     bool        use_fp16           = true;
     bool        use_obs_rms        = false;
     bool        use_symlog         = false;
@@ -1596,6 +1600,7 @@ struct PufferNet {
     );
 
     void init_weights_orthogonal(uint64_t seed);
+    bool init_weights_uniform(uint64_t seed);
     void sync_weights_to_fp16(const MetalCtx& ctx) const;
     void encode_sync_weights_to_fp16(id<MTLComputeCommandEncoder> enc) const;
 

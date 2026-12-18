@@ -196,11 +196,130 @@ bool test_flags_refused() {
     EngineConfig vfc = plain;
     vfc.vf_clip_coef = 4.98f;
     std::string why;
-    const bool ok = !v2_flags_set(plain) && v2_flags_set(clamp) && v2_flags_set(vfc) &&
+    EngineConfig uni = plain;
+    uni.init_mode = InitMode::Uniform;
+    // The clamp is in the advantage kernel and the init on the host, both outside FlashPPO: only an option that
+    // changes the loss makes FlashPPO stand aside.
+    const bool ok = !v2_flags_set(plain) && v2_flags_set(clamp) && v2_flags_set(vfc) && v2_flags_set(uni) &&
                     v2_flags_supported(plain, &why) && v2_flags_supported(clamp, &why) &&
                     !v2_flags_supported(td3, &why) && !why.empty() && !v2_flags_supported(bc, &why) &&
-                    flash_ppo_allowed(plain) && !flash_ppo_allowed(clamp);
+                    flash_ppo_allowed(plain) && flash_ppo_allowed(clamp) && flash_ppo_allowed(uni) &&
+                    !flash_ppo_allowed(vfc);
     return report("algo_flags_refused", ok, why.c_str());
+}
+
+// A weight matrix of the network: `cols` logical columns in rows of `stride` floats.
+struct MatView {
+    const float* w;
+    uint32_t     rows, cols, stride;
+    double at(uint32_t r, uint32_t c) const { return w[static_cast<size_t>(r) * stride + c]; }
+};
+
+// The largest difference between the Gram matrix of the rows (of the columns, when rows > cols) and gain^2 * I.
+double orthogonality_error(const MatView& m, double gain) {
+    const bool by_rows = m.rows <= m.cols;
+    const uint32_t n = by_rows ? m.rows : m.cols, len = by_rows ? m.cols : m.rows;
+    double worst = 0.0;
+    for (uint32_t i = 0; i < n; ++i) {
+        for (uint32_t j = 0; j <= i; ++j) {
+            double dot = 0.0;
+            for (uint32_t k = 0; k < len; ++k) dot += by_rows ? m.at(i, k) * m.at(j, k) : m.at(k, i) * m.at(k, j);
+            worst = std::max(worst, std::fabs(dot - (i == j ? gain * gain : 0.0)));
+        }
+    }
+    return worst;
+}
+
+bool all_equal(const float* v, size_t n, float want) {
+    return std::all_of(v, v + n, [want](float x) { return x == want; });
+}
+
+// The matched workload's network: 118 observations, hidden 32, 4 MinGRU layers, 3 actions.
+struct InitCase {
+    static constexpr uint32_t obs = 118u, H = 32u, L = 4u, O = 3u;
+    PufferNet net;
+    explicit InitCase(const MetalCtx& ctx) {
+        net.init(ctx, obs, H, L, ActionSpec::discrete(O), 0u, 8u, 64u, 2026ULL, true, false, ConvSpec{}, false, 0u,
+                 ARCH_MINGRU, false);
+    }
+    MatView enc() const { return {net.W_enc.host_ptr, H, obs, net.W_enc.shape[1]}; }
+    MatView blk(uint32_t l, uint32_t row0, uint32_t rows) const {
+        return {net.layers[l].W_blk.host_ptr + static_cast<size_t>(row0) * H, rows, H, H};
+    }
+    MatView actor() const { return {net.W_actor.host_ptr, O, H, H}; }
+    MatView critic() const { return {net.W_critic.host_ptr, 1u, H, H}; }
+    bool padding_is_zero() const {
+        const MatView e = enc();
+        for (uint32_t r = 0; r < e.rows; ++r) {
+            for (uint32_t c = e.cols; c < e.stride; ++c) {
+                if (e.at(r, c) != 0.0) return false;
+            }
+        }
+        return true;
+    }
+};
+
+// The default init: orthogonal with gain sqrt(2) on the encoder, 1 on the gates and candidate, 0.5 on the highway
+// (bias -1), 0.01 on the actor and 1 on the critic; every other bias 0.
+bool test_init_orthogonal(const MetalCtx& ctx) {
+    InitCase c(ctx);
+    constexpr uint32_t H = InitCase::H;
+    double worst = std::max({orthogonality_error(c.enc(), std::sqrt(2.0)), orthogonality_error(c.actor(), 0.01),
+                             orthogonality_error(c.critic(), 1.0)});
+    bool biases = all_equal(c.net.b_enc.host_ptr, H, 0.0f) && all_equal(c.net.b_actor.host_ptr, InitCase::O, 0.0f) &&
+                  all_equal(c.net.b_critic.host_ptr, 1u, 0.0f);
+    for (uint32_t l = 0; l < InitCase::L; ++l) {
+        worst = std::max({worst, orthogonality_error(c.blk(l, 0u, 2u * H), 1.0),
+                          orthogonality_error(c.blk(l, 2u * H, H), 0.5)});
+        biases = biases && all_equal(c.net.layers[l].b_blk.host_ptr, 2u * H, 0.0f) &&
+                 all_equal(c.net.layers[l].b_blk.host_ptr + 2u * H, H, -1.0f);
+    }
+    char detail[160];
+    std::snprintf(detail, sizeof(detail), "worst Gram error %.2e, biases %s, padding %s", worst,
+                  biases ? "as documented" : "WRONG", c.padding_is_zero() ? "zero" : "NONZERO");
+    return report("algo_init_orthogonal", worst < 1e-4 && biases && c.padding_is_zero(), detail);
+}
+
+// Whether every weight is inside +-bound; `var_ratio` gets the sample variance over a uniform's bound^2 / 3.
+bool within_uniform(const MatView& m, double bound, double* var_ratio) {
+    double sum_sq = 0.0;
+    bool inside = true;
+    for (uint32_t r = 0; r < m.rows; ++r) {
+        for (uint32_t c = 0; c < m.cols; ++c) {
+            inside = inside && std::fabs(m.at(r, c)) <= bound * (1.0 + 1e-6);
+            sum_sq += m.at(r, c) * m.at(r, c);
+        }
+    }
+    *var_ratio = (sum_sq / (static_cast<double>(m.rows) * m.cols)) / (bound * bound / 3.0);
+    return inside;
+}
+
+// --init uniform, PufferLib's rule: U(+-gain / sqrt(fan_in)), gain sqrt(2) on the encoder and 1 elsewhere, no bias.
+bool test_init_uniform(const MetalCtx& ctx) {
+    InitCase c(ctx);
+    constexpr uint32_t H = InitCase::H;
+    const std::vector<float> orthogonal(c.net.W_enc.host_ptr, c.net.W_enc.host_ptr + c.net.W_enc.numel);
+    const bool supported = c.net.init_weights_uniform(2026ULL);
+    double ratio_enc = 0.0, ratio_blk = 0.0, ratio_small = 0.0;
+    bool inside = within_uniform(c.enc(), std::sqrt(2.0) / std::sqrt(static_cast<double>(InitCase::obs)), &ratio_enc) &&
+                  within_uniform(c.actor(), 1.0 / std::sqrt(static_cast<double>(H)), &ratio_small) &&
+                  within_uniform(c.critic(), 1.0 / std::sqrt(static_cast<double>(H)), &ratio_small);
+    bool biases = all_equal(c.net.b_enc.host_ptr, H, 0.0f) && all_equal(c.net.b_actor.host_ptr, InitCase::O, 0.0f) &&
+                  all_equal(c.net.b_critic.host_ptr, 1u, 0.0f);
+    double worst_blk = 0.0;
+    for (uint32_t l = 0; l < InitCase::L; ++l) {
+        inside = inside && within_uniform(c.blk(l, 0u, 3u * H), 1.0 / std::sqrt(static_cast<double>(H)), &ratio_blk);
+        worst_blk = std::max(worst_blk, std::fabs(ratio_blk - 1.0));
+        biases = biases && all_equal(c.net.layers[l].b_blk.host_ptr, 3u * H, 0.0f);
+    }
+    const bool changed = std::memcmp(orthogonal.data(), c.net.W_enc.host_ptr, orthogonal.size() * sizeof(float)) != 0;
+    const bool variance = std::fabs(ratio_enc - 1.0) < 0.10 && worst_blk < 0.10;
+    char detail[200];
+    std::snprintf(detail, sizeof(detail), "inside bounds %s, variance/expected: encoder %.3f, blocks within %.3f, "
+                  "biases %s, padding %s", inside ? "yes" : "NO", ratio_enc, worst_blk, biases ? "zero" : "NONZERO",
+                  c.padding_is_zero() ? "zero" : "NONZERO");
+    return report("algo_init_uniform", supported && inside && variance && biases && changed && c.padding_is_zero(),
+                  detail);
 }
 
 }  // namespace
@@ -211,6 +330,8 @@ int run_algo_tests(const MetalCtx& ctx) {
         test_gae_clamp(ctx),
         test_vf_clip(ctx),
         test_flags_refused(),
+        test_init_orthogonal(ctx),
+        test_init_uniform(ctx),
     };
     const size_t total = sizeof(results) / sizeof(results[0]);
     const size_t passed = static_cast<size_t>(std::count(results, results + total, true));

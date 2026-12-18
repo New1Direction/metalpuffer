@@ -201,13 +201,21 @@ def record_of(seed: int, swap: float | None, save: bool, exit_code: int, lines: 
             **summarise(lines, stdout_tail)}
 
 
+def engine_command(row: str, seed: int, extra: list[str], save: bool) -> list[str]:
+    """The engine's command for one run, relative to REPO. caffeinate keeps the Mac from idle sleep while it runs: a
+    Mac that sleeps mid-run gives the run's wall time, and so its speed, hours that the engine never used."""
+    rel = f"{RUNS_REL}/{row}/s{seed}"
+    cmd = ["caffeinate", "-i", str(ENGINE), *MATCHED, *extra, "--seed", str(seed), "--no-tui",
+           "--log", f"{rel}/train.jsonl"]
+    return cmd + (["--save", f"{rel}/ck"] if save else [])
+
+
 def run_one(row: str, seed: int, extra: list[str], save: bool) -> dict:
     rel = f"{RUNS_REL}/{row}/s{seed}"
     (REPO / rel).mkdir(parents=True, exist_ok=False)
-    cmd = [str(ENGINE), *MATCHED, *extra, "--seed", str(seed), "--no-tui", "--log", f"{rel}/train.jsonl"]
-    cmd += ["--save", f"{rel}/ck"] if save else []
     swap = swap_used_mb()
-    done = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    done = subprocess.run(engine_command(row, seed, extra, save), cwd=REPO, capture_output=True, text=True,
+                          timeout=RUN_TIMEOUT_S)
     (REPO / rel / "stdout.log").write_text(done.stdout + done.stderr)
     log = REPO / rel / "train.jsonl"
     lines = log.read_text().splitlines() if log.exists() else []

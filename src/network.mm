@@ -1002,6 +1002,40 @@ void PufferNet::init_weights_orthogonal(uint64_t seed) {
     if (!opt_v_arena.is_private) std::memset(opt_v_arena.buf.contents, 0, opt_v_arena.total_bytes);
 }
 
+// U(+-gain / sqrt(cols)) in the logical columns; the padding stays zero.
+static void fill_uniform_ptr(float* dst, uint32_t rows, uint32_t cols, uint32_t col_stride, double gain, Pcg32* rng) {
+    const double bound = gain / std::sqrt(static_cast<double>(cols));
+    for (uint32_t r = 0; r < rows; ++r) {
+        float* row = dst + static_cast<size_t>(r) * col_stride;
+        for (uint32_t c = 0; c < cols; ++c) {
+            row[c] = static_cast<float>((2.0 * static_cast<double>(pcg32_uniform(rng)) - 1.0) * bound);
+        }
+        for (uint32_t c = cols; c < col_stride; ++c) row[c] = 0.0f;
+    }
+}
+
+// --init uniform: PufferLib 5.0's rule (puf_kaiming_init), U(+-gain / sqrt(fan_in)) with gain sqrt(2) on the encoder
+// and 1 on every other matrix. PufferLib has no biases; here they start at zero, the highway's included. Returns
+// false, changing nothing, for networks the rule is not written for (conv, entity or critic-observation encoders).
+bool PufferNet::init_weights_uniform(uint64_t seed) {
+    if (conv.enabled() || entity.enabled() || has_critic_obs()) return false;
+    Pcg32 rng;
+    pcg32_seed(&rng, seed * 6364136223846793005ULL + 1442695040888963407ULL, 1234567ULL);
+    const uint32_t H = hidden_size;
+    const uint32_t blk_out = is_mlp() ? H : 3u * H;
+    fill_uniform_ptr(W_enc.host_ptr, H, enc_in_dim, W_enc.shape[1], std::sqrt(2.0), &rng);
+    std::memset(b_enc.host_ptr, 0, b_enc.byte_size());
+    for (uint32_t l = 0; l < num_layers; ++l) {
+        fill_uniform_ptr(layers[l].W_blk.host_ptr, blk_out, H, H, 1.0, &rng);
+        std::memset(layers[l].b_blk.host_ptr, 0, layers[l].b_blk.byte_size());
+    }
+    fill_uniform_ptr(W_actor.host_ptr, actor_out_dim, H, H, 1.0, &rng);
+    std::memset(b_actor.host_ptr, 0, b_actor.byte_size());
+    fill_uniform_ptr(W_critic.host_ptr, 1u, H, H, 1.0, &rng);
+    std::memset(b_critic.host_ptr, 0, b_critic.byte_size());
+    return true;
+}
+
 void PufferNet::encode_sync_weights_to_fp16(id<MTLComputeCommandEncoder> enc) const {
     if (!use_fp16) return;
     uint32_t cnt = padded_param_count();

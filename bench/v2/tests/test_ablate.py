@@ -48,6 +48,19 @@ class SummariseTest(unittest.TestCase):
             ablate.summarise([], "NaNs=NO")
 
 
+class CommandTest(unittest.TestCase):
+    def test_the_engine_runs_the_matched_workload_with_the_rows_flags_and_the_mac_kept_awake(self) -> None:
+        cmd = ablate.engine_command("A1", 301, ["--clamp-rewards"], save=False)
+        self.assertEqual(cmd[:3], ["caffeinate", "-i", str(ablate.ENGINE)])
+        self.assertEqual(cmd[3:3 + len(ablate.MATCHED)], list(ablate.MATCHED))
+        self.assertEqual(cmd[3 + len(ablate.MATCHED):],
+                         ["--clamp-rewards", "--seed", "301", "--no-tui", "--log", "bench/v2/runs/A1/s301/train.jsonl"])
+
+    def test_saving_adds_the_final_checkpoint_beside_the_log(self) -> None:
+        cmd = ablate.engine_command("A1", 301, [], save=True)
+        self.assertEqual(cmd[-2:], ["--save", "bench/v2/runs/A1/s301/ck"])
+
+
 class RecordTest(unittest.TestCase):
     def test_a_run_the_engine_stopped_early_is_kept_as_a_failed_run(self) -> None:
         lines = [line(1, 30.0), line(2, 19.1, extra=',"pg_loss":nan')]

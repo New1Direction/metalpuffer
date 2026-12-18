@@ -342,6 +342,7 @@ static void print_usage() {
         "  --max-grad-norm <float> Global L2 gradient clip norm (default: 0.5)\n"
         "  --clamp-rewards         Advantages read each reward clamped to [-1, 1]; logged returns stay raw\n"
         "  --vf-clip-coef <float>  Value loss clip range (default: the same as --clip-coef)\n"
+        "  --init <mode>           orthogonal (default) | uniform (PufferLib: U(+-gain/sqrt(fan_in)), no bias)\n"
         "  --wd <float>            AdamW weight decay (default: 0.0)\n"
         "  --fp16 / --fp32         Mixed-precision FP16 (default) or pure FP32 mode\n"
         "  --no-anneal             Disable linear LR annealing\n"
@@ -565,6 +566,13 @@ int main(int argc, char** argv) {
             cfg.ent_coef = std::strtof(need_val("--ent-coef"), nullptr);
         } else if (a == "--max-grad-norm") {
             cfg.max_grad_norm = std::strtof(need_val("--max-grad-norm"), nullptr);
+        } else if (a == "--init") {
+            const std::string mode = need_val("--init");
+            if (mode != "orthogonal" && mode != "uniform") {
+                std::fprintf(stderr, "--init needs orthogonal or uniform, not %s\n", mode.c_str());
+                return 1;
+            }
+            cfg.init_mode = (mode == "uniform") ? mp::InitMode::Uniform : mp::InitMode::Orthogonal;
         } else if (a == "--clamp-rewards") {
             cfg.clamp_rewards = true;
         } else if (a == "--vf-clip-coef") {

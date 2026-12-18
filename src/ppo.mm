@@ -524,6 +524,16 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                      use_fp16, false, conv_spec, cfg.use_symlog, c_obs_dim, cfg.arch_type, true, entity_spec);
     }
     PufferNet& net = nets[0];
+    if (cfg.init_mode == InitMode::Uniform) {
+        for (uint32_t p = 0; p < num_pols; ++p) {
+            if (!nets[p].init_weights_uniform(cfg.seed + static_cast<uint64_t>(p) * 1337ULL)) {
+                std::fprintf(stderr, "[metalpuffer] --init uniform is written for the plain encoder only, not for "
+                                     "conv, entity or critic-observation networks\n");
+                return result;
+            }
+            if (use_fp16) nets[p].sync_weights_to_fp16(ctx);
+        }
+    }
 
     if (!cfg.load_path.empty()) {
         if (!nets[0].load_checkpoint(cfg.load_path)) return result;
@@ -737,7 +747,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     const uint32_t flash_max_slices = std::getenv("MP_FLASH_SLICES") ? static_cast<uint32_t>(std::atoi(std::getenv("MP_FLASH_SLICES")))
                                                                      : ((net.hidden_size == 128u) ? 10u : 40u);
     if (!flash_ppo_allowed(cfg) && flash_h_ok && net.can_flash_ppo() && !cfg.quiet) {
-        std::printf("[metalpuffer] NOTE: a v2 learning option is set -> using unfused PPO path (FlashPPO has its own loss)\n");
+        std::printf("[metalpuffer] NOTE: --vf-clip-coef is set -> using unfused PPO path (FlashPPO has its own loss)\n");
     } else if (!flash_tg_ok && flash_h_ok && net.can_flash_ppo() && !cfg.quiet && std::getenv("MP_DISABLE_FLASH") == nullptr) {
         std::printf("[metalpuffer] NOTE: %s limited to %lu threads/TG (need %u) -> using unfused PPO path\n",
                     net.flash_ppo_kernel(), static_cast<unsigned long>(pso_flash_ppo.maxTotalThreadsPerThreadgroup), flash_threads);
