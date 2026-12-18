@@ -331,6 +331,7 @@ struct EngineConfig {
     bool        gae_recompute      = false; // --gae-recompute: each minibatch's advantages from its own forward
     bool        fused_rollout      = false; // --fused-rollout: the rollout's policy body as one dispatch
     bool        fused_train_fwd    = false; // --fused-train-fwd: the training forward up to the heads, likewise
+    bool        fused_train_bwd    = false; // --fused-train-bwd: each layer's training backward, likewise
     OptKind     opt                = OptKind::AdamW;     // --opt adamw|muon
     MuonScope   muon_scope         = MuonScope::All;     // --muon-scope all|trunk
     float       muon_lr            = 0.015f;             // --muon-lr: PufferLib's default learning rate
@@ -740,7 +741,8 @@ struct MetalCtx {
         }
 
         const char* opt_kernels[] = {"muon_step", "adamw_masked_clip_step"};
-        const char* fused_kernels[] = {"mingru_fused_rollout_h32_f16", "mingru_fused_train_fwd_h32_f16"};
+        const char* fused_kernels[] = {"mingru_fused_rollout_h32_f16", "mingru_fused_train_fwd_h32_f16",
+                                       "mingru_fused_train_bwd_h32_f16"};
 
         const char* env_kernels[] = {
             "copy_f32", "copy_f16",
@@ -1644,6 +1646,7 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_mlp_fused_h128     = nil;
     id<MTLComputePipelineState> pso_mingru_fused_h32   = nil;
     id<MTLComputePipelineState> pso_mingru_fused_fwd   = nil;
+    id<MTLComputePipelineState> pso_mingru_fused_bwd   = nil;
 
     void init(
         const MetalCtx& ctx,
@@ -1669,6 +1672,8 @@ struct PufferNet {
     bool init_weights_uniform(uint64_t seed);
     bool muon_matrices(MuonScope scope, std::vector<MuonMat>* out) const;
     void encode_fused_train_fwd(id<MTLComputeCommandEncoder> enc, const Tensor& mb_dones) const;
+    void encode_fused_train_bwd(id<MTLComputeCommandEncoder> enc, uint32_t layer, const Tensor& dy, const Tensor& out,
+                                const Tensor& mb_dones, float scale) const;
     void sync_weights_to_fp16(const MetalCtx& ctx) const;
     void encode_sync_weights_to_fp16(id<MTLComputeCommandEncoder> enc) const;
 
@@ -1719,6 +1724,11 @@ struct PufferNet {
     bool can_fuse_train_fwd() const {
         return can_fuse_rollout() && !mps_train && (train_T == 8u || train_T == 16u || train_T == 32u || train_T == 64u);
     }
+
+    // --fused-train-bwd: each MinGRU + highway layer's backward pass as one dispatch (shaders/fused.metal).
+    bool fused_train_bwd = false;
+    bool fused_bwd_keep_d_proj = false;  // the checks set it: the kernel then also writes t_d_blk_proj
+    bool can_fuse_train_bwd() const { return can_fuse_train_fwd(); }
 
     bool can_flash_ppo() const {
         return use_fp16 && is_mlp() && !conv.enabled() && !entity.enabled() && !has_critic_obs() &&

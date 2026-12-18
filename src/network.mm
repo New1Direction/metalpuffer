@@ -635,6 +635,7 @@ void PufferNet::init(
     pso_mlp_fused_h128     = ctx.pso("sgm_mlp_fused_rollout_h128_f16");
     pso_mingru_fused_h32   = ctx.pso("mingru_fused_rollout_h32_f16");
     pso_mingru_fused_fwd   = ctx.pso("mingru_fused_train_fwd_h32_f16");
+    pso_mingru_fused_bwd   = ctx.pso("mingru_fused_train_bwd_h32_f16");
 
     // 4. Orthogonal weight init + FP16 shadow sync
     init_weights_orthogonal(seed);
@@ -1787,6 +1788,58 @@ void PufferNet::encode_fused_train_fwd(id<MTLComputeCommandEncoder> enc, const T
     ++fused_dispatches;
 }
 
+// --fused-train-bwd: layer `layer`'s backward pass as one dispatch, then the sum of its threadgroups' partials into
+// the layer's weight and bias gradients. `dy` is the gradient of the layer's output; `out` receives the gradient of
+// its input (for layer 0, of the encoder's pre-activation).
+void PufferNet::encode_fused_train_bwd(id<MTLComputeCommandEncoder> enc, uint32_t layer, const Tensor& dy,
+                                       const Tensor& out, const Tensor& mb_dones, float scale) const {
+    constexpr uint32_t kMaxPartials = 128u;  // what t_db_sk_partials holds, and plenty to keep every GPU core busy
+    constexpr uint32_t kRowsPerTile = 64u;
+    const auto halves = [](const Tensor& t) { return static_cast<uint32_t>(t.offset_bytes / sizeof(uint16_t)); };
+    const uint32_t H             = hidden_size;
+    const uint32_t seqs_per_tile = kRowsPerTile / train_T;
+    const uint32_t tiles         = (train_MB + seqs_per_tile - 1u) / seqs_per_tile;
+    const uint32_t groups        = std::min(kMaxPartials, tiles);
+    FusedTrainBwdParams fp{};
+    fp.MB              = train_MB;
+    fp.T               = train_T;
+    fp.tiles_per_group = (tiles + groups - 1u) / groups;
+    fp.to_encoder      = (layer == 0u) ? 1u : 0u;
+    fp.keep_d_proj     = fused_bwd_keep_d_proj ? 1u : 0u;
+    fp.w_blk_off       = static_cast<uint32_t>(layers[layer].W_blk.offset_bytes >> 2u);
+    fp.b_blk_off       = static_cast<uint32_t>(layers[layer].b_blk.offset_bytes >> 2u);
+    fp.b_enc_off       = static_cast<uint32_t>(b_enc.offset_bytes >> 2u);
+    fp.dy_off          = halves(dy);
+    fp.x_off           = halves(t_layer_in[layer]);
+    fp.mg_off          = halves(t_mg_out[layer]);
+    fp.proj_off        = halves(t_blk_proj[layer]);
+    fp.h0_off          = halves(t_h0[layer]);
+    fp.enc_u_off       = halves(t_enc_u);
+    fp.out_off         = halves(out);
+    fp.d_proj_off      = halves(t_d_blk_proj);
+    const size_t h0_layer_bytes = static_cast<size_t>(train_MB) * H * sizeof(float);
+    [enc setBuffer:t_obs.buf             offset:0                             atIndex:0];
+    [enc setBuffer:weights_f16_arena.buf offset:0                             atIndex:1];
+    [enc setBuffer:weights_arena.buf     offset:0                             atIndex:2];
+    [enc setBuffer:mb_dones.buf          offset:mb_dones.offset_bytes         atIndex:3];
+    [enc setBytes:&fp length:sizeof(fp) atIndex:4];
+    [enc setBuffer:t_d_h0_all.buf        offset:t_d_h0_all.offset_bytes + layer * h0_layer_bytes atIndex:5];
+    [enc setBuffer:t_dw_partials.buf     offset:t_dw_partials.offset_bytes    atIndex:6];
+    [enc setBuffer:t_db_sk_partials.buf  offset:t_db_sk_partials.offset_bytes atIndex:7];
+    dispatch_groups(enc, pso_mingru_fused_bwd, groups, 256u);
+
+    const Tensor& dW = d_layers[layer].W_blk;
+    const Tensor& db = d_layers[layer].b_blk;
+    SgmDwParams sp{3u * H, H, train_N, 3u * H, groups, 1u, scale, 0u};
+    [enc setBuffer:t_dw_partials.buf    offset:t_dw_partials.offset_bytes    atIndex:0];
+    [enc setBuffer:t_db_sk_partials.buf offset:t_db_sk_partials.offset_bytes atIndex:1];
+    [enc setBuffer:dW.buf               offset:dW.offset_bytes               atIndex:2];
+    [enc setBuffer:db.buf               offset:db.offset_bytes               atIndex:3];
+    [enc setBytes:&sp length:sizeof(sp) atIndex:4];
+    dispatch_1d(enc, pso_sgm_dw_red, 3u * H * H + 3u * H, 256u);
+    ++fused_dispatches;
+}
+
 void PufferNet::encode_train_forward(
     id<MTLCommandBuffer> cmd,
     const Tensor& mb_dones
@@ -2445,8 +2498,15 @@ void PufferNet::encode_train_backward(
             } else {
                 const Tensor* cur_t  = &t_d_cur;
                 const Tensor* prev_t = &t_d_prev;
+                const bool fused_bwd = fused_train_bwd && can_fuse_train_bwd();
                 for (int li = static_cast<int>(L) - 1; li >= 0; --li) {
                     const uint32_t l = static_cast<uint32_t>(li);
+                    if (fused_bwd) {  // one dispatch for what follows in this loop
+                        prof_split(kprof, enc, cmd, "bwd_fused");
+                        encode_fused_train_bwd(enc, l, *cur_t, (l > 0u) ? *prev_t : t_d_enc_u, mb_dones, db_scale);
+                        if (l > 0u) std::swap(cur_t, prev_t);
+                        continue;
+                    }
                     prof_split(kprof, enc, cmd, "bwd_scan");
                     MinGRUParams mp_p{train_T, train_MB, H};
                     [enc setBuffer:cur_t->buf          offset:cur_t->offset_bytes          atIndex:0];

@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace mp {
@@ -103,14 +104,26 @@ Diff compare(const half_t* a, const half_t* b, size_t n) {
 
 // The matched workload's network on a minibatch of MB sequences of T steps, with random biases, random starting
 // state and some finished episodes.
+// One backward pass's results: every gradient tensor as floats, by name, and the last layer's gate gradients.
+struct BwdOut {
+    std::vector<std::string>        names;
+    std::vector<std::vector<float>> tensors;
+    std::vector<half_t>             d_proj;
+};
+
 struct TrainFwdCase {
-    static constexpr uint32_t obs = 118u, H = 32u, L = 4u, O = 3u;
+    static constexpr uint32_t obs = 118u, H = 32u, O = 3u;
+    struct FloatSpan {
+        std::string name;
+        float*      data;
+        size_t      count;
+    };
     PufferNet net;
     Arena     arena;
     Tensor    dones;
-    uint32_t  T, MB, N, K = 0u;
+    uint32_t  L, T, MB, N, K = 0u;
 
-    TrainFwdCase(const MetalCtx& ctx, uint32_t T_, uint32_t MB_) : T(T_), MB(MB_), N(T_ * MB_) {
+    TrainFwdCase(const MetalCtx& ctx, uint32_t T_, uint32_t MB_, uint32_t L_ = 4u) : L(L_), T(T_), MB(MB_), N(T_ * MB_) {
         net.init(ctx, obs, H, L, ActionSpec::discrete(O), 8u, T, MB, 2026ULL, true, false, ConvSpec{}, false, 0u,
                  ARCH_MINGRU, false);
         K = net.W_enc.shape[1];
@@ -168,7 +181,80 @@ struct TrainFwdCase {
         }
         return all;
     }
+
+    // Head gradients as a loss leaves them: a value of order 1 per row and output, padding columns zero.
+    void fill_head_gradients() {
+        Pcg32 rng;
+        pcg32_seed(&rng, 20261219ULL + T, 17ULL);
+        const auto fill = [&rng, this](const Tensor& t, uint32_t used) {
+            half_t* p = reinterpret_cast<half_t*>(t.host_ptr);
+            const uint32_t cols = t.shape[1];
+            for (uint32_t r = 0; r < N; ++r) {
+                for (uint32_t k = 0; k < cols; ++k) {
+                    p[static_cast<size_t>(r) * cols + k] =
+                        k < used ? static_cast<half_t>((pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.5f) : static_cast<half_t>(0.0f);
+                }
+            }
+        };
+        fill(net.t_d_logits, O);
+        fill(net.t_d_values, 1u);
+    }
+
+    // Every fp32 gradient the backward pass writes below the heads.
+    std::vector<FloatSpan> gradients() const {
+        std::vector<FloatSpan> out;
+        for (uint32_t l = 0; l < L; ++l) {
+            out.push_back({"layer " + std::to_string(l) + " weights", net.d_layers[l].W_blk.host_ptr, static_cast<size_t>(3u * H) * H});
+            out.push_back({"layer " + std::to_string(l) + " biases", net.d_layers[l].b_blk.host_ptr, 3u * H});
+        }
+        out.push_back({"encoder weights", net.dW_enc.host_ptr, static_cast<size_t>(H) * K});
+        out.push_back({"encoder biases", net.db_enc.host_ptr, H});
+        out.push_back({"initial state", net.t_d_h0_all.host_ptr, static_cast<size_t>(L) * MB * H});
+        return out;
+    }
+
+    // The backward pass after forward() and fill_head_gradients(), with the unfused kernels or the fused one.
+    BwdOut backward(const MetalCtx& ctx, bool fused) {
+        net.fused_train_bwd       = fused;
+        net.fused_bwd_keep_d_proj = fused;
+        for (const FloatSpan& g : gradients()) std::memset(g.data, 0x7B, g.count * sizeof(float));
+        std::memset(net.t_d_enc_u.host_ptr, 0x7B, halves(net.t_d_enc_u) * sizeof(half_t));
+        std::memset(net.t_d_blk_proj.host_ptr, 0x7B, halves(net.t_d_blk_proj) * sizeof(half_t));
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+            net.encode_train_backward(cmd, dones);
+            [cmd commit];
+            [cmd waitUntilCompleted];
+        }
+        BwdOut out;
+        for (const FloatSpan& g : gradients()) {
+            out.names.push_back(g.name);
+            out.tensors.emplace_back(g.data, g.data + g.count);
+        }
+        const half_t* to_encoder = reinterpret_cast<const half_t*>(net.t_d_enc_u.host_ptr);
+        out.names.push_back("gradient handed to the encoder");
+        out.tensors.emplace_back(to_encoder, to_encoder + halves(net.t_d_enc_u));
+        const half_t* gates = reinterpret_cast<const half_t*>(net.t_d_blk_proj.host_ptr);
+        out.d_proj.assign(gates, gates + halves(net.t_d_blk_proj));
+        return out;
+    }
 };
+
+// How many representable halves lie between two halves: 0 for equal values (+0 and -0 included), 1 for neighbours.
+int64_t half_steps_apart(half_t a, half_t b) {
+    const auto ordinal = [](half_t v) {
+        uint16_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        const int64_t magnitude = bits & 0x7FFFu;
+        return (bits & 0x8000u) != 0u ? -magnitude : magnitude;
+    };
+    const int64_t apart = ordinal(a) - ordinal(b);
+    return apart < 0 ? -apart : apart;
+}
+
+// PLAN.md, "Step 4b's check": each gradient tensor within this fraction of its largest magnitude.
+constexpr double kBwdGradTolerance = 1e-3;
+constexpr uint32_t kBwdLayers = 4u;
 
 // 37 sequences leave the last threadgroup part empty at 8, 16 and 32 steps (8, 4 and 2 sequences per threadgroup).
 // The four cases compare 3.1 million values: a kernel whose rounding differs in the state update shows up as a few
@@ -219,8 +305,68 @@ bool test_fused_train_fwd(const MetalCtx& ctx) {
     return report("fused_train_fwd", fused_ran && differing == 0 && largest > 0.1, detail);
 }
 
-// --fused-rollout and --fused-train-fwd are refused where they are not implemented: other modes, the CPU backend,
-// other network shapes and, for the training forward, other sequence lengths.
+// --fused-train-bwd against the unfused kernels, as PLAN.md's "Step 4b's check" sets out. It is not the same bits
+// (the scan and the gradient sums take another order), so the check bounds the difference. One layer: the fused
+// kernel reads what the unfused kernels read, and every gate gradient is within one half-float step. Four layers:
+// every gradient tensor is within kBwdGradTolerance of its largest magnitude. That bound is tight enough to catch
+// a rounding to half that the unfused kernels perform and the fused one drops (measured: 1.3e-3 to 1.5e-3).
+bool test_fused_train_bwd(const MetalCtx& ctx) {
+    size_t gates = 0, gates_differ = 0, gates_far = 0;
+    double worst = 0.0;
+    std::string worst_name = "none";
+    bool fused_ran = true;
+    for (const uint32_t T : {8u, 16u, 32u, 64u}) {
+        {
+            TrainFwdCase c(ctx, T, kTrainFwdSeqs, 1u);
+            if (!c.net.can_fuse_train_bwd()) return report("fused_train_bwd", false, "the matched network cannot use the fused kernel");
+            c.forward(ctx, false);
+            c.fill_head_gradients();
+            const BwdOut want = c.backward(ctx, false);
+            const uint32_t before = c.net.fused_dispatches;
+            const BwdOut got = c.backward(ctx, true);
+            fused_ran = fused_ran && (c.net.fused_dispatches == before + 1u);
+            for (size_t i = 0; i < want.d_proj.size(); ++i) {
+                const int64_t apart = half_steps_apart(want.d_proj[i], got.d_proj[i]);
+                gates_differ += apart != 0 ? 1u : 0u;
+                gates_far    += apart > 1 ? 1u : 0u;
+            }
+            gates += want.d_proj.size();
+        }
+        TrainFwdCase c(ctx, T, kTrainFwdSeqs, kBwdLayers);
+        c.forward(ctx, false);
+        c.fill_head_gradients();
+        const BwdOut want = c.backward(ctx, false);
+        const uint32_t before = c.net.fused_dispatches;
+        const BwdOut got = c.backward(ctx, true);
+        fused_ran = fused_ran && (c.net.fused_dispatches == before + kBwdLayers);
+        for (size_t k = 0; k < want.tensors.size(); ++k) {
+            double largest = 0.0, apart = 0.0;
+            for (size_t i = 0; i < want.tensors[k].size(); ++i) {
+                const double a = static_cast<double>(want.tensors[k][i]), b = static_cast<double>(got.tensors[k][i]);
+                largest = std::max(largest, std::fabs(a));
+                if (!(std::fabs(a - b) <= apart)) apart = std::fabs(a - b);  // a NaN sticks
+            }
+            const double relative = largest > 0.0 ? apart / largest : 1.0;  // a gradient of zeros is not a check
+            if (!(relative <= kBwdGradTolerance)) {
+                std::printf("    T=%u %s: differs by %.3e of its largest magnitude %.3e\n", T, want.names[k].c_str(),
+                            relative, largest);
+            }
+            if (!(relative <= worst)) {
+                worst = relative;
+                worst_name = want.names[k] + " at " + std::to_string(T) + " steps";
+            }
+        }
+    }
+    char detail[320];
+    std::snprintf(detail, sizeof(detail),
+                  "gate gradients, one layer: %zu of %zu differ, %zu by more than one half-float step; four layers: "
+                  "worst gradient difference %.2e of the tensor's largest value (%s); fused kernel %s",
+                  gates_differ, gates, gates_far, worst, worst_name.c_str(), fused_ran ? "ran" : "DID NOT RUN");
+    return report("fused_train_bwd", fused_ran && gates > 0 && gates_far == 0 && worst <= kBwdGradTolerance, detail);
+}
+
+// --fused-rollout, --fused-train-fwd and --fused-train-bwd are refused where they are not implemented: other
+// modes, the CPU backend, other network shapes and, for the training kernels, other sequence lengths.
 bool test_fused_flags(const MetalCtx& ctx) {
     EngineConfig plain;
     EngineConfig fused = plain;
@@ -233,6 +379,14 @@ bool test_fused_flags(const MetalCtx& ctx) {
     const bool fwd_modes_ok = v2_speed_flags_supported(fwd_only, &fwd_why) && fwd_why.empty() &&
                               !v2_speed_flags_supported(fwd_cpu, &fwd_why) &&
                               fwd_why.find("--fused-train-fwd") != std::string::npos;
+    EngineConfig bwd_only = plain;
+    bwd_only.fused_train_bwd = true;
+    EngineConfig bwd_cpu = bwd_only;
+    bwd_cpu.backend = BackendType::CPU;
+    std::string bwd_why;
+    const bool bwd_modes_ok = v2_speed_flags_supported(bwd_only, &bwd_why) && bwd_why.empty() &&
+                              !v2_speed_flags_supported(bwd_cpu, &bwd_why) &&
+                              bwd_why.find("--fused-train-bwd") != std::string::npos;
     EngineConfig td3 = fused;
     td3.algo = "td3";
     EngineConfig eval = fused;
@@ -255,11 +409,14 @@ bool test_fused_flags(const MetalCtx& ctx) {
     const bool shapes_ok = !wide.can_fuse_rollout() && !mlp.can_fuse_rollout() && !fused_rollout_shape_note().empty() &&
                            !wide.can_fuse_train_fwd() && !mlp.can_fuse_train_fwd() &&
                            odd_steps.can_fuse_rollout() && !odd_steps.can_fuse_train_fwd() &&
-                           !fused_train_fwd_shape_note().empty();
+                           !fused_train_fwd_shape_note().empty() &&
+                           !wide.can_fuse_train_bwd() && !mlp.can_fuse_train_bwd() && !odd_steps.can_fuse_train_bwd() &&
+                           fused_train_bwd_shape_note().find("--fused-train-bwd") != std::string::npos;
+    const bool all_modes_ok = modes_ok && fwd_modes_ok && bwd_modes_ok;
     char detail[200];
-    std::snprintf(detail, sizeof(detail), "modes %s, shapes %s; says: %s", modes_ok && fwd_modes_ok ? "ok" : "WRONG",
+    std::snprintf(detail, sizeof(detail), "modes %s, shapes %s; says: %s", all_modes_ok ? "ok" : "WRONG",
                   shapes_ok ? "ok" : "WRONG", why.c_str());
-    return report("fused_flags", modes_ok && fwd_modes_ok && shapes_ok, detail);
+    return report("fused_flags", all_modes_ok && shapes_ok, detail);
 }
 
 // --fused-rollout: one dispatch gives the same layer output and the same recurrent state, bit for bit, as the

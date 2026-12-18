@@ -41,6 +41,7 @@ FlagParse parse_v2_flag(const std::string& a, NeedVal&& need_val, EngineConfig* 
     if (a == "--no-adv-norm")   { cfg->adv_norm = false;     return FlagParse::Ok; }
     if (a == "--fused-rollout") { cfg->fused_rollout = true; return FlagParse::Ok; }
     if (a == "--fused-train-fwd") { cfg->fused_train_fwd = true; return FlagParse::Ok; }
+    if (a == "--fused-train-bwd") { cfg->fused_train_bwd = true; return FlagParse::Ok; }
     if (a == "--init") {
         const int k = choice_of("--init", need_val("--init"), "orthogonal", "uniform");
         if (k >= 0) cfg->init_mode = (k == 1) ? InitMode::Uniform : InitMode::Orthogonal;

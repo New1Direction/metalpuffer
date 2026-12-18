@@ -518,6 +518,10 @@ static GradCheckRow check_tensor_fd(
     return {name, cpu_param.size(), max_abs, max_rel, rel_l2};
 }
 
+// The network a gradient check runs on. Matched is the shape the fused training kernels are written for (hidden
+// size 32, sequences of 16 steps; 5 sequences leave their second 64-row tile part empty), with or without them.
+enum class GradNet { Small, Matched, MatchedFused };
+
 static bool run_single_gradcheck(
     const MetalCtx& ctx,
     const char* label,
@@ -531,27 +535,36 @@ static bool run_single_gradcheck(
     bool use_fp16,
     double rel_thresh,
     uint32_t arch_type = ARCH_MINGRU,
-    const EntitySpec& entity_spec = EntitySpec{}
+    const EntitySpec& entity_spec = EntitySpec{},
+    GradNet net_kind = GradNet::Small
 ) {
     std::printf("\n====================================================================\n");
     std::printf("  GRADCHECK [%s | %s]\n", label, use_fp16 ? "FP16 Mixed" : "FP32 Full");
+    const bool matched = (net_kind != GradNet::Small);
     std::printf("====================================================================\n");
 
     const uint32_t obs_dim    = conv_spec.enabled()
         ? (conv_spec.c_in * conv_spec.h_in * conv_spec.w_in + conv_spec.flat_dim)
         : (entity_spec.enabled() ? (entity_spec.ego_dim + entity_spec.max_entities * entity_spec.ent_dim) : 8u);
-    const uint32_t H          = (conv_spec.enabled() || entity_spec.enabled()) ? 8u : 16u;
-    const uint32_t L          = (conv_spec.enabled() || entity_spec.enabled()) ? 1u : 2u;
+    const uint32_t H          = matched ? 32u : (conv_spec.enabled() || entity_spec.enabled()) ? 8u : 16u;
+    const uint32_t L          = matched ? 3u : (conv_spec.enabled() || entity_spec.enabled()) ? 1u : 2u;
     const uint32_t O          = act_spec.actor_out_dim;
     const uint32_t act_stride = act_spec.action_stride();
-    const uint32_t T          = (conv_spec.enabled() || entity_spec.enabled()) ? 4u : 16u;
-    const uint32_t B          = (conv_spec.enabled() || entity_spec.enabled()) ? 2u : 4u;
+    const uint32_t T          = matched ? 16u : (conv_spec.enabled() || entity_spec.enabled()) ? 4u : 16u;
+    const uint32_t B          = matched ? 5u : (conv_spec.enabled() || entity_spec.enabled()) ? 2u : 4u;
     const uint32_t N          = T * B;
     const bool     is_cont    = mp_is_continuous(act_spec.action_type);
     const bool     is_tanh    = (act_spec.action_type == ACT_CONTINUOUS_TANH);
 
     PufferNet net;
     net.init(ctx, obs_dim, H, L, act_spec, 0u, T, B, 2026ULL, use_fp16, !use_fp16, conv_spec, use_symlog, critic_obs_dim, arch_type, false, entity_spec);
+    const bool fused = (net_kind == GradNet::MatchedFused);
+    if (fused && !net.can_fuse_train_bwd()) {
+        std::printf("Result [%s]: FAIL (this network cannot use the fused training kernels)\n", label);
+        return false;
+    }
+    net.fused_train_fwd = fused;
+    net.fused_train_bwd = fused;
 
     Arena aux;
     Tensor t_obs_f32, t_cobs_f32, t_h0_f32, t_act, t_masks, t_old_lp, t_old_val, t_dones, t_adv, t_ret;
@@ -967,6 +980,10 @@ static bool run_single_gradcheck(
     std::printf("------------------------------------------------------------------------\n");
     double worst_metric = 0.0;
     bool all_pass = (fwd_diff < (use_fp16 ? 1e-2 : 1e-4));
+    if (fused && net.fused_dispatches < 1u + L) {  // one forward dispatch and one backward dispatch per layer
+        std::printf("the fused training kernels DID NOT RUN (%u dispatches)\n", net.fused_dispatches);
+        all_pass = false;
+    }
     for (const auto& r : rows) {
         double metric = use_fp16 ? r.rel_l2 : r.max_rel;
         bool ok = use_fp16 ? (r.rel_l2 < rel_thresh && r.max_abs < 3e-3) : (r.max_rel < rel_thresh);
@@ -2229,8 +2246,10 @@ int run_grad_tests(const MetalCtx& ctx) {
     ok &= run_single_gradcheck(ctx, "entity_attn(4,4x4,d8,h2)",  ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, tiny_ent);
     ok &= run_single_gradcheck(ctx, "entity_self_attn(4,4x4,h2)",ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP, tiny_sa);
     ok &= run_single_gradcheck(ctx, "entity_self_attn(4,4x4,h2)",ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, tiny_sa);
+    ok &= run_single_gradcheck(ctx, "matched(L=3,H=32)",         ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, EntitySpec{}, GradNet::Matched);
+    ok &= run_single_gradcheck(ctx, "matched(L=3,H=32)+fused",   ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, EntitySpec{}, GradNet::MatchedFused);
 
-    std::printf("\n=== ALL GRADCHECKS (26/26 + SGM + SRAM ROLLOUT + FLASHPPO + ENTITY+SA INVARIANCE): %s ===\n\n", ok ? "PASS" : "FAIL");
+    std::printf("\n=== ALL GRADCHECKS (28/28 + SGM + SRAM ROLLOUT + FLASHPPO + ENTITY+SA INVARIANCE): %s ===\n\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }
 

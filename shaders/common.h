@@ -283,6 +283,27 @@ typedef struct {
     uint32_t h0_off[8];
 } FusedTrainFwdParams;
 
+// mingru_fused_train_bwd_h32_f16 (shaders/fused.metal): one MinGRU + highway layer's backward pass. Offsets as in
+// FusedTrainFwdParams.
+typedef struct {
+    uint32_t MB;               // sequences in the minibatch
+    uint32_t T;                // steps per sequence: 8, 16, 32 or 64
+    uint32_t tiles_per_group;  // 64-row tiles each threadgroup walks; its sums over them are one partial
+    uint32_t to_encoder;       // 1 for layer 0: the output is the gradient of the encoder's pre-activation
+    uint32_t keep_d_proj;      // 1: also write the gate gradients to d_proj_off (the checks read them)
+    uint32_t w_blk_off;
+    uint32_t b_blk_off;
+    uint32_t b_enc_off;
+    uint32_t dy_off;           // gradient of the layer's output [N, 32]
+    uint32_t x_off;            // the layer's input
+    uint32_t mg_off;           // its recurrent states
+    uint32_t proj_off;         // its projection [N, 96]
+    uint32_t h0_off;           // its initial state [MB, 32]
+    uint32_t enc_u_off;        // the encoder's pre-activation, read when to_encoder is 1
+    uint32_t out_off;          // gradient of the layer's input (or of the encoder's pre-activation) [N, 32]
+    uint32_t d_proj_off;       // [N, 96], written when keep_d_proj is 1
+} FusedTrainBwdParams;
+
 typedef struct {
     uint32_t T;
     uint32_t B_total;

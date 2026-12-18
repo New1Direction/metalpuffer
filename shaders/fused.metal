@@ -330,3 +330,236 @@ kernel void mingru_fused_train_fwd_h32_f16(
         }
     }
 }
+
+// The lane of a simdgroup that holds row r (0..7) and column pair p (0..3) of an 8x8 accumulator: the inverse of
+// the fr_r / fr_c mapping the kernels here use.
+static inline ushort fz_lane_of(uint r, uint p) {
+    return (ushort)(((r & 4u) << 2) | ((p & 2u) << 2) | ((r & 3u) << 1) | (p & 1u));
+}
+
+// ============================================================================
+// MinGRU training backward, hidden size 32: one layer's scan over time, the gradient of its input, and its weight
+// and bias gradients, in one dispatch. The unfused path takes four kernels for this and writes the gate gradients
+// [N, 96] to device memory for two of them to read back; here they stay in threadgroup memory.
+//
+// A threadgroup walks `tiles_per_group` tiles of 64 rows, each 64 / T whole sequences laid out as in the training
+// forward (a simdgroup owns 8 consecutive steps of one sequence). Its weight and bias gradient sums over all its
+// tiles are one partial, and sgm_splitk_dw_reduce adds the partials.
+//
+// The result is not bit for bit the unfused kernels', for two reasons:
+//   - The scan. The gradient carried back through time passes step t as carry -> (dfx + carry) * (1 - z) * keep,
+//     an affine map. The unfused kernel applies the maps one after another. Here a simdgroup composes the maps of
+//     its 8 steps in three rounds of lane shuffles, and the chunks of a sequence pass their maps through sMap.
+//   - The sums. The weight and bias gradients add the same terms in a different order.
+// Everything else follows the unfused kernels: values are rounded to half where they round them (the gate
+// gradients, the highway's share of the input gradient, the output), and the bias gradient sums the gate
+// gradients before that rounding, as the unfused scan does.
+//
+// Threadgroup memory, 26,368 bytes: sDP [64][100] half (the tile's gate gradients), sX [64][36] half (the layer's
+// input), sW [96][36] half (its weights), sMap [8][16] float4 (each chunk's map, for each pair of columns). At the
+// end the whole of it is sSum [64][96] float, for the bias gradient's sum over the tile's rows.
+// ============================================================================
+kernel void mingru_fused_train_bwd_h32_f16(
+    device half*                  act         [[buffer(0)]],
+    device const half*            weights_f16 [[buffer(1)]],
+    device const float*           weights_f32 [[buffer(2)]],
+    device const float*           dones       [[buffer(3)]],
+    constant FusedTrainBwdParams& fp          [[buffer(4)]],
+    device float*                 d_h0        [[buffer(5)]],
+    device float*                 dw_part     [[buffer(6)]],
+    device float*                 db_part     [[buffer(7)]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint sgid [[simdgroup_index_in_threadgroup]],
+    uint lid  [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    const uint MB  = fp.MB, T = fp.T;
+    const uint cps = T >> 3;      // 8-step chunks per sequence
+    const uint spt = 64u / T;     // sequences per tile
+
+    const uint fq    = lane >> 2;
+    const uint fr_r  = (fq & 4u) + ((lane >> 1) & 3u);
+    const uint fr_c  = ((fq & 2u) << 1) + ((lane & 1u) << 1);
+    const uint row   = sgid * 8u + fr_r;     // this thread's row of the tile's 64
+    const uint seq   = sgid / cps;           // its sequence within the tile
+    const uint chunk = sgid % cps;           // its 8-step chunk of that sequence
+    const uint t     = chunk * 8u + fr_r;    // its step
+    const uint nb    = sgid & 3u;            // weight gradient: this simdgroup's block of 8 input columns
+    const uint mh    = (sgid >> 2) * 6u;     // and the first of its 6 blocks of 8 gate rows
+    const ushort opaque_zero = (ushort)(fp.T >> 30);  // 0, but not to the compiler: see skip_bits below
+
+    threadgroup float4  sBuf4[1648];
+    threadgroup half*   sDP  = (threadgroup half*)sBuf4;
+    threadgroup half*   sX   = (threadgroup half*)(sBuf4 + 800);
+    threadgroup half*   sW   = (threadgroup half*)(sBuf4 + 1088);
+    threadgroup float4* sMap = sBuf4 + 1520;
+
+    device const half*  dy_in  = act + fp.dy_off;
+    device const half*  x_in   = act + fp.x_off;
+    device const half*  mg     = act + fp.mg_off;
+    device const half*  proj   = act + fp.proj_off;
+    device const half*  h0     = act + fp.h0_off;
+    device const half*  enc_u  = act + fp.enc_u_off;
+    device half*        out    = act + fp.out_off;
+    device half*        d_proj = act + fp.d_proj_off;
+    device const float* b_blk  = weights_f32 + fp.b_blk_off;
+    device const float* b_enc  = weights_f32 + fp.b_enc_off;
+
+    device const half* W_blk = weights_f16 + fp.w_blk_off;
+    for (uint idx = lid; idx < 768u; idx += 256u) {  // read after the first tile's barriers
+        *(threadgroup half4*)(sW + (idx >> 3) * 36u + (idx & 7u) * 4u) =
+            *(device const half4*)(W_blk + (size_t)(idx >> 3) * 32u + (idx & 7u) * 4u);
+    }
+
+    simdgroup_float8x8 acc_w[6];
+    for (uint i = 0u; i < 6u; ++i) acc_w[i] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    float2 acc_b[12];  // this thread's row and columns over every tile: gates z, h and g, 4 pairs of columns each
+    for (uint i = 0u; i < 12u; ++i) acc_b[i] = float2(0.0f);
+
+    for (uint tile = tgid * fp.tiles_per_group; tile < (tgid + 1u) * fp.tiles_per_group; ++tile) {
+        const uint b0 = tile * spt;
+        if (b0 >= MB) break;
+        const uint   b    = b0 + seq;
+        const bool   live = b < MB;          // a row past the minibatch reads nothing and contributes zeros
+        const size_t gr   = (size_t)t * MB + b;
+        const float  keep = (live && dones[gr] != 0.0f) ? 0.0f : 1.0f;  // 0 where an episode ended before this step
+
+        // 1. This thread's row: the gates, the gate gradients that do not need the scan, and the scan's maps.
+        float2  base[4], carry_gain[4], kz[4], kh[4];
+        // The highway's share of the input gradient, rounded to half as the unfused kernels' copy in device
+        // memory is. Fast math drops the rounding of a value that stays in a register (the sum below then
+        // differs by one half-float step in a quarter of the outputs), so the half's bits are kept, passed
+        // through an exclusive-or with a zero the compiler cannot see.
+        ushort2 skip_bits[4];
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint c = j * 8u + fr_c;
+            half2  xh = half2(0.0h);
+            float2 dy_t = float2(0.0f), fx_t = float2(0.0f), h_prev = float2(0.0f);
+            float2 uz = float2(0.0f), uh = float2(0.0f), ug = float2(0.0f);
+            if (live) {
+                dy_t   = float2(*(device const half2*)(dy_in + gr * 32u + c));
+                xh     = *(device const half2*)(x_in + gr * 32u + c);
+                fx_t   = float2(*(device const half2*)(mg + gr * 32u + c));
+                h_prev = (t == 0u) ? float2(*(device const half2*)(h0 + (size_t)b * 32u + c))
+                                   : float2(*(device const half2*)(mg + (gr - MB) * 32u + c));
+                uz = float2(*(device const half2*)(proj + gr * 96u + c))       + float2(b_blk[c], b_blk[c + 1u]);
+                uh = float2(*(device const half2*)(proj + gr * 96u + 32u + c)) + float2(b_blk[32u + c], b_blk[33u + c]);
+                ug = float2(*(device const half2*)(proj + gr * 96u + 64u + c)) + float2(b_blk[64u + c], b_blk[65u + c]);
+            }
+            const float2 x_t = float2(xh);
+            const float2 g   = fz_sigmoid2(ug);
+            const float2 dfx = dy_t * g;
+            skip_bits[j] = as_type<ushort2>(half2(dy_t * (1.0f - g))) ^ ushort2(opaque_zero);
+            const float2 dg_logit = dy_t * (fx_t - x_t) * g * (1.0f - g);
+            acc_b[8u + j] += dg_logit;
+            const float2 h_in     = h_prev * keep;
+            const float2 z        = fz_sigmoid2(uz);
+            const float2 h_tilde  = tanh(uh);
+
+            // This step's map of the carried gradient, carry -> A * carry + B, then the map of this step and
+            // every later step of its chunk: three rounds, each composing with the lane 1, 2 and 4 steps on.
+            float2 A = (1.0f - z) * keep;
+            float2 B = A * dfx;
+            for (uint d = 1u; d < 8u; d <<= 1) {
+                const ushort from  = fz_lane_of(min(fr_r + d, 7u), fr_c >> 1);
+                const float2 A_far = simd_shuffle(A, from);
+                const float2 B_far = simd_shuffle(B, from);
+                if (fr_r + d < 8u) {
+                    B = A * B_far + B;
+                    A = A * A_far;
+                }
+            }
+            // What reaches this step is the next step's map of the carry that enters the chunk.
+            const ushort next   = fz_lane_of(min(fr_r + 1u, 7u), fr_c >> 1);
+            const float2 A_next = simd_shuffle(A, next);
+            const float2 B_next = simd_shuffle(B, next);
+            carry_gain[j] = (fr_r < 7u) ? A_next : float2(1.0f);
+            base[j]       = dfx + ((fr_r < 7u) ? B_next : float2(0.0f));
+            if (fr_r == 0u) sMap[sgid * 16u + (c >> 1)] = float4(A, B);  // the whole chunk's map
+
+            kz[j] = (h_tilde - h_in) * z * (1.0f - z);
+            kh[j] = z * (1.0f - h_tilde * h_tilde);
+            *(threadgroup half2*)(sDP + row * 100u + 64u + c) = half2(dg_logit);
+            *(threadgroup half2*)(sX + row * 36u + c)         = xh;
+            if (live && fp.keep_d_proj != 0u) *(device half2*)(d_proj + gr * 96u + 64u + c) = half2(dg_logit);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);  // every chunk's map is in sMap
+
+        // 2. The carry entering this thread's chunk, then the gate gradients that needed it.
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint c = j * 8u + fr_c;
+            float2 carry = float2(0.0f);
+            for (uint later = cps - 1u; later > chunk; --later) {  // the sequence's last chunk first
+                const float4 m = sMap[(seq * cps + later) * 16u + (c >> 1)];
+                carry = m.xy * carry + m.zw;
+            }
+            const float2 dh       = base[j] + carry_gain[j] * carry;
+            const float2 dz_logit = dh * kz[j];
+            const float2 dh_raw   = dh * kh[j];
+            acc_b[j]      += dz_logit;
+            acc_b[4u + j] += dh_raw;
+            *(threadgroup half2*)(sDP + row * 100u + c)       = half2(dz_logit);
+            *(threadgroup half2*)(sDP + row * 100u + 32u + c) = half2(dh_raw);
+            if (live && fp.keep_d_proj != 0u) {
+                *(device half2*)(d_proj + gr * 96u + c)       = half2(dz_logit);
+                *(device half2*)(d_proj + gr * 96u + 32u + c) = half2(dh_raw);
+            }
+            if (live && t == 0u) {  // what the sequence's first step passes on is the initial state's gradient
+                const float4 m = sMap[sgid * 16u + (c >> 1)];
+                *(device float2*)(d_h0 + (size_t)b * 32u + c) = m.xy * carry + m.zw;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);  // the tile's sDP and sX are whole (and sW, the first time)
+
+        // 3. The gradient of the layer's input for this simdgroup's 8 rows: sDP[8, 96] @ W[96, 32].
+        simdgroup_float8x8 acc_x[4];
+        for (uint j = 0u; j < 4u; ++j) acc_x[j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+        for (uint kk = 0u; kk < 96u; kk += 8u) {
+            simdgroup_half8x8 af;
+            simdgroup_load(af, sDP + (sgid * 8u) * 100u + kk, 100u);
+            for (uint j = 0u; j < 4u; ++j) {
+                simdgroup_half8x8 bf;
+                simdgroup_load(bf, sW + kk * 36u + j * 8u, 36u);
+                simdgroup_multiply_accumulate(acc_x[j], af, bf, acc_x[j]);
+            }
+        }
+        // 4. The weight gradient's share of this tile, sDP[64, 96]^T @ sX[64, 32], for this simdgroup's 6 blocks.
+        for (uint kk = 0u; kk < 64u; kk += 8u) {
+            simdgroup_half8x8 bf;
+            simdgroup_load(bf, sX + kk * 36u + nb * 8u, 36u);
+            for (uint i = 0u; i < 6u; ++i) {
+                simdgroup_half8x8 af;
+                simdgroup_load(af, sDP + kk * 100u + (mh + i) * 8u, 100u, 0, true);
+                simdgroup_multiply_accumulate(acc_w[i], af, bf, acc_w[i]);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);  // every read of sDP and sX is done before the next tile
+
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint c = j * 8u + fr_c;
+            float2 v = reinterpret_cast<thread float2&>(acc_x[j].thread_elements()) + float2(as_type<half2>(skip_bits[j]));
+            if (live && fp.to_encoder != 0u) {  // through the encoder's SiLU
+                const float2 u = float2(*(device const half2*)(enc_u + gr * 32u + c)) + float2(b_enc[c], b_enc[c + 1u]);
+                const float2 s = fz_sigmoid2(u);
+                v = v * s * (1.0f + u * (1.0f - s));
+            }
+            if (live) *(device half2*)(out + gr * 32u + c) = half2(v);
+        }
+    }
+
+    // This threadgroup's partial: the weight gradient [96, 32], and the bias gradient [96], each column summed over
+    // the 64 rows of the threads that hold it.
+    device float* w_part = dw_part + (size_t)tgid * 3072u;
+    for (uint i = 0u; i < 6u; ++i) simdgroup_store(acc_w[i], w_part + (mh + i) * 256u + nb * 8u, 32u);
+
+    threadgroup float* sSum = (threadgroup float*)sBuf4;
+    for (uint i = 0u; i < 12u; ++i) {
+        *(threadgroup float2*)(sSum + row * 96u + (i >> 2) * 32u + (i & 3u) * 8u + fr_c) = acc_b[i];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lid < 96u) {
+        float sum = 0.0f;
+        for (uint r = 0u; r < 64u; ++r) sum += sSum[r * 96u + lid];
+        db_part[(size_t)tgid * 96u + lid] = sum;
+    }
+}

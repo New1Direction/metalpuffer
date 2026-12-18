@@ -283,20 +283,22 @@ check made concrete here, at 8, 16, 32 and 64 steps per sequence and 37 sequence
 
 Then the learning check and the interleaved speed comparison, as rules 2 and 3 say.
 
-**Amendment to check 2, written on 2026-12-18 after the kernel's first run and before any gradient-test, learning
-or speed result.** The first run met check 1 (28 of 426,240 gate gradients differ, none by more than one half-float
-step) and met check 2 for every fp32 gradient. It failed check 2 as written for one tensor, the gradient handed to
-the encoder: its largest difference was 1.29e-3, 1.48e-3 and 1.47e-3 of the tensor's largest magnitude at 8, 16 and
-32 steps per sequence (within 1e-3 at 64). Those are 2, 2 and 3 half-float steps of the largest value.
+**What the first runs showed, and an amendment made and withdrawn (2026-12-18).** The first run met check 1
+(28 of 426,240 gate gradients differ, none by more than one half-float step) and failed check 2 for one tensor, the
+gradient handed to the encoder: 1.29e-3, 1.48e-3 and 1.47e-3 of its largest magnitude at 8, 16 and 32 steps per
+sequence. I read that as a bound set too tight for a tensor stored as halves and amended it to one half-float step
+per layer (commit 02a41c6). That reading was wrong and the amendment is withdrawn: the bound had caught a defect.
 
-The bound was wrong for that tensor. It is stored as halves, and one half-float step of a value near the tensor's
-largest is by itself 4.9e-4 to 9.8e-4 of that magnitude: 1e-3 allows one step, which is what check 1 asks of a first
-point of difference, and this tensor is four layers downstream, each of which rounds its output to half once. For
-this tensor check 2 now reads: at most one half-float step of the tensor's largest magnitude per layer, so 4 steps
-on the four-layer network. That is a chosen bound, not a proof: a layer can amplify a difference.
+The kernel kept the highway's share of the input gradient in a register, and fast math dropped its rounding to
+half, a rounding the unfused kernels perform when they store that value. A quarter of each layer's outputs then
+differed by one half-float step, and the differences grew through the layers. With the rounding kept, a layer's
+output differs from the unfused kernels' in 0, 5, 13 and 5 values (of 9,472 to 75,776, at 8, 16, 32 and 64 steps);
+it was a quarter of them. The same look found the bias gradient summing gate gradients after their rounding to
+half, where the unfused scan sums them before it; that is corrected too.
 
-Unchanged: the 1e-3 bound for the fp32 gradients, check 1, check 3 and the learning check. This amendment was made
-knowing the result it has to accommodate, which is why the original bound and the failure stay written here.
+Check 2 stands as first written: 1e-3 of the largest magnitude, for every tensor. With both corrections the worst
+tensor is the gradient handed to the encoder, at 4.9e-4. No gradient-test, learning or speed result existed when the
+amendment was made or when it was withdrawn.
 
 **The gate, run once on the final flags.** After a reboot, with swap at 0 MB, memory pressure green and no other
 heavy job: seeds 401–430, saved and scored. It passes if no run fails and the evaluator mean is at least 700; the
