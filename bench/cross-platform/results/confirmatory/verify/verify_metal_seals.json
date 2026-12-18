@@ -1,0 +1,112 @@
+{
+ "verified_utc": "2026-12-18T18:27:17Z",
+ "git": {
+  "commit": "ff6de29df676da72807e2f997f8f45d12d32adfd",
+  "branch": "bench/pufferlib-parity",
+  "status_porcelain": ""
+ },
+ "evaluator_sha256": "325e9821d40668e4d890d8535198f98af18e8644a05a2b69ab8811d22ae98665",
+ "sessions": {
+  "bench/cross-platform/runs/metal/confirmatory-20261216": {
+   "engine": "metalpuffer",
+   "sums": [],
+   "sums_notes": [
+    "MTIMES: none, so file times cannot be checked (sealed before BENCHMARK_PLAN.md amendment 11)"
+   ],
+   "times": [],
+   "groups": {
+    "confirmatory-20261216": {
+     "problems": [],
+     "notes": [],
+     "native": {
+      "played": [
+       "defaults-s101",
+       "defaults-s102",
+       "defaults-s103",
+       "defaults-s104",
+       "defaults-s105",
+       "defaults-s106",
+       "defaults-s107",
+       "defaults-s108",
+       "defaults-s109",
+       "defaults-s110",
+       "defaults-s111",
+       "defaults-s112",
+       "defaults-s113",
+       "defaults-s114",
+       "defaults-s115",
+       "defaults-s116",
+       "defaults-s117",
+       "defaults-s118",
+       "defaults-s119",
+       "defaults-s120",
+       "defaults-s121",
+       "defaults-s122",
+       "defaults-s123",
+       "defaults-s124",
+       "defaults-s125",
+       "defaults-s126",
+       "defaults-s127",
+       "defaults-s128",
+       "defaults-s129",
+       "defaults-s130",
+       "tuned-s101",
+       "tuned-s102",
+       "tuned-s103",
+       "tuned-s104",
+       "tuned-s105",
+       "tuned-s106",
+       "tuned-s107",
+       "tuned-s108",
+       "tuned-s109",
+       "tuned-s110",
+       "tuned-s111",
+       "tuned-s112",
+       "tuned-s113",
+       "tuned-s114",
+       "tuned-s115",
+       "tuned-s116",
+       "tuned-s117",
+       "tuned-s118",
+       "tuned-s119",
+       "tuned-s120",
+       "tuned-s121",
+       "tuned-s122",
+       "tuned-s123",
+       "tuned-s124",
+       "tuned-s125",
+       "tuned-s126",
+       "tuned-s127",
+       "tuned-s128",
+       "tuned-s129",
+       "tuned-s130"
+      ],
+      "missing": [],
+      "reference_differs": [],
+      "problems": []
+     }
+    }
+   },
+   "lost_times": {},
+   "provenance": [],
+   "problems": []
+  },
+  "bench/cross-platform/runs/metal/sizes-20261216T172208Z": {
+   "engine": "metalpuffer",
+   "sums": [],
+   "sums_notes": [
+    "MTIMES: none, so file times cannot be checked (sealed before BENCHMARK_PLAN.md amendment 11)"
+   ],
+   "times": [],
+   "groups": {
+    "sizes-20261216T172208Z": {
+     "problems": [],
+     "notes": []
+    }
+   },
+   "lost_times": {},
+   "provenance": [],
+   "problems": []
+  }
+ }
+}

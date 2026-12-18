@@ -1,0 +1,38 @@
+{
+  "description": "Track B random search (BENCHMARK_PLAN.md). Ranges and distributions are PufferLib's declared sweep space (config/default.ini [sweep.*] at 64e4570); log_normal becomes log_uniform and logit_normal becomes logit_uniform, since this is random search rather than PufferLib's Bayesian sweep. Each parameter draws from its own stream, so trial i of both engines tests the same point wherever their spaces overlap.",
+  "search_seed": 20261216,
+  "trials": 24,
+  "trial_wall_limit_s": 600,
+  "shared": {
+    "hidden_size": {"dist": "pow2", "min": 32, "max": 1024, "pufferlib": "policy.hidden_size", "metalpuffer": "--hidden"},
+    "num_layers": {"dist": "int_uniform", "min": 1, "max": 8, "pufferlib": "policy.num_layers", "metalpuffer": "--layers"},
+    "total_agents": {"dist": "pow2", "min": 256, "max": 16384, "pufferlib": "vec.total_agents", "metalpuffer": "--num-envs"},
+    "horizon": {"dist": "pow2", "min": 32, "max": 512, "pufferlib": "train.horizon", "metalpuffer": "--bptt"},
+    "minibatch_size": {"dist": "pow2", "min": 4096, "max": 65536, "pufferlib": "train.minibatch_size", "metalpuffer": null},
+    "ent_coef": {"dist": "log_uniform", "min": 1e-05, "max": 0.1, "pufferlib": "train.ent_coef", "metalpuffer": "--ent-coef"},
+    "gamma": {"dist": "logit_uniform", "min": 0.8, "max": 0.9999, "pufferlib": "train.gamma", "metalpuffer": "--gamma"},
+    "gae_lambda": {"dist": "logit_uniform", "min": 0.2, "max": 0.995, "pufferlib": "train.gae_lambda", "metalpuffer": "--gae-lambda"},
+    "clip_coef": {"dist": "uniform", "min": 0.1, "max": 0.9, "pufferlib": "train.clip_coef", "metalpuffer": "--clip-coef"},
+    "vf_coef": {"dist": "uniform", "min": 0.1, "max": 4.0, "pufferlib": "train.vf_coef", "metalpuffer": "--vf-coef"},
+    "max_grad_norm": {"dist": "uniform", "min": 0.1, "max": 1.5, "pufferlib": "train.max_grad_norm", "metalpuffer": "--max-grad-norm"}
+  },
+  "per_engine": {
+    "learning_rate": {
+      "pufferlib": {"dist": "log_uniform", "min": 0.0001, "max": 1.0, "key": "train.learning_rate"},
+      "metalpuffer": {"dist": "log_uniform", "min": 0.0001, "max": 0.03, "key": "--lr"}
+    }
+  },
+  "pufferlib_only": {
+    "replay_ratio": {"dist": "uniform", "min": 0.25, "max": 4.0, "key": "train.replay_ratio"},
+    "vf_clip_coef": {"dist": "uniform", "min": 0.01, "max": 5.0, "key": "train.vf_clip_coef"},
+    "momentum": {"dist": "logit_uniform", "min": 0.5, "max": 0.999, "key": "train.momentum"}
+  },
+  "metalpuffer_only": {
+    "epochs": {"dist": "int_uniform", "min": 1, "max": 4, "key": "--epochs"},
+    "arch": {"dist": "choice", "options": ["mingru", "mlp"], "key": "--arch"}
+  },
+  "repairs": [
+    "minibatch_size is capped at total_agents * horizon on both engines: PufferLib asserts minibatch_size <= horizon * total_agents (src/pufferl.cu:3416), and random search cannot learn to avoid failed points the way PufferLib's Bayesian sweep does.",
+    "MetalPuffer takes the minibatch size as a count of sequence minibatches: --minibatches = total_agents * horizon / minibatch_size."
+  ]
+}

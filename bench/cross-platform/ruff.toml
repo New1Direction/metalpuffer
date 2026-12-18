@@ -1,0 +1,3 @@
+# The CUDA runner and everything it imports must run on the GPU machine, whose Python may be as old as 3.10
+# (runner/doctor.py), so syntax newer than 3.10 is a lint error here.
+target-version = "py310"

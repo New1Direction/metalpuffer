@@ -1,0 +1,400 @@
+{
+ "tool": "admiral_parity",
+ "backend": "metal",
+ "mode": "lockstep",
+ "reference_build": "fma",
+ "device": "Apple M4",
+ "policy": "purposeful",
+ "agents": 4096,
+ "games": 2048,
+ "steps": 512,
+ "seed": 1,
+ "reference_ftz": true,
+ "math_substituted": true,
+ "self_test": false,
+ "scenario": "none",
+ "reset_math": {
+  "steps": 1,
+  "device_values": 34289,
+  "reference_passes": 4,
+  "max_passes_in_a_step": 4,
+  "override_misses": 0,
+  "device_vs_host": {
+   "sinf": {
+    "calls": 8408,
+    "differ": 3808,
+    "max_ulp": 2
+   },
+   "cosf": {
+    "calls": 8408,
+    "differ": 3428,
+    "max_ulp": 2
+   },
+   "hypotf": {
+    "calls": 6762,
+    "differ": 989,
+    "max_ulp": 1
+   },
+   "asinf": {
+    "calls": 6185,
+    "differ": 2310,
+    "max_ulp": 2
+   },
+   "sqrtf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "fmodf": {
+    "calls": 1960,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "remainderf": {
+    "calls": 2566,
+    "differ": 0,
+    "max_ulp": 0
+   }
+  }
+ },
+ "result": {
+  "initial": {
+   "games": {
+    "transitions": 2048,
+    "exact": 4,
+    "state_mismatch": 916,
+    "log_mismatch": 0,
+    "obs_mismatch": 2044,
+    "obs_only_mismatch": 1128,
+    "obs_values_differing": 82154,
+    "reward_mismatch": 0,
+    "terminal_mismatch": 0,
+    "groups": {
+     "obs.relative": {
+      "values": 47066,
+      "max_ulp": 27115
+     },
+     "obs.sail": {
+      "values": 20120,
+      "max_ulp": 6757870
+     },
+     "ships.speed": {
+      "values": 1280,
+      "max_ulp": 19
+     },
+     "ships.vx": {
+      "values": 2705,
+      "max_ulp": 14796
+     },
+     "obs.ships": {
+      "values": 14190,
+      "max_ulp": 20913
+     },
+     "ships.vy": {
+      "values": 1785,
+      "max_ulp": 28
+     },
+     "spawn_spacing": {
+      "values": 135,
+      "max_ulp": 1
+     },
+     "ships.y": {
+      "values": 1084,
+      "max_ulp": 5
+     },
+     "ships.heading": {
+      "values": 405,
+      "max_ulp": 16
+     },
+     "ships.x": {
+      "values": 1159,
+      "max_ulp": 5
+     },
+     "wind_vx": {
+      "values": 186,
+      "max_ulp": 79
+     },
+     "obs.global": {
+      "values": 778,
+      "max_ulp": 888
+     },
+     "wind_vy": {
+      "values": 222,
+      "max_ulp": 1111
+     },
+     "spawn_rotation": {
+      "values": 43,
+      "max_ulp": 1
+     },
+     "spawn_bearing": {
+      "values": 53,
+      "max_ulp": 2
+     }
+    }
+   },
+   "curriculum_identical": true
+  },
+  "steps": {
+   "transitions": 1048576,
+   "exact": 9626,
+   "state_mismatch": 193715,
+   "log_mismatch": 8,
+   "obs_mismatch": 1038873,
+   "obs_only_mismatch": 837542,
+   "obs_values_differing": 31546504,
+   "reward_mismatch": 55697,
+   "terminal_mismatch": 0,
+   "groups": {
+    "ships.health": {
+     "values": 69825,
+     "max_ulp": 5120
+    },
+    "ships.health_old": {
+     "values": 69825,
+     "max_ulp": 5120
+    },
+    "episode_return": {
+     "values": 36030,
+     "max_ulp": 209715
+    },
+    "score": {
+     "values": 37089,
+     "max_ulp": 209715
+    },
+    "obs.ships": {
+     "values": 1276526,
+     "max_ulp": 750619620
+    },
+    "obs.relative": {
+     "values": 19869466,
+     "max_ulp": 816193246
+    },
+    "obs.sail": {
+     "values": 10366328,
+     "max_ulp": 1759626135
+    },
+    "reward": {
+     "values": 58582,
+     "max_ulp": 209716
+    },
+    "ships.speed": {
+     "values": 234551,
+     "max_ulp": 772370269
+    },
+    "ships.vx": {
+     "values": 279094,
+     "max_ulp": 772151975
+    },
+    "ships.vy": {
+     "values": 249866,
+     "max_ulp": 753965164
+    },
+    "spawn_spacing": {
+     "values": 1811,
+     "max_ulp": 1
+    },
+    "ships.y": {
+     "values": 41321,
+     "max_ulp": 7
+    },
+    "ships.heading": {
+     "values": 9217,
+     "max_ulp": 1024
+    },
+    "ships.render_shot_heading": {
+     "values": 73,
+     "max_ulp": 256
+    },
+    "ships.x": {
+     "values": 43959,
+     "max_ulp": 8
+    },
+    "wind_vx": {
+     "values": 7659,
+     "max_ulp": 10240
+    },
+    "obs.global": {
+     "values": 34184,
+     "max_ulp": 650955981
+    },
+    "wind_vy": {
+     "values": 10842,
+     "max_ulp": 679477248
+    },
+    "spawn_rotation": {
+     "values": 1124,
+     "max_ulp": 1
+    },
+    "spawn_bearing": {
+     "values": 631,
+     "max_ulp": 2
+    },
+    "log.episode_return": {
+     "values": 1,
+     "max_ulp": 1
+    },
+    "log.score": {
+     "values": 7,
+     "max_ulp": 1
+    }
+   }
+  },
+  "coverage": {
+   "episode_end": 49062,
+   "timeout_end": 2804,
+   "kill_end": 46258,
+   "level_change": 13220,
+   "shot_fired": 1197693,
+   "enemy_damaged": 312474,
+   "kill": 236794,
+   "wall_hit": 446,
+   "dead_ship_steps": 557953,
+   "mastered_level_up": 9
+  },
+  "first_divergence": {
+   "step": -1,
+   "game": 0,
+   "first": {
+    "kind": "obs",
+    "field": "obs[1][115].pair1.forward",
+    "ref": -0.000644021085,
+    "impl": -0.00064401998,
+    "ulp": 19
+   },
+   "values_differing": 11,
+   "values": [
+    {
+     "kind": "obs",
+     "field": "obs[1][115].pair1.forward",
+     "ref": -0.000644021085,
+     "impl": -0.00064401998,
+     "ulp": 19
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][120].pair3.lateral",
+     "ref": -0.226374909,
+     "impl": -0.226374879,
+     "ulp": 2
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][121].pair4.forward",
+     "ref": -0.1404064,
+     "impl": -0.140406415,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][127].pair7.forward",
+     "ref": -0.000644021085,
+     "impl": -0.00064401998,
+     "ulp": 19
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][139].pair13.forward",
+     "ref": -0.000644033425,
+     "impl": -0.000644033484,
+     "ulp": 1
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][151].pair19.forward",
+     "ref": -0.000644008687,
+     "impl": -0.000644009211,
+     "ulp": 9
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][164].sail0.apparent_lateral",
+     "ref": 0.142099962,
+     "impl": 0.142099932,
+     "ulp": 2
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][169].sail1.apparent_lateral",
+     "ref": 0.142099962,
+     "impl": 0.142099932,
+     "ulp": 2
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][174].sail2.apparent_lateral",
+     "ref": 0.142099962,
+     "impl": 0.142099932,
+     "ulp": 2
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][179].sail3.apparent_lateral",
+     "ref": 0.142099962,
+     "impl": 0.142099932,
+     "ulp": 2
+    },
+    {
+     "kind": "obs",
+     "field": "obs[1][184].sail4.apparent_lateral",
+     "ref": 0.142099962,
+     "impl": 0.142099932,
+     "ulp": 2
+    }
+   ]
+  },
+  "curriculum_steps_differing": 0,
+  "mastered_level_start": 0,
+  "mastered_level_end": 9,
+  "mastered_level_moved": true,
+  "subnormals": {
+   "pre_state": 0,
+   "post_state_obs_or_reward": 0
+  },
+  "math": {
+   "steps": 512,
+   "device_values": 60550312,
+   "reference_passes": 2048,
+   "max_passes_in_a_step": 4,
+   "override_misses": 0,
+   "device_vs_host": {
+    "sinf": {
+     "calls": 16185764,
+     "differ": 6937788,
+     "max_ulp": 3
+    },
+    "cosf": {
+     "calls": 16185764,
+     "differ": 6979783,
+     "max_ulp": 3
+    },
+    "hypotf": {
+     "calls": 11281582,
+     "differ": 1802597,
+     "max_ulp": 1
+    },
+    "asinf": {
+     "calls": 10614477,
+     "differ": 4205865,
+     "max_ulp": 3
+    },
+    "sqrtf": {
+     "calls": 6156215,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "fmodf": {
+     "calls": 45322,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "remainderf": {
+     "calls": 81188,
+     "differ": 0,
+     "max_ulp": 0
+    }
+   }
+  }
+ },
+ "command": "bench/cross-platform/build/admiral_parity_fma --mode lockstep --agents 4096 --steps 512 --policy purposeful --math-sub --ref-ftz --mismatch-log <out>/lockstep_matched_fma_purposeful.mismatches.jsonl",
+ "wall_seconds": 39.713
+}

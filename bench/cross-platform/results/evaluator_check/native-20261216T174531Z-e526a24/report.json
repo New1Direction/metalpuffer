@@ -1,0 +1,176 @@
+{
+ "schema_version": 1,
+ "generated_utc": "20261216T174531Z",
+ "environment": {
+  "metalpuffer_commit": "e526a242f66bf52960353eea4cd0a140570160a5",
+  "tracked_files_modified": false,
+  "os": "26.5.1",
+  "os_build": "25F80",
+  "machine": "arm64",
+  "cpu": "Apple M4",
+  "memory_bytes": 17179869184,
+  "clang": [
+   "Apple clang version 21.0.0 (clang-2100.1.1.101)"
+  ],
+  "python": "3.15.2",
+  "metal_compile_options": "MTLMathModeSafe, MTLMathFloatingPointFunctionsPrecise (GpuMetalPlugin::load)"
+ },
+ "source": {
+  "file": "results/evaluator_check/20261216T145025Z-8f293a9/report.json",
+  "sha256": "ec8fa5628c6c35726ed00decb7e0461d634edd9724aa78cc89f3a0b49049cee1"
+ },
+ "binaries": {
+  "metalpuffer_sha256": "52a5e2d0143010d96a7af8388787bf2d6944372b03a29f0468f89d5f31eef934",
+  "harness_sha256": "d6ddfb106113aaa32557d58b33ff0f992ff132f3e28e792ff716af2ad8f6f9a4"
+ },
+ "protocol": {
+  "envs": 4096,
+  "episodes_per_env": 1,
+  "seed": 900003,
+  "max_steps": 36000
+ },
+ "checks": [
+  {
+   "run": "trial-10",
+   "checkpoint": "runs/metal/tuning-20261216/trial-10/ck.000037748736",
+   "sha256": "f47ca366dde057606fc0cd57e38fb97d67444911017491ca6657a7d61d1d1603",
+   "evaluator": 75.5510254,
+   "metalpuffer_eval": 75.162,
+   "native": {
+    "episodes": 4096,
+    "score_mean": 77.0551758,
+    "score_sd": 37.1175525,
+    "truncated": 0,
+    "steps_mean": 948.81543
+   },
+   "paired": {
+    "envs": 4096,
+    "mean": 1.504150390625,
+    "sd": 43.75787507548441,
+    "ci95": [
+     0.16369389226644482,
+     2.844606888983555
+    ]
+   },
+   "divergence": {
+    "envs": 4096,
+    "diverged": 4096,
+    "median_step": 1
+   },
+   "report": {
+    "tool": "breakout_parity",
+    "backend": "metal",
+    "mode": "native",
+    "reference_build": "fma",
+    "device": "Apple M4",
+    "obs": "fp16",
+    "policy": "eval_policy",
+    "envs": 4096,
+    "steps": 1024,
+    "seed": 900003,
+    "edge_cases_per_kind": 8192,
+    "edge_steps": 3,
+    "reference_ftz": false,
+    "trig_substituted": false,
+    "result": {
+     "eval_policy": "mpw:runs/metal/tuning-20261216/trial-10/ck.000037748736",
+     "policy_kind": "metalpuffer",
+     "max_steps": 36000,
+     "self_test": false,
+     "steps_run": 5149,
+     "reference": {
+      "episodes": 4096,
+      "score_mean": 75.5510254,
+      "score_sd": 34.6609933,
+      "truncated": 0,
+      "steps_mean": 941.06543
+     },
+     "native": {
+      "episodes": 4096,
+      "score_mean": 77.0551758,
+      "score_sd": 37.1175525,
+      "truncated": 0,
+      "steps_mean": 948.81543
+     },
+     "paired": {
+      "envs": 4096,
+      "never_diverged": 0,
+      "mean_diff": 1.50415039,
+      "sd_diff": 43.7578751
+     }
+    }
+   }
+  },
+  {
+   "run": "trial-08",
+   "checkpoint": "runs/metal/tuning-20261216/trial-08/ck",
+   "sha256": "dbcbcc3ce33f8beca5ff6da9078b2220f341cdd5826527be830b6d84a6c64855",
+   "evaluator": 15.4697266,
+   "metalpuffer_eval": 15.976,
+   "native": {
+    "episodes": 4096,
+    "score_mean": 16.5053711,
+    "score_sd": 10.5664925,
+    "truncated": 0,
+    "steps_mean": 407.637695
+   },
+   "paired": {
+    "envs": 4096,
+    "mean": 1.03564453125,
+    "sd": 6.424023818953388,
+    "ci95": [
+     0.8388542515832745,
+     1.2324348109167254
+    ]
+   },
+   "divergence": {
+    "envs": 4096,
+    "diverged": 4096,
+    "median_step": 1
+   },
+   "report": {
+    "tool": "breakout_parity",
+    "backend": "metal",
+    "mode": "native",
+    "reference_build": "fma",
+    "device": "Apple M4",
+    "obs": "fp16",
+    "policy": "eval_policy",
+    "envs": 4096,
+    "steps": 1024,
+    "seed": 900003,
+    "edge_cases_per_kind": 8192,
+    "edge_steps": 3,
+    "reference_ftz": false,
+    "trig_substituted": false,
+    "result": {
+     "eval_policy": "mpw:runs/metal/tuning-20261216/trial-08/ck",
+     "policy_kind": "metalpuffer",
+     "max_steps": 36000,
+     "self_test": false,
+     "steps_run": 825,
+     "reference": {
+      "episodes": 4096,
+      "score_mean": 15.4697266,
+      "score_sd": 9.64807162,
+      "truncated": 0,
+      "steps_mean": 399.927734
+     },
+     "native": {
+      "episodes": 4096,
+      "score_mean": 16.5053711,
+      "score_sd": 10.5664925,
+      "truncated": 0,
+      "steps_mean": 407.637695
+     },
+     "paired": {
+      "envs": 4096,
+      "never_diverged": 0,
+      "mean_diff": 1.03564453,
+      "sd_diff": 6.42402382
+     }
+    }
+   }
+  }
+ ]
+}

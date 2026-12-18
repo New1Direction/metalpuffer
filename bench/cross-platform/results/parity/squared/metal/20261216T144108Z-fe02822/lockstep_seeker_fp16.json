@@ -1,0 +1,86 @@
+{
+ "tool": "squared_parity",
+ "mode": "lockstep",
+ "policy": "seeker",
+ "envs": 4096,
+ "steps": 256,
+ "seed": 1,
+ "obs": "fp16",
+ "obs_stride": 124,
+ "device": "Apple M4",
+ "plugin": "examples/puffer_squared.metal",
+ "grid_size": 11,
+ "result": {
+  "initial": {
+   "envs": 4096,
+   "exact": 4096,
+   "mismatch_by_field": {
+    "r": 0,
+    "c": 0,
+    "tick": 0,
+    "rng": 0,
+    "target": 0,
+    "obs": 0,
+    "obs_padding": 0,
+    "reward": 0,
+    "terminal": 0
+   }
+  },
+  "transitions": 1048576,
+  "exact_transitions": 1048576,
+  "mismatched_transitions": 0,
+  "resyncs": 0,
+  "mismatch_by_field": {
+   "r": 0,
+   "c": 0,
+   "tick": 0,
+   "rng": 0,
+   "target": 0,
+   "obs": 0,
+   "obs_padding": 0,
+   "reward": 0,
+   "terminal": 0
+  },
+  "obs_values_compared": 126877696,
+  "obs_values_differing": 0,
+  "episode_records_unmatched": 0,
+  "reference_invariant_violations": 0,
+  "episodes": {
+   "reference": 167145,
+   "plugin": 167145
+  },
+  "mean_return": {
+   "reference": 0.991360795,
+   "plugin": 0.991360795
+  },
+  "mean_length": {
+   "reference": 6.19572826,
+   "plugin": 6.19572826
+  },
+  "mean_perf": {
+   "reference": 0.995680397,
+   "plugin": 0.995680397
+  },
+  "terminal_kinds": {
+   "reference": {
+    "target": 166423,
+    "timeout": 0,
+    "out_of_bounds": 722,
+    "unexplained": 0,
+    "missed": 0,
+    "reward_inconsistent": 0
+   },
+   "plugin": {
+    "target": 166423,
+    "timeout": 0,
+    "out_of_bounds": 722,
+    "unexplained": 0,
+    "missed": 0,
+    "reward_inconsistent": 0
+   }
+  }
+ },
+ "ok": true,
+ "command": "bench/cross-platform/build/squared_parity --mode lockstep --policy seeker --envs 4096 --steps 256 --obs fp16",
+ "wall_seconds": 0.776
+}

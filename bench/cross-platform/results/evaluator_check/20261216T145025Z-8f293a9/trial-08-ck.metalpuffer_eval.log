@@ -1,0 +1,4 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+
+[metalpuffer] Eval puffer_breakout (gpu, stochastic, fp16, diff=0.00): 12800 episodes in 13.794s (377403 SPS)
+  return = 15.976 +/- 10.239  [min=0.000, max=134.000]  |  mean_len = 405.6  |  perf=0.018  |  frames=1216.835

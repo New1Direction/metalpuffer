@@ -1,0 +1,214 @@
+{
+ "tool": "admiral_parity",
+ "backend": "metal",
+ "mode": "free",
+ "reference_build": "strict",
+ "device": "Apple M4",
+ "policy": "sticky",
+ "agents": 4096,
+ "games": 2048,
+ "steps": 1024,
+ "seed": 1,
+ "reference_ftz": true,
+ "math_substituted": true,
+ "self_test": false,
+ "scenario": "none",
+ "reset_math": {
+  "steps": 1,
+  "device_values": 34223,
+  "reference_passes": 4,
+  "max_passes_in_a_step": 4,
+  "override_misses": 0,
+  "device_vs_host": {
+   "sinf": {
+    "calls": 8408,
+    "differ": 3795,
+    "max_ulp": 2
+   },
+   "cosf": {
+    "calls": 8408,
+    "differ": 3436,
+    "max_ulp": 2
+   },
+   "hypotf": {
+    "calls": 6692,
+    "differ": 996,
+    "max_ulp": 1
+   },
+   "asinf": {
+    "calls": 6189,
+    "differ": 2341,
+    "max_ulp": 2
+   },
+   "sqrtf": {
+    "calls": 0,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "fmodf": {
+    "calls": 1960,
+    "differ": 0,
+    "max_ulp": 0
+   },
+   "remainderf": {
+    "calls": 2566,
+    "differ": 0,
+    "max_ulp": 0
+   }
+  }
+ },
+ "result": {
+  "initial": {
+   "games": {
+    "transitions": 2048,
+    "exact": 2048,
+    "state_mismatch": 0,
+    "log_mismatch": 0,
+    "obs_mismatch": 0,
+    "obs_only_mismatch": 0,
+    "obs_values_differing": 0,
+    "reward_mismatch": 0,
+    "terminal_mismatch": 0,
+    "groups": {}
+   },
+   "curriculum_identical": true
+  },
+  "any_value": {
+   "games_never_diverged": 2048,
+   "first_step": null,
+   "first_group": {}
+  },
+  "trajectory": {
+   "games_never_diverged": 2048,
+   "first_step": null,
+   "first_group": {}
+  },
+  "curriculum": {
+   "first_divergence_step": null,
+   "mastered_level_first_divergence_step": null,
+   "mastered_level_start_reference": 0,
+   "mastered_level_start_impl": 0,
+   "mastered_level_end_reference": 0,
+   "mastered_level_end_impl": 0,
+   "mastered_level_first_move_step_reference": null,
+   "mastered_level_first_move_step_impl": null,
+   "fixed_curriculum": true
+  },
+  "reference_episodes": {
+   "episodes": 142966,
+   "mean_ticks": 13.253592,
+   "mean_kills": 1.495272,
+   "mean_adv_kills": 1.49204,
+   "adv_win_rate": 0.806863,
+   "draw_rate": 0.192598,
+   "team0_win_rate": 0.404278,
+   "mean_return_team0": 0.179492,
+   "mean_return_team1": 0.178601,
+   "mean_damage": 1.225344,
+   "episodes_by_level": [
+    133925,
+    640,
+    2048,
+    640,
+    642,
+    599,
+    462,
+    225,
+    1536,
+    128,
+    1056,
+    128,
+    98,
+    64,
+    97,
+    225,
+    227,
+    64,
+    66,
+    96
+   ]
+  },
+  "impl_episodes": {
+   "episodes": 142966,
+   "mean_ticks": 13.253592,
+   "mean_kills": 1.495272,
+   "mean_adv_kills": 1.49204,
+   "adv_win_rate": 0.806863,
+   "draw_rate": 0.192598,
+   "team0_win_rate": 0.404278,
+   "mean_return_team0": 0.179492,
+   "mean_return_team1": 0.178601,
+   "mean_damage": 1.225344,
+   "episodes_by_level": [
+    133925,
+    640,
+    2048,
+    640,
+    642,
+    599,
+    462,
+    225,
+    1536,
+    128,
+    1056,
+    128,
+    98,
+    64,
+    97,
+    225,
+    227,
+    64,
+    66,
+    96
+   ]
+  },
+  "first_divergence": null,
+  "first_trajectory_divergence": null,
+  "math": {
+   "steps": 1024,
+   "device_values": 154819320,
+   "reference_passes": 4096,
+   "max_passes_in_a_step": 4,
+   "override_misses": 0,
+   "device_vs_host": {
+    "sinf": {
+     "calls": 43917227,
+     "differ": 19075619,
+     "max_ulp": 3
+    },
+    "cosf": {
+     "calls": 43917227,
+     "differ": 19103400,
+     "max_ulp": 3
+    },
+    "hypotf": {
+     "calls": 26031089,
+     "differ": 3622153,
+     "max_ulp": 1
+    },
+    "asinf": {
+     "calls": 28225724,
+     "differ": 10664302,
+     "max_ulp": 3
+    },
+    "sqrtf": {
+     "calls": 12433261,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "fmodf": {
+     "calls": 142011,
+     "differ": 0,
+     "max_ulp": 0
+    },
+    "remainderf": {
+     "calls": 152781,
+     "differ": 0,
+     "max_ulp": 0
+    }
+   }
+  }
+ },
+ "command": "bench/cross-platform/build/admiral_parity_strict --mode free --agents 4096 --steps 1024 --policy sticky --math-sub --ref-ftz --mismatch-log <out>/free_matched_sticky.mismatches.jsonl",
+ "wall_seconds": 60.64
+}

@@ -1,0 +1,3 @@
+bench/cross-platform/runs/metal/confirmatory-20261216: ok
+bench/cross-platform/runs/metal/sizes-20261216T172208Z: ok
+exit 0

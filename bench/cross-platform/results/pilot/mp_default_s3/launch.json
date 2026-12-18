@@ -1,0 +1,21 @@
+{
+ "launch_wall": 1797412288.7626991,
+ "exit_wall": 1797412339.492348,
+ "rc": 0,
+ "cmd": [
+  "./metalpuffer",
+  "--env-metal",
+  "examples/puffer_breakout.metal",
+  "--no-tui",
+  "--total-steps",
+  "55000000",
+  "--seed",
+  "3",
+  "--save",
+  "<pilot>/runs/mp_default_s3/ck",
+  "--save-every",
+  "16",
+  "--log",
+  "<pilot>/runs/mp_default_s3/train.jsonl"
+ ]
+}

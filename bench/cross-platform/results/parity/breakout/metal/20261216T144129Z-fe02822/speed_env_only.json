@@ -1,0 +1,44 @@
+{
+ "tool": "breakout_parity",
+ "backend": "metal",
+ "mode": "speed",
+ "reference_build": "fma",
+ "device": "Apple M4",
+ "obs": "fp16",
+ "policy": "random",
+ "envs": 4096,
+ "steps": 4096,
+ "seed": 1,
+ "edge_cases_per_kind": 8192,
+ "edge_steps": 3,
+ "reference_ftz": false,
+ "trig_substituted": false,
+ "result": {
+  "submission": "one Metal command buffer per block, one dispatch per step",
+  "steps_per_block": 4096,
+  "warmup_blocks": 1,
+  "repeats": 5,
+  "transitions_per_block": 16777216,
+  "median_transitions_per_s": 381841302.6,
+  "median_frames_per_s": 1145523907.8,
+  "replayed_steps": 24576,
+  "replay_identical": true,
+  "self_test": false,
+  "block_seconds": [
+   0.043687,
+   0.04412,
+   0.043938,
+   0.043886,
+   0.045758
+  ],
+  "transitions_per_s": [
+   384028932.8,
+   380265798.7,
+   381841302.6,
+   382291210.3,
+   366647648.7
+  ]
+ },
+ "command": "bench/cross-platform/build/breakout_parity_fma --mode speed --envs 4096 --steps 4096 --repeats 5 --obs fp16",
+ "wall_seconds": 5.539
+}

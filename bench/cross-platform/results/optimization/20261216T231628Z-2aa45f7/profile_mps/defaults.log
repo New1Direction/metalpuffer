@@ -1,0 +1,23 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'puffer_breakout': arch=mingru(L=2,H=128) | obs=118 (mlp) | action=discrete(3) | agents/env=1 | obs_rms=off | symlog=off
+[metalpuffer] MP_MPS_GEMM: fp16 training products in MPS
+[    1/   50] steps=   65536 | sps=  1185289 (r=8.83 g=0.02 t=43.60 s=2.85 ms) | ret=  0.000 len=  0.0 | pg=-0.0020 vf= 0.0004 ent=1.096 kl=0.0023 cf=0.000 gn=0.03 lr=3.0e-03 | perf=0.000 | frames=0.000
+[   11/   50] steps=  720896 | sps=  1230604 (r=9.08 g=0.02 t=43.84 s=0.59 ms) | ret=  0.000 len=154.0 | pg=-0.0005 vf= 0.0204 ent=0.686 kl=0.0033 cf=0.019 gn=0.04 lr=2.4e-03 | perf=0.000 | frames=462.000
+[   21/   50] steps= 1376256 | sps=  1231627 (r=9.14 g=0.02 t=43.93 s=0.15 ms) | ret=  3.223 len=304.6 | pg=-0.0001 vf= 0.0227 ent=0.543 kl=0.0001 cf=0.000 gn=0.04 lr=1.8e-03 | perf=0.004 | frames=913.016
+[   31/   50] steps= 2031616 | sps=  1231716 (r=9.16 g=0.02 t=43.98 s=0.06 ms) | ret=  4.738 len=387.6 | pg=-0.0005 vf= 0.0391 ent=0.643 kl=0.0008 cf=0.002 gn=0.06 lr=1.2e-03 | perf=0.005 | frames=1161.660
+[   41/   50] steps= 2686976 | sps=  1231937 (r=9.13 g=0.02 t=44.00 s=0.04 ms) | ret=  5.307 len=417.9 | pg=-0.0001 vf= 0.0582 ent=0.559 kl=0.0004 cf=0.000 gn=0.14 lr=6.0e-04 | perf=0.006 | frames=1253.846
+[   50/   50] steps= 3276800 | sps=  1232130 (r=9.12 g=0.02 t=43.95 s=0.04 ms) | ret=  6.451 len=465.6 | pg=-0.0000 vf= 0.0481 ent=0.608 kl=0.0000 cf=0.000 gn=0.04 lr=6.0e-05 | perf=0.007 | frames=1397.164
+[profile] config: horizon=16 envs=4096 hidden=128 layers=2 epochs=2 minibatches=4 minibatch_samples=16384
+[profile] GPU time per iteration over 47 iterations (82 encoders/iter; samples at encoder boundaries, 1 GPU tick = 1.000 ns):
+[profile]   roll_body         7.761 ms/iter  73.4%
+[profile]   mb_gather         1.100 ms/iter  10.4%
+[profile]   roll_heads        0.922 ms/iter   8.7%
+[profile]   env_step          0.299 ms/iter   2.8%
+[profile]   ppo_loss          0.219 ms/iter   2.1%
+[profile]   adamw             0.183 ms/iter   1.7%
+[profile]   grad_norm         0.074 ms/iter   0.7%
+[profile]   gae               0.020 ms/iter   0.2%
+[profile] sum   10.579 ms/iter | command buffers   53.130 ms/iter | coverage  19.9%
+[metalpuffer] Wrote structured JSONL metrics to bench/cross-platform/build/profile_runs/profile_mps/defaults/train.jsonl
+
+[metalpuffer] Finished puffer_breakout (gpu-fp16): steps=3276800 | time=2.66s | Total SPS=1232130 | Trained SPS=1232130 | final_ep_return=6.451 (peak=7.102) | ep_len=465.6 | approx_kl=0.00000 | NaNs=NO | perf=0.007 | frames=1397.164

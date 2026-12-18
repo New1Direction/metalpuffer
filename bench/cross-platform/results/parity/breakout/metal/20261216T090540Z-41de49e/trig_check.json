@@ -1,0 +1,31 @@
+{
+ "device": "Apple M4",
+ "paddle_angle_samples": 16777216,
+ "metal_sin": {
+  "not_correctly_rounded": 7724329,
+  "max_ulp": 3
+ },
+ "metal_cos": {
+  "not_correctly_rounded": 6847807,
+  "max_ulp": 3
+ },
+ "host_libm_sinf": {
+  "not_correctly_rounded": 201636,
+  "max_ulp": 1
+ },
+ "host_libm_cosf": {
+  "not_correctly_rounded": 215820,
+  "max_ulp": 1
+ },
+ "launch_angle": {
+  "x": 0.966643929,
+  "sin_cr": 0.822983861,
+  "cos_cr": 0.56806469,
+  "metal_runtime_sin_ulp": 1,
+  "metal_runtime_cos_ulp": 1,
+  "metal_folded_sin_ulp": 1,
+  "metal_folded_cos_ulp": 1,
+  "libm_sin_ulp": 0,
+  "libm_cos_ulp": 0
+ }
+}

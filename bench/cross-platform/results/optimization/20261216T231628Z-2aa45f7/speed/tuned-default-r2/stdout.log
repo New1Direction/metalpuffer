@@ -1,0 +1,12 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'puffer_breakout': arch=mingru(L=5,H=128) | obs=118 (mlp) | action=discrete(3) | agents/env=1 | obs_rms=off | symlog=off
+[    1/    6] steps= 4194304 | sps=   337047 (r=1288.30 g=0.88 t=11135.75 s=19.21 ms) | ret=  2.014 len=245.6 | pg=-0.0032 vf= 0.0075 ent=1.067 kl=0.0327 cf=0.022 gn=0.01 lr=2.6e-03 | perf=0.002 | frames=735.855
+[    2/    6] steps= 8388608 | sps=   336548 (r=1289.77 g=0.88 t=11140.00 s=19.04 ms) | ret=  1.689 len=222.2 | pg=-0.0110 vf= 0.0182 ent=0.866 kl=0.0926 cf=0.109 gn=0.02 lr=2.2e-03 | perf=0.002 | frames=666.211
+[    3/    6] steps=12582912 | sps=   336558 (r=1291.76 g=0.88 t=11143.70 s=16.18 ms) | ret=  4.533 len=391.0 | pg=-0.0052 vf= 0.0174 ent=0.744 kl=0.0457 cf=0.046 gn=0.02 lr=1.7e-03 | perf=0.005 | frames=1172.770
+[    4/    6] steps=16777216 | sps=   335949 (r=1294.26 g=0.88 t=11155.45 s=16.96 ms) | ret=  6.994 len=514.8 | pg=-0.0062 vf= 0.0191 ent=0.720 kl=0.0337 cf=0.034 gn=0.04 lr=1.3e-03 | perf=0.008 | frames=1544.369
+[    5/    6] steps=20971520 | sps=   335597 (r=1296.47 g=0.88 t=11166.22 s=16.40 ms) | ret=  8.221 len=538.4 | pg=-0.0068 vf= 0.0227 ent=0.646 kl=0.0313 cf=0.035 gn=0.06 lr=8.6e-04 | perf=0.010 | frames=1615.275
+[    6/    6] steps=25165824 | sps=   335508 (r=1298.35 g=0.88 t=11173.79 s=13.94 ms) | ret=  8.943 len=500.7 | pg=-0.0065 vf= 0.0244 ent=0.592 kl=0.0263 cf=0.032 gn=0.09 lr=4.3e-04 | perf=0.010 | frames=1502.197
+[metalpuffer] Wrote structured JSONL metrics to bench/cross-platform/build/speed_runs/20261216T231635Z-speed/tuned-default-r2/train.jsonl
+[metalpuffer] Saved checkpoint to bench/cross-platform/build/speed_runs/20261216T231635Z-speed/tuned-default-r2/ck (1.01 MB)
+
+[metalpuffer] Finished puffer_breakout (gpu-fp16): steps=25165824 | time=75.01s | Total SPS=335508 | Trained SPS=335508 | final_ep_return=8.943 (peak=8.943) | ep_len=500.7 | approx_kl=0.02629 | NaNs=NO | perf=0.010 | frames=1502.197

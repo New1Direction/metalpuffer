@@ -1,0 +1,606 @@
+{
+ "option": {
+  "MP_MPS_GEMM": "1"
+ },
+ "reps": 4,
+ "order": [
+  [
+   1,
+   "tuned",
+   "default"
+  ],
+  [
+   1,
+   "tuned",
+   "option"
+  ],
+  [
+   1,
+   "defaults",
+   "default"
+  ],
+  [
+   1,
+   "defaults",
+   "option"
+  ],
+  [
+   1,
+   "track_a",
+   "default"
+  ],
+  [
+   1,
+   "track_a",
+   "option"
+  ],
+  [
+   1,
+   "track_a_h128_mb4",
+   "default"
+  ],
+  [
+   1,
+   "track_a_h128_mb4",
+   "option"
+  ],
+  [
+   2,
+   "track_a_h128_mb4",
+   "option"
+  ],
+  [
+   2,
+   "track_a_h128_mb4",
+   "default"
+  ],
+  [
+   2,
+   "track_a",
+   "option"
+  ],
+  [
+   2,
+   "track_a",
+   "default"
+  ],
+  [
+   2,
+   "defaults",
+   "option"
+  ],
+  [
+   2,
+   "defaults",
+   "default"
+  ],
+  [
+   2,
+   "tuned",
+   "option"
+  ],
+  [
+   2,
+   "tuned",
+   "default"
+  ],
+  [
+   3,
+   "tuned",
+   "default"
+  ],
+  [
+   3,
+   "tuned",
+   "option"
+  ],
+  [
+   3,
+   "defaults",
+   "default"
+  ],
+  [
+   3,
+   "defaults",
+   "option"
+  ],
+  [
+   3,
+   "track_a",
+   "default"
+  ],
+  [
+   3,
+   "track_a",
+   "option"
+  ],
+  [
+   3,
+   "track_a_h128_mb4",
+   "default"
+  ],
+  [
+   3,
+   "track_a_h128_mb4",
+   "option"
+  ],
+  [
+   4,
+   "track_a_h128_mb4",
+   "option"
+  ],
+  [
+   4,
+   "track_a_h128_mb4",
+   "default"
+  ],
+  [
+   4,
+   "track_a",
+   "option"
+  ],
+  [
+   4,
+   "track_a",
+   "default"
+  ],
+  [
+   4,
+   "defaults",
+   "option"
+  ],
+  [
+   4,
+   "defaults",
+   "default"
+  ],
+  [
+   4,
+   "tuned",
+   "option"
+  ],
+  [
+   4,
+   "tuned",
+   "default"
+  ]
+ ],
+ "runs_dir": "bench/cross-platform/build/speed_runs/20261216T231635Z-speed",
+ "commands": {
+  "tuned": [
+   "./metalpuffer",
+   "--env-metal",
+   "examples/puffer_breakout.metal",
+   "--no-tui",
+   "--hidden",
+   "128",
+   "--layers",
+   "5",
+   "--num-envs",
+   "16384",
+   "--bptt",
+   "256",
+   "--ent-coef",
+   "0.0008839797",
+   "--gamma",
+   "0.999612",
+   "--gae-lambda",
+   "0.9153144",
+   "--clip-coef",
+   "0.5395457",
+   "--vf-coef",
+   "0.2013117",
+   "--max-grad-norm",
+   "0.6725575",
+   "--lr",
+   "0.002593771",
+   "--epochs",
+   "3",
+   "--arch",
+   "mingru",
+   "--minibatches",
+   "128",
+   "--total-steps",
+   "25165824",
+   "--seed",
+   "101",
+   "--log",
+   "<run_dir>/train.jsonl",
+   "--save",
+   "<run_dir>/ck",
+   "--save-every",
+   "1"
+  ],
+  "defaults": [
+   "./metalpuffer",
+   "--env-metal",
+   "examples/puffer_breakout.metal",
+   "--no-tui",
+   "--total-steps",
+   "3276800",
+   "--seed",
+   "101",
+   "--log",
+   "<run_dir>/train.jsonl",
+   "--save",
+   "<run_dir>/ck",
+   "--save-every",
+   "16"
+  ],
+  "track_a": [
+   "./metalpuffer",
+   "--env-metal",
+   "examples/puffer_breakout.metal",
+   "--no-tui",
+   "--num-envs",
+   "4096",
+   "--bptt",
+   "32",
+   "--arch",
+   "mingru",
+   "--hidden",
+   "32",
+   "--layers",
+   "4",
+   "--minibatches",
+   "2",
+   "--epochs",
+   "1",
+   "--gamma",
+   "0.96761483",
+   "--gae-lambda",
+   "0.982877254",
+   "--clip-coef",
+   "0.81228894",
+   "--vf-coef",
+   "3.46657705",
+   "--ent-coef",
+   "0.00489364704",
+   "--max-grad-norm",
+   "1.10759413",
+   "--total-steps",
+   "54919168",
+   "--seed",
+   "101",
+   "--log",
+   "<run_dir>/train.jsonl"
+  ],
+  "track_a_h128_mb4": [
+   "./metalpuffer",
+   "--env-metal",
+   "examples/puffer_breakout.metal",
+   "--no-tui",
+   "--num-envs",
+   "4096",
+   "--bptt",
+   "32",
+   "--arch",
+   "mingru",
+   "--hidden",
+   "128",
+   "--layers",
+   "4",
+   "--minibatches",
+   "4",
+   "--epochs",
+   "1",
+   "--gamma",
+   "0.96761483",
+   "--gae-lambda",
+   "0.982877254",
+   "--clip-coef",
+   "0.81228894",
+   "--vf-coef",
+   "3.46657705",
+   "--ent-coef",
+   "0.00489364704",
+   "--max-grad-norm",
+   "1.10759413",
+   "--total-steps",
+   "13107200",
+   "--seed",
+   "101",
+   "--log",
+   "<run_dir>/train.jsonl"
+  ]
+ },
+ "binary_sha256": "cfb2f94298c370c8d06d8bf2969d03d03631efa565531cd0b77da1a2fe911442",
+ "git_commit": "2aa45f781c423b5c074d55b148e5b68d83fd8d0f",
+ "git_dirty_paths": 1,
+ "runs": [
+  {
+   "config": "tuned",
+   "mode": "default",
+   "rep": 1,
+   "steps": 25165824,
+   "steady_sps": 340145.8125522063
+  },
+  {
+   "config": "tuned",
+   "mode": "option",
+   "rep": 1,
+   "steps": 25165824,
+   "steady_sps": 408308.8826542632
+  },
+  {
+   "config": "defaults",
+   "mode": "default",
+   "rep": 1,
+   "steps": 3276800,
+   "steady_sps": 1078841.0886742757
+  },
+  {
+   "config": "defaults",
+   "mode": "option",
+   "rep": 1,
+   "steps": 3276800,
+   "steady_sps": 1238293.5841451127
+  },
+  {
+   "config": "track_a",
+   "mode": "default",
+   "rep": 1,
+   "steps": 54919168,
+   "steady_sps": 5758016.266983617
+  },
+  {
+   "config": "track_a",
+   "mode": "option",
+   "rep": 1,
+   "steps": 54919168,
+   "steady_sps": 5737891.057722454
+  },
+  {
+   "config": "track_a_h128_mb4",
+   "mode": "default",
+   "rep": 1,
+   "steps": 13107200,
+   "steady_sps": 1046640.8773112823
+  },
+  {
+   "config": "track_a_h128_mb4",
+   "mode": "option",
+   "rep": 1,
+   "steps": 13107200,
+   "steady_sps": 1220094.1200806743
+  },
+  {
+   "config": "track_a_h128_mb4",
+   "mode": "option",
+   "rep": 2,
+   "steps": 13107200,
+   "steady_sps": 1223092.2362309224
+  },
+  {
+   "config": "track_a_h128_mb4",
+   "mode": "default",
+   "rep": 2,
+   "steps": 13107200,
+   "steady_sps": 1047588.9384224642
+  },
+  {
+   "config": "track_a",
+   "mode": "option",
+   "rep": 2,
+   "steps": 54919168,
+   "steady_sps": 5715194.596407629
+  },
+  {
+   "config": "track_a",
+   "mode": "default",
+   "rep": 2,
+   "steps": 54919168,
+   "steady_sps": 5729641.130294633
+  },
+  {
+   "config": "defaults",
+   "mode": "option",
+   "rep": 2,
+   "steps": 3276800,
+   "steady_sps": 1229619.7464976653
+  },
+  {
+   "config": "defaults",
+   "mode": "default",
+   "rep": 2,
+   "steps": 3276800,
+   "steady_sps": 1081293.539634817
+  },
+  {
+   "config": "tuned",
+   "mode": "option",
+   "rep": 2,
+   "steps": 25165824,
+   "steady_sps": 409200.39024390245
+  },
+  {
+   "config": "tuned",
+   "mode": "default",
+   "rep": 2,
+   "steps": 25165824,
+   "steady_sps": 335201.60987406474
+  },
+  {
+   "config": "tuned",
+   "mode": "default",
+   "rep": 3,
+   "steps": 25165824,
+   "steady_sps": 335470.2481692042
+  },
+  {
+   "config": "tuned",
+   "mode": "option",
+   "rep": 3,
+   "steps": 25165824,
+   "steady_sps": 404932.9891234039
+  },
+  {
+   "config": "defaults",
+   "mode": "default",
+   "rep": 3,
+   "steps": 3276800,
+   "steady_sps": 1081412.4894576657
+  },
+  {
+   "config": "defaults",
+   "mode": "option",
+   "rep": 3,
+   "steps": 3276800,
+   "steady_sps": 1239386.4257196889
+  },
+  {
+   "config": "track_a",
+   "mode": "default",
+   "rep": 3,
+   "steps": 54919168,
+   "steady_sps": 5609952.431229635
+  },
+  {
+   "config": "track_a",
+   "mode": "option",
+   "rep": 3,
+   "steps": 54919168,
+   "steady_sps": 5669750.55648622
+  },
+  {
+   "config": "track_a_h128_mb4",
+   "mode": "default",
+   "rep": 3,
+   "steps": 13107200,
+   "steady_sps": 1042552.3641184269
+  },
+  {
+   "config": "track_a_h128_mb4",
+   "mode": "option",
+   "rep": 3,
+   "steps": 13107200,
+   "steady_sps": 1216357.6746200325
+  },
+  {
+   "config": "track_a_h128_mb4",
+   "mode": "option",
+   "rep": 4,
+   "steps": 13107200,
+   "steady_sps": 1218694.9873961734
+  },
+  {
+   "config": "track_a_h128_mb4",
+   "mode": "default",
+   "rep": 4,
+   "steps": 13107200,
+   "steady_sps": 1045305.3556870945
+  },
+  {
+   "config": "track_a",
+   "mode": "option",
+   "rep": 4,
+   "steps": 54919168,
+   "steady_sps": 5647459.827653204
+  },
+  {
+   "config": "track_a",
+   "mode": "default",
+   "rep": 4,
+   "steps": 54919168,
+   "steady_sps": 5653339.435056688
+  },
+  {
+   "config": "defaults",
+   "mode": "option",
+   "rep": 4,
+   "steps": 3276800,
+   "steady_sps": 1240011.7731152505
+  },
+  {
+   "config": "defaults",
+   "mode": "default",
+   "rep": 4,
+   "steps": 3276800,
+   "steady_sps": 1085073.0343279736
+  },
+  {
+   "config": "tuned",
+   "mode": "option",
+   "rep": 4,
+   "steps": 25165824,
+   "steady_sps": 410094.19554423983
+  },
+  {
+   "config": "tuned",
+   "mode": "default",
+   "rep": 4,
+   "steps": 25165824,
+   "steady_sps": 338005.54114842636
+  }
+ ],
+ "result": {
+  "tuned": {
+   "steady_sps": {
+    "default": [
+     340145.8125522063,
+     335201.60987406474,
+     335470.2481692042,
+     338005.54114842636
+    ],
+    "option": [
+     408308.8826542632,
+     409200.39024390245,
+     404932.9891234039,
+     410094.19554423983
+    ]
+   },
+   "ratio_of_medians": 1.2138658669919977
+  },
+  "defaults": {
+   "steady_sps": {
+    "default": [
+     1078841.0886742757,
+     1081293.539634817,
+     1081412.4894576657,
+     1085073.0343279736
+    ],
+    "option": [
+     1238293.5841451127,
+     1229619.7464976653,
+     1239386.4257196889,
+     1240011.7731152505
+    ]
+   },
+   "ratio_of_medians": 1.1456388323402829
+  },
+  "track_a": {
+   "steady_sps": {
+    "default": [
+     5758016.266983617,
+     5729641.130294633,
+     5609952.431229635,
+     5653339.435056688
+    ],
+    "option": [
+     5737891.057722454,
+     5715194.596407629,
+     5669750.55648622,
+     5647459.827653204
+    ]
+   },
+   "ratio_of_medians": 1.0001725899057148
+  },
+  "track_a_h128_mb4": {
+   "steady_sps": {
+    "default": [
+     1046640.8773112823,
+     1047588.9384224642,
+     1042552.3641184269,
+     1045305.3556870945
+    ],
+    "option": [
+     1220094.1200806743,
+     1223092.2362309224,
+     1216357.6746200325,
+     1218694.9873961734
+    ]
+   },
+   "ratio_of_medians": 1.1657991343216039
+  }
+ }
+}

@@ -1,0 +1,9 @@
+{
+ "amendment": 11,
+ "session": "cuda-20261217T212322Z",
+ "scope": "confirmatory",
+ "reason": "The rsync copy to the Mac truncated every checkpoint modification time to whole seconds. Reconstruct both bounds from the engine clock and job record.",
+ "checkpoints": 3220,
+ "apparent_prelaunch": 617,
+ "sha256sums_before_declaration": "46be7918eda342d3592812181463f16754642101739e501a12a939f83950e6fb"
+}

@@ -1,0 +1,654 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+
+====================================================================
+  SGM MULTI-TILE PARITY [sgm_64x64_bias_silu_f16 M=137,N=128,K=132]: max_pre=4.303e-04 | max_out=3.724e-04 | PASS
+====================================================================
+  SGM BWD DX PARITY [mode=3 M=137,N=128,K=76]: max_err=1.489e-04 | PASS
+  SGM SPLIT-K dW+db [32x32 M=5,N=64,K=257,sk=8]: max_dW=8.855e-07 | max_db=1.600e-06 | PASS
+  SGM SPLIT-K dW+db [64x64 M=128,N=128,K=257,sk=4]: max_dW=9.970e-07 | max_db=4.356e-06 | PASS
+  SRAM FUSED ROLLOUT [H=64 L=2 B=131 discrete(5)+rms+symlog]: val=1.43e-06 | boot=1.43e-06 | lp=2.38e-07 | act=0.00e+00 | mis=0 | PASS
+  SRAM FUSED ROLLOUT [H=128 L=2 B=73 continuous_tanh(3)+rms+symlog]: val=1.19e-07 | boot=1.19e-07 | lp=2.38e-07 | act=5.96e-08 | mis=0 | PASS
+  FLASHPPO SRAM PARITY [H=64 discrete(5) N=72 rms+symlog+perm]: grad_relL2=4.359e-04 | max_abs=4.664e-05 | met_diff=7.331e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(5) N=72 rms+symlog+perm, CPU 0-72]: grad_relL2=4.197e-04 | max_abs=4.134e-05 | met_diff=4.441e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(5) N=72 rms+symlog+perm, CPU 32-72]: grad_relL2=4.190e-04 | max_abs=3.378e-05 | met_diff=6.855e-07 | PASS
+  FLASHPPO+CPU SHARE [H=64 discrete(5) N=72 rms+symlog+perm, CPU 32-72]: grad_relL2=4.190e-04 | max_abs=3.378e-05 | met_diff=6.855e-07 | PASS
+  FLASHPPO SRAM PARITY [H=64 continuous_tanh(3) N=99 rms+symlog+perm]: grad_relL2=3.345e-04 | max_abs=1.158e-05 | met_diff=6.974e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 continuous_tanh(3) N=99 rms+symlog+perm, CPU 0-99]: grad_relL2=3.446e-04 | max_abs=1.593e-05 | met_diff=6.258e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 continuous_tanh(3) N=99 rms+symlog+perm, CPU 32-99]: grad_relL2=3.547e-04 | max_abs=1.695e-05 | met_diff=1.252e-06 | PASS
+  FLASHPPO+CPU SHARE [H=64 continuous_tanh(3) N=99 rms+symlog+perm, CPU 32-99]: grad_relL2=3.547e-04 | max_abs=1.695e-05 | met_diff=1.252e-06 | PASS
+  FLASHPPO SRAM PARITY [H=128 discrete(5) N=72 rms+symlog+perm]: grad_relL2=4.214e-04 | max_abs=2.220e-05 | met_diff=2.801e-06 | PASS
+  FLASHPPO+CPU PARITY [H=128 discrete(5) N=72 rms+symlog+perm, CPU 0-72]: grad_relL2=4.716e-04 | max_abs=2.614e-05 | met_diff=1.881e-05 | PASS
+  FLASHPPO+CPU PARITY [H=128 discrete(5) N=72 rms+symlog+perm, CPU 32-72]: grad_relL2=4.545e-04 | max_abs=2.632e-05 | met_diff=1.103e-06 | PASS
+  FLASHPPO+CPU SHARE [H=128 discrete(5) N=72 rms+symlog+perm, CPU 32-72]: grad_relL2=4.545e-04 | max_abs=2.632e-05 | met_diff=1.103e-06 | PASS
+  FLASHPPO SRAM PARITY [H=128 continuous_tanh(3) N=99 rms+symlog+perm]: grad_relL2=2.333e-04 | max_abs=8.091e-06 | met_diff=1.150e-05 | PASS
+  FLASHPPO+CPU PARITY [H=128 continuous_tanh(3) N=99 rms+symlog+perm, CPU 0-99]: grad_relL2=2.480e-04 | max_abs=1.052e-05 | met_diff=1.252e-06 | PASS
+  FLASHPPO+CPU PARITY [H=128 continuous_tanh(3) N=99 rms+symlog+perm, CPU 32-99]: grad_relL2=2.491e-04 | max_abs=9.987e-06 | met_diff=3.487e-06 | PASS
+  FLASHPPO+CPU SHARE [H=128 continuous_tanh(3) N=99 rms+symlog+perm, CPU 32-99]: grad_relL2=2.491e-04 | max_abs=9.987e-06 | met_diff=3.487e-06 | PASS
+  FLASHPPO SRAM PARITY [H=64 discrete(4) N=4096 A-shape contiguous]: grad_relL2=7.802e-05 | max_abs=2.018e-06 | met_diff=1.669e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(4) N=4096 A-shape contiguous, CPU 0-4096]: grad_relL2=7.728e-05 | max_abs=2.386e-06 | met_diff=8.941e-07 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(4) N=4096 A-shape contiguous, CPU 2432-4096]: grad_relL2=8.044e-05 | max_abs=2.353e-06 | met_diff=2.623e-06 | PASS
+  FLASHPPO+CPU SHARE [H=64 discrete(4) N=4096 A-shape contiguous, CPU 2432-4096]: grad_relL2=8.044e-05 | max_abs=2.353e-06 | met_diff=2.623e-06 | PASS
+  FLASHPPO SRAM PARITY [H=64 discrete(5) N=2048 B-shape perm+mask]: grad_relL2=1.850e-04 | max_abs=8.142e-05 | met_diff=2.980e-07 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(5) N=2048 B-shape perm+mask, CPU 0-2048]: grad_relL2=1.259e-04 | max_abs=6.086e-05 | met_diff=2.503e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(5) N=2048 B-shape perm+mask, CPU 1216-2048]: grad_relL2=1.783e-04 | max_abs=1.056e-04 | met_diff=1.252e-06 | PASS
+  FLASHPPO+CPU SHARE [H=64 discrete(5) N=2048 B-shape perm+mask, CPU 1216-2048]: grad_relL2=1.783e-04 | max_abs=1.056e-04 | met_diff=1.252e-06 | PASS
+  FLASHPPO SRAM PARITY [H=64 discrete(3) N=4096 C-shape perm]: grad_relL2=7.921e-05 | max_abs=1.379e-04 | met_diff=3.695e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(3) N=4096 C-shape perm, CPU 0-4096]: grad_relL2=7.255e-05 | max_abs=1.303e-04 | met_diff=2.027e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(3) N=4096 C-shape perm, CPU 2432-4096]: grad_relL2=6.937e-05 | max_abs=1.275e-04 | met_diff=3.338e-06 | PASS
+  FLASHPPO+CPU SHARE [H=64 discrete(3) N=4096 C-shape perm, CPU 2432-4096]: grad_relL2=6.937e-05 | max_abs=1.275e-04 | met_diff=3.219e-06 | PASS
+  FLASHPPO SRAM PARITY [H=64 discrete(6) N=1024 wide obs perm+rms]: grad_relL2=2.553e-04 | max_abs=3.423e-05 | met_diff=3.338e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(6) N=1024 wide obs perm+rms, CPU 0-1024]: grad_relL2=2.522e-04 | max_abs=2.332e-05 | met_diff=4.053e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(6) N=1024 wide obs perm+rms, CPU 608-1024]: grad_relL2=2.685e-04 | max_abs=3.169e-05 | met_diff=4.172e-06 | PASS
+  FLASHPPO+CPU SHARE [H=64 discrete(6) N=1024 wide obs perm+rms, CPU 608-1024]: grad_relL2=2.685e-04 | max_abs=3.169e-05 | met_diff=4.172e-06 | PASS
+  FLASHPPO SRAM PARITY [H=64 multidiscrete(3,4) N=99 2 branches perm+mask]: grad_relL2=4.009e-04 | max_abs=1.185e-05 | met_diff=1.162e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 multidiscrete(3,4) N=99 2 branches perm+mask, CPU 0-99]: grad_relL2=4.572e-04 | max_abs=2.002e-05 | met_diff=1.004e-05 | PASS
+  FLASHPPO+CPU PARITY [H=64 multidiscrete(3,4) N=99 2 branches perm+mask, CPU 32-99]: grad_relL2=4.500e-04 | max_abs=2.082e-05 | met_diff=6.169e-06 | PASS
+  FLASHPPO+CPU SHARE [H=64 multidiscrete(3,4) N=99 2 branches perm+mask, CPU 32-99]: grad_relL2=4.500e-04 | max_abs=2.082e-05 | met_diff=6.169e-06 | PASS
+  FLASHPPO SRAM PARITY [H=64 discrete(5) N=72 rms+symlog+perm spec]: grad_relL2=4.359e-04 | max_abs=4.664e-05 | met_diff=7.331e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(5) N=72 rms+symlog+perm spec, CPU 0-72]: grad_relL2=4.197e-04 | max_abs=4.134e-05 | met_diff=4.441e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(5) N=72 rms+symlog+perm spec, CPU 32-72]: grad_relL2=4.190e-04 | max_abs=3.378e-05 | met_diff=6.855e-07 | PASS
+  FLASHPPO+CPU SHARE [H=64 discrete(5) N=72 rms+symlog+perm spec, CPU 32-72]: grad_relL2=4.190e-04 | max_abs=3.378e-05 | met_diff=6.855e-07 | PASS
+  FLASHPPO SRAM PARITY [H=64 continuous_tanh(3) N=99 rms+symlog+perm spec]: grad_relL2=3.345e-04 | max_abs=1.158e-05 | met_diff=6.974e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 continuous_tanh(3) N=99 rms+symlog+perm spec, CPU 0-99]: grad_relL2=3.446e-04 | max_abs=1.593e-05 | met_diff=6.258e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 continuous_tanh(3) N=99 rms+symlog+perm spec, CPU 32-99]: grad_relL2=3.547e-04 | max_abs=1.695e-05 | met_diff=1.252e-06 | PASS
+  FLASHPPO+CPU SHARE [H=64 continuous_tanh(3) N=99 rms+symlog+perm spec, CPU 32-99]: grad_relL2=3.547e-04 | max_abs=1.695e-05 | met_diff=1.252e-06 | PASS
+  FLASHPPO SRAM PARITY [H=64 discrete(4) N=4096 A-shape contiguous spec]: grad_relL2=7.802e-05 | max_abs=2.018e-06 | met_diff=1.669e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(4) N=4096 A-shape contiguous spec, CPU 0-4096]: grad_relL2=7.728e-05 | max_abs=2.386e-06 | met_diff=8.345e-07 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(4) N=4096 A-shape contiguous spec, CPU 2432-4096]: grad_relL2=8.044e-05 | max_abs=2.353e-06 | met_diff=2.623e-06 | PASS
+  FLASHPPO+CPU SHARE [H=64 discrete(4) N=4096 A-shape contiguous spec, CPU 2432-4096]: grad_relL2=8.044e-05 | max_abs=2.353e-06 | met_diff=2.623e-06 | PASS
+  FLASHPPO SRAM PARITY [H=64 discrete(5) N=2048 B-shape perm+mask spec]: grad_relL2=1.850e-04 | max_abs=8.142e-05 | met_diff=2.980e-07 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(5) N=2048 B-shape perm+mask spec, CPU 0-2048]: grad_relL2=1.259e-04 | max_abs=6.086e-05 | met_diff=2.563e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(5) N=2048 B-shape perm+mask spec, CPU 1216-2048]: grad_relL2=1.783e-04 | max_abs=1.056e-04 | met_diff=1.252e-06 | PASS
+  FLASHPPO+CPU SHARE [H=64 discrete(5) N=2048 B-shape perm+mask spec, CPU 1216-2048]: grad_relL2=1.783e-04 | max_abs=1.056e-04 | met_diff=1.252e-06 | PASS
+  FLASHPPO SRAM PARITY [H=64 discrete(3) N=4096 C-shape perm spec]: grad_relL2=7.921e-05 | max_abs=1.379e-04 | met_diff=3.695e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(3) N=4096 C-shape perm spec, CPU 0-4096]: grad_relL2=7.252e-05 | max_abs=1.303e-04 | met_diff=2.027e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(3) N=4096 C-shape perm spec, CPU 2432-4096]: grad_relL2=6.937e-05 | max_abs=1.275e-04 | met_diff=3.338e-06 | PASS
+  FLASHPPO+CPU SHARE [H=64 discrete(3) N=4096 C-shape perm spec, CPU 2432-4096]: grad_relL2=6.938e-05 | max_abs=1.275e-04 | met_diff=3.338e-06 | PASS
+  FLASHPPO SRAM PARITY [H=64 discrete(6) N=1024 wide obs perm+rms spec]: grad_relL2=2.553e-04 | max_abs=3.423e-05 | met_diff=3.338e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(6) N=1024 wide obs perm+rms spec, CPU 0-1024]: grad_relL2=2.522e-04 | max_abs=2.331e-05 | met_diff=4.053e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 discrete(6) N=1024 wide obs perm+rms spec, CPU 608-1024]: grad_relL2=2.685e-04 | max_abs=3.169e-05 | met_diff=4.172e-06 | PASS
+  FLASHPPO+CPU SHARE [H=64 discrete(6) N=1024 wide obs perm+rms spec, CPU 608-1024]: grad_relL2=2.685e-04 | max_abs=3.169e-05 | met_diff=4.172e-06 | PASS
+  FLASHPPO SRAM PARITY [H=64 multidiscrete(3,4) N=99 2 branches perm+mask spec]: grad_relL2=4.009e-04 | max_abs=1.185e-05 | met_diff=1.162e-06 | PASS
+  FLASHPPO+CPU PARITY [H=64 multidiscrete(3,4) N=99 2 branches perm+mask spec, CPU 0-99]: grad_relL2=4.572e-04 | max_abs=2.002e-05 | met_diff=1.004e-05 | PASS
+  FLASHPPO+CPU PARITY [H=64 multidiscrete(3,4) N=99 2 branches perm+mask spec, CPU 32-99]: grad_relL2=4.500e-04 | max_abs=2.082e-05 | met_diff=6.169e-06 | PASS
+  FLASHPPO+CPU SHARE [H=64 multidiscrete(3,4) N=99 2 branches perm+mask spec, CPU 32-99]: grad_relL2=4.500e-04 | max_abs=2.082e-05 | met_diff=6.169e-06 | PASS
+  GPU RND CURIOSITY: init_mse=0.1389 -> seen_mse=0.00084 (99.4% drop) | novel_mse=0.3927 (467.9x ratio) | bonus=0.690 | PASS
+  FASTTD3 FP64 GRADCHECK [FP16]: Q1_relL2=6.818e-04 | Q2_relL2=1.082e-03 | Actor(-Q1)_relL2=1.030e-03 | PASS
+  ENTITY INVARIANCE [FP32]: perm_diff=2.328e-10 | masked_leak=0.000e+00 | zero_ent=FINITE | PASS
+  ENTITY INVARIANCE [FP16]: perm_diff=0.000e+00 | masked_leak=0.000e+00 | zero_ent=FINITE | PASS
+  ENTITY INVARIANCE [FP32+SA]: perm_diff=1.455e-10 | masked_leak=0.000e+00 | zero_ent=FINITE | PASS
+  ENTITY INVARIANCE [FP16+SA]: perm_diff=0.000e+00 | masked_leak=0.000e+00 | zero_ent=FINITE | PASS
+
+====================================================================
+  GRADCHECK [discrete(4) | FP32 Full]
+====================================================================
+Forward Loss Parity: CPU fp64 = 0.22605744 | GPU = 0.22605745 | |diff| = 1.730e-08
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    1.045e-09    5.126e-06    1.928e-07     PASS
+b_enc                  16    1.845e-09    1.206e-06    1.361e-07     PASS
+L0.W_blk(MG+HW)       768    8.530e-10    3.842e-06    2.303e-07     PASS
+L0.b_blk(MG+HW)        48    3.187e-09    1.760e-06    1.601e-07     PASS
+L1.W_blk(MG+HW)       768    9.653e-10    4.043e-06    2.352e-07     PASS
+L1.b_blk(MG+HW)        48    4.864e-09    1.240e-05    1.272e-07     PASS
+W_actor                64    1.743e-09    2.244e-06    1.482e-07     PASS
+b_actor                 4    5.603e-09    1.491e-07    9.289e-08     PASS
+W_critic               16    1.383e-09    4.380e-06    1.313e-07     PASS
+b_critic                1    1.591e-09    2.227e-08    2.227e-08     PASS
+d_h0                  128    3.275e-10    2.545e-06    1.390e-07     PASS
+d_obs                 512    6.497e-10    3.084e-06    1.534e-07     PASS
+------------------------------------------------------------------------
+Result [discrete(4) | FP32]: PASS (worst max_rel = 1.240e-05)
+
+====================================================================
+  GRADCHECK [discrete(4) | FP16 Mixed]
+====================================================================
+Forward Loss Parity: CPU fp64 = 0.22605744 | GPU = 0.22606330 | |diff| = 5.865e-06
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    4.601e-06    1.730e-02    7.664e-04     PASS
+b_enc                  16    5.448e-06    7.161e-03    4.168e-04     PASS
+L0.W_blk(MG+HW)       768    2.103e-06    8.789e-03    6.072e-04     PASS
+L0.b_blk(MG+HW)        48    8.242e-06    5.255e-03    4.883e-04     PASS
+L1.W_blk(MG+HW)       768    3.445e-06    1.401e-02    5.254e-04     PASS
+L1.b_blk(MG+HW)        48    1.415e-05    1.463e-02    4.640e-04     PASS
+W_actor                64    4.746e-06    4.667e-03    4.772e-04     PASS
+b_actor                 4    7.169e-06    1.429e-04    8.561e-05     PASS
+W_critic               16    9.308e-06    1.962e-02    6.164e-04     PASS
+b_critic                1    2.434e-05    3.406e-04    3.407e-04     PASS
+d_h0                  128    8.848e-07    5.423e-03    3.779e-04     PASS
+------------------------------------------------------------------------
+Result [discrete(4) | FP16]: PASS (worst rel_l2 = 7.664e-04)
+
+====================================================================
+  GRADCHECK [multidiscrete(5,2,3) | FP32 Full]
+====================================================================
+Forward Loss Parity: CPU fp64 = 0.23555023 | GPU = 0.23555025 | |diff| = 1.773e-08
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    2.599e-09    8.032e-06    2.589e-07     PASS
+b_enc                  16    2.329e-09    6.665e-06    1.823e-07     PASS
+L0.W_blk(MG+HW)       768    1.281e-09    8.866e-06    2.958e-07     PASS
+L0.b_blk(MG+HW)        48    4.358e-09    8.434e-06    2.850e-07     PASS
+L1.W_blk(MG+HW)       768    1.528e-09    6.459e-06    2.870e-07     PASS
+L1.b_blk(MG+HW)        48    5.861e-09    9.067e-06    3.033e-07     PASS
+W_actor               160    3.431e-09    1.674e-05    2.941e-07     PASS
+b_actor                10    1.202e-08    3.952e-06    1.940e-07     PASS
+W_critic               16    1.332e-09    4.565e-06    2.937e-07     PASS
+b_critic                1    1.906e-09    9.295e-08    9.295e-08     PASS
+d_h0                  128    4.103e-10    2.969e-06    2.386e-07     PASS
+d_obs                 512    2.355e-09    8.319e-06    3.138e-07     PASS
+------------------------------------------------------------------------
+Result [multidiscrete(5,2,3) | FP32]: PASS (worst max_rel = 1.674e-05)
+
+====================================================================
+  GRADCHECK [multidiscrete(5,2,3) | FP16 Mixed]
+====================================================================
+Forward Loss Parity: CPU fp64 = 0.23555023 | GPU = 0.23555860 | |diff| = 8.364e-06
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    4.835e-06    1.807e-02    5.071e-04     PASS
+b_enc                  16    6.640e-06    4.990e-03    4.298e-04     PASS
+L0.W_blk(MG+HW)       768    3.446e-06    2.011e-02    6.267e-04     PASS
+L0.b_blk(MG+HW)        48    8.628e-06    1.205e-02    5.897e-04     PASS
+L1.W_blk(MG+HW)       768    3.011e-06    2.916e-02    6.290e-04     PASS
+L1.b_blk(MG+HW)        48    1.035e-05    7.898e-03    4.387e-04     PASS
+W_actor               160    6.825e-06    1.643e-02    4.622e-04     PASS
+b_actor                10    1.939e-05    5.006e-03    2.960e-04     PASS
+W_critic               16    3.230e-06    6.202e-03    7.099e-04     PASS
+b_critic                1    2.625e-06    1.280e-04    1.280e-04     PASS
+d_h0                  128    5.767e-07    4.514e-03    3.696e-04     PASS
+------------------------------------------------------------------------
+Result [multidiscrete(5,2,3) | FP16]: PASS (worst rel_l2 = 7.099e-04)
+
+====================================================================
+  GRADCHECK [continuous(3)+log_std | FP32 Full]
+====================================================================
+Forward Loss Parity: CPU fp64 = 0.40644389 | GPU = 0.40644390 | |diff| = 1.291e-08
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    8.822e-09    9.153e-06    3.250e-07     PASS
+b_enc                  16    1.513e-08    5.779e-06    2.051e-07     PASS
+L0.W_blk(MG+HW)       768    1.041e-08    1.085e-05    3.237e-07     PASS
+L0.b_blk(MG+HW)        48    2.802e-08    1.089e-05    2.499e-07     PASS
+L1.W_blk(MG+HW)       768    7.763e-09    1.430e-05    2.953e-07     PASS
+L1.b_blk(MG+HW)        48    3.364e-08    3.650e-06    2.059e-07     PASS
+W_actor                48    4.328e-08    8.299e-06    2.533e-07     PASS
+b_actor                 3    8.436e-08    2.516e-06    1.650e-07     PASS
+log_std                 3    1.704e-08    2.219e-07    1.803e-07     PASS
+W_critic               16    2.063e-09    9.975e-08    5.483e-08     PASS
+b_critic                1    3.240e-10    1.906e-09    1.906e-09     PASS
+d_h0                  128    1.013e-09    3.778e-06    1.475e-07     PASS
+d_obs                 512    2.629e-09    1.132e-05    2.866e-07     PASS
+------------------------------------------------------------------------
+Result [continuous(3)+log_std | FP32]: PASS (worst max_rel = 1.430e-05)
+
+====================================================================
+  GRADCHECK [continuous(3)+log_std | FP16 Mixed]
+====================================================================
+Forward Loss Parity: CPU fp64 = 0.40644389 | GPU = 0.40645484 | |diff| = 1.095e-05
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    1.196e-05    1.617e-02    5.451e-04     PASS
+b_enc                  16    2.274e-05    1.410e-02    2.966e-04     PASS
+L0.W_blk(MG+HW)       768    8.226e-06    2.482e-02    3.960e-04     PASS
+L0.b_blk(MG+HW)        48    3.548e-05    2.015e-02    2.627e-04     PASS
+L1.W_blk(MG+HW)       768    1.210e-05    2.199e-02    4.193e-04     PASS
+L1.b_blk(MG+HW)        48    5.061e-05    1.517e-02    2.900e-04     PASS
+W_actor                48    4.347e-05    1.832e-02    2.317e-04     PASS
+b_actor                 3    2.613e-05    9.434e-04    4.198e-05     PASS
+log_std                 3    2.156e-05    6.534e-04    1.616e-04     PASS
+W_critic               16    5.630e-06    1.054e-03    1.501e-04     PASS
+b_critic                1    1.338e-05    7.872e-05    7.872e-05     PASS
+d_h0                  128    2.873e-06    4.024e-03    3.088e-04     PASS
+------------------------------------------------------------------------
+Result [continuous(3)+log_std | FP16]: PASS (worst rel_l2 = 5.451e-04)
+
+====================================================================
+  GRADCHECK [continuous_tanh(3)+jac | FP32 Full]
+====================================================================
+Forward Loss Parity: CPU fp64 = 0.06813543 | GPU = 0.06813539 | |diff| = 4.339e-08
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    2.377e-09    9.906e-06    1.933e-07     PASS
+b_enc                  16    1.628e-09    2.388e-06    9.561e-08     PASS
+L0.W_blk(MG+HW)       768    2.092e-09    6.582e-06    2.928e-07     PASS
+L0.b_blk(MG+HW)        48    5.075e-09    6.206e-06    1.459e-07     PASS
+L1.W_blk(MG+HW)       768    2.628e-09    3.968e-06    2.304e-07     PASS
+L1.b_blk(MG+HW)        48    7.735e-09    5.571e-06    1.534e-07     PASS
+W_actor                48    1.254e-08    3.469e-06    2.135e-07     PASS
+b_actor                 3    2.134e-08    7.669e-07    1.270e-07     PASS
+log_std                 3    1.282e-08    1.808e-05    9.494e-07     PASS
+W_critic               16    2.219e-09    2.906e-07    8.987e-08     PASS
+b_critic                1    2.995e-09    2.219e-08    2.219e-08     PASS
+d_h0                  128    1.090e-09    8.287e-06    4.776e-07     PASS
+d_obs                 512    1.359e-09    1.011e-05    2.136e-07     PASS
+------------------------------------------------------------------------
+Result [continuous_tanh(3)+jac | FP32]: PASS (worst max_rel = 1.808e-05)
+
+====================================================================
+  GRADCHECK [continuous_tanh(3)+jac | FP16 Mixed]
+====================================================================
+Forward Loss Parity: CPU fp64 = 0.06813543 | GPU = 0.06815102 | |diff| = 1.559e-05
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    6.836e-06    2.775e-02    6.071e-04     PASS
+b_enc                  16    1.205e-05    3.770e-02    4.841e-04     PASS
+L0.W_blk(MG+HW)       768    4.708e-06    4.708e-02    6.500e-04     PASS
+L0.b_blk(MG+HW)        48    1.235e-05    1.084e-02    4.544e-04     PASS
+L1.W_blk(MG+HW)       768    4.539e-06    2.383e-02    5.001e-04     PASS
+L1.b_blk(MG+HW)        48    1.669e-05    1.083e-02    3.546e-04     PASS
+W_actor                48    1.796e-05    6.619e-03    3.836e-04     PASS
+b_actor                 3    6.051e-05    4.494e-04    3.004e-04     PASS
+log_std                 3    3.688e-06    2.625e-03    2.183e-04     PASS
+W_critic               16    6.425e-06    1.126e-03    2.444e-04     PASS
+b_critic                1    3.728e-06    2.763e-05    2.763e-05     PASS
+d_h0                  128    8.479e-07    6.044e-03    4.405e-04     PASS
+------------------------------------------------------------------------
+Result [continuous_tanh(3)+jac | FP16]: PASS (worst rel_l2 = 6.500e-04)
+
+====================================================================
+  GRADCHECK [mask+symlog+MD(5,2) | FP32 Full]
+====================================================================
+Forward Loss Parity: CPU fp64 = 2.49860661 | GPU = 2.49860644 | |diff| = 1.751e-07
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    3.817e-09    5.606e-06    1.523e-07     PASS
+b_enc                  16    5.168e-09    8.721e-06    7.754e-08     PASS
+L0.W_blk(MG+HW)       768    2.255e-09    4.579e-06    1.576e-07     PASS
+L0.b_blk(MG+HW)        48    9.135e-09    2.273e-06    1.206e-07     PASS
+L1.W_blk(MG+HW)       768    2.853e-09    4.545e-06    1.265e-07     PASS
+L1.b_blk(MG+HW)        48    5.199e-09    1.925e-06    5.145e-08     PASS
+W_actor               112    1.694e-09    9.112e-06    1.533e-07     PASS
+b_actor                 7    4.952e-09    4.329e-07    8.776e-08     PASS
+W_critic               16    5.075e-09    2.418e-06    5.690e-08     PASS
+b_critic                1    2.502e-08    4.321e-08    4.321e-08     PASS
+d_h0                  128    1.150e-09    1.416e-06    1.284e-07     PASS
+d_obs                 512    9.432e-10    3.283e-06    1.575e-07     PASS
+------------------------------------------------------------------------
+Result [mask+symlog+MD(5,2) | FP32]: PASS (worst max_rel = 9.112e-06)
+
+====================================================================
+  GRADCHECK [mask+symlog+MD(5,2) | FP16 Mixed]
+====================================================================
+Forward Loss Parity: CPU fp64 = 2.49860661 | GPU = 2.49859672 | |diff| = 9.894e-06
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    8.624e-06    1.757e-02    5.700e-04     PASS
+b_enc                  16    2.245e-05    5.527e-02    4.262e-04     PASS
+L0.W_blk(MG+HW)       768    8.094e-06    1.873e-02    5.334e-04     PASS
+L0.b_blk(MG+HW)        48    2.462e-05    7.782e-03    3.569e-04     PASS
+L1.W_blk(MG+HW)       768    7.033e-06    2.419e-02    3.378e-04     PASS
+L1.b_blk(MG+HW)        48    2.976e-05    5.401e-03    2.294e-04     PASS
+W_actor               112    4.471e-06    1.591e-02    3.464e-04     PASS
+b_actor                 7    1.074e-05    3.904e-04    1.506e-04     PASS
+W_critic               16    2.380e-05    1.188e-02    2.192e-04     PASS
+b_critic                1    1.946e-05    3.360e-05    3.360e-05     PASS
+d_h0                  128    1.815e-06    8.846e-03    3.365e-04     PASS
+------------------------------------------------------------------------
+Result [mask+symlog+MD(5,2) | FP16]: PASS (worst rel_l2 = 5.700e-04)
+
+====================================================================
+  GRADCHECK [conv2d(2x4x4+4)+symlog | FP32 Full]
+====================================================================
+Forward Loss Parity: CPU fp64 = 2.75297031 | GPU = 2.75296997 | |diff| = 3.376e-07
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_c1 (Conv2D)          72    7.258e-09    1.417e-05    1.955e-07     PASS
+b_c1 (Conv2D)           4    8.746e-09    1.227e-06    4.584e-07     PASS
+W_c2 (Conv2D)         144    8.679e-09    1.591e-05    1.655e-07     PASS
+b_c2 (Conv2D)           4    1.503e-08    1.475e-06    5.850e-07     PASS
+W_enc                 160    1.844e-08    3.593e-05    1.876e-07     PASS
+b_enc                   8    1.348e-08    1.233e-06    3.312e-07     PASS
+L0.W_blk(MG+HW)       192    4.464e-09    7.043e-06    1.284e-07     PASS
+L0.b_blk(MG+HW)        24    1.394e-08    1.054e-06    2.171e-07     PASS
+W_actor                32    7.972e-09    1.277e-06    2.286e-07     PASS
+b_actor                 4    2.788e-08    4.067e-06    1.386e-07     PASS
+W_critic                8    1.972e-08    8.073e-07    1.791e-07     PASS
+b_critic                1    7.712e-09    7.162e-08    7.162e-08     PASS
+d_h0                   16    6.278e-09    9.220e-07    1.884e-07     PASS
+d_obs                 288    6.199e-09    1.602e-05    1.515e-07     PASS
+------------------------------------------------------------------------
+Result [conv2d(2x4x4+4)+symlog | FP32]: PASS (worst max_rel = 3.593e-05)
+
+====================================================================
+  GRADCHECK [conv2d(2x4x4+4)+symlog | FP16 Mixed]
+====================================================================
+Forward Loss Parity: CPU fp64 = 2.75297031 | GPU = 2.75295356 | |diff| = 1.675e-05
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_c1 (Conv2D)          72    2.610e-05    5.059e-02    6.667e-04     PASS
+b_c1 (Conv2D)           4    2.769e-05    2.813e-03    1.327e-03     PASS
+W_c2 (Conv2D)         144    3.896e-05    3.900e-02    6.766e-04     PASS
+b_c2 (Conv2D)           4    4.623e-05    4.537e-03    1.962e-03     PASS
+W_enc                 160    6.039e-05    5.362e-02    7.255e-04     PASS
+b_enc                   8    5.077e-05    6.000e-03    1.343e-03     PASS
+L0.W_blk(MG+HW)       192    2.885e-05    1.614e-02    5.203e-04     PASS
+L0.b_blk(MG+HW)        24    1.770e-05    6.054e-03    4.742e-04     PASS
+W_actor                32    1.474e-05    7.983e-03    4.393e-04     PASS
+b_actor                 4    3.122e-05    9.634e-03    1.429e-04     PASS
+W_critic                8    4.389e-05    4.977e-03    4.943e-04     PASS
+b_critic                1    1.071e-04    9.941e-04    9.950e-04     PASS
+d_h0                   16    2.149e-05    4.390e-03    5.730e-04     PASS
+------------------------------------------------------------------------
+Result [conv2d(2x4x4+4)+symlog | FP16]: PASS (worst rel_l2 = 1.962e-03)
+
+====================================================================
+  GRADCHECK [ctde_critic(8/12)+symlog | FP32 Full]
+====================================================================
+Forward Loss Parity: CPU fp64 = 1.91247267 | GPU = 1.91247258 | |diff| = 8.949e-08
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    8.550e-10    5.250e-06    1.919e-07     PASS
+b_enc                  16    1.036e-09    6.661e-06    1.690e-07     PASS
+L0.W_blk(MG+HW)       768    9.083e-10    5.832e-06    3.014e-07     PASS
+L0.b_blk(MG+HW)        48    2.781e-09    4.569e-06    3.703e-07     PASS
+L1.W_blk(MG+HW)       768    9.530e-10    3.187e-06    3.098e-07     PASS
+L1.b_blk(MG+HW)        48    3.229e-09    1.202e-05    2.714e-07     PASS
+W_actor               112    1.719e-09    6.121e-06    1.809e-07     PASS
+b_actor                 7    8.055e-09    1.451e-06    1.634e-07     PASS
+W_c_fc1 (CTDE)        192    4.110e-09    1.772e-05    1.856e-07     PASS
+b_c_fc1 (CTDE)         16    3.902e-09    3.975e-06    1.345e-07     PASS
+W_c_fc2 (CTDE)        256    7.500e-09    1.283e-05    2.935e-07     PASS
+b_c_fc2 (CTDE)         16    7.810e-09    2.986e-07    1.266e-07     PASS
+W_critic               16    8.923e-09    1.624e-05    2.074e-07     PASS
+b_critic                1    2.149e-08    1.381e-07    1.381e-07     PASS
+d_h0                  128    1.955e-10    1.253e-06    2.055e-07     PASS
+d_obs                 512    5.712e-10    2.927e-06    1.878e-07     PASS
+d_c_obs (CTDE)        768    2.444e-09    6.324e-06    1.517e-07     PASS
+------------------------------------------------------------------------
+Result [ctde_critic(8/12)+symlog | FP32]: PASS (worst max_rel = 1.772e-05)
+
+====================================================================
+  GRADCHECK [ctde_critic(8/12)+symlog | FP16 Mixed]
+====================================================================
+Forward Loss Parity: CPU fp64 = 1.91247267 | GPU = 1.91249295 | |diff| = 2.028e-05
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    3.375e-06    1.186e-02    5.227e-04     PASS
+b_enc                  16    3.657e-06    1.108e-02    5.013e-04     PASS
+L0.W_blk(MG+HW)       768    1.618e-06    1.358e-02    5.767e-04     PASS
+L0.b_blk(MG+HW)        48    3.856e-06    4.685e-03    6.304e-04     PASS
+L1.W_blk(MG+HW)       768    2.172e-06    9.625e-03    7.450e-04     PASS
+L1.b_blk(MG+HW)        48    4.678e-06    1.885e-02    5.724e-04     PASS
+W_actor               112    3.949e-06    1.673e-02    4.208e-04     PASS
+b_actor                 7    1.386e-05    8.013e-04    2.566e-04     PASS
+W_c_fc1 (CTDE)        192    9.812e-06    6.262e-02    4.903e-04     PASS
+b_c_fc1 (CTDE)         16    2.016e-05    6.911e-03    5.631e-04     PASS
+W_c_fc2 (CTDE)        256    2.332e-05    2.142e-02    7.446e-04     PASS
+b_c_fc2 (CTDE)         16    2.986e-05    8.364e-04    4.936e-04     PASS
+W_critic               16    3.840e-05    5.476e-02    6.812e-04     PASS
+b_critic                1    1.445e-05    9.285e-05    9.286e-05     PASS
+d_h0                  128    5.328e-07    2.619e-03    4.188e-04     PASS
+------------------------------------------------------------------------
+Result [ctde_critic(8/12)+symlog | FP16]: PASS (worst rel_l2 = 7.450e-04)
+
+====================================================================
+  GRADCHECK [kl_ppo+mask+MD(5,2) | FP32 Full]
+====================================================================
+Forward Loss Parity: CPU fp64 = 0.38547097 | GPU = 0.38547097 | |diff| = 2.781e-09
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    9.010e-10    3.428e-06    2.071e-07     PASS
+b_enc                  16    2.223e-09    3.625e-06    4.568e-07     PASS
+L0.W_blk(MG+HW)       768    9.434e-10    3.742e-06    2.399e-07     PASS
+L0.b_blk(MG+HW)        48    2.580e-09    2.237e-06    3.382e-07     PASS
+L1.W_blk(MG+HW)       768    8.480e-10    6.831e-06    2.666e-07     PASS
+L1.b_blk(MG+HW)        48    4.019e-09    4.344e-06    3.258e-07     PASS
+W_actor               112    2.345e-09    2.345e-05    1.863e-07     PASS
+b_actor                 7    1.048e-08    1.070e-06    2.053e-07     PASS
+W_critic               16    1.921e-09    1.067e-06    4.730e-07     PASS
+b_critic                1    2.522e-09    3.581e-07    3.581e-07     PASS
+d_h0                  128    3.520e-10    1.373e-06    1.242e-07     PASS
+d_obs                 512    6.248e-10    3.110e-06    1.874e-07     PASS
+------------------------------------------------------------------------
+Result [kl_ppo+mask+MD(5,2) | FP32]: PASS (worst max_rel = 2.345e-05)
+
+====================================================================
+  GRADCHECK [kl_ppo+mask+MD(5,2) | FP16 Mixed]
+====================================================================
+Forward Loss Parity: CPU fp64 = 0.38547097 | GPU = 0.38547008 | |diff| = 8.859e-07
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    2.468e-06    8.249e-03    5.984e-04     PASS
+b_enc                  16    7.197e-06    4.198e-02    1.991e-03     PASS
+L0.W_blk(MG+HW)       768    2.017e-06    8.637e-03    5.880e-04     PASS
+L0.b_blk(MG+HW)        48    9.336e-06    3.384e-02    1.223e-03     PASS
+L1.W_blk(MG+HW)       768    2.419e-06    2.213e-02    6.746e-04     PASS
+L1.b_blk(MG+HW)        48    8.341e-06    1.937e-02    7.465e-04     PASS
+W_actor               112    3.676e-06    3.327e-02    3.642e-04     PASS
+b_actor                 7    2.048e-05    2.086e-03    3.616e-04     PASS
+W_critic               16    2.945e-06    7.240e-03    1.072e-03     PASS
+b_critic                1    3.318e-06    4.708e-04    4.710e-04     PASS
+d_h0                  128    6.074e-07    2.350e-03    2.664e-04     PASS
+------------------------------------------------------------------------
+Result [kl_ppo+mask+MD(5,2) | FP16]: PASS (worst rel_l2 = 1.991e-03)
+
+====================================================================
+  GRADCHECK [kl_ppo+cont_tanh(3) | FP32 Full]
+====================================================================
+Forward Loss Parity: CPU fp64 = 2.21427337 | GPU = 2.21427319 | |diff| = 1.794e-07
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    2.516e-09    6.491e-06    2.586e-07     PASS
+b_enc                  16    3.571e-09    2.161e-06    2.531e-07     PASS
+L0.W_blk(MG+HW)       768    1.842e-09    7.800e-06    2.831e-07     PASS
+L0.b_blk(MG+HW)        48    8.041e-09    2.976e-06    2.991e-07     PASS
+L1.W_blk(MG+HW)       768    1.833e-09    9.409e-06    2.537e-07     PASS
+L1.b_blk(MG+HW)        48    8.859e-09    9.714e-06    2.359e-07     PASS
+W_actor                48    1.181e-08    9.912e-06    3.227e-07     PASS
+b_actor                 3    3.064e-08    4.215e-07    1.733e-07     PASS
+log_std                 3    6.085e-08    1.887e-06    6.731e-07     PASS
+W_critic               16    6.022e-09    1.876e-06    1.532e-07     PASS
+b_critic                1    5.366e-09    2.982e-08    2.982e-08     PASS
+d_h0                  128    2.772e-09    4.299e-06    1.882e-07     PASS
+d_obs                 512    6.096e-09    6.568e-06    2.741e-07     PASS
+------------------------------------------------------------------------
+Result [kl_ppo+cont_tanh(3) | FP32]: PASS (worst max_rel = 9.912e-06)
+
+====================================================================
+  GRADCHECK [kl_ppo+cont_tanh(3) | FP16 Mixed]
+====================================================================
+Forward Loss Parity: CPU fp64 = 2.21427337 | GPU = 2.21426853 | |diff| = 4.843e-06
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    9.052e-06    2.778e-02    6.546e-04     PASS
+b_enc                  16    1.743e-05    1.963e-02    9.748e-04     PASS
+L0.W_blk(MG+HW)       768    4.205e-06    4.205e-02    6.883e-04     PASS
+L0.b_blk(MG+HW)        48    1.355e-05    6.283e-03    6.799e-04     PASS
+L1.W_blk(MG+HW)       768    2.945e-06    2.053e-02    4.725e-04     PASS
+L1.b_blk(MG+HW)        48    1.929e-05    2.139e-02    5.689e-04     PASS
+W_actor                48    1.603e-05    1.315e-02    5.086e-04     PASS
+b_actor                 3    9.252e-05    6.737e-04    4.803e-04     PASS
+log_std                 3    3.761e-05    1.165e-03    3.952e-04     PASS
+W_critic               16    6.565e-06    4.058e-03    2.734e-04     PASS
+b_critic                1    1.840e-05    1.022e-04    1.022e-04     PASS
+d_h0                  128    3.966e-06    1.319e-02    3.574e-04     PASS
+------------------------------------------------------------------------
+Result [kl_ppo+cont_tanh(3) | FP16]: PASS (worst rel_l2 = 9.748e-04)
+
+====================================================================
+  GRADCHECK [bc_loss+mask+MD(5,2) | FP32 Full]
+====================================================================
+Forward Loss Parity: CPU fp64 = 1.72529274 | GPU = 1.72529264 | |diff| = 9.447e-08
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    8.712e-10    8.712e-06    2.125e-07     PASS
+b_enc                  16    6.696e-09    2.457e-06    5.290e-07     PASS
+L0.W_blk(MG+HW)       768    1.386e-09    6.838e-06    3.144e-07     PASS
+L0.b_blk(MG+HW)        48    9.317e-09    2.875e-05    5.147e-07     PASS
+L1.W_blk(MG+HW)       768    2.485e-09    1.861e-05    4.095e-07     PASS
+L1.b_blk(MG+HW)        48    1.225e-08    4.744e-05    4.867e-07     PASS
+W_actor               112    4.024e-09    1.969e-05    3.503e-07     PASS
+b_actor                 7    2.581e-08    8.741e-06    5.801e-07     PASS
+W_critic               16    0.000e+00    0.000e+00    0.000e+00     PASS
+b_critic                1    0.000e+00    0.000e+00    0.000e+00     PASS
+d_h0                  128    4.477e-10    2.033e-06    1.932e-07     PASS
+d_obs                 512    6.130e-10    3.784e-06    1.653e-07     PASS
+------------------------------------------------------------------------
+Result [bc_loss+mask+MD(5,2) | FP32]: PASS (worst max_rel = 4.744e-05)
+
+====================================================================
+  GRADCHECK [bc_loss+cont_tanh(3) | FP16 Mixed]
+====================================================================
+Forward Loss Parity: CPU fp64 = 1.99620367 | GPU = 1.99620155 | |diff| = 2.119e-06
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    7.904e-06    2.427e-02    5.864e-04     PASS
+b_enc                  16    9.620e-06    3.339e-03    2.941e-04     PASS
+L0.W_blk(MG+HW)       768    5.140e-06    3.562e-02    6.555e-04     PASS
+L0.b_blk(MG+HW)        48    1.335e-05    1.086e-02    3.188e-04     PASS
+L1.W_blk(MG+HW)       768    6.349e-06    1.172e-02    5.266e-04     PASS
+L1.b_blk(MG+HW)        48    1.920e-05    7.078e-03    3.929e-04     PASS
+W_actor                48    1.698e-05    5.268e-02    3.217e-04     PASS
+b_actor                 3    4.120e-05    9.106e-04    1.269e-04     PASS
+log_std                 3    1.332e-05    1.247e-04    2.256e-05     PASS
+W_critic               16    0.000e+00    0.000e+00    0.000e+00     PASS
+b_critic                1    0.000e+00    0.000e+00    0.000e+00     PASS
+d_h0                  128    2.344e-06    9.669e-03    5.022e-04     PASS
+------------------------------------------------------------------------
+Result [bc_loss+cont_tanh(3) | FP16]: PASS (worst rel_l2 = 6.555e-04)
+
+====================================================================
+  GRADCHECK [mlp(L=2,H=16)+symlog | FP32 Full]
+====================================================================
+Forward Loss Parity: CPU fp64 = 1.91591340 | GPU = 1.91591318 | |diff| = 2.199e-07
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    3.954e-09    2.432e-05    2.298e-07     PASS
+b_enc                  16    6.260e-09    5.119e-06    2.675e-07     PASS
+L0.W_blk(MLP)         256    2.184e-09    5.312e-06    2.553e-07     PASS
+L0.b_blk(MLP)          16    4.755e-09    1.176e-06    2.429e-07     PASS
+L1.W_blk(MLP)         256    4.883e-09    9.016e-06    2.899e-07     PASS
+L1.b_blk(MLP)          16    1.319e-08    2.811e-06    3.012e-07     PASS
+W_actor                64    5.977e-09    9.691e-06    3.058e-07     PASS
+b_actor                 4    5.289e-09    6.439e-07    1.808e-07     PASS
+W_critic               16    1.246e-08    3.834e-06    2.677e-07     PASS
+b_critic                1    1.656e-08    1.698e-07    1.698e-07     PASS
+d_obs                 512    1.759e-09    1.048e-05    1.933e-07     PASS
+------------------------------------------------------------------------
+Result [mlp(L=2,H=16)+symlog | FP32]: PASS (worst max_rel = 2.432e-05)
+
+====================================================================
+  GRADCHECK [mlp(L=2,H=16)+symlog+sgm | FP16 Mixed]
+====================================================================
+Forward Loss Parity: CPU fp64 = 1.91591340 | GPU = 1.91589883 | |diff| = 1.457e-05
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_enc                 128    9.069e-06    6.848e-02    6.453e-04     PASS
+b_enc                  16    1.280e-05    1.309e-02    7.168e-04     PASS
+L0.W_blk(MLP)         256    6.630e-06    4.104e-02    6.692e-04     PASS
+L0.b_blk(MLP)          16    1.453e-05    1.430e-03    6.604e-04     PASS
+L1.W_blk(MLP)         256    1.064e-05    1.732e-02    6.936e-04     PASS
+L1.b_blk(MLP)          16    1.627e-05    2.101e-02    5.593e-04     PASS
+W_actor                64    5.603e-06    6.406e-03    5.155e-04     PASS
+b_actor                 4    1.148e-05    1.439e-03    3.788e-04     PASS
+W_critic               16    2.293e-05    1.291e-02    6.415e-04     PASS
+b_critic                1    4.206e-05    4.311e-04    4.311e-04     PASS
+------------------------------------------------------------------------
+Result [mlp(L=2,H=16)+symlog+sgm | FP16]: PASS (worst rel_l2 = 7.168e-04)
+
+====================================================================
+  GRADCHECK [entity_attn(4,4x4,d8,h2) | FP32 Full]
+====================================================================
+Forward Loss Parity: CPU fp64 = 2.08419456 | GPU = 2.08419423 | |diff| = 3.228e-07
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_ent (Entity)         32    1.298e-08    2.634e-06    2.138e-07     PASS
+b_ent (Entity)          8    1.298e-08    5.412e-07    2.399e-07     PASS
+W_q   (Entity)         32    1.490e-10    1.490e-06    6.208e-07     PASS
+b_q   (Entity)          8    1.699e-10    1.621e-06    3.184e-07     PASS
+W_kv  (Entity)        128    7.645e-09    2.153e-05    1.436e-07     PASS
+b_kv  (Entity)         16    9.108e-09    4.901e-06    1.351e-07     PASS
+W_enc                 160    1.146e-08    7.989e-06    1.588e-07     PASS
+b_enc                   8    1.583e-08    8.064e-07    2.005e-07     PASS
+L0.W_blk(MLP)          64    6.211e-09    1.132e-05    9.984e-08     PASS
+L0.b_blk(MLP)           8    1.301e-08    2.879e-07    9.506e-08     PASS
+W_actor                56    1.600e-08    5.226e-06    2.472e-07     PASS
+b_actor                 7    4.791e-08    6.667e-07    2.320e-07     PASS
+W_critic                8    9.613e-09    5.910e-07    6.339e-08     PASS
+b_critic                1    8.206e-09    1.949e-08    1.949e-08     PASS
+d_obs                 160    1.379e-08    9.290e-06    1.874e-07     PASS
+------------------------------------------------------------------------
+Result [entity_attn(4,4x4,d8,h2) | FP32]: PASS (worst max_rel = 2.153e-05)
+
+====================================================================
+  GRADCHECK [entity_attn(4,4x4,d8,h2) | FP16 Mixed]
+====================================================================
+Forward Loss Parity: CPU fp64 = 2.08419456 | GPU = 2.08423496 | |diff| = 4.041e-05
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_ent (Entity)         32    1.819e-05    7.906e-03    5.231e-04     PASS
+b_ent (Entity)          8    1.819e-05    5.538e-03    4.653e-04     PASS
+W_q   (Entity)         32    3.427e-07    3.427e-03    1.579e-03     PASS
+b_q   (Entity)          8    4.570e-07    3.466e-03    1.059e-03     PASS
+W_kv  (Entity)        128    3.219e-05    4.237e-02    7.605e-04     PASS
+b_kv  (Entity)         16    4.367e-05    9.994e-03    5.803e-04     PASS
+W_enc                 160    5.145e-05    5.332e-02    6.518e-04     PASS
+b_enc                   8    4.506e-05    5.344e-03    5.896e-04     PASS
+L0.W_blk(MLP)          64    4.737e-05    3.011e-02    6.452e-04     PASS
+L0.b_blk(MLP)           8    5.771e-05    5.223e-04    3.553e-04     PASS
+W_actor                56    2.433e-05    2.382e-02    5.054e-04     PASS
+b_actor                 7    1.265e-05    5.581e-04    1.003e-04     PASS
+W_critic                8    5.227e-05    5.192e-03    4.195e-04     PASS
+b_critic                1    4.687e-06    1.113e-05    1.113e-05     PASS
+------------------------------------------------------------------------
+Result [entity_attn(4,4x4,d8,h2) | FP16]: PASS (worst rel_l2 = 1.579e-03)
+
+====================================================================
+  GRADCHECK [entity_self_attn(4,4x4,h2) | FP32 Full]
+====================================================================
+Forward Loss Parity: CPU fp64 = 2.03748317 | GPU = 2.03748292 | |diff| = 2.498e-07
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_ent (Entity)         32    3.284e-08    4.127e-06    2.672e-07     PASS
+b_ent (Entity)          8    4.774e-08    2.735e-06    3.885e-07     PASS
+W_sa_qkv (SA)         192    1.872e-08    7.089e-06    3.236e-07     PASS
+b_sa_qkv (SA)          24    2.373e-08    4.230e-06    4.361e-07     PASS
+W_sa_out (SA)          64    2.096e-08    1.678e-05    3.220e-07     PASS
+b_sa_out (SA)           8    4.870e-08    7.975e-07    3.691e-07     PASS
+W_q   (Entity)         32    9.121e-10    2.939e-06    3.935e-07     PASS
+b_q   (Entity)          8    2.933e-09    1.423e-06    6.070e-07     PASS
+W_kv  (Entity)        128    3.453e-08    1.217e-05    3.383e-07     PASS
+b_kv  (Entity)         16    3.841e-08    2.357e-05    3.826e-07     PASS
+W_enc                 160    4.110e-08    1.581e-05    2.062e-07     PASS
+b_enc                   8    5.032e-08    3.194e-06    2.446e-07     PASS
+L0.W_blk(MLP)          64    2.912e-08    4.012e-06    1.440e-07     PASS
+L0.b_blk(MLP)           8    2.228e-08    3.226e-06    1.107e-07     PASS
+W_actor                56    1.578e-08    1.010e-05    2.154e-07     PASS
+b_actor                 7    3.741e-08    2.894e-06    2.274e-07     PASS
+W_critic                8    1.735e-08    1.308e-06    8.190e-08     PASS
+b_critic                1    1.382e-08    3.320e-08    3.320e-08     PASS
+d_obs                 160    1.892e-08    9.302e-06    1.453e-07     PASS
+------------------------------------------------------------------------
+Result [entity_self_attn(4,4x4,h2) | FP32]: PASS (worst max_rel = 2.357e-05)
+
+====================================================================
+  GRADCHECK [entity_self_attn(4,4x4,h2) | FP16 Mixed]
+====================================================================
+Forward Loss Parity: CPU fp64 = 2.03748317 | GPU = 2.03757915 | |diff| = 9.598e-05
+Tensor              Elems    MaxAbsErr    MaxRelErr     RelL2Err   Status
+------------------------------------------------------------------------
+W_ent (Entity)         32    5.514e-05    6.161e-02    4.644e-04     PASS
+b_ent (Entity)          8    5.514e-05    3.065e-02    5.329e-04     PASS
+W_sa_qkv (SA)         192    3.350e-05    1.302e-02    5.961e-04     PASS
+b_sa_qkv (SA)          24    3.820e-05    1.320e-02    6.573e-04     PASS
+W_sa_out (SA)          64    2.461e-05    2.396e-02    5.844e-04     PASS
+b_sa_out (SA)           8    6.904e-05    3.307e-03    6.153e-04     PASS
+W_q   (Entity)         32    1.825e-06    3.730e-03    1.059e-03     PASS
+b_q   (Entity)          8    3.846e-06    3.025e-03    9.953e-04     PASS
+W_kv  (Entity)        128    5.844e-05    4.616e-02    6.777e-04     PASS
+b_kv  (Entity)         16    7.429e-05    7.749e-03    7.642e-04     PASS
+W_enc                 160    1.114e-04    3.224e-02    6.188e-04     PASS
+b_enc                   8    1.035e-04    1.984e-03    5.937e-04     PASS
+L0.W_blk(MLP)          64    1.593e-04    8.330e-03    6.346e-04     PASS
+L0.b_blk(MLP)           8    1.246e-04    1.952e-02    4.885e-04     PASS
+W_actor                56    4.585e-05    5.366e-02    5.762e-04     PASS
+b_actor                 7    2.221e-05    4.645e-03    1.392e-04     PASS
+W_critic                8    1.509e-04    9.696e-03    6.455e-04     PASS
+b_critic                1    3.354e-05    8.061e-05    8.061e-05     PASS
+------------------------------------------------------------------------
+Result [entity_self_attn(4,4x4,h2) | FP16]: PASS (worst rel_l2 = 1.059e-03)
+
+=== ALL GRADCHECKS (26/26 + SGM + SRAM ROLLOUT + FLASHPPO + ENTITY+SA INVARIANCE): PASS ===
+

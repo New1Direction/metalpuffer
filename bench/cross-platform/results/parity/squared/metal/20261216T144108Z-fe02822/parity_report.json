@@ -1,0 +1,232 @@
+{
+ "schema_version": 1,
+ "generated_utc": "20261216T144108Z",
+ "backend": "metal",
+ "subject": "the Metal port (examples/puffer_squared.metal) vs PufferLib ocean/squared/squared.h compiled unmodified for the host CPU, with glibc's rand_r",
+ "status": {
+  "reference_parity": "the reference is the code PufferLib runs: it steps squared.h on the CPU",
+  "cuda_parity": "not applicable: PufferLib has no CUDA Squared"
+ },
+ "upstream": {
+  "manifest": {
+   "repository": "https://github.com/PufferAI/PufferLib",
+   "branch": "5.0",
+   "commit": "64e45702080a4fd60873ba0fbd0de6f08a16520b",
+   "fetched": "2026-12-15 (the head of branch 5.0 on that date)"
+  },
+  "files": [
+   {
+    "file": "LICENSE",
+    "sha256": "24dae53fbe9da4b15693499b043783c7572b894ac9a5dbc6889856a409c24dee",
+    "matches": true
+   },
+   {
+    "file": "ocean/breakout/breakout.cu",
+    "sha256": "d8b4a3cf307f9b467158b9cacd434c8d02297f0fb2b1b48bc71fbfcf05ce85df",
+    "matches": true
+   },
+   {
+    "file": "ocean/breakout/breakout.h",
+    "sha256": "8b7f025ee65a93295e311b8942dcc6bb4239d80de21dc5d381ec5ddab8840d34",
+    "matches": true
+   },
+   {
+    "file": "ocean/squared/squared.h",
+    "sha256": "4cc51430cb7565be5fabfdecf3df914c92344d1715a6bc6682dbd8597416a9f0",
+    "matches": true
+   },
+   {
+    "file": "src/pufferenv.h",
+    "sha256": "3324a670791e2b3e46cbe7d10d9233d52fbc258e0d7e37d5b0c470e580de880c",
+    "matches": true
+   },
+   {
+    "file": "src/ini.h",
+    "sha256": "cd4c83ba12ba40a7bef03ad810246cc0a5880f81e8566f6ac5a089b5c598859f",
+    "matches": true
+   },
+   {
+    "file": "config/default.ini",
+    "sha256": "7f493977f49f2537a59c18c2a283f062e5d6063d9e130c2d15f6be075cda1084",
+    "matches": true
+   },
+   {
+    "file": "config/breakout.ini",
+    "sha256": "ba73db9127cbe9222e7dffec14399cd132065e9cf4a858e58ac553c62d847f17",
+    "matches": true
+   },
+   {
+    "file": "config/squared.ini",
+    "sha256": "4e671fdeefb0fe2a39e7305d9d30ed12627e6083a5ef4e871223d5d1afee2a2d",
+    "matches": true
+   },
+   {
+    "file": "src/puffercpu.c",
+    "sha256": "6bbcd2d5f37e133972f9bb6df45e3412b8b856893c23764e1ce77582550a7adf",
+    "matches": true
+   },
+   {
+    "file": "ocean/admiral/admiral.cu",
+    "sha256": "5dc859bfdc66203e324eaee9fc4ec91271f44422cc1ac28a5270093ad4ebe3bf",
+    "matches": true
+   },
+   {
+    "file": "ocean/admiral/admiral.h",
+    "sha256": "efd70c950736a0b3b8dcadac87f0ed437753cd2807fd6bee552266d04e93c3a1",
+    "matches": true
+   },
+   {
+    "file": "config/admiral.ini",
+    "sha256": "c1f118b8719d06353c80413821b630c77144e73c78dd6152ebb96a571ae10f5e",
+    "matches": true
+   }
+  ]
+ },
+ "environment": {
+  "metalpuffer_commit": "fe02822027f6303bd985e3c66330bc6d1f0e2ca5",
+  "tracked_files_modified": false,
+  "os": "26.5.1",
+  "os_build": "25F80",
+  "machine": "arm64",
+  "cpu": "Apple M4",
+  "memory_bytes": 17179869184,
+  "clang": [
+   "Apple clang version 21.0.0 (clang-2100.1.1.101)"
+  ],
+  "python": "3.15.2",
+  "metal_compile_options": "MTLMathModeSafe, MTLMathFloatingPointFunctionsPrecise (GpuMetalPlugin::load)",
+  "reference_builds": {
+   "fma": "clang -O2 -ffp-contract=fast (contracts a*b+c into FMA, as nvcc and the Metal compiler may)",
+   "strict": "clang -O2 -ffp-contract=off"
+  }
+ },
+ "expectation": "every compared value bit-identical in every run (Squared's state has no floating point)",
+ "summary": {
+  "all_exact": true,
+  "runs": 15,
+  "transitions": 17583712,
+  "mismatched_transitions": 0
+ },
+ "runs": [
+  {
+   "name": "lockstep_random_fp16",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode lockstep --policy random --envs 4096 --steps 256 --obs fp16",
+   "transitions": 1048576,
+   "exact_transitions": 1048576
+  },
+  {
+   "name": "lockstep_sticky_fp16",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode lockstep --policy sticky --envs 4096 --steps 256 --obs fp16",
+   "transitions": 1048576,
+   "exact_transitions": 1048576
+  },
+  {
+   "name": "lockstep_seeker_fp16",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode lockstep --policy seeker --envs 4096 --steps 256 --obs fp16",
+   "transitions": 1048576,
+   "exact_transitions": 1048576
+  },
+  {
+   "name": "free_random_fp16",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode free --policy random --envs 4096 --steps 256 --obs fp16",
+   "transitions": 1048576,
+   "exact_transitions": 1048576
+  },
+  {
+   "name": "free_sticky_fp16",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode free --policy sticky --envs 4096 --steps 256 --obs fp16",
+   "transitions": 1048576,
+   "exact_transitions": 1048576
+  },
+  {
+   "name": "free_seeker_fp16",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode free --policy seeker --envs 4096 --steps 256 --obs fp16",
+   "transitions": 1048576,
+   "exact_transitions": 1048576
+  },
+  {
+   "name": "exhaustive_fp16",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode exhaustive --obs fp16",
+   "transitions": 2468400,
+   "exact_transitions": 2468400
+  },
+  {
+   "name": "lockstep_random_fp32",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode lockstep --policy random --envs 4096 --steps 256 --obs fp32",
+   "transitions": 1048576,
+   "exact_transitions": 1048576
+  },
+  {
+   "name": "lockstep_sticky_fp32",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode lockstep --policy sticky --envs 4096 --steps 256 --obs fp32",
+   "transitions": 1048576,
+   "exact_transitions": 1048576
+  },
+  {
+   "name": "lockstep_seeker_fp32",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode lockstep --policy seeker --envs 4096 --steps 256 --obs fp32",
+   "transitions": 1048576,
+   "exact_transitions": 1048576
+  },
+  {
+   "name": "free_random_fp32",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode free --policy random --envs 4096 --steps 256 --obs fp32",
+   "transitions": 1048576,
+   "exact_transitions": 1048576
+  },
+  {
+   "name": "free_sticky_fp32",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode free --policy sticky --envs 4096 --steps 256 --obs fp32",
+   "transitions": 1048576,
+   "exact_transitions": 1048576
+  },
+  {
+   "name": "free_seeker_fp32",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode free --policy seeker --envs 4096 --steps 256 --obs fp32",
+   "transitions": 1048576,
+   "exact_transitions": 1048576
+  },
+  {
+   "name": "exhaustive_fp32",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode exhaustive --obs fp32",
+   "transitions": 2468400,
+   "exact_transitions": 2468400
+  },
+  {
+   "name": "lockstep_seeker_partial_threadgroup",
+   "verdict": "pass",
+   "reasons": [],
+   "command": "bench/cross-platform/build/squared_parity --mode lockstep --policy seeker --envs 1000 --steps 64",
+   "transitions": 64000,
+   "exact_transitions": 64000
+  }
+ ]
+}
