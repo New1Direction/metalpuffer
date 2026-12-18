@@ -160,6 +160,15 @@ Time to threshold uses neither engine's clock. It is a checkpoint file's modific
 time, so both sides are timed with the same host clock. The secondary time (plan §5) subtracts the run's cold start,
 so it runs from the zero of the engine's clock. It is described for each primary threshold and never tested.
 
+That is the plan as written. The CUDA session's checkpoint files lost the sub-second part of their times in the copy
+to the Mac, and its runs last 1 to 3 s, so plan amendment 11 changes this for the comparison:
+- **Primary:** the engine clock at the first checkpoint that reaches the threshold, for both engines. A checkpoint
+  before a run's first log point is timed at a steady rate from the clock's zero.
+- **Launch to threshold:** measured for MetalPuffer. For PufferLib it is two calculated bounds: the engine-clock time,
+  and that time plus all of the run's time outside its engine clock. Comparisons are run with each bound, and a figure
+  quoted alone is from the lower bound, the one that favours PufferLib.
+- **Check:** the whole second of each file time survived, and the reconstruction must agree with it.
+
 ### Sessions
 
 A session is one directory per run, plus `session.json`, which holds:

@@ -646,3 +646,101 @@ the runner's first PufferLib training runs.
   during trial 17's evaluation, which was not finished, and resumed at the commit that implements this amendment.
   RESULTS.md reports this. Outside the benchmark, an operator's guard checks the pick against the same limits with
   the trial's own measured evaluation speed, and stops the session if it is over them.
+
+### 11. 2026-12-18: the CUDA checkpoints' file times lost their sub-second part, so times on the RTX 5090 are reconstructed
+
+The owner chose this on 2026-12-18 from three options: this one, renting a machine again to rerun the confirmatory
+stage, or reporting the engine-clock time alone. All training on both platforms was finished and the Mac was still
+scoring the CUDA session's checkpoints. The plan's text above is unchanged. Where this amendment differs from it, the
+amendment applies to a session whose checkpoint times were lost, which is `cuda-20261217T212322Z`.
+
+- **What was known when it was written.** The Metal side's results, reported since 2026-12-16; each CUDA run's
+  duration and engine clock; and the first eight scores of one CUDA run, seen while diagnosing the defect. No CUDA time
+  to a threshold and no comparison of the two engines had been computed: `compare.py` stopped on the defect before it
+  wrote anything.
+- **What was lost, and why.** §5 times a checkpoint by its file's modification time.
+  - The session was copied from the rented machine with `rsync -a`, as the archive stage prints it. The Mac's rsync
+    speaks protocol 29, which carries modification times in whole seconds. So every confirmatory checkpoint of the
+    session arrived with a whole-second time.
+  - The machine was destroyed after the checksums were verified and before anyone looked at the times, so they cannot
+    be read again.
+  - PufferLib's runs last 1.1 to 1.2 s (defaults and Track A) and 3.3 s (tuned) from launch to exit, so a
+    whole-second time does not place a checkpoint within its run. Of the first 1,590 checkpoints scored, 494 appear to
+    precede their run's launch.
+- **What is unaffected.**
+  - Every score: the evaluator reads a checkpoint's bytes, and the checksums match.
+  - Every rate and resource figure: they come from the engines' logs, the runner's record and the samplers.
+  - The Metal session: its files never left the Mac, and its times keep their sub-second part.
+  - Track B's selection on CUDA: its trials were evaluated on the rented machine (amendment 2), where the times were
+    read before any copy.
+  - The native evaluation (amendment 5) and the size sweep (amendment 4), which use no checkpoint time.
+- **What survives for a CUDA run.**
+  - Its launch and exit times, measured by the runner on the rented machine (`job.json`).
+  - PufferLib's own clock against agent steps, from its run log. A run this short logs few distinct points, far fewer
+    than its 64 bins: the defaults, Track A and sustained runs have 2, the first at 86% to 95% of the budget, and the
+    tuned runs have 5, the first at 22%.
+  - The whole second of each checkpoint's file time.
+- **The engine clock at a checkpoint**, for both engines: the clock at the checkpoint's step, interpolated between the
+  log's points, with zero steps at zero seconds as a point of every clock.
+  - Before the first log point this assumes a steady rate from the clock's zero. For the CUDA defaults and Track A
+    arms that covers most of a run: the clock at a checkpoint is its steps divided by the run's mean rate up to its
+    first log point.
+  - What supports the assumption: in every CUDA run the rate before the first log point is within 3% of the rate
+    after it, and within 0.7% in the tuned runs, whose points are 0.6 s apart. The whole seconds test it further
+    (below).
+  - MetalPuffer logs every iteration, so none of its checkpoints is before its first log point.
+- **The primary time to a threshold**, for this comparison: the engine clock at the first checkpoint whose mean
+  evaluation score is at least T, for both engines, so start-up is left out on both sides.
+  - A run that never reaches T is censored at its engine clock's last log point.
+  - Family 2's six log-rank tests (amendment 3) use this time, and so do the Kaplan–Meier curves, the RMST and the
+    secondary ladder.
+  - For the RMST, a run's run time is its engine clock at its last log point. Amendment 3's horizon rule is otherwise
+    unchanged.
+  - The two engines' clocks differ (METHOD.md, Clocks): PufferLib's leaves out its CUDA graph capture, and
+    MetalPuffer's includes its pipeline compiles on first use. Both differences favour PufferLib.
+- **Launch to threshold**, §5's primary time, is reported as well. It is not a headline number.
+  - MetalPuffer: measured, as §5 defines it.
+  - PufferLib: calculated and marked as reconstructed, as two bounds for each checkpoint.
+    - Lower bound: the engine clock at the checkpoint. The clock cannot start before launch.
+    - Upper bound: the engine clock at the checkpoint, plus all of the run's time outside its engine clock (launch to
+      exit, less the clock at its last log point). PufferLib only ever moves the start of its clock forward, so the
+      clock never runs faster than the wall clock, and the checkpoint was written before the process exited.
+    - A run that never reaches T is censored at its exit, as before.
+  - Every comparison of MetalPuffer with PufferLib on this time is run twice, once with each bound. These are
+    sensitivity analyses, and their p values are outside the Holm families. Wherever one figure is quoted, it is from
+    the lower bound, the one that favours PufferLib, and RESULTS.md says so.
+  - §5's secondary time (launch to threshold, less start-up) equals the engine-clock time on the CUDA side under either
+    bound, so it is not reported separately there. PufferLib's cold start is not measurable: it lies between 0 and the
+    run's time outside its engine clock.
+- **The whole seconds are used only to check the reconstruction**, never in a comparison.
+  - The copy truncated each file time to its whole second. For a run, the offset from launch to the zero of its engine
+    clock (start-up and capture) must put every checkpoint inside its own second. The offsets that do so form a window.
+    It is at most 1 s wide, and at most one checkpoint interval wide where two consecutive checkpoints fall in
+    different seconds.
+  - A run is consistent when its window is not empty and overlaps the range the two bounds allow. `compare.py`
+    reports how many runs are not, and `verify.py` fails on any.
+  - RESULTS.md reports each arm's windows, and whether they move with the step at which the second changes. Under a
+    steady rate they do not.
+- **The decision rule**, fixed here before the comparison is computed. The conclusions are these, on launch to
+  threshold, for each arm (defaults and tuned) and each primary threshold:
+  1. which engine has the smaller RMST;
+  2. whether the 95% interval of the RMST difference excludes 0;
+  3. whether the log-rank test is significant at 0.05 after Holm's correction over that bound's six tests;
+  4. which engine has the smaller Kaplan–Meier median, and this one also at each threshold of the secondary ladder.
+
+  If any of them differs between the lower and the upper bound, the comparison is not reported. `compare.py` stops
+  with an error that names what changed, the owner is told, and the confirmatory stage is run again on a rented
+  RTX 5090 with the times recorded on that machine.
+- **What it costs.**
+  - The 5090's launch-to-threshold times are bounds, 0.47 to 0.58 s apart, not measurements.
+  - In the defaults and Track A arms the log alone cannot check the steady-rate assumption.
+  - Start-up is no longer inside the primary time. MetalPuffer's cold start is still measured and reported, and
+    PufferLib's is only bounded.
+- **So that it cannot happen again.**
+  - Each runner records every checkpoint's modification time in `job.json` when the run ends, on the machine that ran
+    it. The evaluator and the analysis use the recorded time. A session recorded before this amendment has none, and
+    its file times are used, which is right for the Metal session.
+  - The archive stage writes every file's modification time beside its checksum, and `verify.py` checks both after a
+    copy.
+  - The analysis treats a run whose checkpoint times are all whole seconds as one whose times were lost. It
+    reconstructs them as above instead of stopping, and drops no checkpoint.
