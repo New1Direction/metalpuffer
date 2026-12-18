@@ -143,12 +143,6 @@ kernel void mingru_fused_rollout_h32_f16(
     }
 }
 
-// The lane of a simdgroup that holds row r (0..7) and column pair p (0..3) of an 8x8 accumulator: the inverse of
-// the fr_r / fr_c mapping the kernels here use.
-static inline ushort fz_lane_of(uint r, uint p) {
-    return (ushort)(((r & 4u) << 2) | ((p & 2u) << 2) | ((r & 3u) << 1) | (p & 1u));
-}
-
 // ============================================================================
 // MinGRU training forward up to the heads, hidden size 32: encoder, and every layer's projection, scan over time
 // and highway mix, for 64 rows per threadgroup, in one dispatch. A threadgroup holds 64 / T whole sequences
@@ -159,15 +153,18 @@ static inline ushort fz_lane_of(uint r, uint p) {
 //
 // The arithmetic repeats the unfused kernels step for step (sgm_64x64_bias_silu_f16, sgm_64x64_linear_f16,
 // mingru_highway_scan_fwd_f16), including the state carried over time in fp32, and every tensor comes out bit for
-// bit the same. That holds only while the scan's loop over a chunk's 8 steps stays a loop. Unrolled, its 8 copies
-// of the state update are compiled with different rounding than the unfused kernel's single copy, and about 1
-// state in 8,000 lands one half-float step away. So the loop's bound is a value the compiler cannot know.
+// bit the same. The scan is what makes that delicate: its loop over time must hold the same statements as the
+// unfused kernel's, the sigmoid and the tanh included. With the gates computed ahead of the loop, or with the
+// loop unrolled, the state update is compiled with different rounding and about 1 state in 8,000 lands one
+// half-float step away.
 //
-// Rows are time-major in device memory (row = t * MB + b). In the threadgroup, simdgroup s owns 8 consecutive
-// steps of one sequence; the state passes from step to step inside a simdgroup by lane shuffles and from one
-// simdgroup to the next through sCarry.
-// Threadgroup memory, 12,544 bytes: sX [64][36] half, sW [96][36] half (as in the rollout kernel),
-// sCarry [8][32] float.
+// Rows are time-major in device memory (row = t * MB + b). In the threadgroup, row = sequence * T + t. Each thread
+// adds the biases to its own row's projection. Then one thread per sequence and pair of columns walks the T
+// steps, reading those sums from threadgroup memory and leaving the state there for the row's threads to mix and
+// store.
+// Threadgroup memory, 28,160 bytes: sX [64][36] half, sW [96][36] half (as in the rollout kernel), sU [64][32]
+// float (the update gate before its sigmoid, then the state), sC [64][32] float (the candidate state before its
+// tanh), sDone [64] uint.
 // ============================================================================
 kernel void mingru_fused_train_fwd_h32_f16(
     device half*                  act         [[buffer(0)]],
@@ -195,14 +192,14 @@ kernel void mingru_fused_train_fwd_h32_f16(
     const uint b    = b0 + seq;
     const bool live = b < MB;
     const size_t gr = (size_t)(chunk * 8u + fr_r) * MB + b;   // its row in device memory
-    const ushort prev_lane = fz_lane_of((fr_r + 7u) & 7u, fr_c >> 1);
-    const uint unknown_zero = fp.num_layers >> 30;  // 0 for any real network; see the note on the scan's loop
 
-    threadgroup float4 sBuf4[784];
-    threadgroup half*  sX     = (threadgroup half*)sBuf4;
-    threadgroup half*  sW     = (threadgroup half*)(sBuf4 + 288);
-    threadgroup half*  sWe    = sW + 64u * 36u;
-    threadgroup float* sCarry = (threadgroup float*)(sBuf4 + 720);
+    threadgroup float4 sBuf4[1760];
+    threadgroup half*  sX    = (threadgroup half*)sBuf4;
+    threadgroup half*  sW    = (threadgroup half*)(sBuf4 + 288);
+    threadgroup half*  sWe   = sW + 64u * 36u;
+    threadgroup float* sU    = (threadgroup float*)(sBuf4 + 720);
+    threadgroup float* sC    = (threadgroup float*)(sBuf4 + 1232);
+    threadgroup uint*  sDone = (threadgroup uint*)(sBuf4 + 1744);
 
     simdgroup_float8x8 acc[12];
 
@@ -257,6 +254,7 @@ kernel void mingru_fused_train_fwd_h32_f16(
 
     // 2. MinGRU + highway layers.
     const bool is_done = live && (dones[gr] != 0.0f);
+    if (fr_c == 0u) sDone[row] = is_done ? 1u : 0u;  // one thread per row; read after the barriers below
     for (uint l = 0u; l < fp.num_layers; ++l) {
         for (uint j = 0u; j < 12u; ++j) acc[j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
 
@@ -278,10 +276,10 @@ kernel void mingru_fused_train_fwd_h32_f16(
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);  // every read of sX and sW is done
 
-        // The gates of this thread's row, from the projection rounded to half as the device copy is.
+        // This thread's row: the projection rounded to half as the device copy is, plus the biases.
         device const float* b_blk = weights_f32 + fp.b_blk_off[l];
         device half* proj = act + fp.proj_off[l];
-        float2 z[4], h_tilde[4], g[4], h[4];
+        float2 g[4];
         for (uint j = 0u; j < 4u; ++j) {
             const uint  c  = j * 8u + fr_c;
             const half2 pz = half2(reinterpret_cast<thread float2&>(acc[j].thread_elements()));
@@ -292,46 +290,41 @@ kernel void mingru_fused_train_fwd_h32_f16(
                 *(device half2*)(proj + gr * 96u + 32u + c) = ph;
                 *(device half2*)(proj + gr * 96u + 64u + c) = pg;
             }
-            z[j]       = fz_sigmoid2(float2(pz) + float2(b_blk[c], b_blk[c + 1u]));
-            h_tilde[j] = tanh(float2(ph) + float2(b_blk[32u + c], b_blk[33u + c]));
-            g[j]       = fz_sigmoid2(float2(pg) + float2(b_blk[64u + c], b_blk[65u + c]));
-            h[j]       = float2(0.0f);
+            *(threadgroup float2*)(sU + row * 32u + c) = float2(pz) + float2(b_blk[c], b_blk[c + 1u]);
+            *(threadgroup float2*)(sC + row * 32u + c) = float2(ph) + float2(b_blk[32u + c], b_blk[33u + c]);
+            g[j] = fz_sigmoid2(float2(pg) + float2(b_blk[64u + c], b_blk[65u + c]));
         }
+        threadgroup_barrier(mem_flags::mem_threadgroup);  // every row's sums are in sU and sC
 
-        // The scan over time: one 8-step chunk per phase, the chunks of a sequence in order.
-        device const half* h0 = act + fp.h0_off[l];
-        for (uint phase = 0u; phase < cps; ++phase) {
-            if (chunk == phase) {
-                for (uint j = 0u; j < 4u; ++j) {
-                    const uint c = j * 8u + fr_c;
-                    float2 carry = float2(0.0f);
-                    if (phase == 0u) {
-                        if (live) carry = float2(*(device const half2*)(h0 + (size_t)b * 32u + c));
-                    } else {
-                        carry = *(threadgroup float2*)(sCarry + seq * 32u + c);
-                    }
-                    for (uint r = 0u; r < 8u + unknown_zero; ++r) {  // not unrolled: see the kernel's header
-                        const float2 before = (r == 0u) ? carry : simd_shuffle(h[j], prev_lane);
-                        if (fr_r == r) {
-                            const float2 h_in = is_done ? float2(0.0f) : before;
-                            h[j] = (1.0f - z[j]) * h_in + z[j] * h_tilde[j];
-                        }
-                    }
-                    if (fr_r == 7u) *(threadgroup float2*)(sCarry + seq * 32u + c) = h[j];
+        // The scan over time: thread `lid` takes sequence lid / 16 and columns 2 * (lid % 16) and the next.
+        if (lid < spt * 16u) {
+            const uint scan_seq = lid >> 4;
+            const uint scan_c   = (lid & 15u) << 1;
+            const uint scan_b   = b0 + scan_seq;
+            if (scan_b < MB) {
+                float2 h_state = float2(*(device const half2*)(act + fp.h0_off[l] + (size_t)scan_b * 32u + scan_c));
+                for (uint t = 0u; t < T; ++t) {
+                    const uint   at      = (scan_seq * T + t) * 32u + scan_c;
+                    const float2 h_in    = (sDone[scan_seq * T + t] != 0u) ? float2(0.0f) : h_state;
+                    const float2 z       = fz_sigmoid2(*(threadgroup float2*)(sU + at));
+                    const float2 h_tilde = tanh(*(threadgroup float2*)(sC + at));
+                    h_state = (1.0f - z) * h_in + z * h_tilde;
+                    *(threadgroup float2*)(sU + at) = h_state;
                 }
             }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
         }
+        threadgroup_barrier(mem_flags::mem_threadgroup);  // every row's state is in sU
 
         device half* mg    = act + fp.mg_off[l];
         device half* x_out = act + fp.x_off[l + 1u];
         for (uint j = 0u; j < 4u; ++j) {
             const uint   c     = j * 8u + fr_c;
+            const float2 h     = *(threadgroup float2*)(sU + row * 32u + c);
             const float2 x_old = float2(*(threadgroup half2*)(sX + row * 36u + c));
-            const half2  x_new = half2(g[j] * h[j] + (1.0f - g[j]) * x_old);
+            const half2  x_new = half2(g[j] * h + (1.0f - g[j]) * x_old);
             *(threadgroup half2*)(sX + row * 36u + c) = x_new;
             if (live) {
-                *(device half2*)(mg + gr * 32u + c)    = half2(h[j]);
+                *(device half2*)(mg + gr * 32u + c)    = half2(h);
                 *(device half2*)(x_out + gr * 32u + c) = x_new;
             }
         }
