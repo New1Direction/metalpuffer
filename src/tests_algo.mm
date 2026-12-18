@@ -1,6 +1,7 @@
 // Checks of the v2 learning options (bench/v2/PLAN.md) against fp64 host references. Run with --test-algo.
 #include "metal_ctx.hpp"
 #include "algo_opts.hpp"
+#include "test_util.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,22 +14,6 @@ namespace mp {
 namespace {
 
 constexpr double kAdvTol = 1e-4;  // absolute, on advantages of magnitude up to about 40 computed in fp32
-
-void run_kernels(const MetalCtx& ctx, void (^encode)(id<MTLComputeCommandEncoder>)) {
-    @autoreleasepool {
-        id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-        encode(enc);
-        [enc endEncoding];
-        [cmd commit];
-        [cmd waitUntilCompleted];
-    }
-}
-
-bool report(const char* name, bool ok, const char* detail) {
-    std::printf("  %-22s %s  %s\n", name, ok ? "PASS" : "FAIL", detail);
-    return ok;
-}
 
 // A rollout of T steps and B envs with rewards of up to 8 points a step, as Breakout's bricks give.
 struct GaeCase {
@@ -269,22 +254,27 @@ bool test_flags_refused() {
     rec_selfplay.self_play = true;
     const bool recompute_ok = v2_flags_set(rec) && v2_flags_supported(rec, &why) && !flash_ppo_allowed(rec) &&
                               !v2_flags_supported(rec_symlog, &why) && !v2_flags_supported(rec_selfplay, &why);
+    EngineConfig muon = plain;
+    muon.opt = OptKind::Muon;
+    EngineConfig muon_selfplay = muon;
+    muon_selfplay.self_play = true;
+    EngineConfig raw_adv = plain;
+    raw_adv.adv_norm = false;
+    EngineConfig cosine = plain;
+    cosine.lr_schedule = LrSchedule::Cosine;
+    // Muon and raw advantages replace parts of the update FlashPPO does itself; the schedule only sets the rate.
+    const bool update_ok = v2_flags_set(muon) && v2_flags_supported(muon, &why) && !flash_ppo_allowed(muon) &&
+                           !v2_flags_supported(muon_selfplay, &why) && v2_flags_set(raw_adv) &&
+                           !flash_ppo_allowed(raw_adv) && v2_flags_set(cosine) && flash_ppo_allowed(cosine);
     // The clamp is in the advantage kernel and the init on the host, both outside FlashPPO: only an option that
     // changes the loss makes FlashPPO stand aside.
     const bool ok = !v2_flags_set(plain) && v2_flags_set(clamp) && v2_flags_set(vfc) && v2_flags_set(uni) &&
                     v2_flags_supported(plain, &why) && v2_flags_supported(clamp, &why) &&
                     !v2_flags_supported(td3, &why) && !why.empty() && !v2_flags_supported(bc, &why) &&
                     flash_ppo_allowed(plain) && flash_ppo_allowed(clamp) && flash_ppo_allowed(uni) &&
-                    !flash_ppo_allowed(vfc) && recompute_ok;
+                    !flash_ppo_allowed(vfc) && recompute_ok && update_ok;
     return report("algo_flags_refused", ok, why.c_str());
 }
-
-// A weight matrix of the network: `cols` logical columns in rows of `stride` floats.
-struct MatView {
-    const float* w;
-    uint32_t     rows, cols, stride;
-    double at(uint32_t r, uint32_t c) const { return w[static_cast<size_t>(r) * stride + c]; }
-};
 
 // The largest difference between the Gram matrix of the rows (of the columns, when rows > cols) and gain^2 * I.
 double orthogonality_error(const MatView& m, double gain) {
@@ -304,31 +294,6 @@ double orthogonality_error(const MatView& m, double gain) {
 bool all_equal(const float* v, size_t n, float want) {
     return std::all_of(v, v + n, [want](float x) { return x == want; });
 }
-
-// The matched workload's network: 118 observations, hidden 32, 4 MinGRU layers, 3 actions.
-struct InitCase {
-    static constexpr uint32_t obs = 118u, H = 32u, L = 4u, O = 3u;
-    PufferNet net;
-    explicit InitCase(const MetalCtx& ctx) {
-        net.init(ctx, obs, H, L, ActionSpec::discrete(O), 0u, 8u, 64u, 2026ULL, true, false, ConvSpec{}, false, 0u,
-                 ARCH_MINGRU, false);
-    }
-    MatView enc() const { return {net.W_enc.host_ptr, H, obs, net.W_enc.shape[1]}; }
-    MatView blk(uint32_t l, uint32_t row0, uint32_t rows) const {
-        return {net.layers[l].W_blk.host_ptr + static_cast<size_t>(row0) * H, rows, H, H};
-    }
-    MatView actor() const { return {net.W_actor.host_ptr, O, H, H}; }
-    MatView critic() const { return {net.W_critic.host_ptr, 1u, H, H}; }
-    bool padding_is_zero() const {
-        const MatView e = enc();
-        for (uint32_t r = 0; r < e.rows; ++r) {
-            for (uint32_t c = e.cols; c < e.stride; ++c) {
-                if (e.at(r, c) != 0.0) return false;
-            }
-        }
-        return true;
-    }
-};
 
 // The default init: orthogonal with gain sqrt(2) on the encoder, 1 on the gates and candidate, 0.5 on the highway
 // (bias -1), 0.01 on the actor and 1 on the critic; every other bias 0.
@@ -404,6 +369,10 @@ int run_algo_tests(const MetalCtx& ctx) {
         test_init_orthogonal(ctx),
         test_init_uniform(ctx),
         test_gae_minibatch(ctx),
+        test_cosine_lr(),
+        test_muon_step(ctx, MuonScope::All),
+        test_muon_step(ctx, MuonScope::Trunk),
+        test_muon_nonfinite(ctx),
     };
     const size_t total = sizeof(results) / sizeof(results[0]);
     const size_t passed = static_cast<size_t>(std::count(results, results + total, true));

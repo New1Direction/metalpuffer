@@ -1,4 +1,5 @@
 #include "metal_ctx.hpp"
+#include "algo_flags.hpp"
 #include "algo_opts.hpp"
 #include "td3.hpp"
 
@@ -344,6 +345,13 @@ static void print_usage() {
         "  --vf-clip-coef <float>  Value loss clip range (default: the same as --clip-coef)\n"
         "  --init <mode>           orthogonal (default) | uniform (PufferLib: U(+-gain/sqrt(fan_in)), no bias)\n"
         "  --gae-recompute         Each minibatch's advantages from its own training forward (last step: 0)\n"
+        "  --no-adv-norm           The loss takes raw advantages, not normalised per minibatch\n"
+        "  --opt <name>            adamw (default) | muon (weight matrices on Muon, the rest on AdamW at --lr)\n"
+        "  --muon-scope <scope>    all (default: every weight matrix, as PufferLib) | trunk (heads stay on AdamW)\n"
+        "  --muon-lr <float>       Muon learning rate (default: 0.015)\n"
+        "  --muon-momentum <float> Muon Nesterov momentum (default: 0.95)\n"
+        "  --lr-schedule <name>    linear (default: to a 2%% floor) | cosine (to --min-lr-ratio, as PufferLib)\n"
+        "  --min-lr-ratio <float>  Cosine schedule's floor as a share of the rate (default: 0)\n"
         "  --wd <float>            AdamW weight decay (default: 0.0)\n"
         "  --fp16 / --fp32         Mixed-precision FP16 (default) or pure FP32 mode\n"
         "  --no-anneal             Disable linear LR annealing\n"
@@ -567,23 +575,8 @@ int main(int argc, char** argv) {
             cfg.ent_coef = std::strtof(need_val("--ent-coef"), nullptr);
         } else if (a == "--max-grad-norm") {
             cfg.max_grad_norm = std::strtof(need_val("--max-grad-norm"), nullptr);
-        } else if (a == "--init") {
-            const std::string mode = need_val("--init");
-            if (mode != "orthogonal" && mode != "uniform") {
-                std::fprintf(stderr, "--init needs orthogonal or uniform, not %s\n", mode.c_str());
-                return 1;
-            }
-            cfg.init_mode = (mode == "uniform") ? mp::InitMode::Uniform : mp::InitMode::Orthogonal;
-        } else if (a == "--clamp-rewards") {
-            cfg.clamp_rewards = true;
-        } else if (a == "--gae-recompute") {
-            cfg.gae_recompute = true;
-        } else if (a == "--vf-clip-coef") {
-            cfg.vf_clip_coef = std::strtof(need_val("--vf-clip-coef"), nullptr);
-            if (!(cfg.vf_clip_coef > 0.0f)) {
-                std::fprintf(stderr, "--vf-clip-coef needs a positive number (a large one, such as 1e30, never clips)\n");
-                return 1;
-            }
+        } else if (const mp::FlagParse v2 = mp::parse_v2_flag(a, need_val, &cfg); v2 != mp::FlagParse::Unknown) {
+            if (v2 == mp::FlagParse::Error) return 1;
         } else if (a == "--wd") {
             cfg.weight_decay = std::strtof(need_val("--wd"), nullptr);
         } else if (a == "--fp16") {

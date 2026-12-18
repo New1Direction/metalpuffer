@@ -435,6 +435,27 @@ typedef struct {
     float    bc2_inv;
 } AdamWParams;
 
+// One weight matrix that Muon orthogonalises: `rows` x `cols`, stored in the parameter arenas as rows of `stride`
+// floats, in one or two row segments (the decoder is the actor's rows followed by the critic's).
+typedef struct {
+    uint32_t seg_off[2];    // each segment's first float in the weight, gradient and momentum arenas
+    uint32_t seg_rows[2];   // rows in each segment; the second may be 0
+    uint32_t rows;
+    uint32_t cols;
+    uint32_t stride;
+    uint32_t x_off;         // scratch: two rows x cols copies of the update
+    uint32_t a_off;         // scratch: the n x n Gram matrix, n = min(rows, cols)
+    uint32_t m_off;         // scratch: the n x n polynomial of the Gram matrix
+} MuonMat;
+
+typedef struct {
+    uint32_t has_f16;       // 1: mirror each updated weight into the fp16 arena
+    float    lr;            // Muon's learning rate
+    float    momentum;
+    float    weight_decay;
+    float    max_grad_norm;
+} MuonParams;
+
 typedef struct {
     uint32_t N;
     uint32_t ego_dim;

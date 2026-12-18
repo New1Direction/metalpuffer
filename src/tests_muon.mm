@@ -1,0 +1,311 @@
+// Checks of Muon and the learning-rate schedules (bench/v2/PLAN.md, Task 4) against fp64 host references.
+#include "algo_opts.hpp"
+#include "muon.hpp"
+#include "test_util.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+namespace mp {
+
+namespace {
+
+// PufferLib 5.0's ns_coeffs: step s is X <- (a I + b A + c A^2) X with A = X X^T.
+constexpr double kNs[5][3] = {
+    {4.0848, -6.8946, 2.9270},
+    {3.9505, -6.3029, 2.6377},
+    {3.7418, -5.5913, 2.3037},
+    {2.8769, -3.1427, 1.2046},
+    {2.8366, -3.0525, 1.2012},
+};
+// PufferLib's Breakout config, and the engine's AdamW.
+constexpr float kMuonLr = 0.0627130643f, kMomentum = 0.869982362f, kMaxNorm = 1.10759413f;
+constexpr float kAdamLr = 3e-3f, kBeta1 = 0.9f, kBeta2 = 0.999f, kAdamEps = 1e-5f;
+constexpr uint32_t kNormGroups = 128u;
+
+using Vec = std::vector<double>;
+
+// The n x n product a * b.
+Vec matmul(const Vec& a, const Vec& b, uint32_t n) {
+    Vec out(static_cast<size_t>(n) * n, 0.0);
+    for (uint32_t i = 0; i < n; ++i) {
+        for (uint32_t k = 0; k < n; ++k) {
+            for (uint32_t j = 0; j < n; ++j) out[i * n + j] += a[i * n + k] * b[k * n + j];
+        }
+    }
+    return out;
+}
+
+// The Gram matrix of x (R x C) on its smaller side: x x^T when R <= C, x^T x otherwise.
+Vec gram_of(const Vec& x, uint32_t R, uint32_t C) {
+    const bool wide = R <= C;
+    const uint32_t n = wide ? R : C;
+    Vec a(static_cast<size_t>(n) * n, 0.0);
+    for (uint32_t i = 0; i < n; ++i) {
+        for (uint32_t j = 0; j < n; ++j) {
+            double acc = 0.0;
+            if (wide) {
+                for (uint32_t k = 0; k < C; ++k) acc += x[i * C + k] * x[j * C + k];
+            } else {
+                for (uint32_t r = 0; r < R; ++r) acc += x[r * C + i] * x[r * C + j];
+            }
+            a[i * n + j] = acc;
+        }
+    }
+    return a;
+}
+
+// p x when R <= C, x p otherwise; p is n x n on x's smaller side.
+Vec apply_poly(const Vec& p, const Vec& x, uint32_t R, uint32_t C) {
+    const bool wide = R <= C;
+    Vec out(x.size(), 0.0);
+    for (uint32_t i = 0; i < R; ++i) {
+        for (uint32_t k = 0; k < C; ++k) {
+            double acc = 0.0;
+            if (wide) {
+                for (uint32_t j = 0; j < R; ++j) acc += p[i * R + j] * x[j * C + k];
+            } else {
+                for (uint32_t j = 0; j < C; ++j) acc += x[i * C + j] * p[j * C + k];
+            }
+            out[i * C + k] = acc;
+        }
+    }
+    return out;
+}
+
+// PufferLib's orthogonalisation of an update: Frobenius normalise (floor 1e-7), then the five steps.
+Vec newton_schulz(const Vec& update, uint32_t R, uint32_t C) {
+    double sum_sq = 0.0;
+    for (double v : update) sum_sq += v * v;
+    const double inv = 1.0 / std::max(std::sqrt(sum_sq), 1e-7);
+    Vec x(update.size());
+    std::transform(update.begin(), update.end(), x.begin(), [inv](double v) { return v * inv; });
+    const uint32_t n = std::min(R, C);
+    for (const auto& abc : kNs) {
+        const Vec a = gram_of(x, R, C);
+        Vec p = matmul(a, a, n);
+        for (uint32_t i = 0; i < n * n; ++i) {
+            p[i] = abc[2] * p[i] + abc[1] * a[i] + ((i % (n + 1u) == 0u) ? abc[0] : 0.0);
+        }
+        x = apply_poly(p, x, R, C);
+    }
+    return x;
+}
+
+// The arena index of row-major element e of a matrix.
+uint32_t arena_index(const MuonMat& m, uint32_t e) {
+    const uint32_t row = e / m.cols, col = e % m.cols;
+    return (row < m.seg_rows[0]) ? m.seg_off[0] + row * m.stride + col
+                                 : m.seg_off[1] + (row - m.seg_rows[0]) * m.stride + col;
+}
+
+// The fp64 optimizer: Muon on the table's matrices, AdamW on every parameter the mask leaves to it.
+struct HostOpt {
+    Vec      w, mom, adam_m, adam_v;
+    uint64_t steps = 0;
+
+    HostOpt(const float* weights, size_t n) : w(weights, weights + n), mom(n, 0.0), adam_m(n, 0.0), adam_v(n, 0.0) {}
+
+    void step(const float* grads, const std::vector<MuonMat>& mats, const uint8_t* mask) {
+        steps += 1;
+        double sum_sq = 0.0;
+        for (size_t i = 0; i < w.size(); ++i) sum_sq += static_cast<double>(grads[i]) * grads[i];
+        const double norm = std::sqrt(sum_sq);
+        const double clip = (norm > kMaxNorm) ? kMaxNorm / (norm + 1e-6) : 1.0;
+        for (const MuonMat& m : mats) {
+            Vec update(static_cast<size_t>(m.rows) * m.cols);
+            for (uint32_t e = 0; e < update.size(); ++e) {
+                const uint32_t idx = arena_index(m, e);
+                const double g = grads[idx] * clip;
+                mom[idx] = kMomentum * mom[idx] + g;
+                update[e] = g + kMomentum * mom[idx];
+            }
+            const Vec x = newton_schulz(update, m.rows, m.cols);
+            const double scale = std::sqrt(std::max(1.0, static_cast<double>(m.rows) / m.cols));
+            for (uint32_t e = 0; e < x.size(); ++e) w[arena_index(m, e)] -= kMuonLr * scale * x[e];
+        }
+        const double bc1 = 1.0 / (1.0 - std::pow(static_cast<double>(kBeta1), static_cast<double>(steps)));
+        const double bc2 = 1.0 / (1.0 - std::pow(static_cast<double>(kBeta2), static_cast<double>(steps)));
+        for (size_t i = 0; i < w.size(); ++i) {
+            if (mask[i] != 0u) continue;
+            const double g = grads[i] * clip;
+            adam_m[i] = kBeta1 * adam_m[i] + (1.0 - kBeta1) * g;
+            adam_v[i] = kBeta2 * adam_v[i] + (1.0 - kBeta2) * g * g;
+            w[i] -= kAdamLr * (adam_m[i] * bc1) / (std::sqrt(adam_v[i] * bc2) + kAdamEps);
+        }
+    }
+};
+
+AdamWParams adamw_params(const PufferNet& net, uint64_t step) {
+    const double n = static_cast<double>(step);
+    const float bc1 = static_cast<float>(1.0 / (1.0 - std::pow(static_cast<double>(kBeta1), n)));
+    const float bc2 = static_cast<float>(1.0 / (1.0 - std::pow(static_cast<double>(kBeta2), n)));
+    return AdamWParams{net.padded_param_count(), kNormGroups, kAdamLr, kBeta1, kBeta2, kAdamEps, 0.0f, kMaxNorm,
+                       bc1, bc2};
+}
+
+float* floats(const Arena& a) { return static_cast<float*>(a.buf.contents); }
+
+// The optimizer step's inputs outside the network: the gradient norm's partial sums and one metrics entry.
+struct StepBuffers {
+    Arena  arena;
+    Tensor partials, metrics;
+    explicit StepBuffers(const MetalCtx& ctx) {
+        arena.reg(partials, {kNormGroups});
+        arena.reg_bytes(metrics, sizeof(PpoMetricsBuf));
+        arena.finalize(ctx.device, "algo_muon");
+        std::memset(metrics.raw_ptr, 0, sizeof(PpoMetricsBuf));
+    }
+    void encode_norm(id<MTLComputeCommandEncoder> enc, const MetalCtx& ctx, const PufferNet& net,
+                     const AdamWParams& ap) const {
+        [enc setBuffer:net.grads_arena.buf offset:0                     atIndex:0];
+        [enc setBuffer:partials.buf        offset:partials.offset_bytes atIndex:1];
+        [enc setBytes:&ap length:sizeof(ap) atIndex:2];
+        dispatch_groups(enc, ctx.pso("grad_norm_sq_p1"), kNormGroups, 256u);
+    }
+};
+
+// One step of the engine's own AdamW kernel on every parameter, as ppo.mm encodes it.
+void plain_adamw_step(const MetalCtx& ctx, const PufferNet& net, const StepBuffers& sb, uint64_t step) {
+    const AdamWParams ap = adamw_params(net, step);
+    run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+        sb.encode_norm(enc, ctx, net, ap);
+        [enc setBuffer:net.weights_arena.buf     offset:0                        atIndex:0];
+        [enc setBuffer:net.weights_f16_arena.buf offset:0                        atIndex:1];
+        [enc setBuffer:net.grads_arena.buf       offset:0                        atIndex:2];
+        [enc setBuffer:net.opt_m_arena.buf       offset:0                        atIndex:3];
+        [enc setBuffer:net.opt_v_arena.buf       offset:0                        atIndex:4];
+        [enc setBuffer:sb.partials.buf           offset:sb.partials.offset_bytes atIndex:5];
+        [enc setBuffer:sb.metrics.buf            offset:sb.metrics.offset_bytes  atIndex:6];
+        [enc setBytes:&ap length:sizeof(ap) atIndex:7];
+        dispatch_1d(enc, ctx.pso("adamw_fused_clip_step_f16"), ap.total_params, 256u);
+    });
+}
+
+void muon_step(const MetalCtx& ctx, const PufferNet& net, const MuonOpt& opt, const StepBuffers& sb, uint64_t step) {
+    const MuonStepArgs args{kMuonLr, kMomentum, adamw_params(net, step)};
+    run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+        sb.encode_norm(enc, ctx, net, args.adamw);
+        opt.encode(enc, ctx, net, sb.partials, sb.metrics.buf, sb.metrics.offset_bytes, args);
+    });
+}
+
+// What two optimizer steps left, against the references.
+struct MuonErrors {
+    double muon = 0.0;      // Muon's weights against the fp64 Muon
+    double adamw = 0.0;     // the other weights against the fp64 AdamW
+    double plain = 0.0;     // the other weights against the engine's own AdamW kernel
+    double mirror = 0.0;    // the fp16 mirror against the fp32 weights, relative
+    bool   padding_kept = true;
+};
+
+}  // namespace
+
+// --lr-schedule: cosine is PufferLib's cosine_annealing over the iteration index; linear is unchanged.
+bool test_cosine_lr() {
+    constexpr float base = 0.0627130643f;
+    constexpr uint32_t total = 419u;
+    const auto cosine = [](uint32_t it, float ratio) {
+        return static_cast<double>(scheduled_lr(base, LrSchedule::Cosine, ratio, it, total));
+    };
+    const double last = base * 0.5 * (1.0 + std::cos(M_PI * (total - 1.0) / total));
+    const double floor = 0.1 * base;
+    const double mid_floor = floor + 0.5 * (base - floor) * (1.0 + std::cos(M_PI * 100.0 / total));
+    bool linear_same = true;
+    for (uint32_t it = 0; it < total; ++it) {
+        const float frac = 1.0f - static_cast<float>(it) / static_cast<float>(total);
+        linear_same = linear_same && scheduled_lr(base, LrSchedule::Linear, 0.5f, it, total) ==
+                                         std::max(base * frac, base * 0.02f);
+    }
+    const double middle = scheduled_lr(base, LrSchedule::Cosine, 0.0f, 210u, 420u);
+    const double err = std::max({std::fabs(cosine(0u, 0.0f) - base), std::fabs(middle - 0.5 * base),
+                                 std::fabs(cosine(total - 1u, 0.0f) - last),
+                                 std::fabs(cosine(100u, 0.1f) - mid_floor)});
+    char detail[160];
+    std::snprintf(detail, sizeof(detail), "cosine worst error %.2e (start, middle, last, with a floor); linear %s", err,
+                  linear_same ? "unchanged" : "CHANGED");
+    return report("algo_cosine_lr", err < 1e-8 && linear_same, detail);
+}
+
+// Two Muon steps on the matched workload's network (the first clipped, the second not) against an fp64 Muon; the
+// parameters outside Muon's matrices against an fp64 AdamW and against the engine's own AdamW kernel.
+bool test_muon_step(const MetalCtx& ctx, MuonScope scope) {
+    const char* name = (scope == MuonScope::All) ? "algo_muon_all" : "algo_muon_trunk";
+    InitCase c(ctx), plain(ctx);
+    MuonOpt opt;
+    if (!opt.init(ctx, c.net, scope)) return report(name, false, "the network gave no matrix table");
+    const size_t padded = c.net.padded_param_count();
+    const std::vector<MuonMat> mats(opt.mats_t.ptr<MuonMat>(), opt.mats_t.ptr<MuonMat>() + opt.num_mats);
+    const uint8_t* mask = opt.mask_t.u8_ptr();
+    const std::vector<float> start(floats(c.net.weights_arena), floats(c.net.weights_arena) + padded);
+    HostOpt host(start.data(), padded);
+    StepBuffers sb(ctx), sb_plain(ctx);
+    Pcg32 rng;
+    pcg32_seed(&rng, 20261218ULL, 31ULL);
+    const float scales[2] = {0.05f, 0.005f};  // gradient norms of about 3.6 (clipped) and 0.36 (not)
+    for (uint64_t step = 1; step <= 2u; ++step) {
+        std::vector<float> grads(padded);
+        for (float& g : grads) g = (pcg32_uniform(&rng) * 2.0f - 1.0f) * scales[step - 1u];
+        std::memcpy(floats(c.net.grads_arena), grads.data(), padded * sizeof(float));
+        std::memcpy(floats(plain.net.grads_arena), grads.data(), padded * sizeof(float));
+        muon_step(ctx, c.net, opt, sb, step);
+        plain_adamw_step(ctx, plain.net, sb_plain, step);
+        host.step(grads.data(), mats, mask);
+    }
+
+    MuonErrors e;
+    const float* w = floats(c.net.weights_arena);
+    const float* w_plain = floats(plain.net.weights_arena);
+    const auto* mirror = static_cast<const _Float16*>(c.net.weights_f16_arena.buf.contents);
+    std::vector<bool> in_matrix(padded, false);
+    for (const MuonMat& m : mats) {
+        for (uint32_t el = 0; el < m.rows * m.cols; ++el) {
+            const uint32_t idx = arena_index(m, el);
+            in_matrix[idx] = true;
+            e.muon = std::max(e.muon, std::fabs(static_cast<double>(w[idx]) - host.w[idx]));
+        }
+    }
+    for (size_t i = 0; i < padded; ++i) {
+        const double wi = w[i];
+        e.mirror = std::max(e.mirror, std::fabs(static_cast<double>(mirror[i]) - wi) / std::max(1e-3, std::fabs(wi)));
+        if (mask[i] == 0u) {
+            e.adamw = std::max(e.adamw, std::fabs(wi - host.w[i]));
+            e.plain = std::max(e.plain, std::fabs(wi - w_plain[i]));
+        } else if (!in_matrix[i]) {
+            e.padding_kept = e.padding_kept && w[i] == start[i];
+        }
+    }
+    const bool finite = std::isfinite(sb.metrics.ptr<PpoMetricsBuf>()->grad_norm);
+    char detail[220];
+    std::snprintf(detail, sizeof(detail), "%u matrices; error: Muon %.2e, AdamW %.2e, vs the AdamW kernel %.2e, "
+                  "fp16 mirror %.1e rel; padding %s", opt.num_mats, e.muon, e.adamw, e.plain, e.mirror,
+                  e.padding_kept ? "kept" : "CHANGED");
+    const uint32_t want_mats = InitCase::L + ((scope == MuonScope::All) ? 2u : 1u);
+    // Measured: 3.7e-08 (Muon), 9.7e-08 (AdamW), 1.2e-07 against the engine's kernel, which is one fp32 step apart
+    // because that kernel is compiled with fast math. One Muon update moves a weight by about 1e-02.
+    const bool ok = opt.num_mats == want_mats && finite && e.muon < 1e-6 && e.adamw < 1e-6 && e.plain < 1e-6 &&
+                    e.mirror < 1e-3 && e.padding_kept;
+    return report(name, ok, detail);
+}
+
+// A NaN in the gradient reaches the metrics' gradient norm, which is what the trainer stops on.
+bool test_muon_nonfinite(const MetalCtx& ctx) {
+    InitCase c(ctx);
+    MuonOpt opt;
+    if (!opt.init(ctx, c.net, MuonScope::All)) return report("algo_muon_nonfinite", false, "no matrix table");
+    const size_t padded = c.net.padded_param_count();
+    StepBuffers sb(ctx);
+    float* grads = floats(c.net.grads_arena);
+    std::fill(grads, grads + padded, 0.01f);
+    grads[c.net.W_enc.offset_bytes / sizeof(float)] = std::nanf("");
+    muon_step(ctx, c.net, opt, sb, 1u);
+    const float norm = sb.metrics.ptr<PpoMetricsBuf>()->grad_norm;
+    char detail[96];
+    std::snprintf(detail, sizeof(detail), "metrics gradient norm after a NaN gradient: %f", norm);
+    return report("algo_muon_nonfinite", !std::isfinite(norm), detail);
+}
+
+}  // namespace mp

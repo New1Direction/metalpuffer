@@ -297,6 +297,12 @@ inline bool parse_env_name(const std::string& s, EnvType& out) {
 
 // --init: how PufferNet's weights start. Uniform is PufferLib's rule (PufferNet::init_weights_uniform).
 enum class InitMode : uint32_t { Orthogonal = 0, Uniform = 1 };
+// --opt: AdamW on every parameter, or Muon on the weight matrices in scope and AdamW on the rest (muon.hpp).
+enum class OptKind : uint32_t { AdamW = 0, Muon = 1 };
+// --muon-scope: All is every weight matrix, as PufferLib; Trunk leaves the actor and critic heads on AdamW.
+enum class MuonScope : uint32_t { All = 0, Trunk = 1 };
+// --lr-schedule: Linear is the decay to a 2% floor; Cosine is PufferLib's (algo_opts.hpp, scheduled_lr).
+enum class LrSchedule : uint32_t { Linear = 0, Cosine = 1 };
 
 struct EngineConfig {
     EnvType     env                = EnvType::Squared;
@@ -323,6 +329,13 @@ struct EngineConfig {
     float       vf_clip_coef       = 0.0f;  // --vf-clip-coef: the value loss's clip range; 0 uses clip_coef
     InitMode    init_mode          = InitMode::Orthogonal; // --init orthogonal|uniform
     bool        gae_recompute      = false; // --gae-recompute: each minibatch's advantages from its own forward
+    OptKind     opt                = OptKind::AdamW;     // --opt adamw|muon
+    MuonScope   muon_scope         = MuonScope::All;     // --muon-scope all|trunk
+    float       muon_lr            = 0.015f;             // --muon-lr: PufferLib's default learning rate
+    float       muon_momentum      = 0.95f;              // --muon-momentum: PufferLib's default
+    LrSchedule  lr_schedule        = LrSchedule::Linear; // --lr-schedule linear|cosine
+    float       min_lr_ratio       = 0.0f;               // --min-lr-ratio: the cosine's floor, as a share of the rate
+    bool        adv_norm           = true;               // --no-adv-norm clears it: the loss takes raw advantages
     bool        use_fp16           = true;
     bool        use_obs_rms        = false;
     bool        use_symlog         = false;
@@ -515,6 +528,7 @@ struct MetalCtx {
     id<MTLCommandQueue> queue   = nil;
     id<MTLLibrary>      lib_nn  = nil;
     id<MTLLibrary>      lib_env = nil;
+    id<MTLLibrary>      lib_opt = nil;  // shaders/opt.metal: its own library, so it cannot change lib_nn's kernels
     std::string         device_name;
     std::string         shader_dir;
     uint64_t            unified_mem_bytes = 0;
@@ -623,6 +637,7 @@ struct MetalCtx {
                 lib_nn = [device newLibraryWithURL:url error:&err];
                 if (lib_nn) {
                     lib_env = lib_nn;
+                    lib_opt = lib_nn;
                     loaded_from_metallib = true;
                     break;
                 }
@@ -681,6 +696,27 @@ struct MetalCtx {
                              [[err localizedDescription] UTF8String]);
             }
         }
+
+        if (!lib_opt) {
+            const std::string opt_combined = read_text_file(shader_dir + "/common.h") + "\n" +
+                                             strip_common_include(read_text_file(shader_dir + "/opt.metal"));
+            MTLCompileOptions* opts_opt = [[MTLCompileOptions alloc] init];
+            if (@available(macOS 15.0, *)) {
+                opts_opt.mathMode = MTLMathModeSafe;
+                opts_opt.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+            }
+            err = nil;
+            lib_opt = [device newLibraryWithSource:[NSString stringWithUTF8String:opt_combined.c_str()]
+                                           options:opts_opt
+                                             error:&err];
+            if (!lib_opt) {
+                std::fprintf(stderr, "[metalpuffer] FATAL: optimizer Metal shader compile failed:\n%s\n",
+                             err ? [[err localizedDescription] UTF8String] : "(unknown error)");
+                return false;
+            }
+        }
+
+        const char* opt_kernels[] = {"muon_step", "adamw_masked_clip_step"};
 
         const char* env_kernels[] = {
             "copy_f32", "copy_f16",
@@ -786,6 +822,7 @@ struct MetalCtx {
 
         if (!compile_list(lib_env, env_kernels, sizeof(env_kernels) / sizeof(env_kernels[0]))) return false;
         if (!compile_list(lib_nn,  nn_kernels,  sizeof(nn_kernels)  / sizeof(nn_kernels[0])))  return false;
+        if (!compile_list(lib_opt, opt_kernels, sizeof(opt_kernels) / sizeof(opt_kernels[0]))) return false;
         return true;
     }
 
@@ -1603,6 +1640,7 @@ struct PufferNet {
 
     void init_weights_orthogonal(uint64_t seed);
     bool init_weights_uniform(uint64_t seed);
+    bool muon_matrices(MuonScope scope, std::vector<MuonMat>* out) const;
     void sync_weights_to_fp16(const MetalCtx& ctx) const;
     void encode_sync_weights_to_fp16(id<MTLComputeCommandEncoder> enc) const;
 

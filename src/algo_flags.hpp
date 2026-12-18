@@ -1,0 +1,81 @@
+#pragma once
+// The command line of the v2 learning options (bench/v2/PLAN.md).
+#include "metal_ctx.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+namespace mp {
+
+enum class FlagParse { Unknown, Ok, Error };
+
+// The index of `text` among a flag's two values, or -1 after saying what the flag needs.
+inline int choice_of(const char* flag, const std::string& text, const char* first, const char* second) {
+    if (text == first) return 0;
+    if (text == second) return 1;
+    std::fprintf(stderr, "%s needs %s or %s, not %s\n", flag, first, second, text.c_str());
+    return -1;
+}
+
+// A flag's number when `ok(value)` holds; otherwise says what the flag needs and returns false.
+template <typename Ok>
+bool number_of(const char* flag, const char* text, const char* needs, Ok&& ok, float* out) {
+    const float value = std::strtof(text, nullptr);
+    if (!ok(value)) {
+        std::fprintf(stderr, "%s needs %s, not %s\n", flag, needs, text);
+        return false;
+    }
+    *out = value;
+    return true;
+}
+
+// Parses `a` when it is a v2 learning option, taking its value from `need_val(flag)`. Unknown: not one of them.
+template <typename NeedVal>
+FlagParse parse_v2_flag(const std::string& a, NeedVal&& need_val, EngineConfig* cfg) {
+    const auto done = [](bool ok) { return ok ? FlagParse::Ok : FlagParse::Error; };
+    const auto positive = [](float v) { return v > 0.0f; };
+    const auto share = [](float v) { return v >= 0.0f && v < 1.0f; };
+    if (a == "--clamp-rewards") { cfg->clamp_rewards = true; return FlagParse::Ok; }
+    if (a == "--gae-recompute") { cfg->gae_recompute = true; return FlagParse::Ok; }
+    if (a == "--no-adv-norm")   { cfg->adv_norm = false;     return FlagParse::Ok; }
+    if (a == "--init") {
+        const int k = choice_of("--init", need_val("--init"), "orthogonal", "uniform");
+        if (k >= 0) cfg->init_mode = (k == 1) ? InitMode::Uniform : InitMode::Orthogonal;
+        return done(k >= 0);
+    }
+    if (a == "--opt") {
+        const int k = choice_of("--opt", need_val("--opt"), "adamw", "muon");
+        if (k >= 0) cfg->opt = (k == 1) ? OptKind::Muon : OptKind::AdamW;
+        return done(k >= 0);
+    }
+    if (a == "--muon-scope") {
+        const int k = choice_of("--muon-scope", need_val("--muon-scope"), "all", "trunk");
+        if (k >= 0) cfg->muon_scope = (k == 1) ? MuonScope::Trunk : MuonScope::All;
+        return done(k >= 0);
+    }
+    if (a == "--lr-schedule") {
+        const int k = choice_of("--lr-schedule", need_val("--lr-schedule"), "linear", "cosine");
+        if (k >= 0) cfg->lr_schedule = (k == 1) ? LrSchedule::Cosine : LrSchedule::Linear;
+        return done(k >= 0);
+    }
+    if (a == "--vf-clip-coef") {
+        return done(number_of("--vf-clip-coef", need_val("--vf-clip-coef"),
+                              "a positive number (a large one, such as 1e30, never clips)", positive,
+                              &cfg->vf_clip_coef));
+    }
+    if (a == "--muon-lr") {
+        return done(number_of("--muon-lr", need_val("--muon-lr"), "a positive number", positive, &cfg->muon_lr));
+    }
+    if (a == "--muon-momentum") {
+        return done(number_of("--muon-momentum", need_val("--muon-momentum"), "a number in [0, 1)", share,
+                              &cfg->muon_momentum));
+    }
+    if (a == "--min-lr-ratio") {
+        return done(number_of("--min-lr-ratio", need_val("--min-lr-ratio"), "a number in [0, 1)", share,
+                              &cfg->min_lr_ratio));
+    }
+    return FlagParse::Unknown;
+}
+
+}  // namespace mp

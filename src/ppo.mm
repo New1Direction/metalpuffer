@@ -1,5 +1,6 @@
 #include "metal_ctx.hpp"
 #include "algo_opts.hpp"
+#include "muon.hpp"
 #include "dist.hpp"
 #include "rnd.hpp"
 #include "replay_inspector.hpp"
@@ -748,7 +749,8 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     const uint32_t flash_max_slices = std::getenv("MP_FLASH_SLICES") ? static_cast<uint32_t>(std::atoi(std::getenv("MP_FLASH_SLICES")))
                                                                      : ((net.hidden_size == 128u) ? 10u : 40u);
     if (!flash_ppo_allowed(cfg) && flash_h_ok && net.can_flash_ppo() && !cfg.quiet) {
-        std::printf("[metalpuffer] NOTE: --vf-clip-coef is set -> using unfused PPO path (FlashPPO has its own loss)\n");
+        std::printf("[metalpuffer] NOTE: an option that changes the loss or the optimizer is set -> using unfused PPO path "
+                    "(FlashPPO has its own)\n");
     } else if (!flash_tg_ok && flash_h_ok && net.can_flash_ppo() && !cfg.quiet && std::getenv("MP_DISABLE_FLASH") == nullptr) {
         std::printf("[metalpuffer] NOTE: %s limited to %lu threads/TG (need %u) -> using unfused PPO path\n",
                     net.flash_ppo_kernel(), static_cast<unsigned long>(pso_flash_ppo.maxTotalThreadsPerThreadgroup), flash_threads);
@@ -1530,6 +1532,14 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     }
 
     uint64_t adam_steps[MAX_POLICIES] = {};
+    // --opt muon: the weight matrices' optimizer, and its rate for the iteration being encoded.
+    MuonOpt muon;
+    float   cur_muon_lr = cfg.muon_lr;
+    if (cfg.opt == OptKind::Muon && !muon.init(ctx, net, cfg.muon_scope)) {
+        std::fprintf(stderr, "[metalpuffer] --opt muon is written for the plain encoder only, not for conv, entity "
+                             "or critic-observation networks\n");
+        return result;
+    }
     // Command buffers when the CPU share splits a minibatch (cpu_share.hpp). cmd_after_v names the CPU job whose row
     // the current buffer reads: that buffer is enqueued in order but committed by the share once the row is written.
     uint64_t cmd_after_v = 0, inflight_after_v = 0;
@@ -1595,7 +1605,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             pp.N               = N_mb;
             pp.actor_out_dim   = O;
             pp.actor_out_pad   = O_pad;
-            pp.normalize_adv   = 1u;
+            pp.normalize_adv   = cfg.adv_norm ? 1u : 0u;
             pp.action_type     = act_spec.action_type;
             pp.action_branches = act_spec.action_branches;
             pp.use_action_mask = has_mask ? 1u : 0u;
@@ -1956,8 +1966,11 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                         [enc setBytes:&ap length:sizeof(ap) atIndex:2];
                         dispatch_groups(enc, pso_norm_p1, 128u, 256u);
 
-                        prof_switch(enc, cmd, "adamw");
-                        if (use_fp16) {
+                        prof_switch(enc, cmd, (cfg.opt == OptKind::Muon) ? "muon" : "adamw");
+                        if (cfg.opt == OptKind::Muon) {
+                            muon.encode(enc, ctx, pnet, norm_partials, met_t.buf, metrics_off,
+                                        MuonStepArgs{cur_muon_lr, cfg.muon_momentum, ap});
+                        } else if (use_fp16) {
                             [enc setBuffer:pnet.weights_arena.buf     offset:0 atIndex:0];
                             [enc setBuffer:pnet.weights_f16_arena.buf offset:0 atIndex:1];
                             [enc setBuffer:pnet.grads_arena.buf       offset:0 atIndex:2];
@@ -1966,6 +1979,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                             [enc setBuffer:norm_partials.buf          offset:norm_partials.offset_bytes atIndex:5];
                             [enc setBuffer:met_t.buf                  offset:metrics_off atIndex:6];
                             [enc setBytes:&ap length:sizeof(ap) atIndex:7];
+                            dispatch_1d(enc, pso_adamw, padded_params, 256u);
                         } else {
                             [enc setBuffer:pnet.weights_arena.buf offset:0 atIndex:0];
                             [enc setBuffer:pnet.grads_arena.buf   offset:0 atIndex:1];
@@ -1974,8 +1988,8 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                             [enc setBuffer:norm_partials.buf      offset:norm_partials.offset_bytes atIndex:4];
                             [enc setBuffer:met_t.buf              offset:metrics_off atIndex:5];
                             [enc setBytes:&ap length:sizeof(ap) atIndex:6];
+                            dispatch_1d(enc, pso_adamw, padded_params, 256u);
                         }
-                        dispatch_1d(enc, pso_adamw, padded_params, 256u);
                         [enc endEncoding];
                     }
                 }
@@ -2121,8 +2135,13 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
 
     auto compute_iter_lr = [&](uint32_t it) -> float {
         if (cfg.target_kl > 0.0f || (dist.enabled && dist.is_pbt)) return adapt_lr;
-        const float frac = 1.0f - static_cast<float>(it) / static_cast<float>(std::max(1u, total_iters));
-        return cfg.anneal_lr ? std::max(cur_lr_base * frac, cur_lr_base * 0.02f) : cur_lr_base;
+        return cfg.anneal_lr ? scheduled_lr(cur_lr_base, cfg.lr_schedule, cfg.min_lr_ratio, it, total_iters)
+                             : cur_lr_base;
+    };
+    // Muon's rate follows the same schedule from its own base.
+    auto compute_iter_muon_lr = [&](uint32_t it) -> float {
+        return cfg.anneal_lr ? scheduled_lr(cfg.muon_lr, cfg.lr_schedule, cfg.min_lr_ratio, it, total_iters)
+                             : cfg.muon_lr;
     };
 
     auto run_dist_sync = [&](uint32_t completed_it, bool is_last) {
@@ -2442,6 +2461,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             uint64_t cur_after_v = 0;
             const uint32_t buf_idx = it & 1u;
             const float cur_lr = compute_iter_lr(it);
+            cur_muon_lr = compute_iter_muon_lr(it);
             const bool measure_split = (it < 4u) || ((it & 31u) == 0u) || (it + 1u == total_iters);
             const uint32_t slot = cpu_lag ? (it & 1u) : 0u, prev_slot = cpu_lag ? ((it + 1u) & 1u) : 0u;
             lag_defer_ok = (it + 1u < total_iters);
@@ -2513,6 +2533,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             @autoreleasepool {
                 const uint32_t buf_idx = it & 1u;
                 const float cur_lr = compute_iter_lr(it);
+                cur_muon_lr = compute_iter_muon_lr(it);
                 double iter_rollout_ms = 0.0, iter_gae_ms = 0.0, iter_train_ms = 0.0, iter_sync_ms = 0.0;
                 const double t_iter_start = now_sec();
 

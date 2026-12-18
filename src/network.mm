@@ -1036,6 +1036,27 @@ bool PufferNet::init_weights_uniform(uint64_t seed) {
     return true;
 }
 
+// The weight matrices Muon orthogonalises, each as PufferLib treats one of its 2-D weights: the encoder, each
+// layer's block and, in scope All, the decoder, which here is the actor's rows followed by the critic's row. False,
+// leaving `out` alone, for networks the table is not written for (conv, entity or critic-observation encoders).
+bool PufferNet::muon_matrices(MuonScope scope, std::vector<MuonMat>* out) const {
+    if (conv.enabled() || entity.enabled() || has_critic_obs()) return false;
+    const auto first = [](const Tensor& t) { return static_cast<uint32_t>(t.offset_bytes / sizeof(float)); };
+    const auto one = [&first](const Tensor& w, uint32_t rows, uint32_t cols) {
+        return MuonMat{{first(w), 0u}, {rows, 0u}, rows, cols, w.shape[1], 0u, 0u, 0u};
+    };
+    const uint32_t H = hidden_size;
+    std::vector<MuonMat> mats;
+    mats.push_back(one(W_enc, H, enc_in_dim));
+    for (uint32_t l = 0; l < num_layers; ++l) mats.push_back(one(layers[l].W_blk, blk_out_dim(), H));
+    if (scope == MuonScope::All) {
+        mats.push_back(MuonMat{{first(W_actor), first(W_critic)}, {actor_out_dim, 1u}, actor_out_dim + 1u, H,
+                               W_actor.shape[1], 0u, 0u, 0u});
+    }
+    *out = mats;
+    return true;
+}
+
 void PufferNet::encode_sync_weights_to_fp16(id<MTLComputeCommandEncoder> enc) const {
     if (!use_fp16) return;
     uint32_t cnt = padded_param_count();
