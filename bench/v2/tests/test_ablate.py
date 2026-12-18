@@ -61,6 +61,13 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(cmd[-2:], ["--save", "bench/v2/runs/A1/s301/ck"])
 
 
+class ProtocolTest(unittest.TestCase):
+    def test_scoring_uses_the_benchmarks_final_protocol(self) -> None:
+        protocol = ablate.final_protocol()
+
+        self.assertEqual({"envs": 1024, "episodes_per_env": 1, "seed": 900002, "max_steps": 36000}, protocol)
+
+
 class RecordTest(unittest.TestCase):
     def test_a_run_the_engine_stopped_early_is_kept_as_a_failed_run(self) -> None:
         lines = [line(1, 30.0), line(2, 19.1, extra=',"pg_loss":nan')]

@@ -246,11 +246,16 @@ def _score_one(row: str, record: dict, protocol: dict) -> dict:
     return {**record, "eval_score": evaluate.score(result), "eval": result}
 
 
+def final_protocol() -> dict:
+    """The cross-platform benchmark's protocol for scoring a final checkpoint."""
+    return json.loads((XP / "configs" / "tracks.json").read_text())["eval"]["final"]
+
+
 def cmd_score(args: argparse.Namespace) -> int:
     data = load_row(RESULTS, args.row)
     if data is None:
         raise SystemExit(f"no results for row {args.row}")
-    protocol = json.loads((XP / "configs" / "tracks.json").read_text())["eval_protocol"]["final"]
+    protocol = final_protocol()
     todo = [r for r in data["runs"] if r.get("saved") and "eval" not in r and r.get("exit_code", 0) == 0]
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         scored = {r["seed"]: r for r in pool.map(lambda r: _score_one(args.row, r, protocol), todo)}
