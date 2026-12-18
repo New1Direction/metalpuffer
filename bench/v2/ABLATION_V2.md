@@ -18,8 +18,171 @@ The plan is `bench/v2/PLAN.md`, written before any run here. This file records e
 ## Every row
 
 <!-- table:begin -->
+| Row | Extra flags | Seeds | Training return: mean (range) | Evaluator score: mean (scored) | Steps/s: median | Swap in use | Failures | Commit |
+|---|---|---|---|---|---|---|---|---|
+| A0-baseline | none | 5 (301–305) | 6.7 (6.4–7.0) | not scored | 5.72M | 4653–4669 MB | 5 stalled | e6a5dd7 |
+| A1a-clamp-lr0.03 | `--clamp-rewards --lr 0.03` | 5 (301–305) | 69.9 (28.5–117.1) | not scored | 5.62M | 4445–4477 MB | none | 000c693 |
+| A1a-clamp | `--clamp-rewards` | 5 (301–305) | 6.7 (6.6–6.8) | not scored | 5.66M | 4637–4637 MB | 5 stalled | 000c693 |
+| A1b-clamp-vfclip4.98-lr0.03 | `--clamp-rewards --vf-clip-coef 4.97819614 --lr 0.03` | 5 (301–305) | 65.6 (49.3–82.4) | not scored | 5.69M | 4429–4445 MB | none | 000c693 |
+| A1b-clamp-vfclip4.98 | `--clamp-rewards --vf-clip-coef 4.97819614` | 5 (301–305) | 6.7 (6.6–6.8) | not scored | 5.64M | 4621–4637 MB | 5 stalled | 000c693 |
+| A1c-clamp-vfunclipped-lr0.03 | `--clamp-rewards --vf-clip-coef 1e30 --lr 0.03` | 5 (301–305) | 65.6 (49.3–82.5) | not scored | 5.66M | 4421–4429 MB | none | 000c693 |
+| A1c-clamp-vfunclipped | `--clamp-rewards --vf-clip-coef 1e30` | 5 (301–305) | 6.7 (6.6–6.8) | not scored | 5.70M | 4589–4621 MB | 5 stalled | 000c693 |
+| A2-init-uniform-lr0.03 | `--clamp-rewards --vf-clip-coef 4.97819614 --init uniform --lr 0.03` | 5 (301–305) | 42.2 (21.2–71.1) | not scored | 5.62M | 4413–4413 MB | none | bc9a527 |
+| A2-init-uniform | `--clamp-rewards --vf-clip-coef 4.97819614 --init uniform` | 5 (301–305) | 5.3 (4.6–6.9) | not scored | 5.67M | 4413–4413 MB | 5 stalled | bc9a527 |
+| A3-gae-recompute-lr0.03 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --lr 0.03` | 5 (301–305) | 74.5 (31.8–187.0) | not scored | 5.65M | 4413–4413 MB | none | 5fc0c43 |
+| A3-gae-recompute | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute` | 5 (301–305) | 6.8 (6.7–6.9) | not scored | 5.65M | 4413–4413 MB | 5 stalled | 5fc0c43 |
+| A4a-muon-all | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm` | 5 (301–305) | 699.9 (625.5–785.6) | not scored | 5.45M | 3769–3769 MB | none | 40eeeb6 |
+| A4b-muon-trunk | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --muon-scope trunk --no-adv-norm` | 5 (301–305) | 682.0 (612.0–747.7) | not scored | 5.55M | 3769–3769 MB | none | 40eeeb6 |
+| A4c-muon-all-advnorm | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine` | 5 (301–305) | 417.9 (303.2–496.2) | not scored | 5.48M | 3769–3769 MB | none | 40eeeb6 |
+| C12-muon-all | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm` | 12 (301–312) | 705.2 (517.0–814.7) | 747.0 (12 of 12) | 5.43M | 3761–3769 MB | none | 40eeeb6 |
+| C12-winner | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1` | 12 (301–312) | 802.6 (739.4–855.1) | 800.0 (12 of 12) | 5.34M | 3505–3513 MB | none | 40eeeb6 |
+| D-lr-0.01 | `--lr 0.01` | 5 (301–305) | 33.8 (6.2–86.5) | not scored | 5.64M | 4645–4653 MB | 3 stalled | e6a5dd7 |
+| D-lr-0.03 | `--lr 0.03` | 5 (301–305) | 86.8 (29.1–120.8) | not scored | 5.69M | 4645–4645 MB | none | e6a5dd7 |
+| D-lr-0.1 | `--lr 0.1` | 5 (301–305) | 16.7 (3.4–33.3) | not scored | 5.65M | 4645–4645 MB | 3 non-finite, 3 stalled, 3 stopped early | e6a5dd7 |
+| L1-no-clamp | `--vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm` | 5 (301–305) | 297.0 (250.4–324.3) | not scored | 5.42M | 3769–3769 MB | none | 40eeeb6 |
+| L2-no-vfclip | `--clamp-rewards --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm` | 5 (301–305) | 676.7 (601.6–764.2) | not scored | 5.43M | 3769–3769 MB | none | 40eeeb6 |
+| L3-no-gae-recompute | `--clamp-rewards --vf-clip-coef 4.97819614 --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm` | 5 (301–305) | 615.7 (410.3–781.0) | not scored | 5.43M | 3769–3769 MB | none | 40eeeb6 |
+| L4-linear-schedule | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --no-adv-norm` | 5 (301–305) | 601.8 (429.3–707.8) | not scored | 5.42M | 3769–3769 MB | none | 40eeeb6 |
+| L6-adamw-lr0.03 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --lr 0.03 --lr-schedule cosine --no-adv-norm` | 5 (301–305) | 91.6 (49.3–145.6) | not scored | 5.63M | 3769–3769 MB | none | 40eeeb6 |
+| P1-gate | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1` | 30 (401–430) | 800.6 (727.2–851.4) | 798.9 (30 of 30) | 5.52M | 3497–3505 MB | none | 0ea03da |
+| V1-init-uniform | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.869982362 --init uniform` | 5 (301–305) | 684.9 (592.9–807.3) | not scored | 1.69M | 3553–3553 MB | none | 40eeeb6 |
+| V2-momentum-0.95 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.95` | 5 (301–305) | 757.9 (677.8–819.1) | not scored | 5.46M | 3529–3545 MB | none | 40eeeb6 |
+| V3-bias-lr-0.03 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.869982362 --lr 0.03` | 5 (301–305) | 791.4 (677.4–840.1) | not scored | 5.44M | 3529–3529 MB | none | 40eeeb6 |
+| V4-bias-lr-0.0003 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.869982362 --lr 0.0003` | 5 (301–305) | 733.7 (630.7–783.0) | not scored | 5.48M | 3529–3529 MB | none | 40eeeb6 |
+| V5-momentum-0.95-bias-lr-0.03 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.95 --lr 0.03` | 5 (301–305) | 730.1 (595.7–819.1) | not scored | 5.42M | 3521–3529 MB | none | 40eeeb6 |
+| V6-bias-lr-0.1 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.869982362 --lr 0.1` | 5 (301–305) | 823.4 (788.9–839.2) | not scored | 5.35M | 3521–3521 MB | none | 40eeeb6 |
+| V7-momentum-0.95-bias-lr-0.1 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.95 --lr 0.1` | 5 (301–305) | 809.8 (791.7–839.4) | not scored | 5.21M | 3521–3521 MB | none | 40eeeb6 |
+| V8-bias-lr-0.3 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.3` | 5 (301–305) | 718.9 (616.1–828.7) | not scored | 5.55M | 3521–3521 MB | none | 40eeeb6 |
+| V9-bias-lr-0.06 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.0627130643` | 5 (301–305) | 794.5 (750.5–811.4) | not scored | 5.53M | 3513–3521 MB | none | 40eeeb6 |
 <!-- table:end -->
 
 ## Phase 1: the learning ablation
 
-(Filled in as the rows run.)
+**Gate: passed.** `python3 bench/v2/ablate.py gate phase1 --row P1-gate` prints
+`PHASE 1 GATE: PASS: mean evaluator score 798.9 over 30 seeds (needs 700)`.
+
+| On the matched workload | Frozen v1 engine (row A0) | v2 (row P1-gate, seeds 401–430) |
+|---|---|---|
+| Evaluator score, final checkpoint | not scored (training stalled) | **798.9** mean; 720.0–851.3; SD 32.7; 95% t interval 786.7–811.1 |
+| Training return at the end | 6.7 mean (5 seeds, all stalled) | 800.6 mean; 727.2–851.4 |
+| Runs that stalled or went non-finite | 5 of 5 stalled | 0 of 30 |
+| Time until the training return first reached 700 | never | median 9.27 s (8.54–9.98 s), at a median 50.6M steps |
+| Steps/s, whole run (exploratory) | 5.72M median | 5.52M median |
+
+All figures are measured. Scores are raw Breakout scores; 864 is the maximum. The gate's flags:
+
+```
+--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643
+--muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1
+```
+
+The configuration was chosen on development seeds 301–312 only. Seeds 401–430 ran once, after the choice, at commit
+`0ea03da`.
+
+### The brief's steps, added one at a time
+
+Five development seeds per row (301–305). The second column of results repeats the row at an AdamW rate of 0.03,
+because at the workload's own 0.003 every AdamW row stalls and hides the step's effect.
+
+| Step | Row | What it adds | Training return, lr 0.003 | Training return, lr 0.03 |
+|---|---|---|---|---|
+| start | A0-baseline, D-lr-0.03 | nothing | 6.7 (5 stalled) | 86.8 |
+| 1A | A1a-clamp | rewards clamped to ±1 where advantages read them | 6.7 (5 stalled) | 69.9 |
+| 1A | A1b-clamp-vfclip4.98 | value clip widened from 0.81 to 4.98 | 6.7 (5 stalled) | 65.6 |
+| 1A | A1c-clamp-vfunclipped | value loss unclipped instead | 6.7 (5 stalled) | 65.6 |
+| 1B | A2-init-uniform | PufferLib's uniform init in place of orthogonal | 5.3 (5 stalled) | 42.2 |
+| 1C | A3-gae-recompute | advantages from the training forward's own values | 6.8 (5 stalled) | 74.5 |
+| 1D | A4a-muon-all | Muon at 0.0627 on every matrix, cosine schedule, no advantage normalisation | **699.9** | (Muon's own rate) |
+| chosen | V6-bias-lr-0.1 | AdamW rate for the biases raised from 0.003 to 0.1 | **823.4** | |
+
+Steps 1A to 1C change nothing by themselves: under AdamW the run stalls at 0.003 and reaches 42–87 at 0.03. The
+optimizer is what was missing. `D-lr-0.1` shows AdamW cannot simply be run faster: 3 of 5 runs went non-finite.
+
+### What each rule is worth once Muon is in
+
+Each row removes one rule from `A4a-muon-all` (699.9). Differences are paired by seed, option minus A4a, on the
+training return. With 5 seeds the smallest possible two-sided sign-flip p is 0.0625, so these rows rank the rules;
+they do not prove the small ones.
+
+| Row | Rule removed or changed | Training return | Paired difference | Sign-flip p |
+|---|---|---|---|---|
+| L6-adamw-lr0.03 | Muon (AdamW at 0.03, everything else kept) | 91.6 | −608.2 | 0.0625 |
+| L1-no-clamp | reward clamp | 297.0 | −402.9 | 0.0625 |
+| A4c-muon-all-advnorm | advantage normalisation put back | 417.9 | −282.0 | 0.0625 |
+| L4-linear-schedule | cosine schedule (linear instead) | 601.8 | −98.1 | 0.125 |
+| L3-no-gae-recompute | advantages from the training forward | 615.7 | −84.2 | 0.25 |
+| L2-no-vfclip | wide value clip (0.81 instead) | 676.7 | −23.2 | 0.69 |
+| A4b-muon-trunk | Muon on the heads (heads on AdamW instead) | 682.0 | −17.9 | 0.81 |
+| V1-init-uniform | orthogonal init (uniform instead) | 684.9 | −14.9 | 0.63 |
+
+Three rules carry the result, in this order: Muon, the reward clamp, and raw (unnormalised) advantages. The cosine
+schedule and the per-minibatch advantages each look worth 80–100 points but 5 seeds do not settle them. The value
+clip, the Muon scope and the init make no difference that 5 seeds can see.
+
+### Variants tried on development seeds
+
+| Row | Change from A4a | Training return | Paired difference | Sign-flip p |
+|---|---|---|---|---|
+| V2-momentum-0.95 | Muon momentum 0.95 (the brief's value) | 757.9 | +58.1 | 0.0625 |
+| V4-bias-lr-0.0003 | bias rate 0.0003 | 733.7 | +33.9 | 0.44 |
+| V3-bias-lr-0.03 | bias rate 0.03 | 791.4 | +91.5 | 0.0625 |
+| V9-bias-lr-0.06 | bias rate 0.0627 (Muon's rate) | 794.5 | +94.7 | 0.0625 |
+| **V6-bias-lr-0.1** | **bias rate 0.1** | **823.4** | **+123.5** | 0.0625 |
+| V8-bias-lr-0.3 | bias rate 0.3 | 718.9 | +19.0 | 0.38 |
+| V5-momentum-0.95-bias-lr-0.03 | momentum 0.95 and bias rate 0.03 | 730.1 | +30.2 | 0.56 |
+| V7-momentum-0.95-bias-lr-0.1 | momentum 0.95 and bias rate 0.1 | 809.8 | +109.9 | 0.0625 |
+
+- **The bias rate.** PufferLib's network has no biases; MetalPuffer's has, and under `--muon-scope all` they are
+  the only parameters left on AdamW, at `--lr`. At the workload's 0.003 they barely move while Muon moves the
+  matrices at 0.0627. The score rises with the bias rate up to 0.1 and falls at 0.3.
+- **Momentum.** 0.95 helps at the low bias rate (+58.1) and does not at 0.1 (V7 against V6: −13.6, p = 0.5), so
+  PufferLib's Breakout value, 0.87, stays.
+- **Chosen:** V6's flags. They are a choice made on 5 seeds among 8 variants, so the 12-seed check and the gate
+  below are what the result rests on.
+
+### The 12-seed check and the gate
+
+| Row | Seeds | Training return | Evaluator score | Range of evaluator scores |
+|---|---|---|---|---|
+| C12-muon-all (A4a's flags) | 301–312 | 705.2 | 747.0 | 638.1–835.1 |
+| C12-winner (V6's flags) | 301–312 | 802.6 | 800.0 | 720.8–856.5 |
+| **P1-gate (V6's flags)** | **401–430** | **800.6** | **798.9** | **720.0–851.3** |
+
+- C12-winner against C12-muon-all, paired on the evaluator score: +53.0, sign-flip p = 0.0039, 95% t interval
+  +21.2 to +84.8, bootstrap interval +27.6 to +81.8
+  (`python3 bench/v2/ablate.py compare --base C12-muon-all --option C12-winner`).
+- The gate's mean (798.9, fresh seeds) agrees with the development check (800.0), so the choice did not overfit
+  the development seeds.
+- The brief asked for 750 or more; the gate needed 700. The gate's mean is 798.9 and its lowest run is 720.0.
+
+### Where Phase 1 departs from the brief
+
+| The brief | What was done | Why |
+|---|---|---|
+| Muon momentum 0.95 | 0.869982362 | PufferLib's Breakout config. 0.95 was run (V2, V5, V7) and is not better at the chosen bias rate. |
+| Newton–Schulz (3.4445, −4.7750, 2.0315), five times | PufferLib's five different triples | Read from `ns_coeffs` in PufferLib's source. |
+| Muon only on the trunk; heads on AdamW | Muon on every matrix, heads included | It is what PufferLib does. Trunk-only was run (A4b): no difference seen. Biases stay on AdamW either way. |
+| The policy and value heads as separate matrices | One (actions + 1) × hidden matrix | PufferLib has one decoder layer; orthogonalising the heads apart would be a different rule. |
+| Orthogonal init "matching PufferLib" | Orthogonal kept (MetalPuffer's own) | PufferLib's init is uniform, not orthogonal. Uniform was run (A2, V1): no gain. |
+| Re-run the values, then a GAE scan before each minibatch | No extra pass | PufferLib takes the values from the minibatch's own training forward; the last step's advantage is 0. |
+| Muon step inside threadgroup memory | One threadgroup per matrix, scratch in device memory | The matrices are tiny; the optimizer is under 3% of the run (exploratory). Phase 2 measures it. |
+| Bitwise-equal masked AdamW | Equal to 1.2e-07 | The optimizer library is compiled with safe math, the engine's kernels with fast math. |
+
+### Notes on these measurements
+
+- **Speeds are exploratory.** The Mac had 3.5–4.7 GB of swap in use for every row and was not rebooted. From
+  `V1-init-uniform` on, the cross-platform benchmark's scoring ran beside the training runs on six CPU threads.
+  Phase 2's figures are measured after a reboot on a quiet Mac.
+- **Rows whose speed is an artefact.** The Mac slept during `V1-init-uniform` (its seed 305 shows 0.07M steps/s
+  over 792 s) and its other four runs fought for the CPU (1.7–2.8M). Their returns are valid: training is
+  deterministic and does not depend on wall time. Since then the run script holds off system sleep as well as
+  idle sleep, measures any sleep during a run, and leaves a slept run out of its row's speed (the table says how
+  many).
+- **What Muon costs.** Muon rows ran at 5.34–5.55M steps/s (medians) against 5.62–5.72M for AdamW rows on the
+  same, non-quiet machine: roughly 3% slower.
+- **Determinism.** The same flags and seed give the same final checkpoint, byte for byte (seed 301: four runs,
+  one hash). The logged training return does not repeat exactly: two such runs logged 718.04 and 718.14. Every
+  logged loss is equal on all 419 lines; the episode statistics differ on 61 to 70 lines. The cause is not found
+  yet. Evaluator scores come from the checkpoint and are not affected.
+- **The default path is unchanged.** With none of the new flags the engine saves the same weights, byte for byte,
+  as the frozen build: `bash bench/v2/identity.sh` prints `IDENTITY: PASS` after every engine change.

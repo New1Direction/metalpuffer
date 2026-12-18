@@ -51,7 +51,7 @@ class SummariseTest(unittest.TestCase):
 class CommandTest(unittest.TestCase):
     def test_the_engine_runs_the_matched_workload_with_the_rows_flags_and_the_mac_kept_awake(self) -> None:
         cmd = ablate.engine_command("A1", 301, ["--clamp-rewards"], save=False)
-        self.assertEqual(cmd[:3], ["caffeinate", "-i", str(ablate.ENGINE)])
+        self.assertEqual(cmd[:3], ["caffeinate", "-ims", str(ablate.ENGINE)])
         self.assertEqual(cmd[3:3 + len(ablate.MATCHED)], list(ablate.MATCHED))
         self.assertEqual(cmd[3 + len(ablate.MATCHED):],
                          ["--clamp-rewards", "--seed", "301", "--no-tui", "--log", "bench/v2/runs/A1/s301/train.jsonl"])
@@ -59,6 +59,17 @@ class CommandTest(unittest.TestCase):
     def test_saving_adds_the_final_checkpoint_beside_the_log(self) -> None:
         cmd = ablate.engine_command("A1", 301, [], save=True)
         self.assertEqual(cmd[-2:], ["--save", "bench/v2/runs/A1/s301/ck"])
+
+
+class AsleepTest(unittest.TestCase):
+    """A Mac that sleeps mid-run adds the sleep to the engine's wall time, so the run's speed is not a speed."""
+
+    def test_time_the_wall_clock_ran_and_the_awake_clock_did_not_is_sleep(self) -> None:
+        self.assertEqual(ablate.asleep_seconds(wall_s=792.4, awake_s=26.2), 766.2)
+
+    def test_clock_jitter_under_a_second_is_not_sleep(self) -> None:
+        self.assertEqual(ablate.asleep_seconds(wall_s=10.31, awake_s=10.02), 0.0)
+        self.assertEqual(ablate.asleep_seconds(wall_s=10.0, awake_s=10.2), 0.0)
 
 
 class ProtocolTest(unittest.TestCase):
@@ -160,6 +171,23 @@ class TableTest(unittest.TestCase):
         stopped = {**row, "runs": [{**row["runs"][0], "exit_code": 1}, row["runs"][1]]}
         self.assertIn("1 stopped early", ablate.table_line(stopped))
         self.assertIn("abc1234", text)
+
+    def test_a_run_the_mac_slept_through_is_left_out_of_the_speed_and_counted(self) -> None:
+        run = {"seed": 301, "train_return": 700.0, "sps": 5.0e6, "nonfinite": False, "stalled": False,
+               "commit": "abc1234", "swap_used_mb": 0.0, "asleep_s": 0.0}
+        row = {"row": "V1", "flags": [], "runs": [run, {**run, "seed": 302, "sps": 0.07e6, "asleep_s": 766.2},
+                                                  {**run, "seed": 303, "sps": 5.2e6}]}
+
+        text = ablate.table_line(row)
+
+        self.assertIn("| 5.10M (1 slept, left out) |", text)
+        self.assertIn("700.0 (700.0–700.0)", text)  # the slept run's return still counts
+
+    def test_a_row_whose_every_run_slept_has_no_speed(self) -> None:
+        run = {"seed": 301, "train_return": 700.0, "sps": 0.07e6, "nonfinite": False, "stalled": False,
+               "commit": "abc1234", "swap_used_mb": 0.0, "asleep_s": 766.2}
+
+        self.assertIn("| n/a (1 slept, left out) |", ablate.table_line({"row": "V1", "flags": [], "runs": [run]}))
 
     def test_the_generated_region_is_replaced_and_the_rest_kept(self) -> None:
         doc = "intro\n<!-- table:begin -->\nold\n<!-- table:end -->\noutro\n"

@@ -10,6 +10,9 @@
       Rewrites the generated table in ABLATION_V2.md from every results file.
   ablate.py gate phase1 --row NAME
       Prints PHASE 1 GATE: PASS or FAIL and why; exit status 0 only on PASS.
+  ablate.py compare --base NAME --option NAME [--metric eval_score|train_return] [--learning-check]
+      Compares two rows seed by seed (paired.py). With --learning-check, prints LEARNING CHECK: PASS or FAIL
+      (Phase 2: 12 paired seeds, no difference detected at p > 0.1); exit status 0 only on PASS.
 
 A row's flags never change and a seed is never run twice in a row, so no result can be replaced by a better one.
 Scores are raw Breakout scores: the engine's ep_return is the env's own score, and the evaluator's is the reference
@@ -25,8 +28,11 @@ import re
 import statistics
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import paired
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -45,6 +51,7 @@ REACH = 700.0        # the brief's score for "time to 700"
 GATE_SCORE = 700.0   # Phase 1: the mean evaluator score over the gate seeds
 GATE_SEEDS = tuple(range(401, 431))
 RUN_TIMEOUT_S = 1800
+SLEEP_JITTER_S = 1.0  # the wall clock and the awake clock are read a moment apart: less than this is not sleep
 NONFINITE = re.compile(r":\s*-?(nan|inf)\b", re.IGNORECASE)
 TABLE_BEGIN, TABLE_END = "<!-- table:begin -->", "<!-- table:end -->"
 TABLE_HEAD = ("| Row | Extra flags | Seeds | Training return: mean (range) | Evaluator score: mean (scored) "
@@ -138,7 +145,9 @@ def table_line(data: dict) -> str:
     runs = data["runs"]
     train = [r["train_return"] for r in runs if r.get("train_return") is not None]
     scores = [r["eval_score"] for r in runs if r.get("eval_score") is not None]
-    speeds = [r["sps"] for r in runs if r.get("sps") is not None]
+    slept = sum(1 for r in runs if r.get("asleep_s"))
+    speeds = [r["sps"] for r in runs if r.get("sps") is not None and not r.get("asleep_s")]
+    speed = f"{statistics.median(speeds) / 1e6:.2f}M" if speeds else "n/a"
     swaps = [r["swap_used_mb"] for r in runs if r.get("swap_used_mb") is not None]
     counts = (("non-finite", sum(r["nonfinite"] for r in runs)), ("stalled", sum(r["stalled"] for r in runs)),
               ("stopped early", sum(r.get("exit_code", 0) != 0 for r in runs)))
@@ -149,7 +158,7 @@ def table_line(data: dict) -> str:
         f"{len(runs)} ({runs[0]['seed']}–{runs[-1]['seed']})" if runs else "0",
         _mean_range(train) if train else "n/a",
         f"{statistics.fmean(scores):.1f} ({len(scores)} of {len(runs)})" if scores else "not scored",
-        f"{statistics.median(speeds) / 1e6:.2f}M" if speeds else "n/a",
+        f"{speed} ({slept} slept, left out)" if slept else speed,
         f"{min(swaps):.0f}–{max(swaps):.0f} MB" if swaps else "n/a",
         ", ".join(failures) or "none",
         ", ".join(sorted({r["commit"] + ("+" if r.get("dirty") else "") for r in runs})),
@@ -201,11 +210,18 @@ def record_of(seed: int, swap: float | None, save: bool, exit_code: int, lines: 
             **summarise(lines, stdout_tail)}
 
 
+def asleep_seconds(wall_s: float, awake_s: float) -> float:
+    """How long the Mac slept during a run: the wall clock keeps running in sleep, the awake clock does not."""
+    gap = wall_s - awake_s
+    return round(gap, 1) if gap >= SLEEP_JITTER_S else 0.0
+
+
 def engine_command(row: str, seed: int, extra: list[str], save: bool) -> list[str]:
-    """The engine's command for one run, relative to REPO. caffeinate keeps the Mac from idle sleep while it runs: a
-    Mac that sleeps mid-run gives the run's wall time, and so its speed, hours that the engine never used."""
+    """The engine's command for one run, relative to REPO. caffeinate holds off idle, disk and system sleep while it
+    runs: a Mac that sleeps mid-run gives the run's wall time, and so its speed, time the engine never used. It
+    cannot hold off every sleep (a thermal emergency in a dark wake overrides it), so run_one also measures it."""
     rel = f"{RUNS_REL}/{row}/s{seed}"
-    cmd = ["caffeinate", "-i", str(ENGINE), *MATCHED, *extra, "--seed", str(seed), "--no-tui",
+    cmd = ["caffeinate", "-ims", str(ENGINE), *MATCHED, *extra, "--seed", str(seed), "--no-tui",
            "--log", f"{rel}/train.jsonl"]
     return cmd + (["--save", f"{rel}/ck"] if save else [])
 
@@ -214,12 +230,14 @@ def run_one(row: str, seed: int, extra: list[str], save: bool) -> dict:
     rel = f"{RUNS_REL}/{row}/s{seed}"
     (REPO / rel).mkdir(parents=True, exist_ok=False)
     swap = swap_used_mb()
+    wall, awake = time.time(), time.clock_gettime(time.CLOCK_UPTIME_RAW)
     done = subprocess.run(engine_command(row, seed, extra, save), cwd=REPO, capture_output=True, text=True,
                           timeout=RUN_TIMEOUT_S)
+    asleep = asleep_seconds(time.time() - wall, time.clock_gettime(time.CLOCK_UPTIME_RAW) - awake)
     (REPO / rel / "stdout.log").write_text(done.stdout + done.stderr)
     log = REPO / rel / "train.jsonl"
     lines = log.read_text().splitlines() if log.exists() else []
-    return record_of(seed, swap, save, done.returncode, lines, done.stdout[-600:])
+    return {**record_of(seed, swap, save, done.returncode, lines, done.stdout[-600:]), "asleep_s": asleep}
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -230,6 +248,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         store(RESULTS, args.row, extra, record)
         flags = [name for name in ("nonfinite", "stalled") if record[name]]
         flags += [f"exit {record['exit_code']}"] if record["exit_code"] else []
+        flags += [f"SLEPT {record['asleep_s']} s: speed not valid"] if record["asleep_s"] else []
         print(f"{args.row} s{seed}: return {record['train_return']} peak {record['peak_return']} "
               f"sps {record['sps']:.0f} {' '.join(flags)}", flush=True)
     return 0
@@ -280,6 +299,25 @@ def cmd_gate(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_compare(args: argparse.Namespace) -> int:
+    rows = {name: load_row(RESULTS, name) for name in (args.base, args.option)}
+    absent = [name for name, data in rows.items() if data is None]
+    if absent:
+        print(f"compare: no results for row {', '.join(absent)}", file=sys.stderr)
+        return 2
+    try:
+        result = paired.paired_comparison(rows[args.base], rows[args.option], args.metric)
+    except ValueError as err:
+        print(f"compare: {err}", file=sys.stderr)
+        return 2
+    print(paired.report(result))
+    if not args.learning_check:
+        return 0
+    kept, why = paired.learning_kept(result)
+    print(f"LEARNING CHECK: {'PASS' if kept else 'FAIL'}: {why}")
+    return 0 if kept else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -298,6 +336,12 @@ def main() -> int:
     gate.add_argument("phase", choices=["phase1"])
     gate.add_argument("--row", required=True)
     gate.set_defaults(func=cmd_gate)
+    compare = sub.add_parser("compare")
+    compare.add_argument("--base", required=True)
+    compare.add_argument("--option", required=True)
+    compare.add_argument("--metric", choices=["eval_score", "train_return"], default="eval_score")
+    compare.add_argument("--learning-check", action="store_true")
+    compare.set_defaults(func=cmd_compare)
     args = parser.parse_args()
     return args.func(args)
 
