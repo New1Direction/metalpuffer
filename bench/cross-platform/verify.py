@@ -45,7 +45,7 @@ REPO = XP.parent.parent
 sys.path.insert(0, str(XP))
 
 from runner import envinfo, evaluate, jobs, native_eval, search, select_tuned, upstream  # noqa: E402
-from runner.sums import check_sums  # noqa: E402
+from runner.sums import check_sums, seal_notes  # noqa: E402
 from runner.session import utc_now  # noqa: E402
 
 TIMING_KEYS = ("wall_s",)  # the only evaluator fields allowed to differ between two evaluations
@@ -367,7 +367,8 @@ def verify_session(session_dir: Path, n: int = 0, seed: int = 0, amended: Path |
     state = json.loads((session_dir / "session.json").read_text())
     engine = state.get("engine", "metalpuffer")
     tracks = _config(session_dir, "tracks.json")
-    report: dict = {"engine": engine, "sums": check_sums(session_dir), "groups": {}, "provenance": []}
+    report: dict = {"engine": engine, "sums": check_sums(session_dir), "sums_notes": seal_notes(session_dir),
+                    "groups": {}, "provenance": []}
     for name, (group, phase) in session_groups(session_dir, engine, state).items():
         result = check_runs(group, _planned(session_dir, engine, phase, tracks), tracks, BINARIES[engine])
         if phase == "confirmatory":
@@ -392,6 +393,11 @@ def verify_session(session_dir: Path, n: int = 0, seed: int = 0, amended: Path |
     return report
 
 
+def report_notes(result: dict) -> list[str]:
+    """What the reader of a session's result should know besides its problems: the seal's notes, then each group's."""
+    return [*result.get("sums_notes", []), *(n for g in result["groups"].values() for n in g["notes"])]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("sessions", nargs="+", type=Path)
@@ -407,7 +413,7 @@ def main() -> int:
     for session_dir in args.sessions:
         result = verify_session(session_dir, args.reevaluate, args.seed, args.amended_parity)
         report["sessions"][str(session_dir)] = result
-        notes = [n for g in result["groups"].values() for n in g["notes"]]
+        notes = report_notes(result)
         count = len(result["problems"])
         print(f"{session_dir}: {'ok' if not count else f'{count} problems'}")
         for line in [*result["problems"], *(f"note: {n}" for n in notes)]:

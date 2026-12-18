@@ -50,6 +50,14 @@ class SumsTest(unittest.TestCase):
         (self.root / "SHA256SUMS").unlink()
         self.assertEqual(verify.check_sums(self.root), ["SHA256SUMS: missing (the archive stage writes it)"])
 
+    def test_the_seals_notes_are_reported_before_the_groups_notes(self) -> None:
+        result = {"sums_notes": ["session.json: differs from the seal only by the archive stage's record"],
+                  "groups": {"confirmatory": {"notes": ["launch order differs from the plan from x on"]}}}
+
+        self.assertEqual(verify.report_notes(result),
+                         ["session.json: differs from the seal only by the archive stage's record",
+                          "launch order differs from the plan from x on"])
+
 
 def write_group(group: Path, planned: list[jobs.Job], binary: str) -> None:
     for i, job in enumerate(planned):

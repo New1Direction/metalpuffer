@@ -171,6 +171,11 @@ At the end, the runner seals the session with SHA256SUMS. Evaluating the session
 after it checks every file the seal already lists. An interrupted run is set aside and rerun with the same seed, and
 both attempts are kept.
 
+The CUDA runner seals inside its archive stage and records that stage in `session.json` afterwards, so a finished
+CUDA session's `session.json` is one record ahead of its seal. The check accepts exactly that: removing the archive
+stage's record from `session.json` must give back the sealed bytes, and `verify.py` prints a note when it does. Any
+other difference is reported as a changed file.
+
 ## 3. Evaluation
 
 One independent evaluator (`eval/`) scores every policy of both engines. It does not trust either engine's own
