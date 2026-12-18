@@ -47,6 +47,8 @@ The plan is `bench/v2/PLAN.md`, written before any run here. This file records e
 | P1-gate | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1` | 30 (401–430) | 800.6 (727.2–851.4) | 798.9 (30 of 30) | 5.52M | 3497–3505 MB | none | 0ea03da |
 | Q1-quiet-base | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1` | 6 (301–306) | 823.1 (788.9–839.2) | not scored | 5.47M | 0–0 MB | none | 9f14d27 |
 | Q1-quiet-fused-rollout | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout` | 6 (301–306) | 823.1 (788.9–839.2) | not scored | 6.16M | 0–0 MB | none | 9f14d27 |
+| S4a-fused-rollout | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout` | 6 (301–306) | 821.5 (787.2–835.9) | not scored | 5.72M | 0–0 MB | none | 046d2cc |
+| S4a-fused-train-fwd | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout --fused-train-fwd` | 6 (301–306) | 822.6 (788.9–839.2) | not scored | 6.03M | 0–0 MB | none | 046d2cc |
 | V1-init-uniform | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.869982362 --init uniform` | 5 (301–305) | 684.9 (592.9–807.3) | not scored | 1.69M | 3553–3553 MB | none | 40eeeb6 |
 | V2-momentum-0.95 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.95` | 5 (301–305) | 757.9 (677.8–819.1) | not scored | 5.46M | 3529–3545 MB | none | 40eeeb6 |
 | V3-bias-lr-0.03 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.869982362 --lr 0.03` | 5 (301–305) | 791.4 (677.4–840.1) | not scored | 5.44M | 3529–3529 MB | none | 40eeeb6 |
@@ -224,3 +226,38 @@ envs per threadgroup, with the layer inputs in threadgroup memory.
   measures the final build over 30 runs.
 - The first reading, before the reboot with 3.5 GB of swap in use, was 5.53–5.59M without the flag and 6.18–6.24M
   with it (three interleaved runs each, exploratory, not recorded as rows).
+
+### Step 4a: the training forward in one dispatch (`--fused-train-fwd`)
+
+The training forward up to the heads was 1 + 2 × layers dispatches per minibatch: the encoder, then a projection
+and a scan over time for each layer. One kernel (`shaders/fused.metal`) now does all of it for 64 rows per
+threadgroup and writes what the backward pass reads. **Kept:** same bits, and faster.
+
+- **Same bits.** `./metalpuffer --test-algo` (`fused_train_fwd`) compares 3.1 million values at 8, 16, 32 and 64
+  steps per sequence and finds none that differs. In the six pairs below, each seed's saved checkpoint is the same
+  file with and without the flag. (The logged training return differs in five of the six pairs. That is the
+  logging difference described under Phase 1's notes; the checkpoints are identical.)
+- **What it took.** The first version differed from the unfused kernels in about 3 values in 10,000, each by one
+  half-float step. The cause was the scan's loop over a chunk's 8 steps: the compiler unrolled it, and its 8
+  copies of the state update round differently from the unfused kernel's single copy. More than 20 ways of
+  writing the update were tried with the loop unrolled (plain, explicit fused multiply-adds, forms that block
+  contraction, forms that divide by the sigmoid's denominator): 18 to 42 of 153,600 first-layer states differed
+  with every one of them. With the plain form on a larger sample, none of 571 differences was on a row where an
+  episode ended, where the update has no previous state to mix in. With the loop kept as a loop (its bound is a
+  value the compiler cannot know), the plain form matches on every value, checked on up to 28 million.
+- **Speed, exploratory** (the cross-platform benchmark's scoring ran beside it on six CPU processes; swap 0 MB):
+
+| Row | Seeds | Steps/s, each run | Median |
+|---|---|---|---|
+| S4a-fused-rollout (Phase 1's flags and `--fused-rollout`) | 301–306 | 5.938M, 5.912M, 5.673M, 5.738M, 5.697M, 5.681M | 5.72M |
+| S4a-fused-train-fwd (adds `--fused-train-fwd`) | 301–306 | 6.277M, 6.055M, 5.943M, 5.967M, 6.018M, 6.047M | 6.03M |
+
+- Paired by seed: +0.278M steps/s (+4.8%), 95% t interval +0.191M to +0.365M, bootstrap interval +0.207M to
+  +0.329M, sign-flip p = 0.031
+  (`python3 bench/v2/ablate.py compare --base S4a-fused-rollout --option S4a-fused-train-fwd --metric sps`).
+  Run with `bench/v2/pair.sh S4a-fused-rollout S4a-fused-train-fwd 301 306 --save -- --fused-rollout --
+  --fused-rollout --fused-train-fwd` at commit 046d2cc.
+- **Why the gain is small.** `MP_PROFILE_KERNELS` (exploratory): the kernel takes 4.32 ms of GPU time per
+  iteration, against 5.06 ms for the three groups of kernels it replaces (encoder 0.84, projections 2.06, scans
+  2.16). The dispatches it removes were a small part of that time; the products and the gates' exponentials are
+  the rest, and the kernel does the same amount of both.
