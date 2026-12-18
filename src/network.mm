@@ -634,6 +634,7 @@ void PufferNet::init(
     pso_mlp_fused_h64      = ctx.pso("sgm_mlp_fused_rollout_h64_f16");
     pso_mlp_fused_h128     = ctx.pso("sgm_mlp_fused_rollout_h128_f16");
     pso_mingru_fused_h32   = ctx.pso("mingru_fused_rollout_h32_f16");
+    pso_mingru_fused_fwd   = ctx.pso("mingru_fused_train_fwd_h32_f16");
 
     // 4. Orthogonal weight init + FP16 shadow sync
     init_weights_orthogonal(seed);
@@ -1755,6 +1756,37 @@ void PufferNet::encode_rollout_critic_ctde(
     }
 }
 
+// The training forward up to the heads as one dispatch (mingru_fused_train_fwd_h32_f16). Every tensor it reads or
+// writes but the weights and the done flags is in the activation arena, so one buffer binding covers them.
+void PufferNet::encode_fused_train_fwd(id<MTLComputeCommandEncoder> enc, const Tensor& mb_dones) const {
+    const auto halves = [](const Tensor& t) { return static_cast<uint32_t>(t.offset_bytes / sizeof(uint16_t)); };
+    FusedTrainFwdParams fp{};
+    fp.MB         = train_MB;
+    fp.T          = train_T;
+    fp.K          = enc_in_pad;
+    fp.num_layers = num_layers;
+    fp.w_enc_off  = static_cast<uint32_t>(W_enc.offset_bytes >> 2u);
+    fp.b_enc_off  = static_cast<uint32_t>(b_enc.offset_bytes >> 2u);
+    fp.obs_off    = halves(t_obs);
+    fp.enc_u_off  = halves(t_enc_u);
+    for (uint32_t l = 0; l <= num_layers; ++l) fp.x_off[l] = halves(t_layer_in[l]);
+    for (uint32_t l = 0; l < num_layers; ++l) {
+        fp.w_blk_off[l] = static_cast<uint32_t>(layers[l].W_blk.offset_bytes >> 2u);
+        fp.b_blk_off[l] = static_cast<uint32_t>(layers[l].b_blk.offset_bytes >> 2u);
+        fp.proj_off[l]  = halves(t_blk_proj[l]);
+        fp.mg_off[l]    = halves(t_mg_out[l]);
+        fp.h0_off[l]    = halves(t_h0[l]);
+    }
+    const uint32_t seqs_per_group = 64u / train_T;
+    [enc setBuffer:t_obs.buf             offset:0                     atIndex:0];
+    [enc setBuffer:weights_f16_arena.buf offset:0                     atIndex:1];
+    [enc setBuffer:weights_arena.buf     offset:0                     atIndex:2];
+    [enc setBuffer:mb_dones.buf          offset:mb_dones.offset_bytes atIndex:3];
+    [enc setBytes:&fp length:sizeof(fp) atIndex:4];
+    dispatch_groups(enc, pso_mingru_fused_fwd, (train_MB + seqs_per_group - 1u) / seqs_per_group, 256u);
+    ++fused_dispatches;
+}
+
 void PufferNet::encode_train_forward(
     id<MTLCommandBuffer> cmd,
     const Tensor& mb_dones
@@ -1872,16 +1904,22 @@ void PufferNet::encode_train_forward(
             dispatch_1d(enc, pso_ent_mha_fwd, N * (Dm >> 2u));
         }
 
-        const Tensor& enc_in_t = (conv.enabled() || entity.enabled()) ? t_enc_in : t_obs;
-        dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
-                               enc_in_t.buf, enc_in_t.offset_bytes,
-                               w_buf, active_weight_offset(W_enc),
-                               b_enc.buf, b_enc.offset_bytes,
-                               t_layer_in[0].buf, t_layer_in[0].offset_bytes,
-                               t_enc_u.buf, t_enc_u.offset_bytes,
-                               N, H, enc_in_pad, 1u);
+        // --fused-train-fwd: the encoder and every layer in one dispatch; the loop below then has nothing to do.
+        const bool fused_fwd = fused_train_fwd && can_fuse_train_fwd();
+        if (fused_fwd) encode_fused_train_fwd(enc, mb_dones);
 
-        for (uint32_t l = 0; l < num_layers; ++l) {
+        const Tensor& enc_in_t = (conv.enabled() || entity.enabled()) ? t_enc_in : t_obs;
+        if (!fused_fwd) {
+            dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
+                                   enc_in_t.buf, enc_in_t.offset_bytes,
+                                   w_buf, active_weight_offset(W_enc),
+                                   b_enc.buf, b_enc.offset_bytes,
+                                   t_layer_in[0].buf, t_layer_in[0].offset_bytes,
+                                   t_enc_u.buf, t_enc_u.offset_bytes,
+                                   N, H, enc_in_pad, 1u);
+        }
+
+        for (uint32_t l = 0; l < (fused_fwd ? 0u : num_layers); ++l) {
             if (is_mlp()) {
                 dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
                                        t_layer_in[l].buf, t_layer_in[l].offset_bytes,

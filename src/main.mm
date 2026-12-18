@@ -346,6 +346,7 @@ static void print_usage() {
         "  --init <mode>           orthogonal (default) | uniform (PufferLib: U(+-gain/sqrt(fan_in)), no bias)\n"
         "  --gae-recompute         Each minibatch's advantages from its own training forward (last step: 0)\n"
         "  --fused-rollout         The rollout's policy body as one dispatch (MinGRU, hidden 32); same results\n"
+        "  --fused-train-fwd       The training forward up to the heads as one dispatch (likewise); same results\n"
         "  --no-adv-norm           The loss takes raw advantages, not normalised per minibatch\n"
         "  --opt <name>            adamw (default) | muon (weight matrices on Muon, the rest on AdamW at --lr)\n"
         "  --muon-scope <scope>    all (default: every weight matrix, as PufferLib) | trunk (heads stay on AdamW)\n"

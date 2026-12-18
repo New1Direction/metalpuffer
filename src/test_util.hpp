@@ -62,5 +62,6 @@ bool test_muon_nonfinite(const MetalCtx& ctx);
 // tests_fused.mm
 bool test_fused_rollout(const MetalCtx& ctx);
 bool test_fused_flags(const MetalCtx& ctx);
+bool test_fused_train_fwd(const MetalCtx& ctx);
 
 }  // namespace mp

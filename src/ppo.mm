@@ -534,6 +534,15 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             nets[p].fused_rollout = true;
         }
     }
+    if (cfg.fused_train_fwd) {
+        for (uint32_t p = 0; p < num_pols; ++p) {
+            if (!nets[p].can_fuse_train_fwd()) {
+                std::fprintf(stderr, "[metalpuffer] %s\n", fused_train_fwd_shape_note().c_str());
+                return result;
+            }
+            nets[p].fused_train_fwd = true;
+        }
+    }
     if (cfg.init_mode == InitMode::Uniform) {
         for (uint32_t p = 0; p < num_pols; ++p) {
             if (!nets[p].init_weights_uniform(cfg.seed + static_cast<uint64_t>(p) * 1337ULL)) {

@@ -264,6 +264,25 @@ typedef struct {
     uint32_t b_blk_off[8];
 } FusedMinGRUParams;
 
+// mingru_fused_train_fwd_h32_f16 (shaders/fused.metal). Rows are time-major: row = t * MB + b. The *_off fields
+// count halves from the start of the activation arena, except the weights' (elements of their own arenas).
+typedef struct {
+    uint32_t MB;               // sequences in the minibatch
+    uint32_t T;                // steps per sequence: 8, 16, 32 or 64
+    uint32_t K;                // the observation row's length in halves
+    uint32_t num_layers;
+    uint32_t w_enc_off;
+    uint32_t b_enc_off;
+    uint32_t w_blk_off[8];
+    uint32_t b_blk_off[8];
+    uint32_t obs_off;
+    uint32_t enc_u_off;
+    uint32_t x_off[9];         // each layer's input; x_off[num_layers] is what the heads read
+    uint32_t proj_off[8];
+    uint32_t mg_off[8];
+    uint32_t h0_off[8];
+} FusedTrainFwdParams;
+
 typedef struct {
     uint32_t T;
     uint32_t B_total;

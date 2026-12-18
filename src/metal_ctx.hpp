@@ -330,6 +330,7 @@ struct EngineConfig {
     InitMode    init_mode          = InitMode::Orthogonal; // --init orthogonal|uniform
     bool        gae_recompute      = false; // --gae-recompute: each minibatch's advantages from its own forward
     bool        fused_rollout      = false; // --fused-rollout: the rollout's policy body as one dispatch
+    bool        fused_train_fwd    = false; // --fused-train-fwd: the training forward up to the heads, likewise
     OptKind     opt                = OptKind::AdamW;     // --opt adamw|muon
     MuonScope   muon_scope         = MuonScope::All;     // --muon-scope all|trunk
     float       muon_lr            = 0.015f;             // --muon-lr: PufferLib's default learning rate
@@ -739,7 +740,7 @@ struct MetalCtx {
         }
 
         const char* opt_kernels[] = {"muon_step", "adamw_masked_clip_step"};
-        const char* fused_kernels[] = {"mingru_fused_rollout_h32_f16"};
+        const char* fused_kernels[] = {"mingru_fused_rollout_h32_f16", "mingru_fused_train_fwd_h32_f16"};
 
         const char* env_kernels[] = {
             "copy_f32", "copy_f16",
@@ -1642,6 +1643,7 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_mlp_fused_h64      = nil;
     id<MTLComputePipelineState> pso_mlp_fused_h128     = nil;
     id<MTLComputePipelineState> pso_mingru_fused_h32   = nil;
+    id<MTLComputePipelineState> pso_mingru_fused_fwd   = nil;
 
     void init(
         const MetalCtx& ctx,
@@ -1666,6 +1668,7 @@ struct PufferNet {
     void init_weights_orthogonal(uint64_t seed);
     bool init_weights_uniform(uint64_t seed);
     bool muon_matrices(MuonScope scope, std::vector<MuonMat>* out) const;
+    void encode_fused_train_fwd(id<MTLComputeCommandEncoder> enc, const Tensor& mb_dones) const;
     void sync_weights_to_fp16(const MetalCtx& ctx) const;
     void encode_sync_weights_to_fp16(id<MTLComputeCommandEncoder> enc) const;
 
@@ -1708,6 +1711,13 @@ struct PufferNet {
     bool can_fuse_rollout() const {
         return use_fp16 && arch_type == ARCH_MINGRU && hidden_size == 32u && num_layers <= MAX_LAYERS &&
                !conv.enabled() && !entity.enabled() && (W_enc.shape[1] % 8u) == 0u;
+    }
+
+    // --fused-train-fwd: the training forward up to the heads as one dispatch (shaders/fused.metal).
+    bool fused_train_fwd = false;
+    mutable uint32_t fused_dispatches = 0;  // how many fused training kernels were encoded; read by the checks
+    bool can_fuse_train_fwd() const {
+        return can_fuse_rollout() && !mps_train && (train_T == 8u || train_T == 16u || train_T == 32u || train_T == 64u);
     }
 
     bool can_flash_ppo() const {

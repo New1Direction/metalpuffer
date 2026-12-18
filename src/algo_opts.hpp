@@ -48,22 +48,30 @@ inline bool v2_flags_supported(const EngineConfig& c, std::string* why) {
 }
 
 // False, with the reason, when a v2 speed option is set on a mode that does not implement it. The network's shape
-// is checked where the network exists (ppo.mm), with fused_rollout_shape_note().
+// is checked where the network exists (ppo.mm), with fused_rollout_shape_note() and fused_train_fwd_shape_note().
 inline bool v2_speed_flags_supported(const EngineConfig& c, std::string* why) {
-    if (!c.fused_rollout) return true;
+    if (!c.fused_rollout && !c.fused_train_fwd) return true;
     const char* mode = (c.algo == "td3")               ? "FastTD3 (--algo td3)"
                      : !c.bc_demo_path.empty()         ? "behaviour cloning (--bc)"
                      : c.eval_mode                     ? "evaluation (--eval)"
                      : c.backend == BackendType::CPU   ? "the CPU backend"
                                                        : nullptr;
     if (mode == nullptr) return true;
-    if (why != nullptr) *why = std::string("--fused-rollout applies to PPO training on the GPU only, not to ") + mode + ".";
+    if (why != nullptr) {
+        const char* flag = c.fused_rollout ? "--fused-rollout" : "--fused-train-fwd";
+        *why = std::string(flag) + " applies to PPO training on the GPU only, not to " + mode + ".";
+    }
     return false;
 }
 
 inline std::string fused_rollout_shape_note() {
     return "--fused-rollout is written for the MinGRU network of hidden size 32 in 16-bit floats with the plain "
            "encoder, not for other sizes, MLPs, conv or entity networks.";
+}
+
+inline std::string fused_train_fwd_shape_note() {
+    return "--fused-train-fwd is written for the MinGRU network of hidden size 32 in 16-bit floats with the plain "
+           "encoder and sequences of 8, 16, 32 or 64 steps (--bptt), trained by the Metal kernels, not by MPS.";
 }
 
 // The learning rate of iteration `it` of `total`. Linear decays to a 2% floor, as the engine always has. Cosine is
