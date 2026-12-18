@@ -45,6 +45,8 @@ The plan is `bench/v2/PLAN.md`, written before any run here. This file records e
 | L4-linear-schedule | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --no-adv-norm` | 5 (301–305) | 601.8 (429.3–707.8) | not scored | 5.42M | 3769–3769 MB | none | 40eeeb6 |
 | L6-adamw-lr0.03 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --lr 0.03 --lr-schedule cosine --no-adv-norm` | 5 (301–305) | 91.6 (49.3–145.6) | not scored | 5.63M | 3769–3769 MB | none | 40eeeb6 |
 | P1-gate | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1` | 30 (401–430) | 800.6 (727.2–851.4) | 798.9 (30 of 30) | 5.52M | 3497–3505 MB | none | 0ea03da |
+| Q1-quiet-base | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1` | 6 (301–306) | 823.1 (788.9–839.2) | not scored | 5.47M | 0–0 MB | none | 9f14d27 |
+| Q1-quiet-fused-rollout | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout` | 6 (301–306) | 823.1 (788.9–839.2) | not scored | 6.16M | 0–0 MB | none | 9f14d27 |
 | V1-init-uniform | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.869982362 --init uniform` | 5 (301–305) | 684.9 (592.9–807.3) | not scored | 1.69M | 3553–3553 MB | none | 40eeeb6 |
 | V2-momentum-0.95 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.95` | 5 (301–305) | 757.9 (677.8–819.1) | not scored | 5.46M | 3529–3545 MB | none | 40eeeb6 |
 | V3-bias-lr-0.03 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.869982362 --lr 0.03` | 5 (301–305) | 791.4 (677.4–840.1) | not scored | 5.44M | 3529–3529 MB | none | 40eeeb6 |
@@ -186,3 +188,39 @@ clip, the Muon scope and the init make no difference that 5 seeds can see.
   yet. Evaluator scores come from the checkpoint and are not affected.
 - **The default path is unchanged.** With none of the new flags the engine saves the same weights, byte for byte,
   as the frozen build: `bash bench/v2/identity.sh` prints `IDENTITY: PASS` after every engine change.
+
+## Phase 2: speed on the locked workload
+
+**Not finished.** The gate (30 runs of the final build on a quiet Mac after a reboot, with the learning check) has
+not run. This section records each step as it is measured.
+
+### Step 3: the rollout's policy body in one dispatch (`--fused-rollout`)
+
+The rollout's policy step was 1 + 2 × layers dispatches of 4,096 rows each, and their cost was the dispatches, not
+the arithmetic. One kernel (`shaders/fused.metal`) now runs the encoder and every MinGRU + highway layer for 64
+envs per threadgroup, with the layer inputs in threadgroup memory.
+
+- **Same arithmetic.** `./metalpuffer --test-algo` compares the kernel's output and recurrent state with the
+  unfused kernels bit for bit (`fused_rollout`). In the six pairs below each seed ends at the same training return
+  with and without the flag.
+- **Speed, measured on a quiet Mac just after a reboot:**
+
+| Row | Seeds | Steps/s, each run | Median | Swap in use |
+|---|---|---|---|---|
+| Q1-quiet-base (Phase 1's flags) | 301–306 | 5.485M, 5.445M, 5.469M, 5.467M, 5.465M, 5.469M | 5.47M | 0 MB |
+| Q1-quiet-fused-rollout (adds `--fused-rollout`) | 301–306 | 6.191M, 6.138M, 6.140M, 6.157M, 6.161M, 6.165M | 6.16M | 0 MB |
+
+- Paired by seed: +0.692M steps/s (+12.7%), 95% t interval +0.680M to +0.704M, bootstrap interval +0.681M to
+  +0.698M, sign-flip p = 0.031, the smallest value six pairs can give
+  (`python3 bench/v2/ablate.py compare --base Q1-quiet-base --option Q1-quiet-fused-rollout --metric sps`).
+- **How it was run.** `bench/v2/pair.sh Q1-quiet-base Q1-quiet-fused-rollout 301 306 -- --fused-rollout`: one seed
+  of the base row, then the same seed of the option row. Commit 9f14d27, built in a clean checkout.
+- **The machine.** Mac16,10 (M4, 4 performance and 6 efficiency cores, 16 GB), macOS 26.5.1 (25F80), on mains
+  power. The runs started 7 minutes after a reboot and took 2.5 minutes. Swap in use: 0 MB before every run and
+  after the last. Free memory: 86% before, 87% after. No thermal or performance warning was recorded. The Mac did
+  not sleep during any run. It was not idle: the one-minute load average was 3.5 before the first run and 1.7
+  after the last (indexing after the reboot, a browser and a terminal), and no other heavy job was running.
+- **What this figure is.** A measured reading of one step on a quiet Mac. It is not the gate's figure: the gate
+  measures the final build over 30 runs.
+- The first reading, before the reboot with 3.5 GB of swap in use, was 5.53–5.59M without the flag and 6.18–6.24M
+  with it (three interleaved runs each, exploratory, not recorded as rows).
