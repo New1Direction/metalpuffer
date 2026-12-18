@@ -53,6 +53,8 @@ The plan is `bench/v2/PLAN.md`, written before any run here. This file records e
 | S4a-fused-train-fwd | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout --fused-train-fwd` | 6 (301–306) | 822.6 (788.9–839.2) | not scored | 6.03M | 0–0 MB | none | 046d2cc |
 | S4a2-fused-rollout | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout` | 6 (301–306) | 822.8 (788.9–839.2) | not scored | 5.95M | 0–0 MB | none | 4d2a1f4 |
 | S4a2-fused-train-fwd | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout --fused-train-fwd` | 6 (301–306) | 823.1 (788.9–839.2) | not scored | 6.27M | 0–0 MB | none | 4d2a1f4 |
+| S4c-base | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout --fused-train-fwd --fused-train-bwd` | 6 (301–306) | 815.9 (763.5–840.8) | not scored | 6.95M | 0–0 MB | none | 191e8c2 |
+| S4c-fused-gather | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout --fused-train-fwd --fused-train-bwd --fused-gather` | 6 (301–306) | 815.9 (760.3–840.8) | not scored | 7.05M | 0–0 MB | none | 191e8c2 |
 | V1-init-uniform | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.869982362 --init uniform` | 5 (301–305) | 684.9 (592.9–807.3) | not scored | 1.69M | 3553–3553 MB | none | 40eeeb6 |
 | V2-momentum-0.95 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.95` | 5 (301–305) | 757.9 (677.8–819.1) | not scored | 5.46M | 3529–3545 MB | none | 40eeeb6 |
 | V3-bias-lr-0.03 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.869982362 --lr 0.03` | 5 (301–305) | 791.4 (677.4–840.1) | not scored | 5.44M | 3529–3529 MB | none | 40eeeb6 |
@@ -375,3 +377,44 @@ gain is less than half of what I estimated.
 - **Two probes that did not help.** Fewer, larger threadgroups: 7.69 ms with 64 and 8.28 ms with 32, against
   7.62 with 128. Taking the previous step's state from the neighbouring lane by a shuffle instead of loading it:
   10.72 ms; I do not know why, and it is not kept.
+
+### Step 4c: the fused forward gathers the observations (`--fused-gather`)
+
+Before each minibatch a kernel copied its observations out of the rollout's storage, one thread for every 4
+values: two million threads a minibatch, 0.72 ms of GPU time per iteration (of 0.83 ms for the whole gather). With
+the flag the fused forward reads each row's observation from the rollout's storage itself, through the minibatch's
+permutation, and writes the copy the encoder's backward pass reads. **Kept:** same bits, and faster.
+
+- **Same bits.** `./metalpuffer --test-algo` (`fused_gather`): 0 of 3,125,760 outputs and 0 of 532,800 gathered
+  observations differ from a plain gather followed by the same kernel. On each of the six seeds below the saved
+  checkpoint is the same file with and without the flag.
+- **Speed, exploratory** (commit 191e8c2; the cross-platform benchmark's scoring ran beside it on ten CPU
+  processes; swap 0 MB):
+
+| Row | Seeds | Steps/s, each run | Median |
+|---|---|---|---|
+| S4c-base (Phase 1's flags, `--fused-rollout --fused-train-fwd --fused-train-bwd`) | 301–306 | 7.038M, 7.022M, 6.934M, 6.971M, 6.638M, 6.545M | 6.95M |
+| S4c-fused-gather (adds `--fused-gather`) | 301–306 | 7.112M, 7.199M, 7.211M, 6.984M, 6.801M, 6.657M | 7.05M |
+
+- Paired by seed: +0.136M steps/s (+2.0%), 95% t interval +0.040M to +0.232M, bootstrap interval +0.073M to
+  +0.206M, sign-flip p = 0.031
+  (`python3 bench/v2/ablate.py compare --base S4c-base --option S4c-fused-gather --metric sps`). Run with
+  `bench/v2/pair.sh S4c-base S4c-fused-gather 301 306 --save -- --fused-rollout --fused-train-fwd
+  --fused-train-bwd -- --fused-rollout --fused-train-fwd --fused-train-bwd --fused-gather`.
+- **Less than the ceiling.** With the gather of observations skipped and nothing in its place (the run then learns
+  nothing; four pairs, exploratory) the engine was 3.6% faster. The flag gets 2.0% because the forward takes the
+  work on: `MP_PROFILE_KERNELS` (exploratory) gives 0.83 to 0.11 ms for the gather and 3.67 to 3.90 ms for the
+  forward.
+- **How the loads are written matters more than how many there are.** The first version of the flag made the
+  forward 0.42 ms slower (3.96 to 4.38 ms). Its store to device memory sat between the two loads of each thread,
+  and each load computed its row's address with two integer divisions. With each row's address computed once per
+  tile and both loads ahead of the stores, the forward with the flag takes 3.90 ms, and without the flag it went
+  from 3.87 to 3.67 ms. That second change is in the kernel `--fused-train-fwd` already used: its check still
+  finds no differing value, and the base row above saves the same checkpoint as `L4b-fused-bwd` (the build before
+  it) on all six seeds.
+- **Leads the probes ruled out** (exploratory, one or two profiled runs each, in a copy of the sources). I had
+  taken memory traffic for the forward's main cost; it is not. The forward without any of its stores to device
+  memory: 3.39 ms against 3.89. The forward reading its weights from device memory instead of copying them into
+  threadgroup memory for each tile: 3.89 and 3.93 ms against 3.86. The backward the same way: 7.71 and 7.90 ms
+  against 7.60 to 8.03. The backward without its carry loop: 7.78 ms. The backward with 32-bit row offsets:
+  7.59 ms against 7.60 to 7.92.
