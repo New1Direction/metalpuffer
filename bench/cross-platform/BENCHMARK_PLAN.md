@@ -742,5 +742,7 @@ amendment applies to a session whose checkpoint times were lost, which is `cuda-
     its file times are used, which is right for the Metal session.
   - The archive stage writes every file's modification time beside its checksum, and `verify.py` checks both after a
     copy.
-  - The analysis treats a run whose checkpoint times are all whole seconds as one whose times were lost. It
-    reconstructs them as above instead of stopping, and drops no checkpoint.
+  - A session whose checkpoint times were lost says so in `times_lost.json`, in its directory. The analysis then
+    reconstructs its times as above, after checking that every checkpoint time in it is a whole second. It drops no
+    checkpoint. It stops, and says how to declare the loss, on a session that does not say so and holds a
+    checkpoint timed before its run's launch.

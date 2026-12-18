@@ -74,6 +74,10 @@ FLAGGED_LABEL = ("sensitivity analysis (amendments 6 and 7): the Metal throughpu
 PACKAGE_KEYS = ("package_energy_j", "package_j_per_m_steps", "mean_package_w")
 Row = tuple[str, str, str]
 PENDING = {"status": "pending", "reason": "this platform has not run yet"}
+RULE_EXIT = 3  # amendment 11's decision rule: a conclusion differs between the two bounds of the reconstructed times
+STARTUP_KEY = "startup_s"
+LOST_STARTUP = ("not measurable: the checkpoint file times were lost (amendment 11); between 0 and the time outside "
+                "the engine's clock")
 
 
 def _tracks(session: Path) -> dict:
@@ -174,7 +178,7 @@ def _without(flagged: set[str], side: dict, loaded: dict[str, list[runs.Run]], n
     comparison = comparisons.cross_engine(kept, loaded["pufferlib"], n_boot, seed)
     if comparison["status"] == "calculated":
         comparison = {k: comparison[k] for k in ("status", "a", "b", "throughput", "time_to_threshold")}
-    arms = {kind: {k: arm[k] for k in ("n", "completed", "rates", "thresholds", "secondary_time")}
+    arms = {kind: {k: arm[k] for k in ("n", "completed", "rates", "thresholds", "secondary_time", "engine_time")}
             for kind, arm in comparisons.describe_engine(kept, n_boot, seed).items()}
     return {"label": FLAGGED_LABEL, "n_kept": len(kept), "arms": arms,
             "timing": _by_kind(side["per_run_timing"], kept, lambda k: k not in TIMING_DETAIL),
@@ -212,6 +216,11 @@ def strict(value: object) -> object:
 
 def _rate(x: float) -> str:
     return f"{x / 1e6:.2f}M"
+
+
+def _secs(x: float) -> str:
+    """Seconds to three significant figures: PufferLib's times on the RTX 5090 are below 1 s."""
+    return f"{x:.3g} s"
 
 
 def _num(x: float) -> str:
@@ -261,18 +270,67 @@ def _rate_rows(prefix: str, arm: dict, suffix: str = "") -> list[Row]:
             if (row := _described(f"{prefix}: {metric}{suffix}", summary, _rate, "without it"))]
 
 
+def _bounds_rows(prefix: str, arm: dict, note: str, suffix: str) -> list[Row]:
+    """Amendment 11, for an arm whose file times were lost: each threshold's success count and the two bounds of its
+    Kaplan-Meier median time from launch."""
+    rows = []
+    for lower, upper in zip(arm["thresholds"], arm["reconstructed"]["upper"], strict=True):
+        lo, hi = lower["km_median"]["median"], upper["km_median"]["median"]
+        median = "not reached" if lo is None or hi is None else f"between {_secs(lo)} and {_secs(hi)}"
+        rows.append((f"{prefix}: reached {lower['threshold']:g}, Kaplan-Meier median time from launch, reconstructed "
+                     f"(amendment 11){suffix}", f"{lower['reached']}/{lower['n']}, median {median}{note}", "calculated"))
+    return rows
+
+
+def _engine_clock_rows(prefix: str, arm: dict, note: str, suffix: str) -> list[Row]:
+    """Amendment 11: each threshold's success count and Kaplan-Meier median time on the engine's clock."""
+    timed = arm.get("engine_time") or {"thresholds": [], "missing": 0}
+    without = f", {timed['missing']} without an engine clock" if timed["missing"] else ""
+    rows = []
+    for t in timed["thresholds"]:
+        median = t["km_median"]["median"]
+        rows.append((f"{prefix}: reached {t['threshold']:g}, Kaplan-Meier median engine-clock time{suffix}",
+                     f"{t['reached']}/{t['n']}, median {'not reached' if median is None else _secs(median)}"
+                     f"{without}{note}", "calculated"))
+    return rows
+
+
 def _threshold_rows(prefix: str, arm: dict, note: str, suffix: str = "") -> list[Row]:
     """Each threshold's success count and Kaplan-Meier median from launch, then section 5's secondary time to each
-    primary threshold, from the zero of the engine's clock."""
+    primary threshold, from the zero of the engine's clock, then the time on the engine's clock (amendment 11). An
+    arm whose file times were lost has two bounds from launch instead of a median."""
     secondary = arm.get("secondary_time") or {"thresholds": [], "missing": 0}
-    rows = []
-    for t, since in [(t, "") for t in arm["thresholds"]] + [(t, " from the engine's clock")
-                                                            for t in secondary["thresholds"]]:
+    lost = arm.get("reconstructed") is not None
+    rows = _bounds_rows(prefix, arm, note, suffix) if lost else []
+    for t, since in [(t, "") for t in arm["thresholds"] if not lost] + [(t, " from the engine's clock")
+                                                                        for t in secondary["thresholds"]]:
         median = t["km_median"]["median"]
         without = f", {secondary['missing']} without a startup time" if since and secondary["missing"] else ""
         rows.append((f"{prefix}: reached {t['threshold']:g}, Kaplan-Meier median time{since}{suffix}",
                      f"{t['reached']}/{t['n']}, median {'not reached' if median is None else f'{median:.1f} s'}"
                      f"{without}{note}", "calculated"))
+    return rows + _engine_clock_rows(prefix, arm, note, suffix)
+
+
+def _reconstruction_rows(prefix: str, rebuilt: dict) -> list[Row]:
+    """Amendment 11's check of an arm's reconstruction against the whole seconds that survived: how many runs fit,
+    how far apart the bounds are, and the offset windows by where in the run the file second first changes."""
+    bad = rebuilt["inconsistent"]
+    upper, width = rebuilt["offset_upper_s"], rebuilt["window_width_s"]
+    rows = [(f"{prefix}: runs whose whole-second file times fit the reconstruction (amendment 11)",
+             f"{rebuilt['runs'] - len(bad)}/{rebuilt['runs']}" + (f" (not {', '.join(bad)})" if bad else ""),
+             "calculated"),
+            (f"{prefix}: distance between the two bounds, the time outside the engine's clock (amendment 11)",
+             f"median {_secs(upper['median'])}, min {_secs(upper['min'])}, max {_secs(upper['max'])}", "calculated"),
+            (f"{prefix}: width of the offset window that the whole seconds allow (amendment 11)",
+             f"median {_secs(width['median'])}, min {_secs(width['min'])}, max {_secs(width['max'])}, "
+             f"{rebuilt['with_a_second_change']}/{rebuilt['runs']} runs with a change of second", "calculated")]
+    for third in rebuilt["by_second_change"]:
+        mid = third["window_mid_s"]
+        rows.append((f"{prefix}: middle of the offset window, runs whose file second first changes in third "
+                     f"{third['third_of_budget']} of the budget (amendment 11)",
+                     f"median {_secs(mid['median'])}, min {_secs(mid['min'])}, max {_secs(mid['max'])}, "
+                     f"n = {mid['n']}" if mid else "no runs", "calculated"))
     return rows
 
 
@@ -326,12 +384,19 @@ def _engine_rows(analysis: dict, engine: str, marks: dict[str, str]) -> list[Row
                                  f"evaluator; descriptive)", arm["train_return_end"], _num, "without it"):
             rows.append(trained)
         rows += _threshold_rows(f"{name}, {kind}", arm, note)
+        if arm.get("reconstructed") is not None:
+            rows += _reconstruction_rows(f"{name}, {kind}", arm["reconstructed"])
         if kind in comparisons.ARMS:
             rows += _native_rows(f"{name}, {kind}", arm.get("native"))
     for kind, summary in side["resources"].items():
         rows += _summary_rows(f"{name}, {kind}", summary, RESOURCE_ROWS)
     for kind, summary in side.get("timing", {}).items():
-        rows += _summary_rows(f"{name}, {kind}", summary, _timing_specs(engine))
+        lost = side["arms"][kind].get("reconstructed") is not None
+        specs = [spec for spec in _timing_specs(engine) if not (lost and spec[0] == STARTUP_KEY)]
+        rows += _summary_rows(f"{name}, {kind}", summary, specs)
+        if lost:
+            what = next(spec[1] for spec in _timing_specs(engine) if spec[0] == STARTUP_KEY)
+            rows.append((f"{name}, {kind}: {what}", LOST_STARTUP, "calculated"))
     sustained = side.get("sustained")
     if sustained and sustained["last_over_first"] is not None:
         rows.append((f"{name}: sustained block, last run's rate over the first's",
@@ -354,6 +419,44 @@ def _throughput_rows(throughput: dict, p_text: PText, suffix: str = "") -> list[
     return rows
 
 
+def _tau(x: float) -> str:
+    return f"{x:.1f}" if x >= 10.0 else f"{x:.2f}"
+
+
+def _clock_suffix(comparison: dict) -> str:
+    """What follows a time-to-threshold comparison's name when it is on the engine's clock (amendment 11)."""
+    return ", engine clock (amendment 11)" if comparison.get("time_basis") == comparisons.ENGINE else ""
+
+
+def _unadjusted(name: str, test: dict) -> str:
+    return f"{_p(test)} unadjusted"
+
+
+def _launch_rows(launch: dict | None, note: str) -> list[Row]:
+    """Amendment 11's sensitivity analysis: launch to threshold compared with each bound of PufferLib's
+    reconstructed times, then the decision rule's result."""
+    if launch is None:
+        return []
+    which = {"lower": "lower bound, which favours PufferLib", "upper": "upper bound"}
+    rows = [row for bound, text in which.items()
+            for row in _rmst_rows(launch[bound], _unadjusted, note,
+                                  f", launch to threshold with PufferLib's times at their {text} (amendment 11)")]
+    changes, checked = _changes(launch), sum(len(c) - 2 for c in launch["conclusions"]["lower"])
+    return [*rows, ("Amendment 11's decision rule: conclusions that differ between the two bounds",
+                    "; ".join(changes) if changes else f"none of the {checked} checked", "calculated")]
+
+
+def _changes(launch: dict | None) -> list[str]:
+    return [f"{c['arm']} T={c['threshold']:g}: {c['conclusion']} is {c['lower']} at the lower bound and {c['upper']} "
+            "at the upper" for c in (launch or {"check": {"changed": []}})["check"]["changed"]]
+
+
+def rule_changes(analysis: dict) -> list[str]:
+    """Amendment 11's decision rule: one line for each conclusion of the comparison that differs between the two
+    bounds of the reconstructed times. With any, the comparison is not to be reported."""
+    return _changes(analysis["comparison"].get("launch_to_threshold"))
+
+
 def _rmst_rows(time_to_threshold: dict, p_text: PText, note: str, suffix: str = "") -> list[Row]:
     rows = []
     for arm, by_t in time_to_threshold.items():
@@ -362,7 +465,7 @@ def _rmst_rows(time_to_threshold: dict, p_text: PText, note: str, suffix: str = 
             continue
         for t, c in by_t.items():
             r = c["rmst"]
-            rows.append((f"{arm} T={t:g}: RMST MetalPuffer - PufferLib up to {r['tau']:.1f} s{suffix}",
+            rows.append((f"{arm} T={t:g}: RMST MetalPuffer - PufferLib up to {_tau(r['tau'])} s{suffix}",
                          f"{r['diff']:+.2f} s {_interval(r['diff_ci95'], lambda x: f'{x:+.2f}')}, log-rank "
                          f"{p_text(f'{arm} T={t:g} (log-rank)', c['logrank'])}{note}", "calculated"))
     return rows
@@ -403,7 +506,8 @@ def _comparison_rows(analysis: dict, marks: dict[str, str]) -> list[Row]:
         return f"{_p(test)}, {_holm(analysis, name)}"
 
     return [*_throughput_rows(comparison["throughput"], holm),
-            *_rmst_rows(comparison["time_to_threshold"], holm, note), *_final_rows(analysis, note),
+            *_rmst_rows(comparison["time_to_threshold"], holm, note, _clock_suffix(comparison)),
+            *_launch_rows(comparison.get("launch_to_threshold"), note), *_final_rows(analysis, note),
             *_native_comparison_rows(comparison.get("native_final_score"))]
 
 
@@ -427,15 +531,16 @@ def _flagged_rows(analysis: dict, marks: dict[str, str]) -> list[Row]:
     if comparison["status"] == "pending":
         return [*rows, (f"MetalPuffer against PufferLib{suffix}: every comparison", "pending", "pending")]
 
-    def unadjusted(name: str, test: dict) -> str:
-        return f"{_p(test)} unadjusted"
-
-    return [*rows, *_throughput_rows(comparison["throughput"], unadjusted, suffix),
-            *_rmst_rows(comparison["time_to_threshold"], unadjusted, "".join(marks.values()), suffix)]
+    return [*rows, *_throughput_rows(comparison["throughput"], _unadjusted, suffix),
+            *_rmst_rows(comparison["time_to_threshold"], _unadjusted, "".join(marks.values()),
+                        _clock_suffix(comparison) + suffix)]
 
 
 def summary_markdown(analysis: dict) -> str:
-    lines = ["# Confirmatory results", "",
+    changes = rule_changes(analysis)
+    stop = [f"**Not to be reported (BENCHMARK_PLAN.md amendment 11): {len(changes)} conclusions differ between the "
+            "two bounds of PufferLib's reconstructed times. They are listed in the decision rule's row.**", ""]
+    lines = ["# Confirmatory results", "", *(stop if changes else []),
              "Generated by compare.py from analysis.json. Each row is one result with its label.", "",
              "| Metric | Value | Label |", "| --- | --- | --- |"]
     marks = _native_marks(analysis)
@@ -445,7 +550,7 @@ def summary_markdown(analysis: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--metal", type=Path, help="the Metal confirmatory session directory")
     parser.add_argument("--cuda", type=Path, help="the CUDA session's confirmatory directory")
@@ -456,12 +561,17 @@ def main() -> int:
     parser.add_argument("--charts", type=Path, help="also draw the report's charts into this directory")
     parser.add_argument("--metal-sizes", type=Path, help="the Metal size-sweep session (amendment 4), for --charts")
     parser.add_argument("--cuda-sizes", type=Path, help="the CUDA session's sizes directory, for --charts")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     analysis = analyse(args.metal, args.cuda, args.n_boot, args.seed, args.metal_power)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "analysis.json").write_text(json.dumps(strict(analysis), indent=1, allow_nan=False) + "\n")
     (args.out / "summary.md").write_text(summary_markdown(analysis))
     print(f"wrote {args.out / 'analysis.json'} and {args.out / 'summary.md'}")
+    changes = rule_changes(analysis)
+    if changes:
+        print("amendment 11's decision rule: the comparison is not to be reported, because these conclusions differ "
+              "between the two bounds of the reconstructed times:\n  " + "\n  ".join(changes), file=sys.stderr)
+        return RULE_EXIT
     if args.charts is not None:
         written = draw_charts(args.metal, args.cuda, analysis, args.charts, args.metal_sizes, args.cuda_sizes)
         print(f"wrote {len(written) // 2} charts to {args.charts}")
