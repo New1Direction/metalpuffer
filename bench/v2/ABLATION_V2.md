@@ -49,6 +49,8 @@ The plan is `bench/v2/PLAN.md`, written before any run here. This file records e
 | Q1-quiet-fused-rollout | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout` | 6 (301–306) | 823.1 (788.9–839.2) | not scored | 6.16M | 0–0 MB | none | 9f14d27 |
 | S4a-fused-rollout | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout` | 6 (301–306) | 821.5 (787.2–835.9) | not scored | 5.72M | 0–0 MB | none | 046d2cc |
 | S4a-fused-train-fwd | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout --fused-train-fwd` | 6 (301–306) | 822.6 (788.9–839.2) | not scored | 6.03M | 0–0 MB | none | 046d2cc |
+| S4a2-fused-rollout | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout` | 6 (301–306) | 822.8 (788.9–839.2) | not scored | 5.95M | 0–0 MB | none | 4d2a1f4 |
+| S4a2-fused-train-fwd | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 --lr-schedule cosine --no-adv-norm --lr 0.1 --fused-rollout --fused-train-fwd` | 6 (301–306) | 823.1 (788.9–839.2) | not scored | 6.27M | 0–0 MB | none | 4d2a1f4 |
 | V1-init-uniform | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.869982362 --init uniform` | 5 (301–305) | 684.9 (592.9–807.3) | not scored | 1.69M | 3553–3553 MB | none | 40eeeb6 |
 | V2-momentum-0.95 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.95` | 5 (301–305) | 757.9 (677.8–819.1) | not scored | 5.46M | 3529–3545 MB | none | 40eeeb6 |
 | V3-bias-lr-0.03 | `--clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute --opt muon --muon-lr 0.0627130643 --lr-schedule cosine --no-adv-norm --muon-momentum 0.869982362 --lr 0.03` | 5 (301–305) | 791.4 (677.4–840.1) | not scored | 5.44M | 3529–3529 MB | none | 40eeeb6 |
@@ -261,3 +263,28 @@ threadgroup and writes what the backward pass reads. **Kept:** same bits, and fa
   iteration, against 5.06 ms for the three groups of kernels it replaces (encoder 0.84, projections 2.06, scans
   2.16). The dispatches it removes were a small part of that time; the products and the gates' exponentials are
   the rest, and the kernel does the same amount of both.
+
+**The scan, second version (commit 4d2a1f4).** Timing the kernel with parts removed showed where its 4.1 ms went
+(exploratory): 2.7 ms without the scan, and almost nothing for the exponentials. The scan cost 1.3 ms because it
+walked each sequence's steps across SIMD lanes: every thread ran 128 shuffle-and-select steps per layer to advance
+the 4 it owned. Now each thread leaves its row's gate inputs in threadgroup memory, and one thread per sequence and
+pair of columns runs the unfused kernel's loop over them.
+
+- **Same bits again**, by the same check, and each of the six seeds below saves the same checkpoint with and
+  without the flag. The sigmoid and the tanh have to be computed inside the loop over time, as the unfused kernel
+  does: computed ahead of it, 1,119 of 3.1 million values land one half-float step away. That variant was
+  0.13 ms faster (3.72 ms against 3.85 ms) and was not kept.
+- **Speed, exploratory** (the scoring job beside it; swap 0 MB):
+
+| Row | Seeds | Steps/s, each run | Median |
+|---|---|---|---|
+| S4a2-fused-rollout (Phase 1's flags and `--fused-rollout`) | 301–306 | 6.074M, 5.944M, 5.955M, 5.941M, 5.941M, 5.950M | 5.95M |
+| S4a2-fused-train-fwd (adds `--fused-train-fwd`) | 301–306 | 6.301M, 6.271M, 6.267M, 6.265M, 6.267M, 6.286M | 6.27M |
+
+- Paired by seed: +0.309M steps/s (+5.2%), 95% t interval +0.266M to +0.352M, bootstrap interval +0.258M to
+  +0.327M, sign-flip p = 0.031. The kernel takes 3.85 ms of GPU time per iteration, against 4.1 ms for the first
+  version and 5.06 ms unfused.
+- **What is left in the kernel.** About 1.1 ms is still the scan: its loop over time is serial, and while one
+  SIMD group runs it the threadgroup's other seven wait. A scan that combines steps in parallel (the state
+  update is a chain of affine maps) would remove most of that, but it rounds differently from the sequential
+  update, so it would need the learning check instead of identical checkpoints. Not tried yet.
