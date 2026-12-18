@@ -178,6 +178,18 @@ class FigureTest(unittest.TestCase):
         self.assertIn("no runs in this arm", words)  # Track A and tuned: MetalPuffer ran, but not these arms
         self.assertIn(charts.PENDING, words)  # PufferLib: nothing ran
 
+    def test_final_only_track_a_is_a_score_but_not_a_learning_curve(self) -> None:
+        groups = metal_only()
+        groups["metalpuffer"]["track_a"] = [make_run("metal", [], kind="track_a")]
+        cuda = make_run("cuda", [], kind="track_a", engine="pufferlib", final=780.0)
+        groups["pufferlib"]["track_a"] = [
+            dataclasses.replace(cuda, checkpoints=(Checkpoint(10_000_000, LAUNCH, True, 750.0),), times_lost=True)]
+        for chart in (charts.return_chart(groups, "steps"), charts.return_chart(groups, "time"),
+                      charts.reach_chart(groups)):
+            self.assertEqual({row[1] for row in chart.rows}, {"defaults", "tuned"})
+            self.assertNotIn("Track A: matched", " ".join(texts(chart.svg)))
+        self.assertIn("Track A: matched", texts(charts.speed_quality_chart(groups).svg))
+
     def test_learning_curves_are_clipped_to_their_panels(self) -> None:
         chart = charts.return_chart(metal_only(), "steps")
         root = ET.fromstring(chart.svg)

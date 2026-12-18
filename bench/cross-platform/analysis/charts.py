@@ -177,7 +177,10 @@ def engine_keys(groups: Groups, key: str) -> list[tuple[str, str, str]]:
 
 def _arms_with_runs(groups: Groups, need_checkpoints: bool = False) -> list[tuple[str, str]]:
     def present(arm: str) -> bool:
-        return any(r.checkpoints or not need_checkpoints for e in ENGINES for r in groups.get(e.key, {}).get(arm, []))
+        # Track A disables periodic saves. PufferLib still writes one final policy, which supports a
+        # final-score point but gives no trajectory. Keep single-checkpoint learning runs in Track C.
+        minimum = (2 if arm == "track_a" else 1) if need_checkpoints else 0
+        return any(len(r.checkpoints) >= minimum for e in ENGINES for r in groups.get(e.key, {}).get(arm, []))
     return [a for a in ARMS if present(a[0])] or [a for a in ARMS if a[0] != "track_a"]
 
 
