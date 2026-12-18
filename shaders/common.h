@@ -292,6 +292,8 @@ typedef struct {
     uint32_t h0_off[8];
     uint32_t gather;           // --fused-gather: 1 = each row's observation comes from the rollout's storage
     uint32_t src_envs;         //   its environments per step: the row of step t, environment e is t * src_envs + e
+    uint32_t store_gates;      // --fused-scan: 1 = proj_off receives post-activation (z, h_tilde, g) in half
+    uint32_t pad0;
 } FusedTrainFwdParams;
 
 // mingru_fused_train_bwd_h32_f16 (shaders/fused.metal): one MinGRU + highway layer's backward pass. Offsets as in
@@ -314,6 +316,34 @@ typedef struct {
     uint32_t out_off;          // gradient of the layer's input (or of the encoder's pre-activation) [N, 32]
     uint32_t d_proj_off;       // [N, 96], written when keep_d_proj is 1
 } FusedTrainBwdParams;
+
+// mingru_fast_train_bwd_layer_h32_f16 (shaders/fused.metal): low-VGPR 15 KB-SRAM (2 TGs/core on M4) transcendental-free
+// backward kernel operating on tile-contiguous [tiles, 64, C] internal activations.
+typedef struct {
+    uint32_t MB;
+    uint32_t T;
+    uint32_t groups;
+    uint32_t tiles_per_group;
+    uint32_t dy_time_major;    // 1 on top layer L-1 (reads time-major t_d_cur), 0 on lower layers (tile-contiguous)
+    uint32_t to_encoder;       // 1 on layer 0 (applies encoder SiLU' and writes time-major t_d_enc_u)
+    uint32_t w_blk_off;
+    uint32_t b_enc_off;
+    uint32_t dy_off;
+    uint32_t x_off;
+    uint32_t mg_off;
+    uint32_t proj_off;
+    uint32_t h0_off;
+    uint32_t enc_u_off;
+    uint32_t out_off;
+} FusedTrainBwdFastParams;
+
+typedef struct {
+    uint32_t num_layers;
+    uint32_t groups;
+    float    scale;
+    uint32_t d_w_off[8];       // float offsets in grads_arena
+    uint32_t d_b_off[8];       // float offsets in grads_arena
+} FusedBwdReduceAllParams;
 
 typedef struct {
     uint32_t T;

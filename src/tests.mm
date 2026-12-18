@@ -520,7 +520,7 @@ static GradCheckRow check_tensor_fd(
 
 // The network a gradient check runs on. Matched is the shape the fused training kernels are written for (hidden
 // size 32, sequences of 16 steps; 5 sequences leave their second 64-row tile part empty), with or without them.
-enum class GradNet { Small, Matched, MatchedFused };
+enum class GradNet { Small, Matched, MatchedFused, MatchedFastScan };
 
 static bool run_single_gradcheck(
     const MetalCtx& ctx,
@@ -558,13 +558,15 @@ static bool run_single_gradcheck(
 
     PufferNet net;
     net.init(ctx, obs_dim, H, L, act_spec, 0u, T, B, 2026ULL, use_fp16, !use_fp16, conv_spec, use_symlog, critic_obs_dim, arch_type, false, entity_spec);
-    const bool fused = (net_kind == GradNet::MatchedFused);
-    if (fused && !net.can_fuse_train_bwd()) {
+    const bool fused     = (net_kind == GradNet::MatchedFused);
+    const bool fast_scan = (net_kind == GradNet::MatchedFastScan);
+    if ((fused && !net.can_fuse_train_bwd()) || (fast_scan && !net.can_fuse_fast_scan())) {
         std::printf("Result [%s]: FAIL (this network cannot use the fused training kernels)\n", label);
         return false;
     }
-    net.fused_train_fwd = fused;
-    net.fused_train_bwd = fused;
+    net.fused_train_fwd = fused || fast_scan;
+    net.fused_train_bwd = fused || fast_scan;
+    net.fused_scan      = fast_scan;
 
     Arena aux;
     Tensor t_obs_f32, t_cobs_f32, t_h0_f32, t_act, t_masks, t_old_lp, t_old_val, t_dones, t_adv, t_ret;
@@ -2248,6 +2250,7 @@ int run_grad_tests(const MetalCtx& ctx) {
     ok &= run_single_gradcheck(ctx, "entity_self_attn(4,4x4,h2)",ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, tiny_sa);
     ok &= run_single_gradcheck(ctx, "matched(L=3,H=32)",         ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, EntitySpec{}, GradNet::Matched);
     ok &= run_single_gradcheck(ctx, "matched(L=3,H=32)+fused",   ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, EntitySpec{}, GradNet::MatchedFused);
+    ok &= run_single_gradcheck(ctx, "matched(L=3,H=32)+fastscan",ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, EntitySpec{}, GradNet::MatchedFastScan);
 
     std::printf("\n=== ALL GRADCHECKS (28/28 + SGM + SRAM ROLLOUT + FLASHPPO + ENTITY+SA INVARIANCE): %s ===\n\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;

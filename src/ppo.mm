@@ -552,6 +552,15 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             nets[p].fused_train_bwd = true;
         }
     }
+    if (cfg.fused_scan) {
+        for (uint32_t p = 0; p < num_pols; ++p) {
+            if (!nets[p].can_fuse_fast_scan()) {
+                std::fprintf(stderr, "[metalpuffer] %s\n", fused_train_shape_note("--fused-scan").c_str());
+                return result;
+            }
+            nets[p].fused_scan = true;
+        }
+    }
     if (cfg.init_mode == InitMode::Uniform) {
         for (uint32_t p = 0; p < num_pols; ++p) {
             if (!nets[p].init_weights_uniform(cfg.seed + static_cast<uint64_t>(p) * 1337ULL)) {
@@ -577,7 +586,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     const bool use_rms = cfg.use_obs_rms || net.has_obs_rms;
     if (cfg.fused_gather) {
         const bool plain_copy = gpu_obs_f16 && !use_rms && net.enc_in_pad == obs_dim_pad;
-        if (!cfg.fused_train_fwd || !plain_copy || self_play || multi_pol || !cfg.kl_ref_path.empty()) {
+        if (!(cfg.fused_train_fwd || cfg.fused_scan) || !plain_copy || self_play || multi_pol || !cfg.kl_ref_path.empty()) {
             std::fprintf(stderr, "[metalpuffer] %s\n", fused_gather_note().c_str());
             return result;
         }
@@ -593,6 +602,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     if (self_play) {
         for (uint32_t k = 0; k < (sp_pipelined ? 2u : 1u); ++k) {
             opp_nets[k].init(ctx, obs_dim, H, L, act_spec, B_half, 0u, 0u, cfg.seed + 999ULL, use_fp16, false, conv_spec, net.use_symlog, c_obs_dim, cfg.arch_type, true, entity_spec);
+            if (cfg.fused_rollout && opp_nets[k].can_fuse_rollout()) opp_nets[k].fused_rollout = true;
         }
         sp_pool.init(cfg.sp_pool_size, net.weights_arena.total_bytes, obs_dim);
     }

@@ -610,4 +610,58 @@ bool test_fused_rollout_sample(const MetalCtx& ctx) {
     return report("fused_rollout_sample", ok, detail);
 }
 
+// --fused-scan: 256-thread parallel affine forward + 4-layer transcendental-free persistent backward compared against
+// the unfused forward and backward across T = 8, 16, 32 and 64.
+bool test_fused_fast_scan(const MetalCtx& ctx) {
+    double worst_fwd_rel = 0.0, worst_bwd_rel = 0.0;
+    std::string worst_name;
+    uint32_t worst_T = 0u;
+    bool ran = true;
+    for (const uint32_t T : {8u, 16u, 32u, 64u}) {
+        TrainFwdCase c_ref(ctx, T, kTrainFwdSeqs, kBwdLayers);
+        TrainFwdCase c_fast(ctx, T, kTrainFwdSeqs, kBwdLayers);
+        if (!c_fast.net.can_fuse_fast_scan()) return report("fused_fast_scan", false, "cannot fuse fast scan");
+
+        c_ref.forward(ctx, false);
+        c_ref.fill_head_gradients();
+        const BwdOut b_ref = c_ref.backward(ctx, false);
+
+        c_fast.net.fused_scan = true;
+        const uint32_t before = c_fast.net.fused_dispatches;
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+            c_fast.net.encode_train_forward(cmd, c_fast.dones);
+            [cmd commit];
+            [cmd waitUntilCompleted];
+        }
+        c_fast.fill_head_gradients();
+        const BwdOut b_fast = c_fast.backward(ctx, true);
+        ran = ran && (c_fast.net.fused_dispatches == before + 2u);
+
+        const size_t n_out = TrainFwdCase::halves(c_ref.net.t_layer_in[kBwdLayers]);
+        const Diff df = compare(reinterpret_cast<const half_t*>(c_ref.net.t_layer_in[kBwdLayers].host_ptr),
+                                reinterpret_cast<const half_t*>(c_fast.net.t_layer_in[kBwdLayers].host_ptr), n_out);
+        worst_fwd_rel = std::max(worst_fwd_rel, df.worst / std::max(1e-6, df.largest));
+
+        for (size_t i = 0; i < b_ref.tensors.size(); ++i) {
+            double max_err = 0.0, max_mag = 0.0;
+            for (size_t k = 0; k < b_ref.tensors[i].size(); ++k) {
+                const double a = b_ref.tensors[i][k], b = b_fast.tensors[i][k];
+                max_err = std::max(max_err, std::fabs(a - b));
+                max_mag = std::max(max_mag, std::fabs(a));
+            }
+            const double rel = max_err / std::max(1e-6, max_mag);
+            if (rel > worst_bwd_rel) {
+                worst_bwd_rel = rel;
+                worst_name = b_ref.names[i];
+                worst_T = T;
+            }
+        }
+    }
+    char detail[220];
+    std::snprintf(detail, sizeof(detail), "T 8..64: fwd rel %.2e, bwd worst %.2e (%s at T=%u); fast kernels %s",
+                  worst_fwd_rel, worst_bwd_rel, worst_name.c_str(), worst_T, ran ? "ran" : "DID NOT RUN");
+    return report("fused_fast_scan", ran && worst_fwd_rel < 2e-3 && worst_bwd_rel < 3e-3, detail);
+}
+
 }  // namespace mp

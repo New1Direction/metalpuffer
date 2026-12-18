@@ -333,6 +333,7 @@ struct EngineConfig {
     bool        fused_train_fwd    = false; // --fused-train-fwd: the training forward up to the heads, likewise
     bool        fused_train_bwd    = false; // --fused-train-bwd: each layer's training backward, likewise
     bool        fused_gather       = false; // --fused-gather: the fused forward gathers the minibatch's observations
+    bool        fused_scan         = false; // --fused-scan: 8-simdgroup parallel affine fwd + 4-layer transcendental-free bwd
     OptKind     opt                = OptKind::AdamW;     // --opt adamw|muon
     MuonScope   muon_scope         = MuonScope::All;     // --muon-scope all|trunk
     float       muon_lr            = 0.015f;             // --muon-lr: PufferLib's default learning rate
@@ -743,7 +744,9 @@ struct MetalCtx {
 
         const char* opt_kernels[] = {"muon_step", "adamw_masked_clip_step"};
         const char* fused_kernels[] = {"mingru_fused_rollout_h32_f16", "mingru_fused_rollout_sample_h32_f16",
-                                       "mingru_fused_train_fwd_h32_f16", "mingru_fused_train_bwd_h32_f16"};
+                                       "mingru_fused_train_fwd_h32_f16", "mingru_fused_train_bwd_h32_f16",
+                                       "mingru_fast_train_fwd_h32_f16", "mingru_fast_train_bwd_layer_h32_f16",
+                                       "mingru_bwd_reduce_all"};
 
         const char* env_kernels[] = {
             "copy_f32", "copy_f16",
@@ -1649,6 +1652,9 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_mingru_fused_sample = nil;
     id<MTLComputePipelineState> pso_mingru_fused_fwd    = nil;
     id<MTLComputePipelineState> pso_mingru_fused_bwd    = nil;
+    id<MTLComputePipelineState> pso_mingru_fast_fwd     = nil;
+    id<MTLComputePipelineState> pso_mingru_fast_bwd_all = nil;
+    id<MTLComputePipelineState> pso_mingru_bwd_red_all  = nil;
 
     void init(
         const MetalCtx& ctx,
@@ -1744,6 +1750,13 @@ struct PufferNet {
     bool fused_train_bwd = false;
     bool fused_bwd_keep_d_proj = false;  // the checks set it: the kernel then also writes t_d_blk_proj
     bool can_fuse_train_bwd() const { return can_fuse_train_fwd(); }
+
+    // --fused-scan: 256-thread parallel affine fwd + 4-layer persistent transcendental-free bwd.
+    bool fused_scan = false;
+    bool can_fuse_fast_scan() const { return can_fuse_train_fwd() && num_layers >= 1u && num_layers <= 4u; }
+    void encode_fast_train_fwd(id<MTLComputeCommandEncoder> enc, const Tensor& mb_dones, bool store_gates) const;
+    void encode_fast_train_bwd_all(id<MTLComputeCommandEncoder> enc, const Tensor& mb_dones, float scale,
+                                   bool gates_stored) const;
 
     bool can_flash_ppo() const {
         return use_fp16 && is_mlp() && !conv.enabled() && !entity.enabled() && !has_critic_obs() &&

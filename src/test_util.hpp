@@ -66,5 +66,6 @@ bool test_fused_flags(const MetalCtx& ctx);
 bool test_fused_train_fwd(const MetalCtx& ctx);
 bool test_fused_train_bwd(const MetalCtx& ctx);
 bool test_fused_gather(const MetalCtx& ctx);
+bool test_fused_fast_scan(const MetalCtx& ctx);
 
 }  // namespace mp

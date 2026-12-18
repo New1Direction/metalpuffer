@@ -55,7 +55,8 @@ struct Arena {
         registered.clear();
     }
 
-    void reg(Tensor& t, std::initializer_list<uint32_t> dims, size_t elem_bytes = sizeof(float)) {
+    void reg(Tensor& t, std::initializer_list<uint32_t> dims, size_t elem_bytes = sizeof(float),
+             size_t tail_pad_bytes = 0) {
         t = Tensor{};
         t.ndim = static_cast<uint32_t>(dims.size());
         size_t n = 1;
@@ -67,7 +68,7 @@ struct Arena {
         t.numel = n;
         t.elem_bytes = elem_bytes;
         t.offset_bytes = align256(total_bytes);
-        total_bytes = t.offset_bytes + n * elem_bytes;
+        total_bytes = t.offset_bytes + n * elem_bytes + tail_pad_bytes;
         logical_elems += n;
         registered.push_back(&t);
     }
