@@ -72,8 +72,9 @@ must be bit-identical, including an exhaustive run over every agent cell, target
 the field it breaks.
 
 **CUDA.** `cuda/breakout_parity_cuda.cu` runs the same battery against `breakout.cu` itself, compiled by nvcc for the
-GPU. Until it has run on an NVIDIA GPU, CUDA parity is pending. `run_cuda.sh` runs it before any training, and the
-session stops if it fails.
+GPU. `run_cuda.sh` runs it before training. The RTX 5090 session passed amendment 8’s gate with fusion
+disabled for bitwise comparison and no discrete differences in the training build. The original fusion-on
+bitwise criterion failed. [Section 4](RESULTS.md#4-numerical-parity-results) records both outcomes.
 
 To test the CUDA harness without a GPU, it is built against a host emulation of the CUDA runtime
 (`cuda/emu/`, `tests/test_cuda_emu.py`). That tests the tooling, and says nothing about any GPU.
@@ -100,7 +101,8 @@ What parity shows and what it does not:
 - Matched runs show that the port computes what the pinned CUDA source computes, given the same floating-point
   results.
 - Natural runs show how far the M4's arithmetic moves trajectories.
-- Neither says what an RTX 5090 computes. CUDA's `sinf` is a third implementation.
+- CUDA uses a third implementation of `sinf`. The separate RTX 5090 battery measures its effect with the other
+  arithmetic differences.
 
 ## 2. Training runs
 
@@ -289,14 +291,17 @@ recorded in `session.json`, and every stage can resume:
 | tuning | runs Track B. Trials are evaluated on that machine's CPU, with the same evaluator source (plan, amendment 2) |
 | select | picks the tuned configuration |
 | confirmatory | runs every run in the planned order, under `nvidia-smi` sampling |
-| archive | writes SHA256SUMS, the records tarball, and the copy commands |
+| native | plays the final defaults and tuned policies in the CUDA environment and CPU reference |
+| sizes | runs three seeds at each of four exploratory model sizes |
+| archive | writes the file times and checksums, the records tarball and the copy commands |
 
 PufferLib reads its configuration from `config/` and ignores unknown keys without a word. So before each run, the
 runner checks every override against the vendored `default.ini` and `breakout.ini`. After the run, it compares the
 configuration PufferLib wrote into its run log with what was asked for, and a mismatch stops the session.
 
 `nvidia-smi` samples the board every 100 ms and the processes on the GPU every second. The runner launches a run
-only after the first board sample has arrived, so the run's whole window is covered.
+only after the first board sample has arrived. It can stop the sampler before the first reading after exit.
+The analysis requires both endpoints to be covered and reports missing energy when either falls outside the samples.
 
 ## 6. Energy
 
@@ -309,7 +314,14 @@ Each platform's power is measured in its own scope, and energy is never compared
 | Nature | estimated from Apple's energy model. Its manual says these figures must not be compared across devices, so they are labelled estimated | measured by the board's sensors |
 | Sampling | each sample is the average over its own interval (about 250 ms) | 100 ms samples, integrated over time |
 
-The energy over a run's window is the sum of each sample's power times its overlap with the window.
+On Metal, energy is the sum of each sample’s average power times its overlap with the run. On CUDA the
+analysis integrates by the trapezoid rule, interpolating the power at each endpoint between adjacent readings.
+
+`analysis/report_details.py` also integrates from launch to the first successful checkpoint for each primary
+threshold. For reconstructed launch times it computes a separate integral for each bound. A missed target or
+an endpoint outside sensor coverage yields no energy estimate. The report states how many runs contributed.
+The same script summarizes host peak RSS and the peak process allocation in the one-second GPU application
+samples. An absent or ambiguous process reading leaves that allocation and the sum missing.
 
 powermetrics stamps each sample only to the whole second. Its sample boundaries are therefore the cumulative printed
 intervals, plus an offset:

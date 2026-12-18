@@ -14,8 +14,10 @@ RTX 5090) on the same Breakout task. It is built so that someone with access to 
 | [METHOD.md](METHOD.md) | How each part was built, and how each part was checked |
 | [RESULTS.md](RESULTS.md) | The report and the current status. Every number is labelled measured, calculated, estimated or pending |
 
-The comparison is not complete until both machines have run every confirmatory track. Until then, every PufferLib
-number is pending. None is estimated from other hardware.
+**Completed on December 18, 2026.** Both engines finished 100 confirmatory runs. The RTX 5090 passed the
+amended CUDA parity test. The copy lost sub-second checkpoint times, so both engines use training clocks for
+the primary comparison. All 30 decisions agreed under both reconstructed launch-time bounds.
+See the [results](RESULTS.md) and [verification instructions](results/confirmatory/README.md).
 
 ## Revisions
 
@@ -112,7 +114,7 @@ git clone -b bench/pufferlib-parity metalpuffer.bundle metalpuffer && cd metalpu
 `--resume` continues an interrupted session, and `--dry-run` prints every run without starting any.
 
 Copy the session back with the commands the archive stage prints, run on the Mac in `bench/cross-platform/runs/cuda/`.
-They send the session through `tar` in pax format, which keeps every file's modification time to the nanosecond:
+Use the printed pax-format tar command to preserve sub-second modification times.
 
 ```sh
 scp <gpu-host>:<session directory>-records.tar.gz .
@@ -140,9 +142,12 @@ python3 bench/cross-platform/verify.py bench/cross-platform/runs/metal/<session>
     bench/cross-platform/runs/cuda/<session> --reevaluate 3
 ```
 
-`compare.py` writes `results/confirmatory/analysis.json`, which holds every number, and `summary.md`. With
-`--charts`, it also draws the report's charts, each an SVG with a CSV of what it plots. A side without a session is
-reported as pending. `verify.py` checks a session without trusting the machine that ran it:
+`compare.py` writes `results/confirmatory/analysis.json` and `summary.md`. With `--charts`, it draws an SVG and
+a corresponding CSV for each figure. A side without a session is reported as pending. The
+[reproduction commands](RESULTS.md#13-exact-reproduction-commands) also run `analysis/report_details.py` for
+energy to each target, process memory and clock diagnostics.
+
+`verify.py` checks each session independently.
 - its checksums and its file times;
 - that it ran exactly the planned jobs and commands;
 - for CUDA, its provenance;

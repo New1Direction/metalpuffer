@@ -70,7 +70,7 @@ The parity harness is `parity/breakout_parity.mm`, sharing `parity/parity_core.h
   3. Apple GPUs flush subnormal floats to zero, while CUDA keeps them by default.
 
   Discrete outcomes (rewards, bricks, lives, terminals) never differed on natural trajectories. Trajectories still diverge at the first launch, because the launch angle's sine differs by 1 ulp. After that the two runs are different samples from the same distribution, which the free-running equivalence tests check.
-- **CUDA.** None of this says what an NVIDIA GPU computes. CUDA's `sinf` is a third implementation, and nvcc makes its own contraction choices. `cuda/breakout_parity_cuda.cu` measures that on a GPU. Until it has run, CUDA parity is **pending**.
+- **CUDA.** On the RTX 5090, `cuda/breakout_parity_cuda.cu` found float differences with nvcc’s default fusion, so the original bitwise gate failed. Disabling fusion on both sides gave bitwise agreement. The training build passed the separate discrete check. [Both readings](RESULTS.md#4-numerical-parity-results) are reported under amendment 8.
 - **Latest Metal battery (measured).** It ran on the M4 with `parity/run_breakout_parity.py --backend metal` at commit fe02822. Its report is `results/parity/breakout/metal/20261216T144129Z-fe02822/parity_report.json`.
   - **Matched:** 134,217,728 transitions with the contracting reference, matched `sin`/`cos` and flushed subnormals, all bit-identical in state, reward and terminal flag: 67,108,864 in 8 lockstep runs and 67,108,864 free-running, plus 933,888 in adversarial edge states. The report's `matched_lockstep_transitions`, 69,206,016, also counts the strict-reference run: 2,097,152 transitions, measured rather than expected to match, of which 107,965 differed in float values. The battery's summary now counts only the runs expected to match.
   - **Natural lockstep:** 33,554,432 transitions without that matching. No reward, brick, life or terminal differed; 1,044,394 transitions differed only in float values.
@@ -79,7 +79,7 @@ The parity harness is `parity/breakout_parity.mm`, sharing `parity/parity_core.h
     - 11 were inconclusive: neither shown within ±2% nor shown different;
     - 2 per-episode tests were not run, because the tracker policy finished fewer than 1,000 episodes (748 and 723).
   - The counts and verdicts are the same as the battery at commit 41de49e.
-- **Env-only throughput (measured).** The battery's speed run steps 4,096 envs of the port with uniform random actions and no policy. It encodes 4,096 steps in one Metal command buffer, one dispatch per step. The median of 5 timed blocks was 381.8M transitions/s (1.15G frames/s). It then replays the timed steps one by one from the same start state; the final state was bit-identical. The CUDA harness has the same mode, using a CUDA graph per block; it is **pending** until it runs on a GPU.
+- **Env-only throughput (measured).** The battery's speed run steps 4,096 envs of the port with uniform random actions and no policy. It encodes 4,096 steps in one Metal command buffer, one dispatch per step. The median of 5 timed blocks was 381.8M transitions/s (1.15G frames/s). It then replays the timed steps one by one from the same start state; the final state was bit-identical. The CUDA harness ran the same mode on the RTX 5090 using a CUDA graph per block. Its measured median was 960.2M transitions/s (2.88G frames/s).
 
 ### Squared
 
@@ -98,7 +98,7 @@ The parity harness is `parity/breakout_parity.mm`, sharing `parity/parity_core.h
 - 17,583,712 transitions on the Apple M4, with fp16 and fp32 observations. They include every combination of agent cell, target cell, tick and action (2,468,400 transitions), and a run whose env count leaves the last threadgroup partly empty.
 - The machine-readable report, from `parity/run_squared_parity.py` at commit fe02822: `results/parity/squared/metal/20261216T144108Z-fe02822/parity_report.json`.
 
-Squared's state has no floating point, so the question that is open for Breakout on CUDA does not arise here. Upstream steps Squared on the CPU.
+Squared’s state has no floating point, so the rounding differences seen in Breakout do not arise here. Upstream steps Squared on the CPU.
 
 MetalPuffer's built-in Squared is a different task. Even with the port, a Squared comparison measures PufferLib's CPU-env path, with its round trip through host memory every step, against a GPU env. That is a real difference between the engines, and it is reported as one.
 
@@ -144,7 +144,7 @@ As configured, neither engine can train Admiral on a GPU env, so the port serves
   - That count came from a rerun of the natural lockstep runs with an instrumented harness, which the battery does not include.
 
   Trajectories diverge at the reset already: only 67 of 2,048 games start bit-identical. After that the two runs are different samples from the same distribution, which the free-running equivalence tests check.
-- **CUDA.** `cuda/admiral_parity_cuda.cu` runs the same battery against `admiral.cu` on an NVIDIA GPU. It has been tested only on the host emulation of the CUDA runtime, so CUDA parity is **pending** until it runs on a GPU.
+- **CUDA.** `cuda/admiral_parity_cuda.cu` ran the battery on the RTX 5090. With fusion disabled and the reference using matched math values, every matched run agreed bit for bit. Measured environment throughput was 9.56M agent steps/s. See [section 4](RESULTS.md#4-numerical-parity-results).
 - **Latest Metal battery (measured).** It ran on the M4 with `parity/run_admiral_parity.py --backend metal` at commit fbedbc0. Its report is `results/parity/admiral/metal/20261216T205809Z-fbedbc0/parity_report.json`.
   - An earlier battery at commit 4a05e0b (`results/parity/admiral/metal/20261216T190022Z-4a05e0b/`) left out the speed runs because the machine was busy. Every other run's results, and every summary and equivalence test, were the same in both, apart from wall times.
   - **Matched:** 10,223,616 transitions, all bit-identical.
@@ -213,18 +213,17 @@ It does not match the **learning algorithm**. Muon versus AdamW, the learning ra
 | Counting frames as steps (frameskip 3) | counts agent decisions (`src/pufferl.cu:3092`) | counts agent decisions | Report agent steps/s. Report frames/s separately as 3× steps/s for both. |
 | Counting replayed samples as new steps | not counted | not counted (trained SPS counts learner samples) | Report optimizer samples/s separately from new steps/s. |
 | Self-play counting both seats | n/a for Breakout | Duel Arena reports both seats; learner samples/s is half | Breakout is single-agent. |
-| Windowed or peak SPS | the dashboard shows a ≥0.6 s window rate (`src/pufferl.cu:3144-3150`) | cumulative average over the run (`src/ppo.mm:2199-2205`) | Both: total steps ÷ wall time between the first and last training step, measured outside the engine, plus each engine's own figure. |
-| Excluding startup | clock starts after setup; CUDA-graph capture time is subtracted (`src/pufferl.cu:2085-2088`, `1258-1263`) | clock starts after setup, before iteration 0 (`src/ppo.mm:2042`), including shader compiles on first use | Report cold start, compile and steady state separately (BENCHMARK_PLAN.md). |
+| Windowed or peak SPS | the dashboard shows a ≥0.6 s window rate (`src/pufferl.cu:3144-3150`) | cumulative average over the run (`src/ppo.mm:2199-2205`) | Report the steady log window, the budget divided by the launch-to-exit time and each engine’s own figure. |
+| Excluding startup | clock starts after setup; CUDA-graph capture time is subtracted (`src/pufferl.cu:2085-2088`, `1258-1263`) | clock starts after setup, before iteration 0 (`src/ppo.mm:2042`), including shader compiles on first use | Report steady state, cold start where recoverable and time outside the engine clock. Neither log separates compile time. |
 | Async overlap | default on, one epoch stale | off by default | Async off in Track A. In Track B, async is allowed and reported, with its learning effect. |
 | Smaller or easier env | the CUDA env skips obs slots 8 and 9 (negligible work) | the built-in Breakout is a smaller task | Only the port is compared with PufferLib Breakout. |
 | Faster path not available for the matched network | n/a | FlashPPO and the CPU share need an MLP; MinGRU runs the unfused path (`src/metal_ctx.hpp:1612-1622`) | Track A uses MinGRU on both. MLP numbers are never compared with PufferLib MinGRU numbers. |
-| More optimizer work per step | replay 1.5 in the shipped config | 1 | Track A sets replay 1 on both; Track B reports the work actually done. |
-| Dropped tail of the budget | 80,832 steps never collected (floor) | ceil would add a rollout | Both run exactly 419 rollouts. |
+| More optimizer work per step | replay 1.5 in the shipped config | 2 epochs by default | Track A sets replay 1 on both; Track B reports the work actually done. |
+| Dropped tail of the budget | 80,832 steps never collected (floor) | ceil would add a rollout | Both run exactly 419 rollouts in Track A. Other arms round down to their own rollout size. |
 | Eval time | excluded (`src/pufferl.cu:3193`) | separate command | Excluded from training time; end-to-end time also reported. |
 | Best-of-N reporting | n/a | earlier results report the median of 3 runs | Every run is recorded; medians and intervals over all of them. |
 
 ## 4. Unconfirmed
 
 - Bitwise run-to-run reproducibility of PufferLib training: no atomics were found, but cuBLAS kernel choice was not tested.
-- What CUDA's `sinf`/`cosf` and nvcc's contraction do to Breakout's trajectories: measured only once the CUDA harness runs on a GPU.
 - Whether MetalPuffer's MinGRU path trains bit-reproducibly run to run: not yet tested.
