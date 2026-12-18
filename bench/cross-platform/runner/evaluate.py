@@ -16,6 +16,10 @@ SHA-256, size and modification time. It also removes the converted .mpw files, w
 A checkpoint whose policy gives non-finite logits (a diverged network) has no score: its evaluation is recorded as
 the evaluator reports it, with an "error" and no "score_mean", and it never reaches a threshold. Any other evaluator
 failure stops the evaluation.
+
+A checkpoint's time is the one its runner recorded in job.json when the run ended, on the machine that ran it (plan
+amendment 11): a copy can change a file's time. A run recorded before that amendment has no recorded times, and its
+files' own are used. evals.json says which in "time_source".
 """
 
 from __future__ import annotations
@@ -40,6 +44,8 @@ MP_PERIODIC = re.compile(r"^ck\.(\d{12})$")
 PUFFER_CKPT = re.compile(r"^(\d{16})\.bin$")
 EVALUATOR_KEYS_DROPPED = ("policy",)  # an absolute path into the runs directory; the checkpoint name replaces it
 EVALUATOR_NONFINITE = 3  # breakout_eval's exit status for a policy whose logits are not all finite
+TIMES_KEY = "checkpoint_times"  # in job.json: each checkpoint file's st_mtime_ns when the run ended (amendment 11)
+RECORDED, FROM_FILE = "recorded", "file"  # evals.json's time_source: job.json's times, or the files' own
 
 sys.path.insert(0, str(XP))
 from runner import jobs, logs, sums  # noqa: E402
@@ -49,7 +55,7 @@ from runner import jobs, logs, sums  # noqa: E402
 class Checkpoint:
     path: Path
     steps: int
-    mtime: float  # seconds since the epoch, from st_mtime_ns
+    mtime: float  # seconds since the epoch, from st_mtime_ns: the recorded one, or else the file's own
     final: bool
 
 
@@ -61,8 +67,49 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _mtime(path: Path) -> float:
-    return os.stat(path).st_mtime_ns / 1e9
+def _metalpuffer_periodic(run_dir: Path) -> dict[Path, int]:
+    """MetalPuffer's periodic checkpoint files in a run directory, each with the steps its name gives."""
+    return {p: int(m.group(1)) for p in run_dir.iterdir() if (m := MP_PERIODIC.match(p.name))}
+
+
+def _pufferlib_files(run_dir: Path, run_id: str, env: str = "breakout") -> dict[Path, int]:
+    """PufferLib's checkpoint files of a run, in its own layout, each with the steps its name gives; none when the
+    run kept no checkpoints."""
+    ck_dir = run_dir / "checkpoints" / env / run_id
+    if not ck_dir.is_dir():
+        return {}
+    return {p: int(m.group(1)) for p in ck_dir.iterdir() if (m := PUFFER_CKPT.match(p.name))}
+
+
+def checkpoint_times(run_dir: Path, engine: str, job_id: str) -> dict[str, int]:
+    """Every checkpoint file of a run, by its path in the run directory, with its st_mtime_ns. The runner records
+    this in job.json (TIMES_KEY) when the run ends, so it reads only the files, never the engine's log."""
+    if engine == "metalpuffer":
+        final = run_dir / "ck"
+        files = [*_metalpuffer_periodic(run_dir), *([final] if final.exists() else [])]
+    elif engine == "pufferlib":
+        files = list(_pufferlib_files(run_dir, job_id))
+    else:
+        raise ValueError(f"{engine}: not an engine whose checkpoint files are known")
+    return {str(p.relative_to(run_dir)): os.stat(p).st_mtime_ns for p in sorted(files)}
+
+
+def recorded_times(info: dict) -> dict[str, int] | None:
+    """The checkpoint times in a run's job.json; None for a run recorded before plan amendment 11."""
+    times = info.get(TIMES_KEY)
+    if times is not None and not isinstance(times, dict):
+        raise ValueError(f"job.json's {TIMES_KEY} is not a table of file times: {times!r}")
+    return times
+
+
+def _mtime(path: Path, run_dir: Path, times: dict[str, int] | None) -> float:
+    """A checkpoint's time in seconds: the recorded one when the run has recorded times, else the file's own."""
+    if times is None:
+        return os.stat(path).st_mtime_ns / 1e9
+    name = str(path.relative_to(run_dir))
+    if name not in times:
+        raise ValueError(f"{run_dir}: the checkpoint {name} has no recorded time ({TIMES_KEY} in job.json)")
+    return times[name] / 1e9
 
 
 def _last_logged_steps(run_dir: Path) -> int | None:
@@ -89,24 +136,26 @@ def _with_final(found: list[Checkpoint]) -> list[Checkpoint]:
     return ordered
 
 
-def metalpuffer_checkpoints(run_dir: Path) -> list[Checkpoint]:
-    found = [Checkpoint(p, int(m.group(1)), _mtime(p), False)
-             for p in run_dir.iterdir() if (m := MP_PERIODIC.match(p.name))]
+def metalpuffer_checkpoints(run_dir: Path, times: dict[str, int] | None = None) -> list[Checkpoint]:
+    """A MetalPuffer run's checkpoints. `times` is the run's recorded file times (checkpoint_times); without it each
+    file's own time is read."""
+    found = [Checkpoint(p, steps, _mtime(p, run_dir, times), False)
+             for p, steps in _metalpuffer_periodic(run_dir).items()]
     final = run_dir / "ck"
     if final.exists():
         steps = _last_logged_steps(run_dir)
         if steps is None:
             raise ValueError(f"{run_dir}: final checkpoint but no train.jsonl to say how many steps it holds")
-        found.append(Checkpoint(final, steps, _mtime(final), True))
+        found.append(Checkpoint(final, steps, _mtime(final, run_dir, times), True))
     return _with_final(found)
 
 
-def pufferlib_checkpoints(run_dir: Path, run_id: str, env: str = "breakout") -> list[Checkpoint]:
-    ck_dir = run_dir / "checkpoints" / env / run_id
-    if not ck_dir.is_dir():
-        return []
-    return _with_final([Checkpoint(p, int(m.group(1)), _mtime(p), False)
-                        for p in ck_dir.iterdir() if (m := PUFFER_CKPT.match(p.name))])
+def pufferlib_checkpoints(run_dir: Path, run_id: str, env: str = "breakout",
+                          times: dict[str, int] | None = None) -> list[Checkpoint]:
+    """A PufferLib run's checkpoints. `times` is the run's recorded file times (checkpoint_times); without it each
+    file's own time is read."""
+    return _with_final([Checkpoint(p, steps, _mtime(p, run_dir, times), False)
+                        for p, steps in _pufferlib_files(run_dir, run_id, env).items()])
 
 
 def _policy_args(engine: str, ck: Checkpoint, policy: dict) -> list[str]:
@@ -166,18 +215,20 @@ def _batches(items: list, size: int) -> list[list]:
 
 def evaluate_run(run_dir: Path, tracks: dict, *, until_crossing: bool = False, workers: int = 1,
                  evaluator: Path = EVALUATOR, metalpuffer: Path = METALPUFFER) -> dict:
-    job = json.loads((run_dir / "job.json").read_text())["job"]
+    info = json.loads((run_dir / "job.json").read_text())
+    job, times = info["job"], recorded_times(info)
     engine = job["engine"]
-    cks = (metalpuffer_checkpoints(run_dir) if engine == "metalpuffer"
-           else pufferlib_checkpoints(run_dir, job["job_id"]))
+    cks = (metalpuffer_checkpoints(run_dir, times) if engine == "metalpuffer"
+           else pufferlib_checkpoints(run_dir, job["job_id"], times=times))
     threshold = tracks["thresholds"]["primary"][tracks["thresholds"]["tuning_objective"]]
     records = {ck.steps: _record(ck, run_dir) for ck in cks}
     try:
-        out = _evaluate_checkpoints(run_dir, job, cks, records, tracks, threshold, until_crossing, workers, evaluator,
-                                    metalpuffer)
+        scored = _evaluate_checkpoints(run_dir, job, cks, records, tracks, threshold, until_crossing, workers,
+                                       evaluator, metalpuffer)
     finally:  # conversions are derived files, rebuilt on demand: none outlives the evaluation
         for ck in cks:
             Path(f"{ck.path}.mpw").unlink(missing_ok=True)
+    out = {**scored, "time_source": RECORDED if times is not None else FROM_FILE}
     tmp = run_dir / "evals.json.tmp"  # written whole, then renamed: a resume never reads half a file
     tmp.write_text(json.dumps(out, indent=1))
     os.replace(tmp, run_dir / "evals.json")

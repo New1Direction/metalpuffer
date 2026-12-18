@@ -185,6 +185,16 @@ CUDA session's `session.json` is one record ahead of its seal. The check accepts
 stage's record from `session.json` must give back the sealed bytes, and `verify.py` prints a note when it does. Any
 other difference is reported as a changed file.
 
+File times are kept apart from the files, since a copy can change them (plan amendment 11):
+- When a run ends, its runner records every checkpoint's modification time in the run's `job.json`, on the machine
+  that ran it. The evaluator uses the recorded times, and says in `evals.json` whether a run's times were recorded
+  or read from its files.
+- The seal has a second file, MTIMES, with every file's modification time. `verify.py` compares the files with it
+  after a copy. Resealing keeps the recorded times and adds only new files.
+- The sessions of 2026-12-16 and 2026-12-17 were recorded before this. The Metal session's files never left the Mac.
+  The CUDA session's checkpoint times were truncated to whole seconds by the copy; it says so in `times_lost.json`,
+  and the analysis reconstructs its times as the amendment sets out.
+
 ## 3. Evaluation
 
 One independent evaluator (`eval/`) scores every policy of both engines. It does not trust either engine's own
@@ -345,6 +355,8 @@ The tests also cover the cases the brief names:
 
 `verify.py` checks a session without trusting the machine that ran it:
 - **Sums:** every file matches SHA256SUMS, and none is missing or unlisted.
+- **Times:** every file's modification time matches MTIMES, when the seal has one. For a session that declares lost
+  checkpoint times, every run's whole-second file times must fit its reconstruction (plan amendment 11).
 - **Plan:** the session ran exactly the jobs, and the exact commands, that the committed configuration produces.
 - **Provenance (CUDA):** the pinned commit, every vendored file, the parity gate passed in exact matched mode, and
   every run's resolved configuration.

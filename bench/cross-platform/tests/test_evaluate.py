@@ -135,6 +135,95 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(evaluate.pufferlib_checkpoints(self.dir, "trial-02"), [])
 
 
+def set_time_ns(path: Path, mtime_ns: int) -> None:
+    os.utime(path, ns=(mtime_ns, mtime_ns))
+
+
+class RecordedTimesTest(unittest.TestCase):
+    """Plan amendment 11: the runner records each checkpoint's file time when the run ends, and the finders use the
+    recorded times, whatever a copy has since done to the files' own."""
+
+    WRITTEN_NS = 1_766_012_345_678_901_234  # a time with a sub-second part, as the machine that ran the run saw it
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def metal_run(self) -> dict[str, int]:
+        """Two periodic checkpoints and the final one, 1 s apart, with a conversion beside one; no train.jsonl."""
+        names = ("ck.000000065536", "ck.000000131072", "ck")
+        for k, name in enumerate(names):
+            touch(self.dir / name, 0.0)
+            set_time_ns(self.dir / name, self.WRITTEN_NS + k * 1_000_000_000)
+        touch(self.dir / "ck.000000065536.mpw", 1000.0)
+        return {name: self.WRITTEN_NS + k * 1_000_000_000 for k, name in enumerate(names)}
+
+    def puffer_run(self) -> dict[str, int]:
+        base = self.dir / "checkpoints" / "breakout" / "trial-01"
+        want = {}
+        for k in (1, 2):
+            path = base / f"{k * 524_288:016d}.bin"
+            touch(path, 0.0)
+            set_time_ns(path, self.WRITTEN_NS + k)
+            want[f"checkpoints/breakout/trial-01/{path.name}"] = self.WRITTEN_NS + k
+        touch(base / "notes.txt", 1000.0)
+        return want
+
+    def truncate(self, names: dict[str, int]) -> None:
+        """What the Mac's rsync did to a copied session: every file time loses its sub-second part."""
+        for name, ns in names.items():
+            set_time_ns(self.dir / name, ns - ns % 1_000_000_000)
+
+    def test_every_metalpuffer_checkpoint_file_is_listed_with_its_time_in_nanoseconds(self) -> None:
+        want = self.metal_run()
+
+        self.assertEqual(evaluate.checkpoint_times(self.dir, "metalpuffer", "defaults-s101"), want)
+
+    def test_every_pufferlib_checkpoint_file_is_listed_by_its_path_in_the_run(self) -> None:
+        want = self.puffer_run()
+
+        self.assertEqual(evaluate.checkpoint_times(self.dir, "pufferlib", "trial-01"), want)
+
+    def test_a_run_that_kept_no_checkpoints_has_no_times(self) -> None:
+        self.assertEqual(evaluate.checkpoint_times(self.dir, "metalpuffer", "track_a-s101"), {})
+        self.assertEqual(evaluate.checkpoint_times(self.dir, "pufferlib", "track_a-s101"), {})
+
+    def test_an_engine_whose_checkpoints_are_unknown_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "admiral"):
+            evaluate.checkpoint_times(self.dir, "admiral", "x")
+
+    def test_recorded_times_replace_the_files_own_for_metalpuffer(self) -> None:
+        times = self.metal_run()
+        (self.dir / "train.jsonl").write_text('{"steps": 65536}\n{"steps": 131072}\n{"steps": 196608}\n')
+        self.truncate(times)
+
+        found = evaluate.metalpuffer_checkpoints(self.dir, times)
+
+        self.assertEqual([c.mtime for c in found], [ns / 1e9 for ns in times.values()])
+        self.assertEqual([c.mtime for c in evaluate.metalpuffer_checkpoints(self.dir)],
+                         [(ns - ns % 1_000_000_000) / 1e9 for ns in times.values()])  # the default: the files' own
+
+    def test_recorded_times_replace_the_files_own_for_pufferlib(self) -> None:
+        times = self.puffer_run()
+        self.truncate(times)
+
+        found = evaluate.pufferlib_checkpoints(self.dir, "trial-01", times=times)
+
+        self.assertEqual([c.mtime for c in found], [ns / 1e9 for ns in times.values()])
+        self.assertEqual([c.mtime for c in evaluate.pufferlib_checkpoints(self.dir, "trial-01")],
+                         [float(self.WRITTEN_NS // 1_000_000_000)] * 2)
+
+    def test_a_checkpoint_without_a_recorded_time_is_an_error_that_names_it(self) -> None:
+        times = self.puffer_run()
+        missing = "checkpoints/breakout/trial-01/0000000001048576.bin"
+        with self.assertRaisesRegex(ValueError, missing):
+            evaluate.pufferlib_checkpoints(self.dir, "trial-01", times={k: v for k, v in times.items() if k != missing})
+        self.metal_run()
+        with self.assertRaisesRegex(ValueError, r"ck\.000000065536"):
+            evaluate.metalpuffer_checkpoints(self.dir, {})
+
+
 class EvaluateRunTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -200,6 +289,31 @@ class EvaluateRunTest(unittest.TestCase):
         left = sorted(p.name for p in (self.dir / "checkpoints" / "breakout" / "trial-01").iterdir())
         self.assertEqual(left, [f"{50_000_000:016d}.bin", f"{100_000_000:016d}.bin"])
         self.assertEqual(len(removed), 8)
+
+    def test_a_run_recorded_before_amendment_11_is_timed_by_its_files_and_says_so(self) -> None:
+        evals = self.run_eval(until_crossing=False, workers=3)
+        self.assertEqual(evals["time_source"], "file")
+        self.assertEqual([c["mtime"] for c in evals["checkpoints"]], [1000.0 + k for k in range(1, 11)])
+        self.assertEqual(json.loads((self.dir / "evals.json").read_text())["time_source"], "file")
+
+    def test_the_times_the_runner_recorded_are_used_whatever_the_files_say_now(self) -> None:
+        recorded = evaluate.checkpoint_times(self.dir, "pufferlib", "trial-01")
+        times = {name: ns + 250_000_000 for name, ns in recorded.items()}  # written a quarter second past each second
+        info = json.loads((self.dir / "job.json").read_text())
+        (self.dir / "job.json").write_text(json.dumps({**info, evaluate.TIMES_KEY: times}))
+
+        evals = self.run_eval(until_crossing=False, workers=3)
+
+        self.assertEqual(evals["time_source"], "recorded")
+        self.assertEqual([c["mtime"] for c in evals["checkpoints"]], [1000.25 + k for k in range(1, 11)])
+        self.assertEqual(json.loads((self.dir / "evals.json").read_text())["time_source"], "recorded")
+
+    def test_a_checkpoint_the_runner_did_not_time_stops_the_evaluation(self) -> None:
+        info = json.loads((self.dir / "job.json").read_text())
+        (self.dir / "job.json").write_text(json.dumps({**info, evaluate.TIMES_KEY: {}}))
+        with self.assertRaisesRegex(ValueError, r"\d{16}\.bin"):
+            self.run_eval(until_crossing=False, workers=3)
+        self.assertFalse((self.dir / "evals.json").exists())
 
 
 class MetalPufferConversionTest(unittest.TestCase):

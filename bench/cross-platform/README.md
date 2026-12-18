@@ -107,11 +107,23 @@ git clone -b bench/pufferlib-parity metalpuffer.bundle metalpuffer && cd metalpu
 | confirmatory | runs the confirmatory runs |
 | native | plays each defaults and tuned run's final checkpoint in breakout.cu on the GPU (plan amendment 5) |
 | sizes | runs the exploratory model-size block (plan amendment 4) |
-| archive | writes SHA256SUMS and a tarball, and prints the commands that copy the session back |
+| archive | writes SHA256SUMS and MTIMES (every file's checksum and modification time) and a tarball, and prints the commands that copy the session back |
 
 `--resume` continues an interrupted session, and `--dry-run` prints every run without starting any.
 
-Back on the Mac, after copying the session to `bench/cross-platform/runs/cuda/<session>`:
+Copy the session back with the commands the archive stage prints, run on the Mac in `bench/cross-platform/runs/cuda/`.
+They send the session through `tar` in pax format, which keeps every file's modification time to the nanosecond:
+
+```sh
+scp <gpu-host>:<session directory>-records.tar.gz .
+ssh <gpu-host> "tar --format=pax -C <the session's parent directory> -cf - <session>" | tar -xpf -
+```
+
+Do not copy a session with the Mac's `rsync`: it truncates file times to whole seconds, which cost the session of
+2026-12-17 its checkpoint times (plan amendment 11). `verify.py` now checks file times as well as checksums, against
+the MTIMES file the archive stage wrote, so a copy that changed them fails.
+
+Then, with the session in `bench/cross-platform/runs/cuda/<session>`:
 
 ```sh
 PYTHONPATH=bench/cross-platform python3 -m runner.evaluate bench/cross-platform/runs/cuda/<session>/confirmatory/*/
@@ -131,7 +143,7 @@ python3 bench/cross-platform/verify.py bench/cross-platform/runs/metal/<session>
 `compare.py` writes `results/confirmatory/analysis.json`, which holds every number, and `summary.md`. With
 `--charts`, it also draws the report's charts, each an SVG with a CSV of what it plots. A side without a session is
 reported as pending. `verify.py` checks a session without trusting the machine that ran it:
-- its checksums;
+- its checksums and its file times;
 - that it ran exactly the planned jobs and commands;
 - for CUDA, its provenance;
 - that each native evaluation (amendment 5) played its run's final checkpoint, and, for a Metal session, that its
