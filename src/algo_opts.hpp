@@ -47,6 +47,25 @@ inline bool v2_flags_supported(const EngineConfig& c, std::string* why) {
     return true;
 }
 
+// False, with the reason, when a v2 speed option is set on a mode that does not implement it. The network's shape
+// is checked where the network exists (ppo.mm), with fused_rollout_shape_note().
+inline bool v2_speed_flags_supported(const EngineConfig& c, std::string* why) {
+    if (!c.fused_rollout) return true;
+    const char* mode = (c.algo == "td3")               ? "FastTD3 (--algo td3)"
+                     : !c.bc_demo_path.empty()         ? "behaviour cloning (--bc)"
+                     : c.eval_mode                     ? "evaluation (--eval)"
+                     : c.backend == BackendType::CPU   ? "the CPU backend"
+                                                       : nullptr;
+    if (mode == nullptr) return true;
+    if (why != nullptr) *why = std::string("--fused-rollout applies to PPO training on the GPU only, not to ") + mode + ".";
+    return false;
+}
+
+inline std::string fused_rollout_shape_note() {
+    return "--fused-rollout is written for the MinGRU network of hidden size 32 in 16-bit floats with the plain "
+           "encoder, not for other sizes, MLPs, conv or entity networks.";
+}
+
 // The learning rate of iteration `it` of `total`. Linear decays to a 2% floor, as the engine always has. Cosine is
 // PufferLib's cosine_annealing: from `base` towards `min_ratio * base`, which iteration `total` would reach.
 inline float scheduled_lr(float base, LrSchedule schedule, float min_ratio, uint32_t it, uint32_t total) {

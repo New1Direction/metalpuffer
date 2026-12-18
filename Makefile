@@ -3,9 +3,9 @@ CXX      := clang++
 CXXFLAGS := -O3 -std=c++20 -fobjc-arc -Wall -Wextra -fno-exceptions
 LDFLAGS  := -framework Metal -framework MetalPerformanceShaders -framework Foundation -framework Accelerate
 
-SRCS     := src/main.mm src/network.mm src/ppo.mm src/td3.mm src/protein.mm src/dashboard.mm src/tests.mm src/tests_algo.mm src/tests_muon.mm src/cpu_ppo.mm src/cpu_share.mm
+SRCS     := src/main.mm src/network.mm src/ppo.mm src/td3.mm src/protein.mm src/dashboard.mm src/tests.mm src/tests_algo.mm src/tests_muon.mm src/tests_fused.mm src/cpu_ppo.mm src/cpu_share.mm
 HDRS     := src/arena.hpp src/algo_opts.hpp src/muon.hpp src/test_util.hpp src/cpu_ppo.hpp src/cpu_share.hpp src/metal_ctx.hpp src/kernel_profiler.hpp src/flash_spec.hpp src/dist.hpp src/rnd.hpp src/td3.hpp src/replay_inspector.hpp shaders/common.h shaders/physics2d.h shaders/xpbd.h envs/puffer_env.h envs/plugin_abi.h envs/squared.h envs/snake.h envs/breakout.h
-SHADERS  := shaders/puffernet.metal shaders/ppo.metal shaders/envs.metal shaders/opt.metal
+SHADERS  := shaders/puffernet.metal shaders/ppo.metal shaders/envs.metal shaders/opt.metal shaders/fused.metal
 OBJS     := $(SRCS:.mm=.o)
 
 XC_METAL    := $(shell xcrun -sdk macosx -f metal 2>/dev/null)
@@ -37,7 +37,8 @@ default.metallib: $(SHADERS) shaders/common.h
 	$(XC_METAL) -c -I shaders shaders/ppo.metal       -o shaders/ppo.air
 	$(XC_METAL) -c -I shaders shaders/envs.metal      -o shaders/envs.air
 	$(XC_METAL) -c -I shaders shaders/opt.metal       -o shaders/opt.air
-	$(XC_METALLIB) shaders/puffernet.air shaders/ppo.air shaders/envs.air shaders/opt.air -o default.metallib
+	$(XC_METAL) -c -I shaders shaders/fused.metal     -o shaders/fused.air
+	$(XC_METALLIB) shaders/puffernet.air shaders/ppo.air shaders/envs.air shaders/opt.air shaders/fused.air -o default.metallib
 	rm -f shaders/*.air
 else
 shaders: metalpuffer $(SHADERS) shaders/common.h

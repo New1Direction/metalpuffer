@@ -252,6 +252,18 @@ typedef struct {
     uint32_t pad0;
 } FusedRolloutParams;
 
+// mingru_fused_rollout_h32_f16 (shaders/fused.metal). Offsets count elements of the arena they index.
+typedef struct {
+    uint32_t B;
+    uint32_t K;                // the observation row's length in halves (the encoder's padded input size)
+    uint32_t num_layers;
+    uint32_t h_layer_stride;   // halves from one layer's recurrent state to the next
+    uint32_t w_enc_off;
+    uint32_t b_enc_off;
+    uint32_t w_blk_off[8];
+    uint32_t b_blk_off[8];
+} FusedMinGRUParams;
+
 typedef struct {
     uint32_t T;
     uint32_t B_total;

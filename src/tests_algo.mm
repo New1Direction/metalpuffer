@@ -373,6 +373,8 @@ int run_algo_tests(const MetalCtx& ctx) {
         test_muon_step(ctx, MuonScope::All),
         test_muon_step(ctx, MuonScope::Trunk),
         test_muon_nonfinite(ctx),
+        test_fused_rollout(ctx),
+        test_fused_flags(ctx),
     };
     const size_t total = sizeof(results) / sizeof(results[0]);
     const size_t passed = static_cast<size_t>(std::count(results, results + total, true));

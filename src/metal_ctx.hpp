@@ -329,6 +329,7 @@ struct EngineConfig {
     float       vf_clip_coef       = 0.0f;  // --vf-clip-coef: the value loss's clip range; 0 uses clip_coef
     InitMode    init_mode          = InitMode::Orthogonal; // --init orthogonal|uniform
     bool        gae_recompute      = false; // --gae-recompute: each minibatch's advantages from its own forward
+    bool        fused_rollout      = false; // --fused-rollout: the rollout's policy body as one dispatch
     OptKind     opt                = OptKind::AdamW;     // --opt adamw|muon
     MuonScope   muon_scope         = MuonScope::All;     // --muon-scope all|trunk
     float       muon_lr            = 0.015f;             // --muon-lr: PufferLib's default learning rate
@@ -529,6 +530,7 @@ struct MetalCtx {
     id<MTLLibrary>      lib_nn  = nil;
     id<MTLLibrary>      lib_env = nil;
     id<MTLLibrary>      lib_opt = nil;  // shaders/opt.metal: its own library, so it cannot change lib_nn's kernels
+    id<MTLLibrary>      lib_fused = nil;  // shaders/fused.metal: its own library for the same reason, fast math
     std::string         device_name;
     std::string         shader_dir;
     uint64_t            unified_mem_bytes = 0;
@@ -638,6 +640,7 @@ struct MetalCtx {
                 if (lib_nn) {
                     lib_env = lib_nn;
                     lib_opt = lib_nn;
+                    lib_fused = lib_nn;
                     loaded_from_metallib = true;
                     break;
                 }
@@ -716,7 +719,27 @@ struct MetalCtx {
             }
         }
 
+        if (!lib_fused) {
+            const std::string fused_combined = read_text_file(shader_dir + "/common.h") + "\n" +
+                                               strip_common_include(read_text_file(shader_dir + "/fused.metal"));
+            MTLCompileOptions* opts_fused = [[MTLCompileOptions alloc] init];
+            if (@available(macOS 15.0, *)) {  // the same math mode as lib_nn: its kernels repeat lib_nn's arithmetic
+                opts_fused.mathMode = MTLMathModeFast;
+                opts_fused.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
+            }
+            err = nil;
+            lib_fused = [device newLibraryWithSource:[NSString stringWithUTF8String:fused_combined.c_str()]
+                                             options:opts_fused
+                                               error:&err];
+            if (!lib_fused) {
+                std::fprintf(stderr, "[metalpuffer] FATAL: fused Metal shader compile failed:\n%s\n",
+                             err ? [[err localizedDescription] UTF8String] : "(unknown error)");
+                return false;
+            }
+        }
+
         const char* opt_kernels[] = {"muon_step", "adamw_masked_clip_step"};
+        const char* fused_kernels[] = {"mingru_fused_rollout_h32_f16"};
 
         const char* env_kernels[] = {
             "copy_f32", "copy_f16",
@@ -823,6 +846,7 @@ struct MetalCtx {
         if (!compile_list(lib_env, env_kernels, sizeof(env_kernels) / sizeof(env_kernels[0]))) return false;
         if (!compile_list(lib_nn,  nn_kernels,  sizeof(nn_kernels)  / sizeof(nn_kernels[0])))  return false;
         if (!compile_list(lib_opt, opt_kernels, sizeof(opt_kernels) / sizeof(opt_kernels[0]))) return false;
+        if (!compile_list(lib_fused, fused_kernels, sizeof(fused_kernels) / sizeof(fused_kernels[0]))) return false;
         return true;
     }
 
@@ -1617,6 +1641,7 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_critic_boot        = nil;
     id<MTLComputePipelineState> pso_mlp_fused_h64      = nil;
     id<MTLComputePipelineState> pso_mlp_fused_h128     = nil;
+    id<MTLComputePipelineState> pso_mingru_fused_h32   = nil;
 
     void init(
         const MetalCtx& ctx,
@@ -1678,6 +1703,13 @@ struct PufferNet {
     }
 
     // "FlashPPO" SRAM-Fused Training Mega-Kernel eligibility (H=64, L=1, obs_dim_pad<=64, O<=12, shared critic)
+    // --fused-rollout: the rollout's policy body as one dispatch (shaders/fused.metal).
+    bool fused_rollout = false;
+    bool can_fuse_rollout() const {
+        return use_fp16 && arch_type == ARCH_MINGRU && hidden_size == 32u && num_layers <= MAX_LAYERS &&
+               !conv.enabled() && !entity.enabled() && (W_enc.shape[1] % 8u) == 0u;
+    }
+
     bool can_flash_ppo() const {
         return use_fp16 && is_mlp() && !conv.enabled() && !entity.enabled() && !has_critic_obs() &&
                (hidden_size == 64u || hidden_size == 128u) && num_layers == 1u &&

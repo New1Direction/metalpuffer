@@ -39,6 +39,7 @@ FlagParse parse_v2_flag(const std::string& a, NeedVal&& need_val, EngineConfig* 
     if (a == "--clamp-rewards") { cfg->clamp_rewards = true; return FlagParse::Ok; }
     if (a == "--gae-recompute") { cfg->gae_recompute = true; return FlagParse::Ok; }
     if (a == "--no-adv-norm")   { cfg->adv_norm = false;     return FlagParse::Ok; }
+    if (a == "--fused-rollout") { cfg->fused_rollout = true; return FlagParse::Ok; }
     if (a == "--init") {
         const int k = choice_of("--init", need_val("--init"), "orthogonal", "uniform");
         if (k >= 0) cfg->init_mode = (k == 1) ? InitMode::Uniform : InitMode::Orthogonal;

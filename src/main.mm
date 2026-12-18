@@ -345,6 +345,7 @@ static void print_usage() {
         "  --vf-clip-coef <float>  Value loss clip range (default: the same as --clip-coef)\n"
         "  --init <mode>           orthogonal (default) | uniform (PufferLib: U(+-gain/sqrt(fan_in)), no bias)\n"
         "  --gae-recompute         Each minibatch's advantages from its own training forward (last step: 0)\n"
+        "  --fused-rollout         The rollout's policy body as one dispatch (MinGRU, hidden 32); same results\n"
         "  --no-adv-norm           The loss takes raw advantages, not normalised per minibatch\n"
         "  --opt <name>            adamw (default) | muon (weight matrices on Muon, the rest on AdamW at --lr)\n"
         "  --muon-scope <scope>    all (default: every weight matrix, as PufferLib) | trunk (heads stay on AdamW)\n"
@@ -676,7 +677,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (std::string why; !mp::v2_flags_supported(cfg, &why)) {
+    if (std::string why; !mp::v2_flags_supported(cfg, &why) || !mp::v2_speed_flags_supported(cfg, &why)) {
         std::fprintf(stderr, "%s\n", why.c_str());
         return 1;
     }

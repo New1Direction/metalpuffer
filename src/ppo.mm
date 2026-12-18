@@ -525,6 +525,15 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                      use_fp16, false, conv_spec, cfg.use_symlog, c_obs_dim, cfg.arch_type, true, entity_spec);
     }
     PufferNet& net = nets[0];
+    if (cfg.fused_rollout) {
+        for (uint32_t p = 0; p < num_pols; ++p) {
+            if (!nets[p].can_fuse_rollout()) {
+                std::fprintf(stderr, "[metalpuffer] %s\n", fused_rollout_shape_note().c_str());
+                return result;
+            }
+            nets[p].fused_rollout = true;
+        }
+    }
     if (cfg.init_mode == InitMode::Uniform) {
         for (uint32_t p = 0; p < num_pols; ++p) {
             if (!nets[p].init_weights_uniform(cfg.seed + static_cast<uint64_t>(p) * 1337ULL)) {

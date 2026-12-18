@@ -59,4 +59,8 @@ bool test_cosine_lr();
 bool test_muon_step(const MetalCtx& ctx, MuonScope scope);
 bool test_muon_nonfinite(const MetalCtx& ctx);
 
+// tests_fused.mm
+bool test_fused_rollout(const MetalCtx& ctx);
+bool test_fused_flags(const MetalCtx& ctx);
+
 }  // namespace mp

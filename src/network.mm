@@ -633,6 +633,7 @@ void PufferNet::init(
     pso_critic_boot        = ctx.pso(use_fp16 ? "critic_boot_rollout_f16"     : "critic_boot_rollout_f32");
     pso_mlp_fused_h64      = ctx.pso("sgm_mlp_fused_rollout_h64_f16");
     pso_mlp_fused_h128     = ctx.pso("sgm_mlp_fused_rollout_h128_f16");
+    pso_mingru_fused_h32   = ctx.pso("mingru_fused_rollout_h32_f16");
 
     // 4. Orthogonal weight init + FP16 shadow sync
     init_weights_orthogonal(seed);
@@ -1262,6 +1263,30 @@ const Tensor* PufferNet::encode_rollout_body(
             return xf;
         }
 
+        if (fused_rollout && can_fuse_rollout()) {
+            FusedMinGRUParams fp{};
+            fp.B              = B;
+            fp.K              = enc_in_pad;
+            fp.num_layers     = num_layers;
+            fp.h_layer_stride = static_cast<uint32_t>(h_layer_stride_bytes / sizeof(uint16_t));
+            fp.w_enc_off      = static_cast<uint32_t>(W_enc.offset_bytes >> 2u);
+            fp.b_enc_off      = static_cast<uint32_t>(b_enc.offset_bytes >> 2u);
+            for (uint32_t l = 0; l < num_layers; ++l) {
+                fp.w_blk_off[l] = static_cast<uint32_t>(layers[l].W_blk.offset_bytes >> 2u);
+                fp.b_blk_off[l] = static_cast<uint32_t>(layers[l].b_blk.offset_bytes >> 2u);
+            }
+            [enc setBuffer:enc_src_buf           offset:enc_src_off          atIndex:0];
+            [enc setBuffer:weights_f16_arena.buf offset:0                    atIndex:1];
+            [enc setBuffer:weights_arena.buf     offset:0                    atIndex:2];
+            [enc setBuffer:done_buf              offset:done_offset          atIndex:3];
+            [enc setBuffer:h_in_buf              offset:h_in_base_offset     atIndex:4];
+            [enc setBuffer:h_out_buf             offset:h_out_base_offset    atIndex:5];
+            [enc setBuffer:r_buf_a.buf           offset:r_buf_a.offset_bytes atIndex:6];
+            [enc setBytes:&fp length:sizeof(fp) atIndex:7];
+            dispatch_groups(enc, pso_mingru_fused_h32, (B + 63u) / 64u, 256u);
+            [enc endEncoding];
+            return &r_buf_a;
+        }
         dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
                                enc_src_buf, enc_src_off,
                                w_buf, active_weight_offset(W_enc),

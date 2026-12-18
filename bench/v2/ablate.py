@@ -10,7 +10,7 @@
       Rewrites the generated table in ABLATION_V2.md from every results file.
   ablate.py gate phase1 --row NAME
       Prints PHASE 1 GATE: PASS or FAIL and why; exit status 0 only on PASS.
-  ablate.py compare --base NAME --option NAME [--metric eval_score|train_return] [--learning-check]
+  ablate.py compare --base NAME --option NAME [--metric eval_score|train_return|sps] [--learning-check]
       Compares two rows seed by seed (paired.py). With --learning-check, prints LEARNING CHECK: PASS or FAIL
       (Phase 2: 12 paired seeds, no difference detected at p > 0.1); exit status 0 only on PASS.
 
@@ -339,7 +339,7 @@ def main() -> int:
     compare = sub.add_parser("compare")
     compare.add_argument("--base", required=True)
     compare.add_argument("--option", required=True)
-    compare.add_argument("--metric", choices=["eval_score", "train_return"], default="eval_score")
+    compare.add_argument("--metric", choices=["eval_score", "train_return", "sps"], default="eval_score")
     compare.add_argument("--learning-check", action="store_true")
     compare.set_defaults(func=cmd_compare)
     args = parser.parse_args()
