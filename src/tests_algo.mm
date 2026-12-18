@@ -184,6 +184,69 @@ bool test_vf_clip(const MetalCtx& ctx) {
     return report("algo_vf_clip", ok, detail);
 }
 
+// --gae-recompute: a minibatch's advantages from the values of its own training forward (PufferLib's
+// puff_advantage). The minibatch holds whole env columns, chosen by a permutation; the last step of the horizon gets
+// advantage 0 and return = value. Returns the worst difference from an fp64 scan, or -1 if the last step is not exact.
+double gae_minibatch_error(const MetalCtx& ctx, bool contiguous, bool clamp) {
+    constexpr uint32_t T = 8u, B = 64u;
+    constexpr float gamma = 0.96761483f, lambda = 0.982877254f;
+    const uint32_t MB = contiguous ? B : 32u, offset = contiguous ? 0u : MB;  // permuted: the second minibatch
+    Arena  arena;
+    Tensor rewards, dones, perm, values, adv, ret;
+    arena.reg(rewards, {T, B});
+    arena.reg(dones,   {T + 1u, B});
+    arena.reg(perm,    {B}, sizeof(uint32_t));
+    arena.reg(values,  {T, MB});
+    arena.reg(adv,     {T, MB});
+    arena.reg(ret,     {T, MB});
+    arena.finalize(ctx.device, "algo_gae_mb");
+    Pcg32 rng;
+    pcg32_seed(&rng, 20261218ULL, 11ULL);
+    for (uint32_t i = 0; i < T * B; ++i) rewards.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 8.0f;
+    for (uint32_t i = 0; i < (T + 1u) * B; ++i) dones.host_ptr[i] = (pcg32_uniform(&rng) < 0.1f) ? 1.0f : 0.0f;
+    for (uint32_t i = 0; i < T * MB; ++i) values.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 3.0f;
+    for (uint32_t b = 0; b < B; ++b) perm.u32_ptr()[b] = (b * 37u + 5u) % B;  // 37 is coprime to 64: a permutation
+    for (uint32_t i = 0; i < T * MB; ++i) adv.host_ptr[i] = ret.host_ptr[i] = 1234.5f;
+
+    const GaeMbParams gp{T, B, MB, offset, contiguous ? 1u : 0u, clamp ? 1u : 0u, gamma, lambda};
+    run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+        const Tensor* bufs[] = {&rewards, &dones, &perm, &values, &adv, &ret};
+        for (uint32_t i = 0; i < 6u; ++i) [enc setBuffer:bufs[i]->buf offset:bufs[i]->offset_bytes atIndex:i];
+        [enc setBytes:&gp length:sizeof(gp) atIndex:6];
+        dispatch_1d(enc, ctx.pso("gae_minibatch"), MB);
+    });
+
+    double worst = 0.0;
+    for (uint32_t mb = 0; mb < MB; ++mb) {
+        const uint32_t src = contiguous ? mb : perm.u32_ptr()[offset + mb];
+        const uint32_t last = (T - 1u) * MB + mb;
+        if (adv.host_ptr[last] != 0.0f || ret.host_ptr[last] != values.host_ptr[last]) return -1.0;
+        double gae = 0.0;
+        for (int t = static_cast<int>(T) - 2; t >= 0; --t) {
+            const uint32_t i = static_cast<uint32_t>(t) * MB + mb, sidx = static_cast<uint32_t>(t) * B + src;
+            double r = rewards.host_ptr[sidx];
+            if (clamp) r = std::clamp(r, -1.0, 1.0);
+            const double nonterm = 1.0 - dones.host_ptr[sidx + B];
+            const double delta = r + gamma * values.host_ptr[i + MB] * nonterm - values.host_ptr[i];
+            gae = delta + gamma * lambda * nonterm * gae;
+            worst = std::max(worst, std::fabs(gae - adv.host_ptr[i]));
+            worst = std::max(worst, std::fabs(gae + values.host_ptr[i] - ret.host_ptr[i]));
+        }
+    }
+    return worst;
+}
+
+bool test_gae_minibatch(const MetalCtx& ctx) {
+    const double permuted = gae_minibatch_error(ctx, false, false);
+    const double contiguous = gae_minibatch_error(ctx, true, false);
+    const double clamped = gae_minibatch_error(ctx, false, true);
+    const auto good = [](double e) { return e >= 0.0 && e < kAdvTol; };
+    char detail[160];
+    std::snprintf(detail, sizeof(detail), "err permuted %.2e, contiguous %.2e, clamped %.2e (-1: last step not exact)",
+                  permuted, contiguous, clamped);
+    return report("algo_gae_minibatch", good(permuted) && good(contiguous) && good(clamped), detail);
+}
+
 // A v2 option on a path that does not implement it is refused, and FlashPPO stands aside for the general path.
 bool test_flags_refused() {
     EngineConfig plain;
@@ -198,13 +261,21 @@ bool test_flags_refused() {
     std::string why;
     EngineConfig uni = plain;
     uni.init_mode = InitMode::Uniform;
+    EngineConfig rec = plain;
+    rec.gae_recompute = true;
+    EngineConfig rec_symlog = rec;
+    rec_symlog.use_symlog = true;
+    EngineConfig rec_selfplay = rec;
+    rec_selfplay.self_play = true;
+    const bool recompute_ok = v2_flags_set(rec) && v2_flags_supported(rec, &why) && !flash_ppo_allowed(rec) &&
+                              !v2_flags_supported(rec_symlog, &why) && !v2_flags_supported(rec_selfplay, &why);
     // The clamp is in the advantage kernel and the init on the host, both outside FlashPPO: only an option that
     // changes the loss makes FlashPPO stand aside.
     const bool ok = !v2_flags_set(plain) && v2_flags_set(clamp) && v2_flags_set(vfc) && v2_flags_set(uni) &&
                     v2_flags_supported(plain, &why) && v2_flags_supported(clamp, &why) &&
                     !v2_flags_supported(td3, &why) && !why.empty() && !v2_flags_supported(bc, &why) &&
                     flash_ppo_allowed(plain) && flash_ppo_allowed(clamp) && flash_ppo_allowed(uni) &&
-                    !flash_ppo_allowed(vfc);
+                    !flash_ppo_allowed(vfc) && recompute_ok;
     return report("algo_flags_refused", ok, why.c_str());
 }
 
@@ -332,6 +403,7 @@ int run_algo_tests(const MetalCtx& ctx) {
         test_flags_refused(),
         test_init_orthogonal(ctx),
         test_init_uniform(ctx),
+        test_gae_minibatch(ctx),
     };
     const size_t total = sizeof(results) / sizeof(results[0]);
     const size_t passed = static_cast<size_t>(std::count(results, results + total, true));

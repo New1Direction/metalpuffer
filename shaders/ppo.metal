@@ -62,6 +62,41 @@ kernel void gae_compute_clamped(
     }
 }
 
+// --gae-recompute: one minibatch's advantages and returns from the values its own training forward just gave, as
+// PufferLib's puff_advantage does, so each update's targets follow the current network at no extra forward pass.
+// A minibatch holds whole env columns: column mb is env perm[mb_offset + mb] of the rollout, whose rewards and dones
+// are read in place. `values`, `adv` and `ret` are [T, MB]. The last step of the horizon has no successor inside
+// the minibatch: PufferLib gives it advantage 0 and return = value, and so does this.
+kernel void gae_minibatch(
+    device const float*    rewards [[buffer(0)]],
+    device const float*    dones   [[buffer(1)]],
+    device const uint32_t* perm    [[buffer(2)]],
+    device const float*    values  [[buffer(3)]],
+    device float*          adv     [[buffer(4)]],
+    device float*          ret     [[buffer(5)]],
+    constant GaeMbParams&  p       [[buffer(6)]],
+    uint mb [[thread_position_in_grid]]
+) {
+    if (mb >= p.MB) return;
+    uint src_b = (p.contiguous != 0u) ? mb : perm[p.mb_offset + mb];
+    uint last = (p.T - 1u) * p.MB + mb;
+    adv[last] = 0.0f;
+    ret[last] = values[last];
+
+    float gae = 0.0f;
+    for (int t = (int)p.T - 2; t >= 0; --t) {
+        uint i = (uint)t * p.MB + mb;
+        uint src = (uint)t * p.B_total + src_b;
+        float r = (p.clamp_rewards != 0u) ? clamp(rewards[src], -1.0f, 1.0f) : rewards[src];
+        float next_nonterm = 1.0f - dones[src + p.B_total];
+        float val = values[i];
+        float delta = r + p.gamma * values[i + p.MB] * next_nonterm - val;
+        gae = delta + p.gamma * p.gae_lambda * next_nonterm * gae;
+        adv[i] = gae;
+        ret[i] = gae + val;
+    }
+}
+
 // ============================================================================
 // Sequence-Preserving Minibatch Gather (Supports optional obs_rms & multi-dim actions)
 // ============================================================================

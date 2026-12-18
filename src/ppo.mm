@@ -711,6 +711,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     id<MTLComputePipelineState> pso_fill_f32    = ctx.pso("fill_f32");
     id<MTLComputePipelineState> pso_rng_init    = ctx.pso("policy_rng_init");
     id<MTLComputePipelineState> pso_gae         = ctx.pso(cfg.clamp_rewards ? "gae_compute_clamped" : "gae_compute");
+    id<MTLComputePipelineState> pso_gae_mb      = ctx.pso("gae_minibatch");
     id<MTLComputePipelineState> pso_g_obs       = ctx.pso(gpu_obs_f16 ? "gather_minibatch_obs_f16"
                                                                       : (use_fp16 ? "gather_minibatch_obs_f32_to_f16"
                                                                                   : "gather_minibatch_obs"));
@@ -1565,6 +1566,20 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         return next;
     };
 
+    // The minibatch's advantage mean and deviation, into its metrics entry for the loss kernel to normalise by.
+    auto encode_adv_stats = [&](id<MTLComputeCommandEncoder> enc, const Tensor& adv, const Tensor& met_t,
+                                size_t metrics_off, const PpoLossParams& pp) {
+        [enc setBuffer:adv.buf          offset:adv.offset_bytes          atIndex:0];
+        [enc setBuffer:adv_partials.buf offset:adv_partials.offset_bytes atIndex:1];
+        [enc setBytes:&pp length:sizeof(pp) atIndex:2];
+        dispatch_groups(enc, pso_adv_p1, 64u, 256u);
+
+        [enc setBuffer:adv_partials.buf offset:adv_partials.offset_bytes atIndex:0];
+        [enc setBuffer:met_t.buf        offset:metrics_off               atIndex:1];
+        [enc setBytes:&pp length:sizeof(pp) atIndex:2];
+        dispatch_groups(enc, pso_adv_p2, 1u, 64u);
+    };
+
     auto encode_ppo_train = [&](__strong id<MTLCommandBuffer>& cmd, uint32_t slot_idx, uint32_t buf_idx, float cur_lr) {
         RolloutSlot& sl = slots[slot_idx];
         const float ppo_grad_scale = use_fp16 ? 1.0f : (1.0f / static_cast<float>(N_mb));
@@ -1782,8 +1797,10 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             const Tensor& u_logprobs = contiguous_mb ? sl.logprobs   : mb_logprobs;
             const Tensor& u_values   = contiguous_mb ? sl.values     : mb_values;
             const Tensor& u_dones    = contiguous_mb ? sl.dones      : mb_dones;
-            const Tensor& u_adv      = contiguous_mb ? sl.advantages : mb_adv;
-            const Tensor& u_ret      = contiguous_mb ? sl.returns    : mb_ret;
+            // --gae-recompute writes each minibatch's advantages and returns into the minibatch buffers.
+            const bool    own_adv    = !contiguous_mb || cfg.gae_recompute;
+            const Tensor& u_adv      = own_adv ? mb_adv : sl.advantages;
+            const Tensor& u_ret      = own_adv ? mb_ret : sl.returns;
             const Tensor& u_masks    = contiguous_mb ? sl.masks      : mb_masks;
 
             for (uint32_t e = 0; e < cfg.update_epochs; ++e) {
@@ -1870,20 +1887,28 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                             }
                         }
 
-                        [enc setBuffer:u_adv.buf        offset:u_adv.offset_bytes        atIndex:0];
-                        [enc setBuffer:adv_partials.buf offset:adv_partials.offset_bytes atIndex:1];
-                        [enc setBytes:&pp length:sizeof(pp) atIndex:2];
-                        dispatch_groups(enc, pso_adv_p1, 64u, 256u);
-
-                        [enc setBuffer:adv_partials.buf offset:adv_partials.offset_bytes atIndex:0];
-                        [enc setBuffer:met_t.buf        offset:metrics_off               atIndex:1];
-                        [enc setBytes:&pp length:sizeof(pp) atIndex:2];
-                        dispatch_groups(enc, pso_adv_p2, 1u, 64u);
+                        if (!cfg.gae_recompute) encode_adv_stats(enc, u_adv, met_t, metrics_off, pp);
                         [enc endEncoding];
                     }
 
                     if (apply_kl) ref_net.encode_train_forward(cmd, u_dones);
                     pnet.encode_train_forward(cmd, u_dones);
+
+                    if (cfg.gae_recompute) {
+                        const GaeMbParams gmp{T, B, MB, mbi * MB, contiguous_mb ? 1u : 0u, cfg.clamp_rewards ? 1u : 0u,
+                                              cfg.gamma, cfg.gae_lambda};
+                        id<MTLComputeCommandEncoder> enc = prof_on ? kprof.encoder(cmd, "gae_mb") : [cmd computeCommandEncoder];
+                        [enc setBuffer:sl.rewards.buf    offset:sl.rewards.offset_bytes    atIndex:0];
+                        [enc setBuffer:sl.dones.buf      offset:sl.dones.offset_bytes      atIndex:1];
+                        [enc setBuffer:perm_t.buf        offset:perm_off                   atIndex:2];
+                        [enc setBuffer:pnet.t_values.buf offset:pnet.t_values.offset_bytes atIndex:3];
+                        [enc setBuffer:mb_adv.buf        offset:mb_adv.offset_bytes        atIndex:4];
+                        [enc setBuffer:mb_ret.buf        offset:mb_ret.offset_bytes        atIndex:5];
+                        [enc setBytes:&gmp length:sizeof(gmp) atIndex:6];
+                        dispatch_1d(enc, pso_gae_mb, MB);
+                        encode_adv_stats(enc, mb_adv, met_t, metrics_off, pp);
+                        [enc endEncoding];
+                    }
 
                     {
                         id<MTLComputeCommandEncoder> enc = prof_on ? kprof.encoder(cmd, "ppo_loss") : [cmd computeCommandEncoder];

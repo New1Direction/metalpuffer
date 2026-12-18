@@ -343,6 +343,7 @@ static void print_usage() {
         "  --clamp-rewards         Advantages read each reward clamped to [-1, 1]; logged returns stay raw\n"
         "  --vf-clip-coef <float>  Value loss clip range (default: the same as --clip-coef)\n"
         "  --init <mode>           orthogonal (default) | uniform (PufferLib: U(+-gain/sqrt(fan_in)), no bias)\n"
+        "  --gae-recompute         Each minibatch's advantages from its own training forward (last step: 0)\n"
         "  --wd <float>            AdamW weight decay (default: 0.0)\n"
         "  --fp16 / --fp32         Mixed-precision FP16 (default) or pure FP32 mode\n"
         "  --no-anneal             Disable linear LR annealing\n"
@@ -575,6 +576,8 @@ int main(int argc, char** argv) {
             cfg.init_mode = (mode == "uniform") ? mp::InitMode::Uniform : mp::InitMode::Orthogonal;
         } else if (a == "--clamp-rewards") {
             cfg.clamp_rewards = true;
+        } else if (a == "--gae-recompute") {
+            cfg.gae_recompute = true;
         } else if (a == "--vf-clip-coef") {
             cfg.vf_clip_coef = std::strtof(need_val("--vf-clip-coef"), nullptr);
             if (!(cfg.vf_clip_coef > 0.0f)) {

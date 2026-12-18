@@ -382,6 +382,17 @@ typedef struct {
     uint32_t T;
     uint32_t B_total;
     uint32_t MB;
+    uint32_t mb_offset;        // the minibatch's first entry in the permutation
+    uint32_t contiguous;       // 1: the minibatch is env columns 0..MB-1 and the permutation is not read
+    uint32_t clamp_rewards;    // 1: read each reward clamped to [-1, 1]
+    float    gamma;
+    float    gae_lambda;
+} GaeMbParams;
+
+typedef struct {
+    uint32_t T;
+    uint32_t B_total;
+    uint32_t MB;
     uint32_t obs_dim;
     uint32_t obs_dim_pad;
     uint32_t H;

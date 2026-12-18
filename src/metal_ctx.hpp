@@ -322,6 +322,7 @@ struct EngineConfig {
     bool        clamp_rewards      = false; // --clamp-rewards: advantages read rewards clamped to [-1, 1]
     float       vf_clip_coef       = 0.0f;  // --vf-clip-coef: the value loss's clip range; 0 uses clip_coef
     InitMode    init_mode          = InitMode::Orthogonal; // --init orthogonal|uniform
+    bool        gae_recompute      = false; // --gae-recompute: each minibatch's advantages from its own forward
     bool        use_fp16           = true;
     bool        use_obs_rms        = false;
     bool        use_symlog         = false;
@@ -736,6 +737,7 @@ struct MetalCtx {
             "sgm_mlp_fused_rollout_h64_f16", "sgm_mlp_fused_rollout_h128_f16",
             "gae_compute",
             "gae_compute_clamped",
+            "gae_minibatch",
             "gather_minibatch_obs", "gather_minibatch_obs_f16", "gather_minibatch_obs_f32_to_f16",
             "gather_minibatch_scalars", "gather_minibatch_h0", "gather_minibatch_h0_f16",
             "gather_minibatch_masks", "copy_u8",
