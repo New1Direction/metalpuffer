@@ -226,6 +226,50 @@ Target (brief): end-to-end speed from 5.56M "into the 10M–14M+ steps/s band" w
 Gate (brief): gradient check within tolerance; a 30-run locked benchmark with evaluator mean ≥ 700 and the
 end-to-end speed, measured after a reboot on a quiet Mac.
 
+### Phase 2 in detail
+
+Written on 2026-12-18, after Phase 1's gate, after steps 1 and 3, and after the first check of step 4's forward
+kernel found values that differ from the unfused kernels by one half-float step. No learning or speed result for
+step 4 existed when the rules below were set.
+
+**Where the time goes.** Phase 1's flags with `--fused-rollout`, `MP_PROFILE_KERNELS`, exploratory (swap in use):
+21.2 ms of GPU time per iteration of 131,072 steps.
+
+| Part | Kernels (ms per iteration) | Sum |
+|---|---|---|
+| Training backward | bwd_scan 3.86, bwd_dx 2.88, bwd_dw 2.07, bwd_enc 0.72 | 9.5 |
+| Training forward | fwd_scan 2.17, fwd_gemm 2.06, fwd_in 0.83 | 5.1 |
+| Rollout | roll_body 2.21, roll_heads 1.08, env_step 0.58 | 3.9 |
+| Heads, loss, optimizer, gather | mb_gather 0.81, muon 0.68, fwd_heads 0.56, bwd_heads 0.48, ppo_loss 0.11, GAE 0.09 | 2.7 |
+
+**Order of step 4.** 4a: the training forward as one dispatch. 4b: the training backward (scan, input gradient,
+weight gradient). 4c: whatever a new profile shows next. Each is a flag, off by default.
+
+**A step is kept only if all of these hold.**
+
+1. The default path is unchanged: `bash bench/v2/identity.sh` prints `IDENTITY: PASS`.
+2. It computes the same thing, shown one of two ways:
+   - *Same bits.* Its check in `./metalpuffer --test-algo` finds no differing value, and a full matched run saves
+     the same checkpoint with and without the flag. The learning is then the same by construction.
+   - *Not the same bits.* Its check bounds the difference (bit-identical wherever inputs and order of arithmetic
+     are the same; at most one half-float step at the first point of difference), `./metalpuffer --test-grad`
+     passes with the flag on, and the learning check passes: seeds 301–312 with and without the flag, saved and
+     scored, and `python3 bench/v2/ablate.py compare --base … --option … --learning-check` prints
+     `LEARNING CHECK: PASS` (the brief's rule: no difference detected at two-sided p > 0.1 over 12 paired seeds).
+     The comparison's intervals are reported with the verdict, because 12 seeds cannot show that a small
+     difference is absent.
+3. It is faster end to end: an interleaved comparison (`bench/v2/pair.sh`, at least 6 seeds) whose paired
+   interval lies above zero. A step that is not faster is reverted and logged.
+
+A speed reading taken with swap in use, or beside another heavy job, is exploratory and is labelled so. It decides
+what to try next, not what is reported.
+
+**The gate, run once on the final flags.** After a reboot, with swap at 0 MB, memory pressure green and no other
+heavy job: seeds 401–430, saved and scored. It passes if no run fails and the evaluator mean is at least 700; the
+median steps/s of the 30 runs is Phase 2's speed. Reported with it: the paired comparison with `P1-gate` on the
+evaluator score (the same seeds), the time to a training return of 700, and the machine's state as recorded for
+the `Q1-quiet` rows.
+
 ## Phase 3: M4-native defaults (detailed after Phase 2's gate)
 
 Sweep batch shapes (1,024×32, 2,048×32, 2,048×16, 4,096×16), epochs {1, 2, 3}, minibatches {1, 2, 4} and the
