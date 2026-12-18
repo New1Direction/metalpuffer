@@ -48,6 +48,20 @@ class SummariseTest(unittest.TestCase):
             ablate.summarise([], "NaNs=NO")
 
 
+class RecordTest(unittest.TestCase):
+    def test_a_run_the_engine_stopped_early_is_kept_as_a_failed_run(self) -> None:
+        lines = [line(1, 30.0), line(2, 19.1, extra=',"pg_loss":nan')]
+        record = ablate.record_of(301, 12.5, False, 1, lines, "ERROR: NaN detected | NaNs=YES")
+        self.assertEqual(record["exit_code"], 1)
+        self.assertTrue(record["nonfinite"])
+        self.assertEqual(record["steps"], 2 * 131072)
+        self.assertEqual((record["seed"], record["swap_used_mb"], record["saved"]), (301, 12.5, False))
+
+    def test_a_run_that_left_no_log_is_a_fault_of_the_harness(self) -> None:
+        with self.assertRaises(RuntimeError):
+            ablate.record_of(301, 0.0, False, 1, [], "")
+
+
 class SeedsTest(unittest.TestCase):
     def test_a_range_and_a_list_are_both_read(self) -> None:
         self.assertEqual(ablate.parse_seeds("301-305"), [301, 302, 303, 304, 305])
@@ -78,7 +92,7 @@ class StoreTest(unittest.TestCase):
                 ablate.store(Path(tmp), "A1", [], {"seed": 301, "train_return": 9.0})
 
 
-def gate_row(scores: list[float | None], **changes: bool) -> dict:
+def gate_row(scores: list[float | None], **changes: object) -> dict:
     runs = [{"seed": 401 + i, "eval_score": s, "nonfinite": False, "stalled": False, "train_return": 700.0}
             for i, s in enumerate(scores)]
     return {"row": "W", "flags": [], "runs": [{**r, **changes} if i == 0 else r for i, r in enumerate(runs)]}
@@ -98,6 +112,7 @@ class GateTest(unittest.TestCase):
         self.assertFalse(ablate.gate_phase1(gate_row([800.0] * 29))[0])
 
     def test_a_non_finite_or_stalled_or_unscored_run_fails_whatever_the_mean(self) -> None:
+        self.assertFalse(ablate.gate_phase1(gate_row([800.0] * 30, exit_code=1))[0])
         self.assertFalse(ablate.gate_phase1(gate_row([800.0] * 30, nonfinite=True))[0])
         self.assertFalse(ablate.gate_phase1(gate_row([800.0] * 30, stalled=True))[0])
         self.assertFalse(ablate.gate_phase1(gate_row([None] + [800.0] * 29))[0])
@@ -121,6 +136,9 @@ class TableTest(unittest.TestCase):
         self.assertIn("7.0 (6.0–8.0)", text)
         self.assertIn("9.0 (1 of 2)", text)
         self.assertIn("2 stalled", text)
+        self.assertNotIn("stopped", text)
+        stopped = {**row, "runs": [{**row["runs"][0], "exit_code": 1}, row["runs"][1]]}
+        self.assertIn("1 stopped early", ablate.table_line(stopped))
         self.assertIn("abc1234", text)
 
     def test_the_generated_region_is_replaced_and_the_rest_kept(self) -> None:

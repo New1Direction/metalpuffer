@@ -119,9 +119,9 @@ def gate_phase1(data: dict) -> tuple[bool, str]:
     runs = [r for r in data["runs"] if r["seed"] in GATE_SEEDS]
     if len(runs) != len(GATE_SEEDS):
         return False, f"{len(runs)} of {len(GATE_SEEDS)} gate seeds have run"
-    bad = [r["seed"] for r in runs if r["nonfinite"] or r["stalled"]]
+    bad = [r["seed"] for r in runs if r["nonfinite"] or r["stalled"] or r.get("exit_code", 0) != 0]
     if bad:
-        return False, f"non-finite or stalled runs at seeds {bad}"
+        return False, f"non-finite, stalled or stopped runs at seeds {bad}"
     unscored = [r["seed"] for r in runs if r.get("eval_score") is None]
     if unscored:
         return False, f"no evaluator score at seeds {unscored}"
@@ -140,8 +140,9 @@ def table_line(data: dict) -> str:
     scores = [r["eval_score"] for r in runs if r.get("eval_score") is not None]
     speeds = [r["sps"] for r in runs if r.get("sps") is not None]
     swaps = [r["swap_used_mb"] for r in runs if r.get("swap_used_mb") is not None]
-    failures = [f"{n} {name}" for name, n in (("non-finite", sum(r["nonfinite"] for r in runs)),
-                                              ("stalled", sum(r["stalled"] for r in runs))) if n]
+    counts = (("non-finite", sum(r["nonfinite"] for r in runs)), ("stalled", sum(r["stalled"] for r in runs)),
+              ("stopped early", sum(r.get("exit_code", 0) != 0 for r in runs)))
+    failures = [f"{n} {name}" for name, n in counts if n]
     cells = [
         data["row"],
         f"`{' '.join(data['flags'])}`" if data["flags"] else "none",
@@ -191,6 +192,15 @@ def build_state() -> dict:
     }
 
 
+def record_of(seed: int, swap: float | None, save: bool, exit_code: int, lines: list[str], stdout_tail: str) -> dict:
+    """One run's record. A run the engine stopped early (it exits 1 on a non-finite loss) is a result and is kept;
+    a run that left no log line is a fault of the harness."""
+    if not lines:
+        raise RuntimeError(f"seed {seed}: engine exit {exit_code} and no log line")
+    return {"seed": seed, "swap_used_mb": swap, "saved": save, "exit_code": exit_code,
+            **summarise(lines, stdout_tail)}
+
+
 def run_one(row: str, seed: int, extra: list[str], save: bool) -> dict:
     rel = f"{RUNS_REL}/{row}/s{seed}"
     (REPO / rel).mkdir(parents=True, exist_ok=False)
@@ -201,9 +211,7 @@ def run_one(row: str, seed: int, extra: list[str], save: bool) -> dict:
     (REPO / rel / "stdout.log").write_text(done.stdout + done.stderr)
     log = REPO / rel / "train.jsonl"
     lines = log.read_text().splitlines() if log.exists() else []
-    if done.returncode != 0 or not lines:
-        raise RuntimeError(f"{row} seed {seed}: engine exit {done.returncode}, {len(lines)} log lines; see {rel}")
-    return {"seed": seed, "swap_used_mb": swap, "saved": save, **summarise(lines, done.stdout[-600:])}
+    return record_of(seed, swap, save, done.returncode, lines, done.stdout[-600:])
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -213,6 +221,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         record = {**run_one(args.row, seed, extra, args.save), **state}
         store(RESULTS, args.row, extra, record)
         flags = [name for name in ("nonfinite", "stalled") if record[name]]
+        flags += [f"exit {record['exit_code']}"] if record["exit_code"] else []
         print(f"{args.row} s{seed}: return {record['train_return']} peak {record['peak_return']} "
               f"sps {record['sps']:.0f} {' '.join(flags)}", flush=True)
     return 0
@@ -234,7 +243,7 @@ def cmd_score(args: argparse.Namespace) -> int:
     if data is None:
         raise SystemExit(f"no results for row {args.row}")
     protocol = json.loads((XP / "configs" / "tracks.json").read_text())["eval_protocol"]["final"]
-    todo = [r for r in data["runs"] if r.get("saved") and "eval" not in r]
+    todo = [r for r in data["runs"] if r.get("saved") and "eval" not in r and r.get("exit_code", 0) == 0]
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         scored = {r["seed"]: r for r in pool.map(lambda r: _score_one(args.row, r, protocol), todo)}
     _write_row(RESULTS, {**data, "runs": [scored.get(r["seed"], r) for r in data["runs"]]})
