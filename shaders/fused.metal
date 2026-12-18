@@ -151,6 +151,10 @@ kernel void mingru_fused_rollout_h32_f16(
 // It writes what the backward pass reads (encoder pre-activation, every layer's input, projection and state)
 // and never reads them back: the layer inputs stay in threadgroup memory and the projections in registers.
 //
+// With fp.gather set (--fused-gather) it also does the minibatch's gather of observations: each row's observation
+// comes from the rollout's storage, through `perm`, and the copy goes to the minibatch's observation tensor for
+// the encoder's backward pass. The values are the ones gather_minibatch_obs_f16 would have copied.
+//
 // The arithmetic repeats the unfused kernels step for step (sgm_64x64_bias_silu_f16, sgm_64x64_linear_f16,
 // mingru_highway_scan_fwd_f16), including the state carried over time in fp32, and every tensor comes out bit for
 // bit the same. The scan is what makes that delicate: its loop over time must hold the same statements as the
@@ -172,6 +176,8 @@ kernel void mingru_fused_train_fwd_h32_f16(
     device const float*           weights_f32 [[buffer(2)]],
     device const float*           dones       [[buffer(3)]],
     constant FusedTrainFwdParams& fp          [[buffer(4)]],
+    device const half*            obs_src     [[buffer(5)]],
+    device const uint*            perm        [[buffer(6)]],
     uint tgid [[threadgroup_position_in_grid]],
     uint sgid [[simdgroup_index_in_threadgroup]],
     uint lid  [[thread_index_in_threadgroup]],
@@ -206,17 +212,34 @@ kernel void mingru_fused_train_fwd_h32_f16(
     // 1. Encoder: sX[64, 32] = SiLU(obs rows @ W_enc^T + b_enc); the pre-activation and the output go to device.
     {
         for (uint j = 0u; j < 4u; ++j) acc[j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-        device const half* obs   = act + fp.obs_off;
+        device half*       obs   = act + fp.obs_off;
         device const half* W_enc = weights_f16 + fp.w_enc_off;
         const uint K = fp.K;
+        // Each thread brings two blocks of 4 values per group of 32 columns: rows lid / 8 and lid / 8 + 32. Where
+        // those rows are, in the minibatch's tensor and (--fused-gather) in the rollout's storage, is fixed here.
+        const bool gather = fp.gather != 0u;
+        size_t at[2], from[2];
+        bool   in_mb[2];
+        for (uint i = 0u; i < 2u; ++i) {
+            const uint r  = (lid >> 3) + i * 32u;
+            const uint rb = b0 + r / T;
+            in_mb[i] = rb < MB;
+            at[i]    = ((size_t)(r % T) * MB + rb) * K;
+            from[i]  = (gather && in_mb[i]) ? ((size_t)(r % T) * fp.src_envs + perm[rb]) * K : 0u;
+        }
         for (uint k0 = 0u; k0 < K; k0 += 32u) {
-            for (uint idx = lid; idx < 512u; idx += 256u) {
-                const uint r   = idx >> 3;
-                const uint gc  = k0 + (idx & 7u) * 4u;
-                const uint rb  = b0 + r / T;
-                const size_t g = (size_t)(r % T) * MB + rb;
-                *(threadgroup half4*)(sW + r * 36u + (idx & 7u) * 4u) =
-                    (rb < MB && gc < K) ? *(device const half4*)(obs + g * K + gc) : half4(0.0h);
+            const uint gc = k0 + (lid & 7u) * 4u;
+            // Both loads before either store: a store to device memory between them would make the second wait.
+            half4 v[2];
+            for (uint i = 0u; i < 2u; ++i) {
+                v[i] = half4(0.0h);
+                if (in_mb[i] && gc < K) {
+                    v[i] = gather ? *(device const half4*)(obs_src + from[i] + gc) : *(device const half4*)(obs + at[i] + gc);
+                }
+            }
+            for (uint i = 0u; i < 2u; ++i) {
+                if (gather && in_mb[i] && gc < K) *(device half4*)(obs + at[i] + gc) = v[i];
+                *(threadgroup half4*)(sW + ((lid >> 3) + i * 32u) * 36u + (lid & 7u) * 4u) = v[i];
             }
             {
                 const uint r  = lid >> 3;

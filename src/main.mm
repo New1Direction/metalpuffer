@@ -347,6 +347,8 @@ static void print_usage() {
         "  --gae-recompute         Each minibatch's advantages from its own training forward (last step: 0)\n"
         "  --fused-rollout         The rollout's policy body as one dispatch (MinGRU, hidden 32); same results\n"
         "  --fused-train-fwd       The training forward up to the heads as one dispatch (likewise); same results\n"
+        "  --fused-gather          The fused training forward gathers each minibatch's observations itself\n"
+        "                          (needs --fused-train-fwd); same results\n"
         "  --fused-train-bwd       Each layer's training backward as one dispatch (likewise); gradients differ in\n"
         "                          their last bits, see bench/v2/ABLATION_V2.md\n"
         "  --no-adv-norm           The loss takes raw advantages, not normalised per minibatch\n"

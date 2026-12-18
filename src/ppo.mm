@@ -575,6 +575,13 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         }
     }
     const bool use_rms = cfg.use_obs_rms || net.has_obs_rms;
+    if (cfg.fused_gather) {
+        const bool plain_copy = gpu_obs_f16 && !use_rms && net.enc_in_pad == obs_dim_pad;
+        if (!cfg.fused_train_fwd || !plain_copy || self_play || multi_pol || !cfg.kl_ref_path.empty()) {
+            std::fprintf(stderr, "[metalpuffer] %s\n", fused_gather_note().c_str());
+            return result;
+        }
+    }
     for (uint32_t p = 0; p < num_pols; ++p) nets[p].has_obs_rms = use_rms;
 
     // GPU self-play runs in the pipelined loop: the CPU loads the next iteration's opponent while the GPU still
@@ -1858,7 +1865,8 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                             [enc setBuffer:pnet.rms_inv_std.buf offset:pnet.rms_inv_std.offset_bytes atIndex:4];
                             [enc setBytes:&gp length:sizeof(gp) atIndex:5];
                             uint32_t obs_threads = gpu_obs_f16 ? (N_mb * (obs_dim_pad >> 2u)) : (N_mb * obs_dim_pad);
-                            dispatch_1d(enc, pso_g_obs, obs_threads);
+                            // --fused-gather: the fused forward below reads the rollout's observations itself.
+                            if (!cfg.fused_gather) dispatch_1d(enc, pso_g_obs, obs_threads);
 
                             if (has_cobs) {
                                 const GatherParams cgp{T, B, MB, c_obs_dim, c_obs_pad, H, L, mbi * MB, act_stride, use_rms ? 1u : 0u, O, 0u};
@@ -1929,7 +1937,12 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     }
 
                     if (apply_kl) ref_net.encode_train_forward(cmd, u_dones);
+                    if (cfg.fused_gather && !contiguous_mb) {
+                        const size_t mb_perm_off = perm_off + static_cast<size_t>(mbi) * MB * sizeof(uint32_t);
+                        nets[pol].fused_obs_source = {sl.obs.buf, sl.obs.offset_bytes, perm_t.buf, mb_perm_off, B};
+                    }
                     pnet.encode_train_forward(cmd, u_dones);
+                    nets[pol].fused_obs_source = {};
 
                     if (cfg.gae_recompute) {
                         const GaeMbParams gmp{T, B, MB, mbi * MB, contiguous_mb ? 1u : 0u, cfg.clamp_rewards ? 1u : 0u,

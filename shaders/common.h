@@ -281,6 +281,8 @@ typedef struct {
     uint32_t proj_off[8];
     uint32_t mg_off[8];
     uint32_t h0_off[8];
+    uint32_t gather;           // --fused-gather: 1 = each row's observation comes from the rollout's storage
+    uint32_t src_envs;         //   its environments per step: the row of step t, environment e is t * src_envs + e
 } FusedTrainFwdParams;
 
 // mingru_fused_train_bwd_h32_f16 (shaders/fused.metal): one MinGRU + highway layer's backward pass. Offsets as in

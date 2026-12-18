@@ -50,7 +50,7 @@ inline bool v2_flags_supported(const EngineConfig& c, std::string* why) {
 // False, with the reason, when a v2 speed option is set on a mode that does not implement it. The network's shape
 // is checked where the network exists (ppo.mm), with fused_rollout_shape_note() and fused_train_shape_note().
 inline bool v2_speed_flags_supported(const EngineConfig& c, std::string* why) {
-    if (!c.fused_rollout && !c.fused_train_fwd && !c.fused_train_bwd) return true;
+    if (!c.fused_rollout && !c.fused_train_fwd && !c.fused_train_bwd && !c.fused_gather) return true;
     const char* mode = (c.algo == "td3")               ? "FastTD3 (--algo td3)"
                      : !c.bc_demo_path.empty()         ? "behaviour cloning (--bc)"
                      : c.eval_mode                     ? "evaluation (--eval)"
@@ -58,7 +58,10 @@ inline bool v2_speed_flags_supported(const EngineConfig& c, std::string* why) {
                                                        : nullptr;
     if (mode == nullptr) return true;
     if (why != nullptr) {
-        const char* flag = c.fused_rollout ? "--fused-rollout" : c.fused_train_fwd ? "--fused-train-fwd" : "--fused-train-bwd";
+        const char* flag = c.fused_rollout     ? "--fused-rollout"
+                         : c.fused_train_fwd ? "--fused-train-fwd"
+                         : c.fused_train_bwd ? "--fused-train-bwd"
+                                             : "--fused-gather";
         *why = std::string(flag) + " applies to PPO training on the GPU only, not to " + mode + ".";
     }
     return false;
@@ -76,6 +79,13 @@ inline std::string fused_train_shape_note(const char* flag) {
 }
 inline std::string fused_train_fwd_shape_note() { return fused_train_shape_note("--fused-train-fwd"); }
 inline std::string fused_train_bwd_shape_note() { return fused_train_shape_note("--fused-train-bwd"); }
+
+// --fused-gather moves the gather of observations into the fused forward, so it needs that kernel and the plain
+// copy the gather would have been: half-float observations, no running normalisation, one policy.
+inline std::string fused_gather_note() {
+    return "--fused-gather needs --fused-train-fwd, and is written for one policy whose observations are stored as "
+           "16-bit floats without --obs-rms, not for --self-play, --num-policies or --kl-ref.";
+}
 
 // The learning rate of iteration `it` of `total`. Linear decays to a 2% floor, as the engine always has. Cosine is
 // PufferLib's cosine_annealing: from `base` towards `min_ratio * base`, which iteration `total` would reach.

@@ -305,6 +305,61 @@ bool test_fused_train_fwd(const MetalCtx& ctx) {
     return report("fused_train_fwd", fused_ran && differing == 0 && largest > 0.1, detail);
 }
 
+// --fused-gather: the fused forward, given the rollout's observations and the minibatch's permutation, writes the
+// same t_obs as a gather would and the same outputs as it does from that t_obs, bit for bit. The source holds more
+// environments than the minibatch and one more step than it trains on, as the rollout's storage does.
+bool test_fused_gather(const MetalCtx& ctx) {
+    constexpr uint32_t kSourceEnvs = 53u;
+    size_t differing = 0, compared = 0, obs_differing = 0, obs_compared = 0;
+    bool fused_ran = true;
+    for (const uint32_t T : {8u, 16u, 32u, 64u}) {
+        TrainFwdCase c(ctx, T, kTrainFwdSeqs);
+        if (!c.net.can_fuse_train_fwd()) return report("fused_gather", false, "the matched network cannot use the fused kernel");
+        Arena  arena;
+        Tensor source, perm;
+        arena.reg(source, {(T + 1u) * kSourceEnvs, c.K}, sizeof(half_t));
+        arena.reg(perm, {c.MB}, sizeof(uint32_t));
+        arena.finalize(ctx.device, "fused_gather");
+        Pcg32 rng;
+        pcg32_seed(&rng, 20261220ULL + T, 19ULL);
+        half_t*   src   = source.ptr<half_t>();
+        uint32_t* order = perm.u32_ptr();
+        for (size_t i = 0; i < static_cast<size_t>(T + 1u) * kSourceEnvs * c.K; ++i) {
+            src[i] = static_cast<half_t>(pcg32_uniform(&rng) * 2.0f - 1.0f);
+        }
+        for (uint32_t b = 0; b < c.MB; ++b) {
+            order[b] = static_cast<uint32_t>(pcg32_uniform(&rng) * static_cast<float>(kSourceEnvs)) % kSourceEnvs;
+        }
+        // What a gather leaves in t_obs, and the fused forward's outputs from it.
+        half_t* obs = reinterpret_cast<half_t*>(c.net.t_obs.host_ptr);
+        const size_t obs_halves = static_cast<size_t>(c.N) * c.K;
+        for (uint32_t t = 0; t < T; ++t) {
+            for (uint32_t b = 0; b < c.MB; ++b) {
+                std::memcpy(obs + (static_cast<size_t>(t) * c.MB + b) * c.K,
+                            src + (static_cast<size_t>(t) * kSourceEnvs + order[b]) * c.K, c.K * sizeof(half_t));
+            }
+        }
+        const std::vector<half_t> want_obs(obs, obs + obs_halves);
+        const std::vector<half_t> want = c.forward(ctx, true);
+
+        std::memset(obs, 0x7B, obs_halves * sizeof(half_t));
+        c.net.fused_obs_source = {source.buf, source.offset_bytes, perm.buf, perm.offset_bytes, kSourceEnvs};
+        const uint32_t before = c.net.fused_dispatches;
+        const std::vector<half_t> got = c.forward(ctx, true);
+        c.net.fused_obs_source = {};
+        fused_ran = fused_ran && (c.net.fused_dispatches == before + 1u);
+
+        differing     += compare(want.data(), got.data(), want.size()).differing;
+        compared      += want.size();
+        obs_differing += compare(want_obs.data(), obs, obs_halves).differing;
+        obs_compared  += obs_halves;
+    }
+    char detail[200];
+    std::snprintf(detail, sizeof(detail), "T 8, 16, 32, 64: %zu of %zu outputs differ, %zu of %zu gathered observations differ; fused kernel %s",
+                  differing, compared, obs_differing, obs_compared, fused_ran ? "ran" : "DID NOT RUN");
+    return report("fused_gather", fused_ran && differing == 0 && obs_differing == 0 && compared > 0, detail);
+}
+
 // --fused-train-bwd against the unfused kernels, as PLAN.md's "Step 4b's check" sets out. It is not the same bits
 // (the scan and the gradient sums take another order), so the check bounds the difference. One layer: the fused
 // kernel reads what the unfused kernels read, and every gate gradient is within one half-float step. Four layers:
@@ -387,6 +442,15 @@ bool test_fused_flags(const MetalCtx& ctx) {
     const bool bwd_modes_ok = v2_speed_flags_supported(bwd_only, &bwd_why) && bwd_why.empty() &&
                               !v2_speed_flags_supported(bwd_cpu, &bwd_why) &&
                               bwd_why.find("--fused-train-bwd") != std::string::npos;
+    EngineConfig gather_only = plain;
+    gather_only.fused_gather = true;
+    EngineConfig gather_cpu = gather_only;
+    gather_cpu.backend = BackendType::CPU;
+    std::string gather_why;
+    const bool gather_modes_ok = v2_speed_flags_supported(gather_only, &gather_why) && gather_why.empty() &&
+                                 !v2_speed_flags_supported(gather_cpu, &gather_why) &&
+                                 gather_why.find("--fused-gather") != std::string::npos &&
+                                 fused_gather_note().find("--fused-train-fwd") != std::string::npos;
     EngineConfig td3 = fused;
     td3.algo = "td3";
     EngineConfig eval = fused;
@@ -412,7 +476,7 @@ bool test_fused_flags(const MetalCtx& ctx) {
                            !fused_train_fwd_shape_note().empty() &&
                            !wide.can_fuse_train_bwd() && !mlp.can_fuse_train_bwd() && !odd_steps.can_fuse_train_bwd() &&
                            fused_train_bwd_shape_note().find("--fused-train-bwd") != std::string::npos;
-    const bool all_modes_ok = modes_ok && fwd_modes_ok && bwd_modes_ok;
+    const bool all_modes_ok = modes_ok && fwd_modes_ok && bwd_modes_ok && gather_modes_ok;
     char detail[200];
     std::snprintf(detail, sizeof(detail), "modes %s, shapes %s; says: %s", all_modes_ok ? "ok" : "WRONG",
                   shapes_ok ? "ok" : "WRONG", why.c_str());

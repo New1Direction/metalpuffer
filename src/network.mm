@@ -1778,12 +1778,19 @@ void PufferNet::encode_fused_train_fwd(id<MTLComputeCommandEncoder> enc, const T
         fp.mg_off[l]    = halves(t_mg_out[l]);
         fp.h0_off[l]    = halves(t_h0[l]);
     }
+    const ObsSource& src    = fused_obs_source;
+    const bool       gather = src.obs != nil;
+    fp.gather   = gather ? 1u : 0u;
+    fp.src_envs = src.envs;
     const uint32_t seqs_per_group = 64u / train_T;
     [enc setBuffer:t_obs.buf             offset:0                     atIndex:0];
     [enc setBuffer:weights_f16_arena.buf offset:0                     atIndex:1];
     [enc setBuffer:weights_arena.buf     offset:0                     atIndex:2];
     [enc setBuffer:mb_dones.buf          offset:mb_dones.offset_bytes atIndex:3];
     [enc setBytes:&fp length:sizeof(fp) atIndex:4];
+    // The kernel reads buffers 5 and 6 only when fp.gather is set; without a source they are bound to t_obs.
+    [enc setBuffer:(gather ? src.obs : t_obs.buf)  offset:(gather ? src.obs_offset : 0)  atIndex:5];
+    [enc setBuffer:(gather ? src.perm : t_obs.buf) offset:(gather ? src.perm_offset : 0) atIndex:6];
     dispatch_groups(enc, pso_mingru_fused_fwd, (train_MB + seqs_per_group - 1u) / seqs_per_group, 256u);
     ++fused_dispatches;
 }

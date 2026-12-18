@@ -332,6 +332,7 @@ struct EngineConfig {
     bool        fused_rollout      = false; // --fused-rollout: the rollout's policy body as one dispatch
     bool        fused_train_fwd    = false; // --fused-train-fwd: the training forward up to the heads, likewise
     bool        fused_train_bwd    = false; // --fused-train-bwd: each layer's training backward, likewise
+    bool        fused_gather       = false; // --fused-gather: the fused forward gathers the minibatch's observations
     OptKind     opt                = OptKind::AdamW;     // --opt adamw|muon
     MuonScope   muon_scope         = MuonScope::All;     // --muon-scope all|trunk
     float       muon_lr            = 0.015f;             // --muon-lr: PufferLib's default learning rate
@@ -1724,6 +1725,19 @@ struct PufferNet {
     bool can_fuse_train_fwd() const {
         return can_fuse_rollout() && !mps_train && (train_T == 8u || train_T == 16u || train_T == 32u || train_T == 64u);
     }
+
+    // --fused-gather: the fused training forward reads each minibatch row's observation from the rollout's storage
+    // through the minibatch's permutation, and writes the copy in t_obs that the encoder's backward pass reads. The
+    // separate gather of observations is then not dispatched. The trainer sets the source before it encodes a
+    // minibatch's forward pass and clears it after; with no source the kernel reads t_obs as before.
+    struct ObsSource {
+        id<MTLBuffer> obs         = nil;  // [steps, envs, K] halves, rows in the rollout's order
+        size_t        obs_offset  = 0;
+        id<MTLBuffer> perm        = nil;  // the minibatch's environment for each of its sequences, uint32
+        size_t        perm_offset = 0;
+        uint32_t      envs        = 0;
+    };
+    ObsSource fused_obs_source;
 
     // --fused-train-bwd: each MinGRU + highway layer's backward pass as one dispatch (shaders/fused.metal).
     bool fused_train_bwd = false;
