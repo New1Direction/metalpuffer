@@ -390,10 +390,10 @@ class LostTimesTest(unittest.TestCase):
         rows = table_rows(compare.summary_markdown(got))
         for row in rows:
             self.assertRegex(row, r"\| (measured|calculated|estimated) \|$", row)  # nothing is pending
-        clock = [r for r in rows if "reached 20, Kaplan-Meier median engine-clock time" in r]
+        label = "reached 20, Kaplan-Meier median time on the engine's clock at the checkpoint's step"
+        clock = [r for r in rows if label in r]
         self.assertEqual(len(clock), 4, clock)  # two arms of each engine
-        self.assertIn("| PufferLib (RTX 5090), defaults: reached 20, Kaplan-Meier median engine-clock time | 4/4, "
-                      "median 0.757 s | calculated |", rows)
+        self.assertIn(f"| PufferLib (RTX 5090), defaults: {label} | 4/4, median 0.757 s | calculated |", rows)
         tested = [r for r in rows if r.startswith("| defaults T=20: RMST") and "engine clock" in r]
         self.assertEqual(len(tested), 1, tested)
         self.assertIn("Holm p", tested[0])

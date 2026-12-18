@@ -74,6 +74,7 @@ FLAGGED_LABEL = ("sensitivity analysis (amendments 6 and 7): the Metal throughpu
 PACKAGE_KEYS = ("package_energy_j", "package_j_per_m_steps", "mean_package_w")
 Row = tuple[str, str, str]
 PENDING = {"status": "pending", "reason": "this platform has not run yet"}
+ENGINE_CLOCK_TIME = "time on the engine's clock at the checkpoint's step"  # from the log, not section 5's secondary
 RULE_EXIT = 3  # amendment 11's decision rule: a conclusion differs between the two bounds of the reconstructed times
 STARTUP_KEY = "startup_s"
 LOST_STARTUP = ("not measurable: the checkpoint file times were lost (amendment 11); between 0 and the time outside "
@@ -289,7 +290,7 @@ def _engine_clock_rows(prefix: str, arm: dict, note: str, suffix: str) -> list[R
     rows = []
     for t in timed["thresholds"]:
         median = t["km_median"]["median"]
-        rows.append((f"{prefix}: reached {t['threshold']:g}, Kaplan-Meier median engine-clock time{suffix}",
+        rows.append((f"{prefix}: reached {t['threshold']:g}, Kaplan-Meier median {ENGINE_CLOCK_TIME}{suffix}",
                      f"{t['reached']}/{t['n']}, median {'not reached' if median is None else _secs(median)}"
                      f"{without}{note}", "calculated"))
     return rows
