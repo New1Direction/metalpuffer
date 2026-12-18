@@ -1,4 +1,5 @@
 #include "metal_ctx.hpp"
+#include "algo_opts.hpp"
 #include "td3.hpp"
 
 #include <sys/sysctl.h>
@@ -339,6 +340,8 @@ static void print_usage() {
         "  --vf-coef <float>       Value loss coefficient (default: 0.5)\n"
         "  --ent-coef <float>      Entropy bonus coefficient (default: 0.01)\n"
         "  --max-grad-norm <float> Global L2 gradient clip norm (default: 0.5)\n"
+        "  --clamp-rewards         Advantages read each reward clamped to [-1, 1]; logged returns stay raw\n"
+        "  --vf-clip-coef <float>  Value loss clip range (default: the same as --clip-coef)\n"
         "  --wd <float>            AdamW weight decay (default: 0.0)\n"
         "  --fp16 / --fp32         Mixed-precision FP16 (default) or pure FP32 mode\n"
         "  --no-anneal             Disable linear LR annealing\n"
@@ -414,6 +417,7 @@ int main(int argc, char** argv) {
     mp::EngineConfig cfg{};
     bool test_grad = false;
     bool test_env = false;
+    bool test_algo = false;
     bool run_prof = false;
     bool compile_only = false;
     bool convert_only = false;
@@ -438,6 +442,8 @@ int main(int argc, char** argv) {
             test_grad = true;
         } else if (a == "--test-env") {
             test_env = true;
+        } else if (a == "--test-algo") {
+            test_algo = true;
         } else if (a == "--profile") {
             run_prof = true;
         } else if (a == "--compile-shaders") {
@@ -559,6 +565,14 @@ int main(int argc, char** argv) {
             cfg.ent_coef = std::strtof(need_val("--ent-coef"), nullptr);
         } else if (a == "--max-grad-norm") {
             cfg.max_grad_norm = std::strtof(need_val("--max-grad-norm"), nullptr);
+        } else if (a == "--clamp-rewards") {
+            cfg.clamp_rewards = true;
+        } else if (a == "--vf-clip-coef") {
+            cfg.vf_clip_coef = std::strtof(need_val("--vf-clip-coef"), nullptr);
+            if (!(cfg.vf_clip_coef > 0.0f)) {
+                std::fprintf(stderr, "--vf-clip-coef needs a positive number (a large one, such as 1e30, never clips)\n");
+                return 1;
+            }
         } else if (a == "--wd") {
             cfg.weight_decay = std::strtof(need_val("--wd"), nullptr);
         } else if (a == "--fp16") {
@@ -658,6 +672,10 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (std::string why; !mp::v2_flags_supported(cfg, &why)) {
+        std::fprintf(stderr, "%s\n", why.c_str());
+        return 1;
+    }
     if (cfg.save_every_iters > 0u && cfg.save_path.empty()) {
         std::fprintf(stderr, "--save-every needs --save <path>: periodic checkpoints are named <path>.<steps>\n");
         return 1;
@@ -701,6 +719,9 @@ int main(int argc, char** argv) {
     }
     if (test_env) {
         return mp::run_env_tests(ctx);
+    }
+    if (test_algo) {
+        return mp::run_algo_tests(ctx);
     }
     if (run_prof) {
         return mp::run_profile_bench(ctx);

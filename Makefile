@@ -3,8 +3,8 @@ CXX      := clang++
 CXXFLAGS := -O3 -std=c++20 -fobjc-arc -Wall -Wextra -fno-exceptions
 LDFLAGS  := -framework Metal -framework MetalPerformanceShaders -framework Foundation -framework Accelerate
 
-SRCS     := src/main.mm src/network.mm src/ppo.mm src/td3.mm src/protein.mm src/dashboard.mm src/tests.mm src/cpu_ppo.mm src/cpu_share.mm
-HDRS     := src/arena.hpp src/cpu_ppo.hpp src/cpu_share.hpp src/metal_ctx.hpp src/kernel_profiler.hpp src/flash_spec.hpp src/dist.hpp src/rnd.hpp src/td3.hpp src/replay_inspector.hpp shaders/common.h shaders/physics2d.h shaders/xpbd.h envs/puffer_env.h envs/plugin_abi.h envs/squared.h envs/snake.h envs/breakout.h
+SRCS     := src/main.mm src/network.mm src/ppo.mm src/td3.mm src/protein.mm src/dashboard.mm src/tests.mm src/tests_algo.mm src/cpu_ppo.mm src/cpu_share.mm
+HDRS     := src/arena.hpp src/algo_opts.hpp src/cpu_ppo.hpp src/cpu_share.hpp src/metal_ctx.hpp src/kernel_profiler.hpp src/flash_spec.hpp src/dist.hpp src/rnd.hpp src/td3.hpp src/replay_inspector.hpp shaders/common.h shaders/physics2d.h shaders/xpbd.h envs/puffer_env.h envs/plugin_abi.h envs/squared.h envs/snake.h envs/breakout.h
 SHADERS  := shaders/puffernet.metal shaders/ppo.metal shaders/envs.metal
 OBJS     := $(SRCS:.mm=.o)
 

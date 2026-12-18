@@ -32,6 +32,36 @@ kernel void gae_compute(
     }
 }
 
+// --clamp-rewards: gae_compute with each reward read clamped to [-1, 1], as PufferLib trains. The reward buffer is
+// only read, so episode returns and logs stay raw. It is a kernel of its own, not a branch in gae_compute: under fast
+// math a branch there changes how the default path's sum is compiled, and with it the default path's weights.
+kernel void gae_compute_clamped(
+    device const float* rewards    [[buffer(0)]],
+    device const float* values     [[buffer(1)]],
+    device const float* dones      [[buffer(2)]],
+    device const float* last_value [[buffer(3)]],
+    device float*       advantages [[buffer(4)]],
+    device float*       returns    [[buffer(5)]],
+    constant GaeParams& p          [[buffer(6)]],
+    uint b [[thread_position_in_grid]]
+) {
+    if (b >= p.B) return;
+    uint T = p.T;
+    uint B = p.B;
+    float gae = 0.0f;
+
+    for (int t = (int)T - 1; t >= 0; --t) {
+        uint idx = (uint)t * B + b;
+        float next_val = (t == (int)T - 1) ? last_value[b] : values[((uint)t + 1u) * B + b];
+        float next_nonterm = 1.0f - dones[((uint)t + 1u) * B + b];
+        float val = values[idx];
+        float delta = clamp(rewards[idx], -1.0f, 1.0f) + p.gamma * next_val * next_nonterm - val;
+        gae = delta + p.gamma * p.gae_lambda * next_nonterm * gae;
+        advantages[idx] = gae;
+        returns[idx] = gae + val;
+    }
+}
+
 // ============================================================================
 // Sequence-Preserving Minibatch Gather (Supports optional obs_rms & multi-dim actions)
 // ============================================================================
@@ -564,8 +594,9 @@ static inline void ppo_sample_eval(
     float ret   = (p.use_symlog != 0u) ? mp_symlog(returns[i])    : returns[i];
     float v_diff = val - ret;
     float v_loss_unclipped = v_diff * v_diff;
-    bool v_is_clipped = fabs(val - old_v) > clip_c;
-    float v_clipped = old_v + clamp(val - old_v, -clip_c, clip_c);
+    float v_clip_c = (p.vf_clip_coef > 0.0f) ? p.vf_clip_coef : clip_c;
+    bool v_is_clipped = fabs(val - old_v) > v_clip_c;
+    float v_clipped = old_v + clamp(val - old_v, -v_clip_c, v_clip_c);
     float v_diff_clipped = v_clipped - ret;
     float v_loss_clipped = v_diff_clipped * v_diff_clipped;
 

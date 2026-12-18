@@ -1,4 +1,5 @@
 #include "metal_ctx.hpp"
+#include "algo_opts.hpp"
 #include "dist.hpp"
 #include "rnd.hpp"
 #include "replay_inspector.hpp"
@@ -580,7 +581,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     }();
     const bool cpu_share_wanted = (cpu_share_cfg != 0.0f) && (cfg.backend == BackendType::GPU) && !cfg.async_mode &&
                                   cfg.dist_master.empty() && (num_pols == 1u) && gpu_obs_f16 && net.can_flash_ppo() &&
-                                  !use_kl_ref;
+                                  !use_kl_ref && flash_ppo_allowed(cfg);
     // Deferred samples use the next iteration's weights. Keep self-play updates in step by
     // default because deferred updates raised early policy divergence in the 48-seed study.
     const char* lag_env = std::getenv("MP_CPU_LAG");
@@ -699,7 +700,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     id<MTLComputePipelineState> pso_copy_u8     = ctx.pso("copy_u8");
     id<MTLComputePipelineState> pso_fill_f32    = ctx.pso("fill_f32");
     id<MTLComputePipelineState> pso_rng_init    = ctx.pso("policy_rng_init");
-    id<MTLComputePipelineState> pso_gae         = ctx.pso("gae_compute");
+    id<MTLComputePipelineState> pso_gae         = ctx.pso(cfg.clamp_rewards ? "gae_compute_clamped" : "gae_compute");
     id<MTLComputePipelineState> pso_g_obs       = ctx.pso(gpu_obs_f16 ? "gather_minibatch_obs_f16"
                                                                       : (use_fp16 ? "gather_minibatch_obs_f32_to_f16"
                                                                                   : "gather_minibatch_obs"));
@@ -732,10 +733,12 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     // so it is opt-in via MP_FLASH128=1. H=64 FlashPPO (memory-bound regime) is always on.
     const bool     flash_h_ok    = (net.hidden_size != 128u) || (std::getenv("MP_FLASH128") != nullptr);
     const bool     flash_tg_ok   = flash_h_ok && (pso_flash_ppo.maxTotalThreadsPerThreadgroup >= flash_threads) &&
-                                   (std::getenv("MP_DISABLE_FLASH") == nullptr);
+                                   (std::getenv("MP_DISABLE_FLASH") == nullptr) && flash_ppo_allowed(cfg);
     const uint32_t flash_max_slices = std::getenv("MP_FLASH_SLICES") ? static_cast<uint32_t>(std::atoi(std::getenv("MP_FLASH_SLICES")))
                                                                      : ((net.hidden_size == 128u) ? 10u : 40u);
-    if (!flash_tg_ok && flash_h_ok && net.can_flash_ppo() && !cfg.quiet && std::getenv("MP_DISABLE_FLASH") == nullptr) {
+    if (!flash_ppo_allowed(cfg) && flash_h_ok && net.can_flash_ppo() && !cfg.quiet) {
+        std::printf("[metalpuffer] NOTE: a v2 learning option is set -> using unfused PPO path (FlashPPO has its own loss)\n");
+    } else if (!flash_tg_ok && flash_h_ok && net.can_flash_ppo() && !cfg.quiet && std::getenv("MP_DISABLE_FLASH") == nullptr) {
         std::printf("[metalpuffer] NOTE: %s limited to %lu threads/TG (need %u) -> using unfused PPO path\n",
                     net.flash_ppo_kernel(), static_cast<unsigned long>(pso_flash_ppo.maxTotalThreadsPerThreadgroup), flash_threads);
     }
@@ -1573,6 +1576,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             pp.use_action_mask = has_mask ? 1u : 0u;
             pp.use_symlog      = pnet.use_symlog ? 1u : 0u;
             pp.clip_coef       = cur_clip_coef;
+            pp.vf_clip_coef    = cfg.vf_clip_coef;
             pp.vf_coef         = cfg.vf_coef;
             pp.ent_coef        = cur_ent_coef;
             pp.grad_scale      = ppo_grad_scale;

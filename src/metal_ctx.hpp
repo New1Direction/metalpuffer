@@ -315,6 +315,9 @@ struct EngineConfig {
     float       ent_coef           = 0.01f;
     float       max_grad_norm      = 0.5f;
     float       weight_decay       = 0.0f;
+    // v2 learning options (bench/v2/PLAN.md); each default leaves the engine as it was. See algo_opts.hpp.
+    bool        clamp_rewards      = false; // --clamp-rewards: advantages read rewards clamped to [-1, 1]
+    float       vf_clip_coef       = 0.0f;  // --vf-clip-coef: the value loss's clip range; 0 uses clip_coef
     bool        use_fp16           = true;
     bool        use_obs_rms        = false;
     bool        use_symlog         = false;
@@ -728,6 +731,7 @@ struct MetalCtx {
             "heads_sample_rollout_f32", "critic_boot_rollout_f32",
             "sgm_mlp_fused_rollout_h64_f16", "sgm_mlp_fused_rollout_h128_f16",
             "gae_compute",
+            "gae_compute_clamped",
             "gather_minibatch_obs", "gather_minibatch_obs_f16", "gather_minibatch_obs_f32_to_f16",
             "gather_minibatch_scalars", "gather_minibatch_h0", "gather_minibatch_h0_f16",
             "gather_minibatch_masks", "copy_u8",
@@ -1771,6 +1775,7 @@ EvalResult  run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg);
 int         run_protein_sweep(const MetalCtx& ctx, const EngineConfig& base_cfg, uint32_t num_trials);
 int         run_grad_tests(const MetalCtx& ctx);
 int         run_env_tests(const MetalCtx& ctx);
+int         run_algo_tests(const MetalCtx& ctx);
 int         run_profile_bench(const MetalCtx& ctx);
 
 } // namespace mp

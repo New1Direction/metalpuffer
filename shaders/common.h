@@ -407,7 +407,7 @@ typedef struct {
     float    ent_coef;
     float    grad_scale;
     float    kl_coef;          // >0 enables KL-anchored PPO against frozen reference policy
-    uint32_t pad_kl;
+    float    vf_clip_coef;     // the value loss's clip range; <= 0 uses clip_coef
     uint32_t branch_sizes[MAX_ACT_BRANCHES];
 } PpoLossParams;
 
