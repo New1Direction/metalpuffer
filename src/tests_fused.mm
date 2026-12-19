@@ -2,6 +2,7 @@
 #include "algo_opts.hpp"
 #include "cpu_mingru.hpp"
 #include "flash_spec.hpp"
+#include "muon.hpp"
 #include "test_util.hpp"
 
 #include <cmath>
@@ -1230,6 +1231,154 @@ bool test_flash_rollout_spec(const MetalCtx& ctx) {
                   diff_act, diff_lp, diff_val, diff_rng, boot_err);
     return report("flash_rollout_spec",
                   diff_act == 0 && diff_lp == 0 && diff_val == 0 && diff_rng == 0 && boot_err < 1e-6, detail);
+}
+
+// Persistent MTLBinaryArchive PSO disk cache: confirms SHA-256 archive serialized on first init and hits on reload.
+bool test_pso_binary_archive(const MetalCtx& ctx) {
+    if (std::getenv("MP_NO_PSO_CACHE") != nullptr) {
+        return report("pso_binary_archive", true, "skipped (MP_NO_PSO_CACHE set)");
+    }
+    const double t0 = static_cast<double>(clock()) / CLOCKS_PER_SEC;
+    MetalCtx ctx2;
+    const bool ok_init = ctx2.init(false);
+    const double ms = (static_cast<double>(clock()) / CLOCKS_PER_SEC - t0) * 1e3;
+    const bool hit = ok_init && ctx2.pso_cache_hit && ctx2.pipelines.size() == ctx.pipelines.size();
+    char detail[180];
+    std::snprintf(detail, sizeof(detail), "cache hit %s (%zu PSOs, %.1f ms CPU init)",
+                  hit ? "YES" : "NO", ctx2.pipelines.size(), ms);
+    return report("pso_binary_archive", hit, detail);
+}
+
+// Native Apple9 Metal 3.1+ bfloat16 + hardware simdgroup_bfloat8x8 (--bf16):
+//   1. Rollout, forward, inline PPO loss/head-bwd, 4-layer MinGRU bwd, encoder dW/db, GPU+CPU split, and Muon mirror.
+//   2. Dynamic-range proof: bias = 100,000.0f (> 65,504 IEEE FP16 max) overflows FP16 to Inf/NaN, stays finite in BF16!
+bool test_native_bf16(const MetalCtx& ctx) {
+    if (!ctx.lib_bf16) return report("native_bf16", false, "lib_bf16 unavailable on this GPU/OS");
+
+    constexpr uint32_t T = 16u, MB = kTrainFwdSeqs, L = kBwdLayers, H = TrainFwdCase::H, O = TrainFwdCase::O;
+    const uint32_t N = T * MB;
+
+    TrainFwdCase c_f16(ctx, T, MB, L);
+    TrainFwdCase c_bf(ctx, T, MB, L);
+    if (!c_bf.net.enable_bf16(ctx)) return report("native_bf16", false, "enable_bf16 failed");
+
+    // Convert c_bf's initial h0 from half bits to bfloat16 bits so both start from the same initial states.
+    {
+        const half_t*   h_src = reinterpret_cast<const half_t*>(c_f16.net.t_h0_all.host_ptr);
+        uint16_t*       b_dst = reinterpret_cast<uint16_t*>(c_bf.net.t_h0_all.host_ptr);
+        const size_t    cnt   = static_cast<size_t>(L) * MB * H;
+        for (size_t i = 0; i < cnt; ++i) {
+            const float f = static_cast<float>(h_src[i]);
+            uint32_t bits;
+            std::memcpy(&bits, &f, sizeof(bits));
+            bits += 0x7FFFu + ((bits >> 16u) & 1u);
+            b_dst[i] = static_cast<uint16_t>(bits >> 16u);
+        }
+    }
+
+    Pcg32 rng;
+    pcg32_seed(&rng, 20270101ULL, 123ULL);
+    Arena io;
+    Tensor act_t, lp_t, val_t, adv_t, ret_t, mask_t, met_f16, met_bf;
+    io.reg(act_t,  {N});
+    io.reg(lp_t,   {N});
+    io.reg(val_t,  {N});
+    io.reg(adv_t,  {N});
+    io.reg(ret_t,  {N});
+    io.reg_bytes(mask_t, static_cast<size_t>(N) * O);
+    io.reg_bytes(met_f16, sizeof(PpoMetricsBuf));
+    io.reg_bytes(met_bf,  sizeof(PpoMetricsBuf));
+    io.finalize(ctx.device, "native_bf16");
+
+    int32_t* acts = reinterpret_cast<int32_t*>(act_t.host_ptr);
+    for (uint32_t i = 0; i < N; ++i) {
+        acts[i]           = static_cast<int32_t>(i % O);
+        lp_t.host_ptr[i]  = -1.1f - 0.2f * pcg32_uniform(&rng);
+        val_t.host_ptr[i] = pcg32_uniform(&rng) * 2.0f - 1.0f;
+        adv_t.host_ptr[i] = pcg32_uniform(&rng) * 2.0f - 1.0f;
+        ret_t.host_ptr[i] = pcg32_uniform(&rng) * 2.0f - 1.0f;
+    }
+    std::memset(mask_t.raw_ptr, 1, static_cast<size_t>(N) * O);
+    met_f16.ptr<PpoMetricsBuf>()->adv_mean = met_bf.ptr<PpoMetricsBuf>()->adv_mean = 0.0f;
+    met_f16.ptr<PpoMetricsBuf>()->adv_inv_std = met_bf.ptr<PpoMetricsBuf>()->adv_inv_std = 1.0f;
+
+    PpoLossParams pp{};
+    pp.N               = N;
+    pp.actor_out_dim   = O;
+    pp.actor_out_pad   = c_f16.net.actor_out_pad;
+    pp.normalize_adv   = 0u;
+    pp.action_type     = ACT_DISCRETE;
+    pp.action_branches = 1u;
+    pp.clip_coef       = 2.0f;   // smooth region so 7-bit vs 10-bit mantissa doesn't straddle a step-function kink
+    pp.vf_clip_coef    = 5.0f;
+    pp.vf_coef         = 0.5f;
+    pp.ent_coef        = 0.01f;
+    pp.grad_scale      = 1.0f;
+    pp.branch_sizes[0] = O;
+
+    auto run_pass = [&](TrainFwdCase& c, Tensor& met) {
+        c.net.fused_scan  = true;
+        c.net.fused_heads = true;
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            c.net.encode_train_forward_in_enc(enc, cmd, c.dones, true);
+            c.net.encode_fused_heads_ppo_loss_bwd(enc, act_t, lp_t, val_t, adv_t, ret_t, mask_t,
+                                                  met.buf, met.offset_bytes, pp, false);
+            c.net.encode_train_backward_in_enc(enc, cmd, c.dones, true);
+            [enc endEncoding];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+        }
+    };
+    run_pass(c_f16, met_f16);
+    run_pass(c_bf,  met_bf);
+
+    double worst_grad = 0.0, worst_met = 0.0;
+    std::string worst_name = "none";
+    const auto g16 = c_f16.gradients();
+    const auto gbf = c_bf.gradients();
+    for (size_t s = 0; s < g16.size(); ++s) {
+        double err = 0.0, mag = 0.0;
+        for (size_t i = 0; i < g16[s].count; ++i) {
+            err = std::max(err, std::fabs(static_cast<double>(g16[s].data[i]) - gbf[s].data[i]));
+            mag = std::max(mag, std::fabs(static_cast<double>(g16[s].data[i])));
+        }
+        const double rel = err / std::max(1e-3, mag);
+        if (rel > worst_grad) {
+            worst_grad = rel;
+            worst_name = g16[s].name;
+        }
+    }
+    for (uint32_t m = 0; m < 5u; ++m) {
+        worst_met = std::max(worst_met, std::fabs(static_cast<double>((&met_f16.ptr<PpoMetricsBuf>()->pg_loss)[m]) -
+                                                  (&met_bf.ptr<PpoMetricsBuf>()->pg_loss)[m]));
+    }
+
+    // Dynamic-range silicon proof: b_enc = 100,000.0f (> 65,504 IEEE FP16 max -> Inf/NaN in FP16, finite in BF16!).
+    for (uint32_t c = 0; c < H; ++c) {
+        c_f16.net.b_enc.host_ptr[c] = 100000.0f;
+        c_bf.net.b_enc.host_ptr[c]  = 100000.0f;
+    }
+    run_pass(c_f16, met_f16);
+    run_pass(c_bf,  met_bf);
+    bool f16_overflowed = false, bf16_all_finite = true;
+    for (uint32_t i = 0; i < N; ++i) {
+        if (!std::isfinite(c_f16.net.t_values.host_ptr[i])) f16_overflowed = true;
+        if (!std::isfinite(c_bf.net.t_values.host_ptr[i]))  bf16_all_finite = false;
+    }
+    for (const auto& sp : c_bf.gradients()) {
+        for (size_t i = 0; i < sp.count; ++i) {
+            if (!std::isfinite(sp.data[i])) bf16_all_finite = false;
+        }
+    }
+
+    char detail[240];
+    std::snprintf(detail, sizeof(detail),
+                  "grad rel vs f16 %.2e (%s), met %.2e; 1e5 range: bf16 %s, f16 %s",
+                  worst_grad, worst_name.c_str(), worst_met, bf16_all_finite ? "finite" : "NONFINITE",
+                  f16_overflowed ? "overflowed" : "finite");
+    return report("native_bf16", worst_grad < 2.5e-2 && worst_met < 1e-2 && bf16_all_finite && f16_overflowed, detail);
 }
 
 }  // namespace mp

@@ -68,7 +68,7 @@ struct MuonOpt {
     void encode(id<MTLComputeCommandEncoder> enc, const MetalCtx& ctx, const PufferNet& net,
                 const Tensor& norm_partials, id<MTLBuffer> metrics_buf, size_t metrics_off,
                 const MuonStepArgs& a) const {
-        const MuonParams mp{net.use_fp16 ? 1u : 0u, a.muon_lr, a.momentum, a.adamw.weight_decay,
+        const MuonParams mp{net.use_bf16 ? 2u : (net.use_fp16 ? 1u : 0u), a.muon_lr, a.momentum, a.adamw.weight_decay,
                             a.adamw.max_grad_norm};
         // Without an fp16 mirror the kernels never touch buffer 1; it still needs a buffer bound.
         id<MTLBuffer> mirror = net.use_fp16 ? net.weights_f16_arena.buf : net.weights_arena.buf;

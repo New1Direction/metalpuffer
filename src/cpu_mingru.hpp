@@ -48,6 +48,7 @@ struct CpuMinGruJob {
     uint32_t        obs_dim       = 0;
     uint32_t        obs_dim_pad   = 0;
     uint32_t        use_obs_rms   = 0;
+    uint32_t        use_bf16      = 0;
     uint32_t        num_layers    = 0;
     uint32_t        gae_recompute = 0;
     uint32_t        clamp_rewards = 0;

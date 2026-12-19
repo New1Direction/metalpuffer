@@ -1142,6 +1142,19 @@ void PufferNet::sync_weights_to_fp16(const MetalCtx& ctx) const {
     }
 }
 
+bool PufferNet::enable_bf16(const MetalCtx& ctx) {
+    if (!use_fp16 || !ctx.lib_bf16) return false;
+    use_bf16                  = true;
+    pso_cast_f32_to_f16       = ctx.pso("cast_f32_to_bf16");
+    pso_mingru_fused_sample   = ctx.pso("mingru_fused_rollout_sample_h32_bf16");
+    pso_mingru_fast_fwd       = ctx.pso("mingru_fast_train_fwd_h32_bf16");
+    pso_mingru_fast_bwd_all   = ctx.pso("mingru_fast_train_bwd_layer_h32_bf16");
+    pso_mingru_heads_loss_bwd = ctx.pso("mingru_heads_ppo_loss_bwd_h32_bf16");
+    pso_sgm_dw_db_32x128      = ctx.pso("sgm_32x128_dw_db_bf16");
+    sync_weights_to_fp16(ctx);
+    return true;
+}
+
 void PufferNet::encode_obs_rms_update(
     id<MTLComputeCommandEncoder> enc,
     id<MTLBuffer> obs_buf, size_t obs_offset,

@@ -196,7 +196,8 @@ kernel void muon_step(
             uint sk = wide ? col : row;
             float w = weights[idx] * keep - step * sS[si * 132u + sk];
             weights[idx] = w;
-            if (p.has_f16 != 0u) weights_f16[idx] = half(w);
+            if (p.has_f16 == 1u) weights_f16[idx] = half(w);
+            else if (p.has_f16 == 2u) ((device bfloat*)weights_f16)[idx] = bfloat(w);
         }
         return;
     }
@@ -267,7 +268,8 @@ kernel void muon_step(
         uint idx = muon_index(mt, e);
         float w = weights[idx] * keep - step * x1[e];
         weights[idx] = w;
-        if (p.has_f16 != 0u) weights_f16[idx] = half(w);
+        if (p.has_f16 == 1u) weights_f16[idx] = half(w);
+        else if (p.has_f16 == 2u) ((device bfloat*)weights_f16)[idx] = bfloat(w);
     }
 }
 
@@ -306,6 +308,7 @@ kernel void adamw_masked_clip_step(
     float w = weights[idx];
     w = w * (1.0f - p.lr * p.weight_decay) - p.lr * (m * p.bc1_inv) / (sqrt(v * p.bc2_inv) + p.eps);
     weights[idx] = w;
-    if (mp.has_f16 != 0u) weights_f16[idx] = half(w);
+    if (mp.has_f16 == 1u) weights_f16[idx] = half(w);
+    else if (mp.has_f16 == 2u) ((device bfloat*)weights_f16)[idx] = bfloat(w);
     grads[idx] = 0.0f;
 }

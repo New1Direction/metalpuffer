@@ -51,7 +51,7 @@ inline bool v2_flags_supported(const EngineConfig& c, std::string* why) {
 // is checked where the network exists (ppo.mm), with fused_rollout_shape_note() and fused_train_shape_note().
 inline bool v2_speed_flags_supported(const EngineConfig& c, std::string* why) {
     if (!c.fused_rollout && !c.fused_train_fwd && !c.fused_train_bwd && !c.fused_gather && !c.fused_scan &&
-        !c.fused_heads && !c.cpu_mingru) return true;
+        !c.fused_heads && !c.cpu_mingru && !c.use_bf16) return true;
     const char* mode = (c.algo == "td3")               ? "FastTD3 (--algo td3)"
                      : !c.bc_demo_path.empty()         ? "behaviour cloning (--bc)"
                      : c.eval_mode                     ? "evaluation (--eval)"
@@ -59,7 +59,8 @@ inline bool v2_speed_flags_supported(const EngineConfig& c, std::string* why) {
                                                        : nullptr;
     if (mode == nullptr) return true;
     if (why != nullptr) {
-        const char* flag = c.fused_rollout     ? "--fused-rollout"
+        const char* flag = c.use_bf16          ? "--bf16"
+                         : c.fused_rollout     ? "--fused-rollout"
                          : c.fused_train_fwd ? "--fused-train-fwd"
                          : c.fused_train_bwd ? "--fused-train-bwd"
                          : c.fused_scan      ? "--fused-scan"

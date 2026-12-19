@@ -706,9 +706,10 @@ int main(int argc, char** argv) {
     double ram_gb   = static_cast<double>(ctx.unified_mem_bytes) / (1024.0 * 1024.0 * 1024.0);
 
     if (compile_only) {
-        std::printf("[metalpuffer] Shaders validated: %zu compute pipelines ready on %s (%s)\n",
+        std::printf("[metalpuffer] Shaders validated: %zu compute pipelines ready on %s (%s%s)\n",
                     ctx.pipelines.size(), ctx.device_name.c_str(),
-                    ctx.loaded_from_metallib ? "default.metallib" : "Metal runtime compiler");
+                    ctx.loaded_from_metallib ? "default.metallib" : "Metal runtime compiler",
+                    ctx.pso_cache_hit ? ", archive cached" : "");
         return 0;
     }
 

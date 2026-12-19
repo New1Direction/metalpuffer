@@ -109,6 +109,7 @@ static CpuMinGruJob cpu_mingru_job(const RolloutSlot& sl, const Tensor& perm_t, 
     j.obs_dim       = pnet.obs_dim;
     j.obs_dim_pad   = pnet.obs_dim_pad;
     j.use_obs_rms   = use_rms ? 1u : 0u;
+    j.use_bf16      = pnet.use_bf16 ? 1u : 0u;
     j.num_layers    = pnet.num_layers;
     j.gae_recompute = cfg.gae_recompute ? 1u : 0u;
     j.clamp_rewards = cfg.clamp_rewards ? 1u : 0u;
@@ -627,6 +628,16 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             nets[p].fused_heads = true;
         }
     }
+    if (cfg.use_bf16) {
+        for (uint32_t p = 0; p < num_pols; ++p) {
+            if (!nets[p].can_fuse_rollout() || !nets[p].can_fuse_fast_scan() || !nets[p].can_fuse_heads() ||
+                !nets[p].enable_bf16(ctx)) {
+                std::fprintf(stderr, "[metalpuffer] --bf16 requires Apple9 Metal 3.1+ bfloat on H=32 MinGRU with "
+                                     "plain encoder, shared critic, and sequences of 8, 16, 32 or 64 steps.\n");
+                return result;
+            }
+        }
+    }
     if (cfg.init_mode == InitMode::Uniform) {
         for (uint32_t p = 0; p < num_pols; ++p) {
             if (!nets[p].init_weights_uniform(cfg.seed + static_cast<uint64_t>(p) * 1337ULL)) {
@@ -669,6 +680,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         for (uint32_t k = 0; k < (sp_pipelined ? 2u : 1u); ++k) {
             opp_nets[k].init(ctx, obs_dim, H, L, act_spec, B_half, 0u, 0u, cfg.seed + 999ULL, use_fp16, false, conv_spec, net.use_symlog, c_obs_dim, cfg.arch_type, true, entity_spec);
             if (cfg.fused_rollout && opp_nets[k].can_fuse_rollout()) opp_nets[k].fused_rollout = true;
+            if (cfg.use_bf16) opp_nets[k].enable_bf16(ctx);
         }
         sp_pool.init(cfg.sp_pool_size, net.weights_arena.total_bytes, obs_dim);
     }
@@ -930,7 +942,9 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     id<MTLComputePipelineState> pso_ppo_p1      = ctx.pso(use_fp16 ? "ppo_loss_grad_p1_f16" : "ppo_loss_grad_p1");
     id<MTLComputePipelineState> pso_ppo_fin     = ctx.pso("ppo_loss_metrics_finalize");
     id<MTLComputePipelineState> pso_norm_p1     = ctx.pso("grad_norm_sq_p1");
-    id<MTLComputePipelineState> pso_adamw       = ctx.pso(use_fp16 ? "adamw_fused_clip_step_f16" : "adamw_fused_clip_step");
+    id<MTLComputePipelineState> pso_adamw       = ctx.pso(cfg.use_bf16 ? "adamw_fused_clip_step_bf16"
+                                                                       : (use_fp16 ? "adamw_fused_clip_step_f16"
+                                                                                   : "adamw_fused_clip_step"));
 
     // Opt-in per-kernel GPU timing (MP_PROFILE_KERNELS=1): each profiled kernel gets its own timed encoder.
     // Off by default; then prof_switch() is a no-op and every encoder is created exactly as before.
@@ -2591,7 +2605,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     m.backend_name       = std::string((cfg.backend == BackendType::GPU) ? "gpu" : "cpu")
                          + (net.is_mlp() ? "-mlp" : "")
                          + (self_play ? "-sp" : (multi_pol ? ("-p" + std::to_string(num_pols)) : (cfg.async_mode ? "-async" : "")))
-                         + (use_fp16 ? "-fp16" : "-fp32");
+                         + (net.use_bf16 ? "-bf16" : (use_fp16 ? "-fp16" : "-fp32"));
     m.num_envs           = B;
     m.hidden_size        = H;
     m.total_params       = net.logical_param_count() * num_pols;

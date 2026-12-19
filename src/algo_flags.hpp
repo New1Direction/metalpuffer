@@ -46,6 +46,13 @@ FlagParse parse_v2_flag(const std::string& a, NeedVal&& need_val, EngineConfig* 
     if (a == "--fused-scan") { cfg->fused_scan = true; return FlagParse::Ok; }
     if (a == "--fused-heads") { cfg->fused_heads = true; return FlagParse::Ok; }
     if (a == "--cpu-mingru") { cfg->cpu_mingru = true; return FlagParse::Ok; }
+    if (a == "--bf16") {
+        cfg->use_bf16      = true;
+        cfg->fused_rollout = true;
+        cfg->fused_scan    = true;
+        cfg->fused_heads   = true;
+        return FlagParse::Ok;
+    }
     if (a == "--m4-maxout") {
         cfg->fused_rollout   = true;
         cfg->fused_train_fwd = true;
