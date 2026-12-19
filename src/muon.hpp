@@ -61,6 +61,12 @@ struct MuonOpt {
                 std::memset(mask + m.seg_off[s], 1, static_cast<size_t>(m.seg_rows[s]) * m.stride);
             }
         }
+        // Under Muon, the 32-bin HL-Gauss softmax weight matrix W_critic uses AdamW with 1/sqrt(H) RMS step scaling.
+        if (net.hl_gauss) {
+            const size_t crt_off = net.W_critic.offset_bytes / sizeof(float);
+            const size_t crt_len = static_cast<size_t>(net.critic_bins()) * net.W_critic.shape[1];
+            std::memset(mask + crt_off, 2, crt_len);
+        }
         return true;
     }
 

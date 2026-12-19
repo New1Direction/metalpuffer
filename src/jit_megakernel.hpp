@@ -319,7 +319,7 @@ inline bool extract_inline_env_step(const std::string& base_src, const std::stri
 }
 
 inline std::string emit_common_jit_preamble(uint32_t K_obs, uint32_t L, uint32_t O, uint32_t T,
-                                            bool has_mask, bool use_symlog) {
+                                            bool has_mask, bool use_symlog, bool hl_gauss) {
     const uint32_t K8        = (K_obs + 7u) & ~7u;
     const uint32_t K_stride  = K8 + 4u;
     const uint32_t mask_cols = has_mask ? O : 1u;
@@ -334,6 +334,7 @@ inline std::string emit_common_jit_preamble(uint32_t K_obs, uint32_t L, uint32_t
         << "#define MP_JIT_T         " << T << "u\n"
         << "#define MP_JIT_HAS_MASK  " << (has_mask ? 1u : 0u) << "u\n"
         << "#define MP_JIT_SYMLOG    " << (use_symlog ? 1u : 0u) << "u\n"
+        << "#define MP_JIT_HL_GAUSS  " << (hl_gauss ? 1u : 0u) << "u\n"
         << "#define MP_JIT_MASK_COLS " << mask_cols << "u\n\n";
 
     oss << R"MSL(
@@ -374,6 +375,62 @@ static inline float2 mp_jit_tanh2(float2 x) {
 
 static inline float mp_jit_symexp(float x) {
     return copysign(fast::exp(min(fabs(x), 20.0f)) - 1.0f, x);
+}
+
+static inline ushort mp_jit_lane_of(uint r, uint p) {
+    return (ushort)(((r & 4u) << 2) | ((p & 2u) << 2) | ((r & 3u) << 1) | (p & 1u));
+}
+
+static inline float mp_jit_hl_gauss_eval_sX(
+    threadgroup const half* sX,
+    device const half*      W_crt,
+    device const float*     b_crt,
+    uint                    sgid,
+    uint                    fr_c,
+    uint                    lane
+) {
+    simdgroup_float8x8 acc_c[4];
+    #pragma unroll
+    for (uint j = 0u; j < 4u; ++j) acc_c[j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    #pragma unroll
+    for (uint kk = 0u; kk < 32u; kk += 8u) {
+        simdgroup_half8x8 af;
+        simdgroup_load(af, sX + (sgid * 8u) * 36u + kk, 36u);
+        #pragma unroll
+        for (uint j = 0u; j < 4u; ++j) {
+            simdgroup_half8x8 bf;
+            simdgroup_load(bf, W_crt + (size_t)(j * 8u) * 32u + kk, 32u, ulong2(0), true);
+            simdgroup_multiply_accumulate(acc_c[j], af, bf, acc_c[j]);
+        }
+    }
+    float2 z_p[4];
+    float max_z = -1e30f;
+    #pragma unroll
+    for (uint j = 0u; j < 4u; ++j) {
+        const uint c = j * 8u + fr_c;
+        z_p[j] = reinterpret_cast<thread float2&>(acc_c[j].thread_elements()) + float2(b_crt[c], b_crt[c + 1u]);
+        max_z  = max(max_z, max(z_p[j].x, z_p[j].y));
+    }
+    max_z = max(max_z, simd_shuffle_xor(max_z, 1u));
+    max_z = max(max_z, simd_shuffle_xor(max_z, 8u));
+
+    float sum_e  = 0.0f;
+    float sum_ec = 0.0f;
+    #pragma unroll
+    for (uint j = 0u; j < 4u; ++j) {
+        const uint   c   = j * 8u + fr_c;
+        const float2 ctr = float2(HL_V_MIN + (float(c) + 0.5f) * HL_DELTA,
+                                  HL_V_MIN + (float(c) + 1.5f) * HL_DELTA);
+        const float2 ev  = fast::exp(z_p[j] - max_z);
+        sum_e  += ev.x + ev.y;
+        sum_ec += dot(ev, ctr);
+    }
+    sum_e  += simd_shuffle_xor(sum_e, 1u);
+    sum_e  += simd_shuffle_xor(sum_e, 8u);
+    sum_ec += simd_shuffle_xor(sum_ec, 1u);
+    sum_ec += simd_shuffle_xor(sum_ec, 8u);
+    const float v_row = sum_ec / max(sum_e, 1e-20f);
+    return simd_shuffle(v_row, mp_jit_lane_of(min(lane, 7u), 0u));
 }
 
 static inline half4 mp_jit_load_obs4(
@@ -1398,8 +1455,10 @@ static inline void mp_jit_mingru_step_trunk(
     }
 
     // Pin Actor/Critic head weights and PCG32 RNG in registers across all T steps!
+#if !MP_JIT_HL_GAUSS
     const float wc = float((weights_f16 + mp.w_crt_off)[lane]);
     const float bc = weights_f32[mp.b_crt_off];
+#endif
     device const half*  W_act = weights_f16 + mp.w_act_off;
     device const float* b_act = weights_f32 + mp.b_act_off;
     float wa[MP_JIT_O];
@@ -1421,25 +1480,33 @@ static inline void mp_jit_mingru_step_trunk(
             mp, sX, sEWe, h_carry, m0, sgid, lid, fr_r, fr_c
         );
 
+#if MP_JIT_HL_GAUSS
+        float my_val = mp_jit_hl_gauss_eval_sX(sX, weights_f16 + mp.w_crt_off, weights_f32 + mp.b_crt_off, sgid, fr_c, lane);
+#else
         float my_val = 0.0f;
+#endif
         float lg[MP_JIT_O];
         #pragma unroll
         for (uint a = 0u; a < MP_JIT_O; ++a) lg[a] = 0.0f;
 
         for (uint r = 0u; r < 8u; ++r) {
             const float xv = float(sX[(sgid * 8u + r) * 36u + lane]);
+#if !MP_JIT_HL_GAUSS
             const float sv = simd_sum(xv * wc) + bc;
+#endif
             float sa[MP_JIT_O];
             #pragma unroll
             for (uint a = 0u; a < MP_JIT_O; ++a) sa[a] = simd_sum(xv * wa[a]) + ba[a];
             if (lane == r) {
+#if !MP_JIT_HL_GAUSS
                 my_val = sv;
+#endif
                 #pragma unroll
                 for (uint a = 0u; a < MP_JIT_O; ++a) lg[a] = sa[a];
             }
         }
         if (lane < 8u && eb < B) {
-#if MP_JIT_SYMLOG
+#if !MP_JIT_HL_GAUSS && MP_JIT_SYMLOG
             my_val = mp_jit_symexp(my_val);
 #endif
             mp_jit_sample_disc(lg, my_val, eb, t * B, mp.deterministic,
@@ -1488,6 +1555,10 @@ static inline void mp_jit_mingru_step_trunk(
             weights_f16, weights_f32, rms_mean, rms_inv_std,
             mp, sX, sEWe, h_carry, m0, sgid, lid, fr_r, fr_c
         );
+#if MP_JIT_HL_GAUSS
+        const float my_val = mp_jit_hl_gauss_eval_sX(sX, weights_f16 + mp.w_crt_off, weights_f32 + mp.b_crt_off, sgid, fr_c, lane);
+        if (lane < 8u && eb < B) last_value[eb] = my_val;
+#else
         float my_val = 0.0f;
         for (uint r = 0u; r < 8u; ++r) {
             const float xv = float(sX[(sgid * 8u + r) * 36u + lane]);
@@ -1500,6 +1571,7 @@ static inline void mp_jit_mingru_step_trunk(
 #endif
             last_value[eb] = my_val;
         }
+#endif
     }
 }
 )MSL";
@@ -1536,9 +1608,11 @@ inline id<MTLComputePipelineState> compile_jit_rollout_megakernel(
     uint32_t O,
     uint32_t T,
     bool has_mask,
-    bool use_symlog
+    bool use_symlog,
+    bool hl_gauss = false
 ) {
     if (kind == JitMegaKind::None || !ctx.device) return nil;
+    if (hl_gauss && kind != JitMegaKind::MinGruSingleH32) return nil;
 
     std::string base_src;
     std::string step_fn_name;
@@ -1572,7 +1646,7 @@ inline id<MTLComputePipelineState> compile_jit_rollout_megakernel(
 
     const std::string full_jit_src =
         base_src + "\n" + wrapper +
-        jit_detail::emit_common_jit_preamble(K_obs, L, O, T, has_mask, use_symlog) +
+        jit_detail::emit_common_jit_preamble(K_obs, L, O, T, has_mask, use_symlog, hl_gauss) +
         body;
 
     const std::string os_ver = [[NSProcessInfo processInfo].operatingSystemVersionString UTF8String];

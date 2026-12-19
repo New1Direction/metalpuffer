@@ -296,17 +296,19 @@ kernel void adamw_masked_clip_step(
 
     uint idx = gid * 256u + lid;
     if (idx >= p.total_params) return;
-    if (mask[idx] != 0) {
+    const uchar mk = mask[idx];
+    if (mk == 1u) {
         grads[idx] = 0.0f;
         return;
     }
+    const float eff_lr = (mk == 2u) ? (p.lr * 0.35355339f) : p.lr;
     float g = grads[idx] * clip;
     float m = p.beta1 * opt_m[idx] + (1.0f - p.beta1) * g;
     float v = p.beta2 * opt_v[idx] + (1.0f - p.beta2) * g * g;
     opt_m[idx] = m;
     opt_v[idx] = v;
     float w = weights[idx];
-    w = w * (1.0f - p.lr * p.weight_decay) - p.lr * (m * p.bc1_inv) / (sqrt(v * p.bc2_inv) + p.eps);
+    w = w * (1.0f - eff_lr * p.weight_decay) - eff_lr * (m * p.bc1_inv) / (sqrt(v * p.bc2_inv) + p.eps);
     weights[idx] = w;
     if (mp.has_f16 == 1u) weights_f16[idx] = half(w);
     else if (mp.has_f16 == 2u) ((device bfloat*)weights_f16)[idx] = bfloat(w);

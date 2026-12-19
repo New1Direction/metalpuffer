@@ -193,8 +193,9 @@ inline void store_act4_u16(uint16_t* dst, float32x4_t x, bool bf16) {
 }
 
 struct Consts {
-    uint32_t K = 0, L = 0, O = 0, O1 = 0;
+    uint32_t K = 0, L = 0, O = 0, C_bins = 1, O1 = 0;
     bool     bf16     = false;
+    bool     hl_gauss = false;
     bool     use_sme2 = false;
     std::vector<float>    We;
     std::vector<float>    Wb[kMaxLayers];
@@ -211,7 +212,9 @@ struct Consts {
         K        = j.obs_dim_pad;
         L        = j.num_layers;
         O        = j.pp.actor_out_dim;
-        O1       = O + 1u;
+        hl_gauss = j.pp.hl_gauss != 0u;
+        C_bins   = hl_gauss ? HL_GAUSS_BINS : 1u;
+        O1       = O + C_bins;
         bf16     = j.use_bf16 != 0u;
         use_sme2 = (K % 2u == 0u) && (bf16 ? sme2::available_bf16() : sme2::available_f16());
         const float* w = j.weights;
@@ -254,13 +257,13 @@ struct Consts {
 
         Wh.resize(static_cast<size_t>(O1) * kH);
         for (uint32_t i = 0; i < O * kH; i += 4u) vst1q_f32(Wh.data() + i, round_act4(vld1q_f32(w + j.w_act_off + i), bf16));
-        for (uint32_t c = 0; c < kH; c += 4u) {
-            vst1q_f32(Wh.data() + static_cast<size_t>(O) * kH + c, round_act4(vld1q_f32(w + j.w_crt_off + c), bf16));
+        for (uint32_t i = 0; i < C_bins * kH; i += 4u) {
+            vst1q_f32(Wh.data() + static_cast<size_t>(O) * kH + i, round_act4(vld1q_f32(w + j.w_crt_off + i), bf16));
         }
 
         bh.resize(O1);
         for (uint32_t a = 0; a < O; ++a) bh[a] = w[j.b_act_off + a];
-        bh[O] = w[j.b_crt_off];
+        for (uint32_t c = 0; c < C_bins; ++c) bh[O + c] = w[j.b_crt_off + c];
     }
 };
 
@@ -279,6 +282,7 @@ struct Workspace {
     std::vector<float>    dGates;                   // [R, 96]
     std::vector<float>    dCur, dSkip;              // [R, 32]
     std::vector<float>    HT, dHT;                  // [O1, R4]
+    std::vector<float>    val_pred;                 // [R4] (HL-Gauss expected raw value)
     std::vector<float>    dones, rew, next_nonterm; // [R]
     std::vector<float>    adv, old_lp, old_v, ret;  // [R4]
     std::vector<int32_t>  act;                      // [branches, R4]
@@ -319,6 +323,7 @@ struct Workspace {
         dSkip.resize(R * kH);
         HT.resize(k.O1 * R4);
         dHT.resize(k.O1 * R4);
+        if (k.hl_gauss) val_pred.resize(R4);
         dones.resize(R);
         rew.resize(R);
         next_nonterm.resize(R);
@@ -350,7 +355,7 @@ void gather_sequences(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uin
     const uint32_t R4       = (R + kLanes - 1u) & ~(kLanes - 1u);
     const bool     use_rms  = j.use_obs_rms != 0u;
     const bool     masked   = j.pp.use_action_mask != 0u;
-    const bool     sl       = j.pp.use_symlog != 0u;
+    const bool     sl       = (!k.hl_gauss) && (j.pp.use_symlog != 0u);
     const bool     recomp   = j.gae_recompute != 0u;
     const bool     clamp_r  = j.clamp_rewards != 0u;
 
@@ -630,9 +635,33 @@ void add_head_bias(const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
     }
 }
 
+void compute_hl_gauss_values(const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
+    const float* crt = ts.HT.data() + static_cast<size_t>(k.O) * R4;
+    for (uint32_t r = 0; r < R4; r += kLanes) {
+        float32x4_t max_z = vdupq_n_f32(-1e30f);
+        for (uint32_t b = 0; b < HL_GAUSS_BINS; ++b) {
+            max_z = vmaxq_f32(max_z, vld1q_f32(crt + static_cast<size_t>(b) * R4 + r));
+        }
+        float32x4_t sum_e  = vdupq_n_f32(0.0f);
+        float32x4_t sum_ec = vdupq_n_f32(0.0f);
+        for (uint32_t b = 0; b < HL_GAUSS_BINS; ++b) {
+            const float32x4_t ev  = exp4(vsubq_f32(vld1q_f32(crt + static_cast<size_t>(b) * R4 + r), max_z));
+            const float       ctr = HL_V_MIN + (static_cast<float>(b) + 0.5f) * HL_DELTA;
+            sum_e  = vaddq_f32(sum_e, ev);
+            sum_ec = vfmaq_n_f32(sum_ec, ev, ctr);
+        }
+        alignas(16) float se[4], sec[4];
+        vst1q_f32(se, sum_e);
+        vst1q_f32(sec, sum_ec);
+        for (uint32_t q = 0; q < kLanes; ++q) {
+            ts.val_pred[r + q] = (r + q < R) ? (sec[q] / std::max(se[q], 1e-20f)) : 0.0f;
+        }
+    }
+}
+
 void compute_gae_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32_t T, uint32_t S, uint32_t R4) {
-    const float* val = ts.HT.data() + static_cast<size_t>(k.O) * R4;
-    const bool   sl  = j.pp.use_symlog != 0u;
+    const float* val = k.hl_gauss ? ts.val_pred.data() : (ts.HT.data() + static_cast<size_t>(k.O) * R4);
+    const bool   sl  = (!k.hl_gauss) && (j.pp.use_symlog != 0u);
     for (uint32_t s = 0; s < S; ++s) {
         const uint32_t last = (T - 1u) * S + s;
         ts.adv[last] = 0.0f;
@@ -676,6 +705,50 @@ void value_loss(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32_t 
         vst1q_f32(dval + r, vbslq_f32(vbicq_u32(valid, use_c), grad_act4(vmulq_f32(vf_g, v_diff), k.bf16), zero));
     }
     ts.met[1] += vaddvq_f32(sum);
+}
+
+void value_loss_hl_gauss(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
+    const float* crt  = ts.HT.data() + static_cast<size_t>(k.O) * R4;
+    float*       dcrt = ts.dHT.data() + static_cast<size_t>(k.O) * R4;
+    const float  vf_s = j.pp.vf_coef * j.pp.grad_scale * HL_SIGMA_SQ;
+    float total_vf    = 0.0f;
+
+    for (uint32_t b = 0; b < HL_GAUSS_BINS; ++b) {
+        for (uint32_t r = R; r < R4; ++r) dcrt[static_cast<size_t>(b) * R4 + r] = 0.0f;
+    }
+
+    for (uint32_t r = 0; r < R; ++r) {
+        float max_z = -1e30f;
+        for (uint32_t b = 0; b < HL_GAUSS_BINS; ++b) {
+            max_z = std::max(max_z, crt[static_cast<size_t>(b) * R4 + r]);
+        }
+        float sum_e = 0.0f;
+        for (uint32_t b = 0; b < HL_GAUSS_BINS; ++b) {
+            sum_e += std::exp(crt[static_cast<size_t>(b) * R4 + r] - max_z);
+        }
+        const float lse_z = max_z + std::log(std::max(sum_e, 1e-20f));
+        const float y_sym = std::clamp(ts.ret[r], HL_V_MIN, HL_V_MAX);
+
+        float cdf_prev = 0.5f * mp_erf_f32((HL_V_MIN - y_sym) * HL_INV_SQRT2_SIGMA);
+        const float cdf_hi = 0.5f * mp_erf_f32((HL_V_MAX - y_sym) * HL_INV_SQRT2_SIGMA);
+        const float inv_Zq = 1.0f / std::max(cdf_hi - cdf_prev, 1e-12f);
+
+        float vf_r = 0.0f;
+        for (uint32_t b = 0; b < HL_GAUSS_BINS; ++b) {
+            const float edge_hi = HL_V_MIN + static_cast<float>(b + 1u) * HL_DELTA;
+            const float cdf_cur = (b + 1u == HL_GAUSS_BINS) ? cdf_hi
+                                                            : (0.5f * mp_erf_f32((edge_hi - y_sym) * HL_INV_SQRT2_SIGMA));
+            const float q  = std::max(0.0f, cdf_cur - cdf_prev) * inv_Zq;
+            cdf_prev       = cdf_cur;
+            const float lp = crt[static_cast<size_t>(b) * R4 + r] - lse_z;
+            const float pr = std::exp(lp);
+            vf_r -= q * lp;
+            const float dz = std::clamp((pr - q) * vf_s, -1024.0f, 1024.0f);
+            dcrt[static_cast<size_t>(b) * R4 + r] = k.bf16 ? round_to_bf16(dz) : round_to_half(dz);
+        }
+        total_vf += vf_r * HL_SIGMA_SQ;
+    }
+    ts.met[1] += total_vf;
 }
 
 void loss_discrete(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
@@ -807,8 +880,10 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
     add_head_bias(k, ts, R, R4);
 
     // 2. Inline per-sequence GAE (--gae-recompute) + 4-wide NEON PPO policy & value loss
+    if (k.hl_gauss && j.gae_recompute != 0u) compute_hl_gauss_values(k, ts, R, R4);
     if (j.gae_recompute != 0u) compute_gae_chunk(j, k, ts, T, S, R4);
-    value_loss(j, k, ts, R, R4);
+    if (k.hl_gauss) value_loss_hl_gauss(j, k, ts, R, R4);
+    else            value_loss(j, k, ts, R, R4);
     loss_discrete(j, k, ts, R, R4);
 
     // 3. Heads + Transcendental-Free MinGRU + Encoder Backward
@@ -954,8 +1029,8 @@ void CpuMinGru::run(const CpuMinGruJob& job) {
         }
         add_vec(out + job.w_act_off, ts.dWh.data(), static_cast<size_t>(k.O) * kH);
         add_vec(out + job.b_act_off, ts.dbh.data(), k.O);
-        add_vec(out + job.w_crt_off, ts.dWh.data() + static_cast<size_t>(k.O) * kH, kH);
-        out[job.b_crt_off] += ts.dbh[k.O];
+        add_vec(out + job.w_crt_off, ts.dWh.data() + static_cast<size_t>(k.O) * kH, static_cast<size_t>(k.C_bins) * kH);
+        add_vec(out + job.b_crt_off, ts.dbh.data() + k.O, k.C_bins);
         for (uint32_t q = 0; q < kMetrics; ++q) out[job.padded_params + q] += ts.met[q];
     }
 }

@@ -92,6 +92,7 @@ static void register_param_layout(
     uint32_t blk_out,
     uint32_t O,
     uint32_t log_std_elems,
+    uint32_t critic_bins,
     Tensor& W_c1, Tensor& b_c1,
     Tensor& W_c2, Tensor& b_c2,
     Tensor& W_ent, Tensor& b_ent,
@@ -143,8 +144,8 @@ static void register_param_layout(
         arena.reg(W_c_fc2, {H, H});
         arena.reg(b_c_fc2, {H});
     }
-    arena.reg(W_critic, {1u, H});
-    arena.reg(b_critic, {1u});
+    arena.reg(W_critic, {critic_bins, H});
+    arena.reg(b_critic, {critic_bins});
 }
 
 static inline void dispatch_sgm_bias_silu(
@@ -374,7 +375,8 @@ void PufferNet::init(
     uint32_t critic_obs_dim_,
     uint32_t arch_type_,
     bool private_arenas_,
-    const EntitySpec& entity_spec_
+    const EntitySpec& entity_spec_,
+    bool hl_gauss_
 ) {
     obs_dim         = obs_dim_;
     obs_dim_pad     = (obs_dim_ + 3u) & ~3u;
@@ -397,6 +399,7 @@ void PufferNet::init(
     use_fp16        = use_fp16_;
     has_obs_rms     = false;
     use_symlog      = use_symlog_;
+    hl_gauss        = hl_gauss_;
     need_input_grad = need_input_grad_;
     private_arenas  = private_arenas_ && !need_input_grad_;
 
@@ -405,16 +408,17 @@ void PufferNet::init(
     const uint32_t blk_out = blk_out_dim();
     const uint32_t O       = actor_out_dim;
     const uint32_t LS      = std::max(1u, act_spec.log_std_dim());
+    const uint32_t C_bins  = critic_bins();
     const size_t act_elem  = use_fp16 ? sizeof(uint16_t) : sizeof(float);
     const MPSDataType act_dt = use_fp16 ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
 
     // 1. Master FP32 weights (Shared for ckpt/export) + Private GPU grads/opt/weights_f16
-    register_param_layout(weights_arena, conv, entity, enc_in_pad, critic_obs_pad, H, L, blk_out, O, LS,
+    register_param_layout(weights_arena, conv, entity, enc_in_pad, critic_obs_pad, H, L, blk_out, O, LS, C_bins,
                           W_c1, b_c1, W_c2, b_c2, W_ent, b_ent, W_sa_qkv, b_sa_qkv, W_sa_out, b_sa_out,
                           W_q, b_q, W_kv, b_kv,
                           W_enc, b_enc, layers, W_actor, b_actor, log_std,
                           W_c_fc1, b_c_fc1, W_c_fc2, b_c_fc2, W_critic, b_critic);
-    register_param_layout(grads_arena, conv, entity, enc_in_pad, critic_obs_pad, H, L, blk_out, O, LS,
+    register_param_layout(grads_arena, conv, entity, enc_in_pad, critic_obs_pad, H, L, blk_out, O, LS, C_bins,
                           dW_c1, db_c1, dW_c2, db_c2, dW_ent, db_ent, dW_sa_qkv, db_sa_qkv, dW_sa_out, db_sa_out,
                           dW_q, db_q, dW_kv, db_kv,
                           dW_enc, db_enc, d_layers, dW_actor, db_actor, d_log_std,
@@ -694,9 +698,11 @@ void PufferNet::init(
     pso_mingru_fast_fwd       = ctx.pso("mingru_fast_train_fwd_h32_f16");
     pso_mingru_fast_bwd_all   = ctx.pso("mingru_flash_bwd_all_h32_f16");
     pso_mingru_bwd_red_all    = ctx.pso("mingru_bwd_reduce_all");
-    pso_mingru_heads_loss_bwd = ctx.pso("mingru_heads_ppo_loss_bwd_h32_f16");
-    pso_mingru_heads_finalize = ctx.pso("mingru_heads_ppo_finalize");
-    pso_sgm_dw_db_32x128      = ctx.pso("sgm_32x128_dw_db_f16");
+    pso_mingru_heads_loss_bwd    = ctx.pso("mingru_heads_ppo_loss_bwd_h32_f16");
+    pso_mingru_heads_finalize    = ctx.pso("mingru_heads_ppo_finalize");
+    pso_mingru_heads_loss_bwd_hl = ctx.pso("mingru_heads_ppo_loss_bwd_hl_h32_f16");
+    pso_mingru_heads_finalize_hl = ctx.pso("mingru_heads_ppo_finalize_hl");
+    pso_sgm_dw_db_32x128         = ctx.pso("sgm_32x128_dw_db_f16");
 
     // 4. Orthogonal weight init + FP16 shadow sync
     init_weights_orthogonal(seed);
@@ -1058,7 +1064,7 @@ void PufferNet::init_weights_orthogonal(uint64_t seed) {
         std::memset(b_c_fc2.host_ptr, 0, b_c_fc2.byte_size());
     }
 
-    fill_orthogonal_ptr(W_critic.host_ptr, 1u, H, H, 1.0, &rng);
+    fill_orthogonal_ptr(W_critic.host_ptr, critic_bins(), H, H, hl_gauss ? 0.1 : 1.0, &rng);
     std::memset(b_critic.host_ptr, 0, b_critic.byte_size());
 
     if (!grads_arena.is_private) std::memset(grads_arena.buf.contents, 0, grads_arena.total_bytes);
@@ -1095,7 +1101,7 @@ bool PufferNet::init_weights_uniform(uint64_t seed) {
     }
     fill_uniform_ptr(W_actor.host_ptr, actor_out_dim, H, H, 1.0, &rng);
     std::memset(b_actor.host_ptr, 0, b_actor.byte_size());
-    fill_uniform_ptr(W_critic.host_ptr, 1u, H, H, 1.0, &rng);
+    fill_uniform_ptr(W_critic.host_ptr, critic_bins(), H, H, hl_gauss ? 0.1 : 1.0, &rng);
     std::memset(b_critic.host_ptr, 0, b_critic.byte_size());
     return true;
 }
@@ -1114,8 +1120,12 @@ bool PufferNet::muon_matrices(MuonScope scope, std::vector<MuonMat>* out) const 
     mats.push_back(one(W_enc, H, enc_in_dim));
     for (uint32_t l = 0; l < num_layers; ++l) mats.push_back(one(layers[l].W_blk, blk_out_dim(), H));
     if (scope == MuonScope::All) {
-        mats.push_back(MuonMat{{first(W_actor), first(W_critic)}, {actor_out_dim, 1u}, actor_out_dim + 1u, H,
-                               W_actor.shape[1], 0u, 0u, 0u});
+        if (hl_gauss) {
+            mats.push_back(one(W_actor, actor_out_dim, H));
+        } else {
+            mats.push_back(MuonMat{{first(W_actor), first(W_critic)}, {actor_out_dim, 1u}, actor_out_dim + 1u, H,
+                                   W_actor.shape[1], 0u, 0u, 0u});
+        }
     }
     *out = mats;
     return true;
@@ -1762,6 +1772,7 @@ void PufferNet::encode_rollout_mingru_fused_sample(
     sp.use_action_mask = use_action_mask ? 1u : 0u;
     sp.use_symlog      = use_symlog ? 1u : 0u;
     sp.skip_value      = has_critic_obs() ? 1u : 0u;
+    sp.hl_gauss        = hl_gauss ? 1u : 0u;
     for (uint32_t i = 0; i < MAX_ACT_BRANCHES; ++i) sp.branch_sizes[i] = act_spec.branch_sizes[i];
 
     [enc setBuffer:obs_buf                                            offset:obs_offset                                            atIndex:0];
@@ -1816,6 +1827,7 @@ void PufferNet::encode_rollout_mingru_fused_boot(
     sp.H             = hidden_size;
     sp.actor_out_dim = actor_out_dim;
     sp.use_symlog    = use_symlog ? 1u : 0u;
+    sp.hl_gauss      = hl_gauss ? 1u : 0u;
 
     [enc setBuffer:obs_buf               offset:obs_offset               atIndex:0];
     [enc setBuffer:weights_f16_arena.buf offset:0                        atIndex:1];
@@ -1971,6 +1983,7 @@ void PufferNet::encode_fused_train_fwd(id<MTLComputeCommandEncoder> enc, const T
     fp.do_critic  = do_critic ? 1u : 0u;
     fp.w_crt_off  = static_cast<uint32_t>(W_critic.offset_bytes >> 2u);
     fp.b_crt_off  = static_cast<uint32_t>(b_critic.offset_bytes >> 2u);
+    fp.hl_gauss   = hl_gauss ? 1u : 0u;
     for (uint32_t l = 0; l <= num_layers; ++l) fp.x_off[l] = halves(t_layer_in[l]);
     for (uint32_t l = 0; l < num_layers; ++l) {
         fp.w_blk_off[l] = static_cast<uint32_t>(layers[l].W_blk.offset_bytes >> 2u);
@@ -2070,6 +2083,7 @@ void PufferNet::encode_fast_train_fwd(id<MTLComputeCommandEncoder> enc, const Te
     fp.tile_top_x  = tile_top_x ? 1u : 0u;
     fp.w_crt_off   = static_cast<uint32_t>(W_critic.offset_bytes >> 2u);
     fp.b_crt_off   = static_cast<uint32_t>(b_critic.offset_bytes >> 2u);
+    fp.hl_gauss    = hl_gauss ? 1u : 0u;
     for (uint32_t l = 0; l <= num_layers; ++l) fp.x_off[l] = halves(t_layer_in[l]);
     for (uint32_t l = 0; l < num_layers; ++l) {
         fp.w_blk_off[l] = static_cast<uint32_t>(layers[l].W_blk.offset_bytes >> 2u);
@@ -2189,6 +2203,7 @@ void PufferNet::encode_fused_heads_ppo_loss_bwd(
     fp.dw_crt_off      = static_cast<uint32_t>(dW_critic.offset_bytes >> 2u);
     fp.db_crt_off      = static_cast<uint32_t>(db_critic.offset_bytes >> 2u);
     fp.db_scale        = use_fp16 ? (1.0f / static_cast<float>(eff_train_n())) : 1.0f;
+    fp.hl_gauss        = hl_gauss ? 1u : 0u;
 
     [enc setBuffer:t_obs.buf             offset:0                         atIndex:0];
     [enc setBuffer:weights_f16_arena.buf offset:0                         atIndex:1];
@@ -2205,14 +2220,14 @@ void PufferNet::encode_fused_heads_ppo_loss_bwd(
     [enc setBuffer:t_logits.buf          offset:t_logits.offset_bytes     atIndex:12];
     [enc setBytes:&fp length:sizeof(fp) atIndex:13];
     [enc setBytes:&pp length:sizeof(pp) atIndex:14];
-    dispatch_groups(enc, pso_mingru_heads_loss_bwd, groups, 256u);
+    dispatch_groups(enc, hl_gauss ? pso_mingru_heads_loss_bwd_hl : pso_mingru_heads_loss_bwd, groups, 256u);
 
     [enc setBuffer:t_dw_partials.buf offset:t_dw_partials.offset_bytes atIndex:0];
     [enc setBuffer:grads_arena.buf   offset:0                          atIndex:1];
     [enc setBuffer:metrics_buf       offset:metrics_off                atIndex:2];
     [enc setBytes:&fp length:sizeof(fp) atIndex:3];
     [enc setBytes:&pp length:sizeof(pp) atIndex:4];
-    dispatch_groups(enc, pso_mingru_heads_finalize, 1u, 256u);
+    dispatch_groups(enc, hl_gauss ? pso_mingru_heads_finalize_hl : pso_mingru_heads_finalize, 1u, 256u);
     ++fused_dispatches;
 }
 
@@ -3963,10 +3978,11 @@ bool PufferNet::export_infer_json(const std::string& path) const {
     }
     std::vector<float> zeros_h(hidden_size, 0.0f);
     float zero_b = 0.0f;
+    const bool zero_scalar_crt = has_critic_obs() || hl_gauss;
     std::fprintf(f, ",\n  \"W_critic\": ");
-    write_json_f32_array(f, has_critic_obs() ? zeros_h.data() : W_critic.host_ptr, hidden_size);
+    write_json_f32_array(f, zero_scalar_crt ? zeros_h.data() : W_critic.host_ptr, hidden_size);
     std::fprintf(f, ",\n  \"b_critic\": ");
-    write_json_f32_array(f, has_critic_obs() ? &zero_b : b_critic.host_ptr, 1u);
+    write_json_f32_array(f, zero_scalar_crt ? &zero_b : b_critic.host_ptr, 1u);
     std::fprintf(f, "\n}\n");
     std::fclose(f);
     return true;
@@ -4081,8 +4097,9 @@ bool PufferNet::export_infer_mpw(const std::string& path) const {
     if (ok) {
         std::vector<float> zeros_h(hidden_size, 0.0f);
         float zero_b = 0.0f;
-        ok = (std::fwrite(has_critic_obs() ? zeros_h.data() : W_critic.host_ptr, sizeof(float), hidden_size, f) == hidden_size) &&
-             (std::fwrite(has_critic_obs() ? &zero_b : b_critic.host_ptr,        sizeof(float), 1u,          f) == 1u);
+        const bool zero_scalar_crt = has_critic_obs() || hl_gauss;
+        ok = (std::fwrite(zero_scalar_crt ? zeros_h.data() : W_critic.host_ptr, sizeof(float), hidden_size, f) == hidden_size) &&
+             (std::fwrite(zero_scalar_crt ? &zero_b : b_critic.host_ptr,        sizeof(float), 1u,          f) == 1u);
     }
     std::fclose(f);
     return ok;

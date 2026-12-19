@@ -2101,4 +2101,734 @@ bool test_jit_megakernel_rollout(const MetalCtx& ctx) {
     return report("jit_megakernel", ok, detail);
 }
 
+bool test_hl_gauss_critic(const MetalCtx& ctx) {
+    // ------------------------------------------------------------------------
+    // Check 1: Chebyshev mp_erf_f32 (< 2e-7 vs std::erf) + symlog Gaussian q_k
+    // ------------------------------------------------------------------------
+    double max_erf_err = 0.0, max_q_sum_err = 0.0, max_q_mean_err = 0.0;
+    for (int i = -1000; i <= 1000; ++i) {
+        const float  x   = static_cast<float>(i) * 0.005f;
+        const double err = std::fabs(static_cast<double>(mp_erf_f32(x)) - std::erf(static_cast<double>(x)));
+        max_erf_err = std::max(max_erf_err, err);
+    }
+
+    auto hl_q_bins = [](float raw_target, double q_out[HL_GAUSS_BINS]) {
+        const float y_tgt  = std::clamp(raw_target, HL_V_MIN, HL_V_MAX);
+        const float cdf_lo = 0.5f * mp_erf_f32((HL_V_MIN - y_tgt) * HL_INV_SQRT2_SIGMA);
+        const float cdf_hi = 0.5f * mp_erf_f32((HL_V_MAX - y_tgt) * HL_INV_SQRT2_SIGMA);
+        const double inv_Z = 1.0 / std::max(static_cast<double>(cdf_hi - cdf_lo), 1e-12);
+        float c_prev = cdf_lo;
+        for (uint32_t k = 0; k < HL_GAUSS_BINS; ++k) {
+            const float edge_hi = HL_V_MIN + static_cast<float>(k + 1u) * HL_DELTA;
+            const float c_cur   = (k + 1u == HL_GAUSS_BINS) ? cdf_hi
+                                                            : (0.5f * mp_erf_f32((edge_hi - y_tgt) * HL_INV_SQRT2_SIGMA));
+            q_out[k] = std::max(0.0, static_cast<double>(c_cur - c_prev)) * inv_Z;
+            c_prev   = c_cur;
+        }
+    };
+
+    for (const float target : {-250.0f, -11.5f, 0.0f, 6.37f, 12.25f, 600.0f}) {
+        double q[HL_GAUSS_BINS];
+        hl_q_bins(target, q);
+        double q_sum = 0.0, q_mean = 0.0;
+        for (uint32_t k = 0; k < HL_GAUSS_BINS; ++k) {
+            q_sum  += q[k];
+            q_mean += q[k] * (static_cast<double>(HL_V_MIN) + (static_cast<double>(k) + 0.5) * static_cast<double>(HL_DELTA));
+        }
+        max_q_sum_err = std::max(max_q_sum_err, std::fabs(q_sum - 1.0));
+        if (std::fabs(target) <= 12.5f) {
+            max_q_mean_err = std::max(max_q_mean_err, std::fabs(q_mean - static_cast<double>(target)));
+        }
+    }
+
+    // Mode gating check + Muon mask == 2 check on W_critic[32, 32]
+    EngineConfig bad_cfg{};
+    bad_cfg.hl_gauss = true;
+    bad_cfg.backend  = BackendType::CPU;
+    std::string why;
+    const bool mode_refused = !v2_speed_flags_supported(bad_cfg, &why) &&
+                              why.find("--hl-gauss") != std::string::npos &&
+                              hl_gauss_shape_note().find("32") != std::string::npos;
+
+    // ------------------------------------------------------------------------
+    // Check 2: Forward Expectation Parity (Uniform=0, Peaked Bin, Rollout vs JIT Megakernel vs Fast Train Forward)
+    // ------------------------------------------------------------------------
+    double zero_val_err = 0.0, peak_rel_err = 0.0, jit_val_err = 0.0, train_fwd_val_err = 0.0;
+    size_t jit_act_diff = 0;
+    bool   shape_and_muon_ok = true;
+    {
+        GpuMetalPlugin plug;
+        if (!plug.load(ctx, "examples/puffer_breakout.metal", true)) {
+            return report("hl_gauss_critic", false, "failed to load examples/puffer_breakout.metal");
+        }
+        constexpr uint32_t B = 64u, T = 8u, H = 32u, L = 4u;
+        const uint32_t obs_dim = plug.env_spec.obs_dim, K = (obs_dim + 3u) & ~3u;
+        const uint32_t O       = plug.env_spec.act_spec.actor_out_dim;
+
+        PufferNet net;
+        net.init(ctx, obs_dim, H, L, plug.env_spec.act_spec, B, T, B, 202650ULL, true, false, ConvSpec{}, false, 0u,
+                 ARCH_MINGRU, false, EntitySpec{}, true);
+        shape_and_muon_ok = (net.hl_gauss && net.critic_bins() == HL_GAUSS_BINS &&
+                             net.W_critic.numel == static_cast<size_t>(HL_GAUSS_BINS) * H &&
+                             net.b_critic.numel == HL_GAUSS_BINS);
+
+        MuonOpt mopt;
+        shape_and_muon_ok = shape_and_muon_ok && mopt.init(ctx, net, MuonScope::All);
+        if (shape_and_muon_ok) {
+            const uint8_t* mask = mopt.mask_t.u8_ptr();
+            const size_t crt_off  = net.W_critic.offset_bytes / sizeof(float);
+            const size_t bcrt_off = net.b_critic.offset_bytes / sizeof(float);
+            const size_t enc_off  = net.W_enc.offset_bytes / sizeof(float);
+            for (size_t i = 0; i < static_cast<size_t>(HL_GAUSS_BINS) * H; ++i) {
+                if (mask[crt_off + i] != 2u) shape_and_muon_ok = false;
+            }
+            for (size_t k = 0; k < HL_GAUSS_BINS; ++k) {
+                if (mask[bcrt_off + k] != 0u) shape_and_muon_ok = false;
+            }
+            if (mask[enc_off] != 1u) shape_and_muon_ok = false;
+        }
+
+        Arena  ar;
+        Tensor obs_t, dones_t, h_in, h_out, rngs, act_t, lp_t, val_t, masks_t;
+        ar.reg(obs_t,   {B, K}, sizeof(half_t));
+        ar.reg(dones_t, {B});
+        ar.reg(h_in,    {L, B, H}, sizeof(half_t));
+        ar.reg(h_out,   {L, B, H}, sizeof(half_t));
+        ar.reg_bytes(rngs, static_cast<size_t>(B) * sizeof(Pcg32));
+        ar.reg(act_t,   {B}, sizeof(int32_t));
+        ar.reg(lp_t,    {B});
+        ar.reg(val_t,   {B});
+        ar.reg(masks_t, {B, 1u}, sizeof(uint8_t));
+        ar.finalize(ctx.device, "hl_fwd_basic", false);
+
+        Pcg32 rng;
+        pcg32_seed(&rng, 202651ULL, 9ULL);
+        auto* ob_p = obs_t.ptr<half_t>();
+        auto* hi_p = h_in.ptr<half_t>();
+        for (size_t i = 0; i < static_cast<size_t>(B) * K; ++i) ob_p[i] = static_cast<half_t>(pcg32_uniform(&rng) * 2.0f - 1.0f);
+        for (size_t i = 0; i < static_cast<size_t>(L) * B * H; ++i) hi_p[i] = static_cast<half_t>((pcg32_uniform(&rng) - 0.5f) * 0.4f);
+        for (uint32_t b = 0; b < B; ++b) dones_t.host_ptr[b] = 0.0f;
+
+        SampleParams sp_rng{};
+        sp_rng.B = B; sp_rng.H = H; sp_rng.actor_out_dim = O; sp_rng.step_seed_lo = 31415u;
+        run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+            [enc setBuffer:rngs.buf offset:rngs.offset_bytes atIndex:0];
+            [enc setBytes:&sp_rng length:sizeof(sp_rng) atIndex:1];
+            dispatch_1d(enc, ctx.pso("policy_rng_init"), B);
+        });
+
+        const size_t h_stride = static_cast<size_t>(B) * H * sizeof(half_t);
+
+        // 2a. Zero critic weights & zero biases => symmetric uniform softmax => E[V] == 0.0
+        std::memset(net.W_critic.host_ptr, 0, net.W_critic.byte_size());
+        std::memset(net.b_critic.host_ptr, 0, net.b_critic.byte_size());
+        net.sync_weights_to_fp16(ctx);
+        run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+            net.encode_rollout_mingru_fused_sample(
+                enc, obs_t.buf, obs_t.offset_bytes, dones_t.buf, dones_t.offset_bytes,
+                h_in.buf, h_in.offset_bytes, h_stride, h_out.buf, h_out.offset_bytes,
+                rngs.buf, rngs.offset_bytes, act_t.buf, act_t.offset_bytes,
+                lp_t.buf, lp_t.offset_bytes, val_t.buf, val_t.offset_bytes,
+                masks_t.buf, masks_t.offset_bytes, true, false, false);
+        });
+        for (uint32_t b = 0; b < B; ++b) zero_val_err = std::max(zero_val_err, static_cast<double>(std::fabs(val_t.host_ptr[b])));
+
+        // 2b. Peaked bin k = 22 => E[V] == HL_V_MIN + 22.5 * HL_DELTA
+        constexpr uint32_t kPeak = 22u;
+        const double expected_peak = static_cast<double>(HL_V_MIN) + (static_cast<double>(kPeak) + 0.5) * static_cast<double>(HL_DELTA);
+        for (uint32_t k = 0; k < HL_GAUSS_BINS; ++k) net.b_critic.host_ptr[k] = (k == kPeak) ? 28.0f : -28.0f;
+        net.sync_weights_to_fp16(ctx);
+        run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+            net.encode_rollout_mingru_fused_boot(
+                enc, obs_t.buf, obs_t.offset_bytes, dones_t.buf, dones_t.offset_bytes,
+                h_in.buf, h_in.offset_bytes, h_stride, h_out.buf, h_out.offset_bytes,
+                val_t.buf, val_t.offset_bytes, true);
+        });
+        for (uint32_t b = 0; b < B; ++b) {
+            peak_rel_err = std::max(peak_rel_err, std::fabs(static_cast<double>(val_t.host_ptr[b]) - expected_peak) / expected_peak);
+        }
+
+        // 2c. Random non-zero W_critic + b_critic: Fused Rollout vs JIT Megakernel (hl_gauss=true) vs Fast Train Forward
+        for (size_t i = 0; i < net.W_critic.numel; ++i) net.W_critic.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.45f;
+        for (size_t i = 0; i < net.b_critic.numel; ++i) net.b_critic.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.8f;
+        for (size_t i = 0; i < net.b_actor.numel; ++i)  net.b_actor.host_ptr[i]  = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.3f;
+        net.sync_weights_to_fp16(ctx);
+
+        id<MTLComputePipelineState> pso_mega = compile_jit_rollout_megakernel(
+            ctx, JitMegaKind::MinGruSingleH32, EnvType::PluginGpu, plug.jit_full_src, K, L, O, T, false, false, true);
+        if (!pso_mega) return report("hl_gauss_critic", false, "MinGruSingleH32 hl_gauss JIT compile failed");
+
+        struct Side {
+            Arena  a;
+            Tensor states, rngs, stats, h_state, h_boot, obs, actions, lp, val, rew, dones, masks, boot, h0;
+        } ref, jit;
+        for (Side* s : {&ref, &jit}) {
+            s->a.reg_bytes(s->states, static_cast<size_t>(B) * plug.env_spec.state_bytes);
+            s->a.reg_bytes(s->rngs,   static_cast<size_t>(B) * sizeof(Pcg32));
+            s->a.reg_bytes(s->stats,  sizeof(EpisodeStatsBuf));
+            s->a.reg(s->h_state, {L, B, H},      sizeof(half_t));
+            s->a.reg(s->h_boot,  {L, B, H},      sizeof(half_t));
+            s->a.reg(s->obs,     {T + 1u, B, K}, sizeof(half_t));
+            s->a.reg(s->actions, {T, B},         sizeof(int32_t));
+            s->a.reg(s->lp,      {T, B});
+            s->a.reg(s->val,     {T, B});
+            s->a.reg(s->rew,     {T, B});
+            s->a.reg(s->dones,   {T + 1u, B});
+            s->a.reg(s->masks,   {T + 1u, B, 1u}, sizeof(uint8_t));
+            s->a.reg(s->boot,    {B});
+            s->a.reg(s->h0,      {L, B, H}, sizeof(half_t));
+            s->a.finalize(ctx.device, "hl_jit_parity", false);
+        }
+        std::memcpy(ref.h_state.raw_ptr, hi_p, static_cast<size_t>(L) * B * H * sizeof(half_t));
+        std::memcpy(jit.h_state.raw_ptr, hi_p, static_cast<size_t>(L) * B * H * sizeof(half_t));
+
+        const EnvKernelParams ep_init{B, obs_dim, K, 88888u, 0u, 1u, O, 0.0f, 0u, 0u, 0u, 0u};
+        const EnvKernelParams ep_step{B, obs_dim, K, 0u,     0u, 1u, O, 0.0f, 0u, 0u, 0u, 0u};
+        for (Side* s : {&ref, &jit}) {
+            run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+                [enc setBuffer:s->rngs.buf offset:s->rngs.offset_bytes atIndex:0];
+                [enc setBytes:&sp_rng length:sizeof(sp_rng) atIndex:1];
+                dispatch_1d(enc, ctx.pso("policy_rng_init"), B);
+                [enc setBuffer:s->states.buf offset:s->states.offset_bytes atIndex:0];
+                [enc setBuffer:s->obs.buf    offset:s->obs.offset_bytes    atIndex:1];
+                [enc setBytes:&ep_init length:sizeof(ep_init) atIndex:2];
+                dispatch_1d(enc, plug.pso_init, B);
+            });
+            for (uint32_t b = 0; b < B; ++b) s->dones.host_ptr[b] = ((b % 4u) == 0u) ? 1.0f : 0.0f;
+        }
+
+        const size_t step_obs_bytes = static_cast<size_t>(B) * K * sizeof(half_t);
+        run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+            uint32_t hc = L * B * H;
+            [enc setBuffer:ref.h_state.buf offset:ref.h_state.offset_bytes atIndex:0];
+            [enc setBuffer:ref.h0.buf      offset:ref.h0.offset_bytes      atIndex:1];
+            [enc setBytes:&hc length:sizeof(hc) atIndex:2];
+            dispatch_1d(enc, ctx.pso("copy_f16"), hc);
+            for (uint32_t t = 0; t < T; ++t) {
+                const size_t f_off = static_cast<size_t>(t) * B * sizeof(float);
+                net.encode_rollout_mingru_fused_sample(
+                    enc,
+                    ref.obs.buf,     ref.obs.offset_bytes     + t * step_obs_bytes,
+                    ref.dones.buf,   ref.dones.offset_bytes   + f_off,
+                    ref.h_state.buf, ref.h_state.offset_bytes, h_stride,
+                    ref.h_state.buf, ref.h_state.offset_bytes,
+                    ref.rngs.buf,    ref.rngs.offset_bytes,
+                    ref.actions.buf, ref.actions.offset_bytes + f_off,
+                    ref.lp.buf,      ref.lp.offset_bytes      + f_off,
+                    ref.val.buf,     ref.val.offset_bytes     + f_off,
+                    ref.masks.buf,   ref.masks.offset_bytes   + t * B,
+                    true, false, false);
+                [enc setBuffer:ref.states.buf  offset:ref.states.offset_bytes                               atIndex:0];
+                [enc setBuffer:ref.actions.buf offset:ref.actions.offset_bytes + f_off                      atIndex:1];
+                [enc setBuffer:ref.obs.buf     offset:ref.obs.offset_bytes     + (t + 1u) * step_obs_bytes  atIndex:2];
+                [enc setBuffer:ref.rew.buf     offset:ref.rew.offset_bytes     + f_off                      atIndex:3];
+                [enc setBuffer:ref.dones.buf   offset:ref.dones.offset_bytes   + (t + 1u) * B * sizeof(float) atIndex:4];
+                [enc setBuffer:ref.stats.buf   offset:ref.stats.offset_bytes                                atIndex:5];
+                [enc setBytes:&ep_step length:sizeof(ep_step) atIndex:6];
+                dispatch_1d(enc, plug.pso_step, B);
+            }
+            net.encode_rollout_mingru_fused_boot(
+                enc,
+                ref.obs.buf,   ref.obs.offset_bytes   + T * step_obs_bytes,
+                ref.dones.buf, ref.dones.offset_bytes + T * B * sizeof(float),
+                ref.h_state.buf, ref.h_state.offset_bytes, h_stride,
+                ref.h_boot.buf,  ref.h_boot.offset_bytes,
+                ref.boot.buf,    ref.boot.offset_bytes, true);
+        });
+
+        run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+            encode_jit_megakernel_rollout(
+                enc, pso_mega, JitMegaKind::MinGruSingleH32, net, nullptr,
+                jit.states, jit.obs, jit.obs, T * step_obs_bytes,
+                jit.actions, jit.lp, jit.val, jit.rew,
+                jit.dones, jit.dones, T * B * sizeof(float),
+                jit.masks, jit.masks, T * B,
+                jit.boot, jit.rngs, jit.stats,
+                jit.h_state, jit.h0, h_stride,
+                ep_step, B, T, false, true, false, false);
+        });
+
+        const auto* ar_p = ref.actions.ptr<int32_t>();
+        const auto* aj_p = jit.actions.ptr<int32_t>();
+        for (uint32_t i = 0; i < T * B; ++i) {
+            if (ar_p[i] != aj_p[i]) ++jit_act_diff;
+            jit_val_err = std::max(jit_val_err, static_cast<double>(std::fabs(ref.val.host_ptr[i] - jit.val.host_ptr[i])));
+        }
+        for (uint32_t b = 0; b < B; ++b) {
+            jit_val_err = std::max(jit_val_err, static_cast<double>(std::fabs(ref.boot.host_ptr[b] - jit.boot.host_ptr[b])));
+        }
+
+        // Fast Train Forward inline HL-Gauss critic parity vs Rollout values
+        std::memcpy(net.t_obs.raw_ptr,    ref.obs.raw_ptr,   static_cast<size_t>(T) * B * K * sizeof(half_t));
+        std::memcpy(net.t_h0_all.raw_ptr, ref.h0.raw_ptr,    static_cast<size_t>(L) * B * H * sizeof(half_t));
+        Arena mb_ar;
+        Tensor mb_dones;
+        mb_ar.reg(mb_dones, {T, B});
+        mb_ar.finalize(ctx.device, "hl_mb_dones", false);
+        std::memcpy(mb_dones.host_ptr, ref.dones.host_ptr, static_cast<size_t>(T) * B * sizeof(float));
+
+        net.fused_scan = true;
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            net.encode_train_forward_in_enc(enc, cmd, mb_dones, true);
+            [enc endEncoding];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+        }
+        for (uint32_t i = 0; i < T * B; ++i) {
+            const double denom = std::max(1.0, std::fabs(static_cast<double>(ref.val.host_ptr[i])));
+            train_fwd_val_err = std::max(train_fwd_val_err,
+                                         std::fabs(static_cast<double>(net.t_values.host_ptr[i]) - ref.val.host_ptr[i]) / denom);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Check 3: Analytic GPU Gradients vs FP64 Central Finite-Difference (FD64)
+    // ------------------------------------------------------------------------
+    double max_fd_met_err = 0.0, max_fd_grad_rel = 0.0;
+    {
+        constexpr uint32_t T = 8u, MB = 8u, N = T * MB, H = 32u, L = 1u, O = 3u;
+        PufferNet net;
+        net.init(ctx, 16u, H, L, ActionSpec::discrete(O), 0u, T, MB, 202660ULL, true, false, ConvSpec{}, false, 0u,
+                 ARCH_MINGRU, false, EntitySpec{}, true);
+        net.fused_scan  = false;  // contiguous untiled t_layer_in[L] and t_d_cur [N, 32]
+        net.fused_heads = true;
+
+        Arena  ar;
+        Tensor act_t, lp_t, val_t, adv_t, ret_t, mask_t, met_t;
+        ar.reg(act_t,  {N}, sizeof(int32_t));
+        ar.reg(lp_t,   {N});
+        ar.reg(val_t,  {N});
+        ar.reg(adv_t,  {N});
+        ar.reg(ret_t,  {N});
+        ar.reg(mask_t, {N, O}, sizeof(uint8_t));
+        ar.reg(met_t,  {static_cast<uint32_t>(sizeof(PpoMetricsBuf) / sizeof(float))});
+        ar.finalize(ctx.device, "hl_fd64", false);
+
+        Pcg32 rng;
+        pcg32_seed(&rng, 202661ULL, 13ULL);
+        auto* x_f16 = net.t_layer_in[L].ptr<half_t>();
+        for (size_t i = 0; i < static_cast<size_t>(N) * H; ++i) {
+            x_f16[i] = static_cast<half_t>((pcg32_uniform(&rng) * 2.0f - 1.0f) * 1.1f);
+        }
+        for (size_t i = 0; i < net.W_actor.numel; ++i)  net.W_actor.host_ptr[i]  = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.5f;
+        for (size_t i = 0; i < net.b_actor.numel; ++i)  net.b_actor.host_ptr[i]  = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.4f;
+        for (size_t i = 0; i < net.W_critic.numel; ++i) net.W_critic.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.45f;
+        for (size_t i = 0; i < net.b_critic.numel; ++i) net.b_critic.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.7f;
+        net.sync_weights_to_fp16(ctx);
+
+        auto* act_p = act_t.ptr<int32_t>();
+        for (uint32_t n = 0; n < N; ++n) {
+            act_p[n]         = static_cast<int32_t>(n % O);
+            lp_t.host_ptr[n] = -1.1f - 0.35f * pcg32_uniform(&rng);
+            val_t.host_ptr[n] = 0.0f;
+            adv_t.host_ptr[n] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 2.0f;
+            // Span negative, near-zero, and large Atari returns up to +500!
+            ret_t.host_ptr[n] = (pcg32_uniform(&rng) * 2.0f - 0.35f) * 400.0f;
+        }
+        std::memset(mask_t.raw_ptr, 1, static_cast<size_t>(N) * O);
+        met_t.ptr<PpoMetricsBuf>()->adv_mean    = 0.0f;
+        met_t.ptr<PpoMetricsBuf>()->adv_inv_std = 1.0f;
+
+        PpoLossParams pp{};
+        pp.N               = N;
+        pp.actor_out_dim   = O;
+        pp.actor_out_pad   = net.actor_out_pad;
+        pp.normalize_adv   = 0u;
+        pp.action_type     = ACT_DISCRETE;
+        pp.action_branches = 1u;
+        pp.use_action_mask = 0u;
+        pp.use_symlog      = 0u;
+        pp.hl_gauss        = 1u;
+        pp.clip_coef       = 0.2f;
+        pp.vf_clip_coef    = 0.0f;
+        pp.vf_coef         = 0.5f;
+        pp.ent_coef        = 0.02f;
+        pp.grad_scale      = 1.0f;
+        pp.branch_sizes[0] = O;
+
+        run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+            net.encode_fused_heads_ppo_loss_bwd(enc, act_t, lp_t, val_t, adv_t, ret_t, mask_t,
+                                                met_t.buf, met_t.offset_bytes, pp, false);
+        });
+
+        // Snapshot exact FP16-quantized inputs read by the GPU kernel into FP64 vectors
+        const auto* w16_base = static_cast<const half_t*>([net.weights_f16_arena.buf contents]);
+        const auto* wa16     = w16_base + (net.W_actor.offset_bytes  >> 2u);
+        const auto* wc16     = w16_base + (net.W_critic.offset_bytes >> 2u);
+
+        std::vector<double> X64(static_cast<size_t>(N) * H);
+        std::vector<double> Wa64(static_cast<size_t>(O) * H), ba64(O);
+        std::vector<double> Wc64(static_cast<size_t>(HL_GAUSS_BINS) * H), bc64(HL_GAUSS_BINS);
+        for (size_t i = 0; i < X64.size();  ++i) X64[i]  = static_cast<double>(x_f16[i]);
+        for (size_t i = 0; i < Wa64.size(); ++i) Wa64[i] = static_cast<double>(wa16[i]);
+        for (size_t i = 0; i < ba64.size(); ++i) ba64[i] = static_cast<double>(net.b_actor.host_ptr[i]);
+        for (size_t i = 0; i < Wc64.size(); ++i) Wc64[i] = static_cast<double>(wc16[i]);
+        for (size_t i = 0; i < bc64.size(); ++i) bc64[i] = static_cast<double>(net.b_critic.host_ptr[i]);
+
+        double q_all[N][HL_GAUSS_BINS];
+        for (uint32_t n = 0; n < N; ++n) hl_q_bins(ret_t.host_ptr[n], q_all[n]);
+
+        struct LossTerms { double total, pg, vf, ent, kl, cf; };
+        auto eval_loss64 = [&]() -> LossTerms {
+            double s_pg = 0.0, s_vf = 0.0, s_ent = 0.0, s_kl = 0.0, s_cf = 0.0;
+            for (uint32_t n = 0; n < N; ++n) {
+                const double* xn = X64.data() + static_cast<size_t>(n) * H;
+                double lg[O], max_l = -1e300;
+                for (uint32_t a = 0; a < O; ++a) {
+                    double s = ba64[a];
+                    for (uint32_t c = 0; c < H; ++c) s += xn[c] * Wa64[static_cast<size_t>(a) * H + c];
+                    lg[a] = s;
+                    max_l = std::max(max_l, s);
+                }
+                double sum_ea = 0.0;
+                for (uint32_t a = 0; a < O; ++a) sum_ea += std::exp(lg[a] - max_l);
+                const double lse_a = max_l + std::log(sum_ea);
+                double ent_n = 0.0;
+                for (uint32_t a = 0; a < O; ++a) {
+                    const double lp = lg[a] - lse_a;
+                    ent_n -= std::exp(lp) * lp;
+                }
+                const double new_lp = lg[static_cast<uint32_t>(act_p[n])] - lse_a;
+                const double lr     = new_lp - static_cast<double>(lp_t.host_ptr[n]);
+                const double ratio  = std::exp(std::clamp(lr, -20.0, 20.0));
+                const double adv    = static_cast<double>(adv_t.host_ptr[n]);
+                const double clip_c = static_cast<double>(pp.clip_coef);
+                const bool   is_cl  = std::fabs(ratio - 1.0) > clip_c;
+                const double pg1    = -adv * ratio;
+                const double pg2    = -adv * std::clamp(ratio, 1.0 - clip_c, 1.0 + clip_c);
+                const double pg_n   = (is_cl && pg2 > pg1) ? pg2 : pg1;
+
+                double z[HL_GAUSS_BINS], max_z = -1e300;
+                for (uint32_t k = 0; k < HL_GAUSS_BINS; ++k) {
+                    double s = bc64[k];
+                    for (uint32_t c = 0; c < H; ++c) s += xn[c] * Wc64[static_cast<size_t>(k) * H + c];
+                    z[k]  = s;
+                    max_z = std::max(max_z, s);
+                }
+                double sum_ez = 0.0;
+                for (uint32_t k = 0; k < HL_GAUSS_BINS; ++k) sum_ez += std::exp(z[k] - max_z);
+                const double lse_z = max_z + std::log(sum_ez);
+                double vf_n = 0.0;
+                for (uint32_t k = 0; k < HL_GAUSS_BINS; ++k) vf_n -= q_all[n][k] * (z[k] - lse_z);
+                vf_n *= static_cast<double>(HL_SIGMA_SQ);
+
+                s_pg  += pg_n;
+                s_vf  += vf_n;
+                s_ent += ent_n;
+                s_kl  += (ratio - 1.0) - lr;
+                s_cf  += is_cl ? 1.0 : 0.0;
+            }
+            const double inv_n = 1.0 / static_cast<double>(N);
+            return {(s_pg - static_cast<double>(pp.ent_coef) * s_ent + static_cast<double>(pp.vf_coef) * s_vf) * inv_n,
+                    s_pg * inv_n, s_vf * inv_n, s_ent * inv_n, s_kl * inv_n, s_cf * inv_n};
+        };
+
+        const LossTerms lt = eval_loss64();
+        const PpoMetricsBuf* gm = met_t.ptr<PpoMetricsBuf>();
+        max_fd_met_err = std::max({std::fabs(lt.pg  - gm->pg_loss),
+                                   std::fabs(lt.vf  - gm->vf_loss),
+                                   std::fabs(lt.ent - gm->ent_loss),
+                                   std::fabs(lt.kl  - gm->approx_kl),
+                                   std::fabs(lt.cf  - gm->clipfrac)});
+
+        auto check_fd_vec = [&](std::vector<double>& param, const float* gpu_grad, double gpu_scale) {
+            constexpr double eps = 1e-4;
+            double err_sq = 0.0, ref_sq = 0.0;
+            for (size_t i = 0; i < param.size(); ++i) {
+                const double orig = param[i];
+                param[i] = orig + eps;
+                const double lp_v = eval_loss64().total;
+                param[i] = orig - eps;
+                const double lm_v = eval_loss64().total;
+                param[i] = orig;
+                const double fd = (lp_v - lm_v) / (2.0 * eps);
+                const double gg = static_cast<double>(gpu_grad[i]) * gpu_scale;
+                err_sq += (gg - fd) * (gg - fd);
+                ref_sq += fd * fd;
+            }
+            const double rel = std::sqrt(err_sq) / std::max(1e-6, std::sqrt(ref_sq));
+            max_fd_grad_rel = std::max(max_fd_grad_rel, rel);
+        };
+
+        check_fd_vec(Wc64, net.dW_critic.host_ptr, 1.0);
+        check_fd_vec(bc64, net.db_critic.host_ptr, 1.0);
+        check_fd_vec(Wa64, net.dW_actor.host_ptr,  1.0);
+        check_fd_vec(ba64, net.db_actor.host_ptr,  1.0);
+
+        const auto* dx_f16 = net.t_d_cur.ptr<half_t>();
+        std::vector<float> dx_f32(X64.size());
+        for (size_t i = 0; i < X64.size(); ++i) dx_f32[i] = static_cast<float>(dx_f16[i]);
+        check_fd_vec(X64, dx_f32.data(), 1.0 / static_cast<double>(N));
+    }
+
+    // ------------------------------------------------------------------------
+    // Check 4: GPU + CpuMinGru (SME2) HL-Gauss Co-Training Split Parity
+    // ------------------------------------------------------------------------
+    double max_cpu_met = 0.0, max_cpu_grad = 0.0, max_split_grad = 0.0;
+    {
+        constexpr uint32_t obs_dim = 118u, H = 32u, L = 4u, O = 3u;
+        constexpr uint32_t T = 8u, B_total = 36u, MB = 24u, N_mb = T * MB;
+        PufferNet n_gpu, n_spl;
+        n_gpu.init(ctx, obs_dim, H, L, ActionSpec::discrete(O), 0u, T, MB, 202670ULL, true, false, ConvSpec{}, false,
+                   0u, ARCH_MINGRU, false, EntitySpec{}, true);
+        n_spl.init(ctx, obs_dim, H, L, ActionSpec::discrete(O), 0u, T, MB, 202670ULL, true, false, ConvSpec{}, false,
+                   0u, ARCH_MINGRU, false, EntitySpec{}, true);
+        const uint32_t K = n_gpu.W_enc.shape[1];
+        const uint32_t padded_params = static_cast<uint32_t>(n_gpu.padded_param_count());
+
+        Pcg32 rng;
+        pcg32_seed(&rng, 202671ULL, 19ULL);
+        for (PufferNet* pn : {&n_gpu, &n_spl}) {
+            Pcg32 wr = rng;
+            for (size_t i = 0; i < pn->b_enc.numel; ++i)    pn->b_enc.host_ptr[i]    = (pcg32_uniform(&wr) - 0.5f) * 0.3f;
+            for (size_t i = 0; i < pn->W_critic.numel; ++i) pn->W_critic.host_ptr[i] = (pcg32_uniform(&wr) - 0.5f) * 0.4f;
+            for (size_t i = 0; i < pn->b_critic.numel; ++i) pn->b_critic.host_ptr[i] = (pcg32_uniform(&wr) - 0.5f) * 0.6f;
+            pn->sync_weights_to_fp16(ctx);
+        }
+
+        Arena ar;
+        Tensor obs_src, h0_src, act_src, lp_src, val_src, rew_src, done_src, adv_src, ret_src, perm_t;
+        Tensor mb_act, mb_lp, mb_val, mb_dones, mb_adv, mb_ret, mb_masks, met_gpu, met_spl, cpu_part;
+        ar.reg(obs_src,  {T + 1u, B_total, K}, sizeof(half_t));
+        ar.reg(h0_src,   {L, B_total, H},      sizeof(half_t));
+        ar.reg(act_src,  {T, B_total},         sizeof(int32_t));
+        ar.reg(lp_src,   {T, B_total});
+        ar.reg(val_src,  {T, B_total});
+        ar.reg(rew_src,  {T, B_total});
+        ar.reg(done_src, {T + 1u, B_total});
+        ar.reg(adv_src,  {T, B_total});
+        ar.reg(ret_src,  {T, B_total});
+        ar.reg(perm_t,   {B_total}, sizeof(uint32_t));
+        ar.reg(mb_act,   {N_mb},    sizeof(int32_t));
+        ar.reg(mb_lp,    {N_mb});
+        ar.reg(mb_val,   {N_mb});
+        ar.reg(mb_dones, {N_mb});
+        ar.reg(mb_adv,   {N_mb});
+        ar.reg(mb_ret,   {N_mb});
+        ar.reg(mb_masks, {N_mb, O}, sizeof(uint8_t));
+        ar.reg(met_gpu,  {static_cast<uint32_t>(sizeof(PpoMetricsBuf) / sizeof(float))});
+        ar.reg(met_spl,  {static_cast<uint32_t>(sizeof(PpoMetricsBuf) / sizeof(float))});
+        ar.reg(cpu_part, {padded_params + 8u});
+        ar.finalize(ctx.device, "hl_cpu_split", false);
+
+        auto* ob_p = obs_src.ptr<half_t>();
+        auto* h0_p = h0_src.ptr<half_t>();
+        auto* ac_p = act_src.ptr<int32_t>();
+        for (size_t i = 0; i < static_cast<size_t>(T + 1u) * B_total * K; ++i) ob_p[i] = static_cast<half_t>(pcg32_uniform(&rng) * 2.0f - 1.0f);
+        for (size_t i = 0; i < static_cast<size_t>(L) * B_total * H; ++i)      h0_p[i] = static_cast<half_t>((pcg32_uniform(&rng) - 0.5f) * 0.5f);
+        for (uint32_t i = 0; i < T * B_total; ++i) {
+            ac_p[i]             = static_cast<int32_t>(i % O);
+            lp_src.host_ptr[i]  = -1.1f - 0.3f * pcg32_uniform(&rng);
+            val_src.host_ptr[i] = 0.0f;
+            rew_src.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 4.0f;
+            adv_src.host_ptr[i] = 0.0f;
+            ret_src.host_ptr[i] = 0.0f;
+        }
+        for (uint32_t i = 0; i < (T + 1u) * B_total; ++i) done_src.host_ptr[i] = (pcg32_uniform(&rng) < 0.12f) ? 1.0f : 0.0f;
+        uint32_t* perm_p = perm_t.u32_ptr();
+        for (uint32_t b = 0; b < B_total; ++b) perm_p[b] = (b * 17u + 5u) % B_total;
+        std::memset(mb_masks.raw_ptr, 1, static_cast<size_t>(N_mb) * O);
+        met_gpu.ptr<PpoMetricsBuf>()->adv_mean    = 0.0f;
+        met_gpu.ptr<PpoMetricsBuf>()->adv_inv_std = 1.0f;
+        met_spl.ptr<PpoMetricsBuf>()->adv_mean    = 0.0f;
+        met_spl.ptr<PpoMetricsBuf>()->adv_inv_std = 1.0f;
+
+        PpoLossParams pp{};
+        pp.N               = N_mb;
+        pp.actor_out_dim   = O;
+        pp.actor_out_pad   = n_gpu.actor_out_pad;
+        pp.normalize_adv   = 0u;
+        pp.action_type     = ACT_DISCRETE;
+        pp.action_branches = 1u;
+        pp.use_action_mask = 0u;
+        pp.use_symlog      = 0u;
+        pp.hl_gauss        = 1u;
+        pp.clip_coef       = 0.2f;
+        pp.vf_clip_coef    = 0.0f;
+        pp.vf_coef         = 0.5f;
+        pp.ent_coef        = 0.01f;
+        pp.grad_scale      = 1.0f;
+        pp.branch_sizes[0] = O;
+
+        constexpr uint32_t mb_off = 4u;
+        constexpr float gamma = 0.99f, gae_lambda = 0.95f;
+
+        auto run_gpu_slice = [&](PufferNet& pnet, uint32_t mb_slice, Tensor& met_out) {
+            pnet.fused_scan      = true;
+            pnet.fused_heads     = true;
+            pnet.active_train_mb = (mb_slice < MB) ? mb_slice : 0u;
+            const uint32_t n_slice = T * mb_slice;
+            const GatherParams gp{T, B_total, mb_slice, obs_dim, K, H, L, mb_off, 1u, 0u, O, 1u};
+            const GaeMbParams  gmp{T, B_total, mb_slice, mb_off, 0u, 1u, gamma, gae_lambda};
+            const size_t mb_perm_off = perm_t.offset_bytes + static_cast<size_t>(mb_off) * sizeof(uint32_t);
+            @autoreleasepool {
+                id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                [enc setBuffer:act_src.buf  offset:act_src.offset_bytes  atIndex:0];
+                [enc setBuffer:lp_src.buf   offset:lp_src.offset_bytes   atIndex:1];
+                [enc setBuffer:val_src.buf  offset:val_src.offset_bytes  atIndex:2];
+                [enc setBuffer:done_src.buf offset:done_src.offset_bytes atIndex:3];
+                [enc setBuffer:adv_src.buf  offset:adv_src.offset_bytes  atIndex:4];
+                [enc setBuffer:ret_src.buf  offset:ret_src.offset_bytes  atIndex:5];
+                [enc setBuffer:perm_t.buf   offset:perm_t.offset_bytes   atIndex:6];
+                [enc setBuffer:mb_act.buf   offset:mb_act.offset_bytes   atIndex:7];
+                [enc setBuffer:mb_lp.buf    offset:mb_lp.offset_bytes    atIndex:8];
+                [enc setBuffer:mb_val.buf   offset:mb_val.offset_bytes   atIndex:9];
+                [enc setBuffer:mb_dones.buf offset:mb_dones.offset_bytes atIndex:10];
+                [enc setBuffer:mb_adv.buf   offset:mb_adv.offset_bytes   atIndex:11];
+                [enc setBuffer:mb_ret.buf   offset:mb_ret.offset_bytes   atIndex:12];
+                [enc setBytes:&gp length:sizeof(gp) atIndex:13];
+                dispatch_1d(enc, ctx.pso("gather_minibatch_scalars"), n_slice);
+
+                [enc setBuffer:h0_src.buf        offset:h0_src.offset_bytes        atIndex:0];
+                [enc setBuffer:perm_t.buf        offset:perm_t.offset_bytes        atIndex:1];
+                [enc setBuffer:pnet.t_h0_all.buf offset:pnet.t_h0_all.offset_bytes atIndex:2];
+                [enc setBytes:&gp length:sizeof(gp) atIndex:3];
+                dispatch_1d(enc, ctx.pso("gather_minibatch_h0_f16"), L * mb_slice * (H >> 2u));
+
+                pnet.fused_obs_source = {obs_src.buf, obs_src.offset_bytes, perm_t.buf, mb_perm_off, B_total};
+                pnet.encode_train_forward_in_enc(enc, cmd, mb_dones, true);
+                pnet.fused_obs_source = {};
+
+                [enc setBuffer:rew_src.buf       offset:rew_src.offset_bytes       atIndex:0];
+                [enc setBuffer:done_src.buf      offset:done_src.offset_bytes      atIndex:1];
+                [enc setBuffer:perm_t.buf        offset:perm_t.offset_bytes        atIndex:2];
+                [enc setBuffer:pnet.t_values.buf offset:pnet.t_values.offset_bytes atIndex:3];
+                [enc setBuffer:mb_adv.buf        offset:mb_adv.offset_bytes        atIndex:4];
+                [enc setBuffer:mb_ret.buf        offset:mb_ret.offset_bytes        atIndex:5];
+                [enc setBytes:&gmp length:sizeof(gmp) atIndex:6];
+                dispatch_1d(enc, ctx.pso("gae_minibatch"), mb_slice);
+
+                pnet.encode_fused_heads_ppo_loss_bwd(enc, mb_act, mb_lp, mb_val, mb_adv, mb_ret, mb_masks,
+                                                     met_out.buf, met_out.offset_bytes, pp, false);
+                pnet.encode_train_backward_in_enc(enc, cmd, mb_dones, true);
+                [enc endEncoding];
+                [cmd commit];
+                [cmd waitUntilCompleted];
+            }
+            pnet.active_train_mb = 0u;
+        };
+
+        auto make_cpu_job = [&](const PufferNet& pnet, uint32_t s_begin, uint32_t s_end) {
+            CpuMinGruJob j{};
+            j.obs           = static_cast<const uint16_t*>(obs_src.raw_ptr);
+            j.h0_saved      = static_cast<const uint16_t*>(h0_src.raw_ptr);
+            j.actions       = act_src.raw_ptr;
+            j.old_logprobs  = lp_src.host_ptr;
+            j.old_values    = val_src.host_ptr;
+            j.rewards       = rew_src.host_ptr;
+            j.dones         = done_src.host_ptr;
+            j.advantages    = adv_src.host_ptr;
+            j.returns       = ret_src.host_ptr;
+            j.masks         = nullptr;
+            j.perm          = perm_t.u32_ptr();
+            j.weights       = static_cast<const float*>([pnet.weights_arena.buf contents]);
+            j.T             = T;
+            j.B_total       = B_total;
+            j.MB_total      = MB;
+            j.mb_offset     = mb_off;
+            j.seq_begin     = s_begin;
+            j.seq_end       = s_end;
+            j.contiguous    = 0u;
+            j.obs_dim       = obs_dim;
+            j.obs_dim_pad   = K;
+            j.use_obs_rms   = 0u;
+            j.num_layers    = L;
+            j.gae_recompute = 1u;
+            j.clamp_rewards = 1u;
+            j.gamma         = gamma;
+            j.gae_lambda    = gae_lambda;
+            j.padded_params = padded_params;
+            j.w_enc_off     = static_cast<uint32_t>(pnet.W_enc.offset_bytes >> 2u);
+            j.b_enc_off     = static_cast<uint32_t>(pnet.b_enc.offset_bytes >> 2u);
+            for (uint32_t l = 0; l < L; ++l) {
+                j.w_blk_off[l] = static_cast<uint32_t>(pnet.layers[l].W_blk.offset_bytes >> 2u);
+                j.b_blk_off[l] = static_cast<uint32_t>(pnet.layers[l].b_blk.offset_bytes >> 2u);
+            }
+            j.w_act_off = static_cast<uint32_t>(pnet.W_actor.offset_bytes  >> 2u);
+            j.b_act_off = static_cast<uint32_t>(pnet.b_actor.offset_bytes  >> 2u);
+            j.w_crt_off = static_cast<uint32_t>(pnet.W_critic.offset_bytes >> 2u);
+            j.b_crt_off = static_cast<uint32_t>(pnet.b_critic.offset_bytes >> 2u);
+            j.pp        = pp;
+            j.partial   = cpu_part.host_ptr;
+            return j;
+        };
+
+        CpuMinGru cpu_pool(3u, 8u);
+        run_gpu_slice(n_gpu, MB, met_gpu);
+        cpu_pool.run(make_cpu_job(n_gpu, 0u, MB));
+
+        const float inv_n = 1.0f / static_cast<float>(N_mb);
+        const PpoMetricsBuf* mg = met_gpu.ptr<PpoMetricsBuf>();
+        for (uint32_t m = 0; m < 5u; ++m) {
+            max_cpu_met = std::max(max_cpu_met,
+                                   std::fabs(static_cast<double>((&mg->pg_loss)[m]) - cpu_part.host_ptr[padded_params + m] * inv_n));
+        }
+
+        auto grad_spans = [&](const PufferNet& n) {
+            std::vector<TrainFwdCase::FloatSpan> out;
+            out.push_back({"W_enc",    n.dW_enc.host_ptr,    static_cast<size_t>(H) * K});
+            out.push_back({"b_enc",    n.db_enc.host_ptr,    H});
+            for (uint32_t l = 0; l < L; ++l) {
+                out.push_back({"W_blk", n.d_layers[l].W_blk.host_ptr, static_cast<size_t>(3u * H) * H});
+                out.push_back({"b_blk", n.d_layers[l].b_blk.host_ptr, 3u * H});
+            }
+            out.push_back({"W_actor",  n.dW_actor.host_ptr,  static_cast<size_t>(O) * H});
+            out.push_back({"b_actor",  n.db_actor.host_ptr,  O});
+            out.push_back({"W_critic", n.dW_critic.host_ptr, static_cast<size_t>(HL_GAUSS_BINS) * H});
+            out.push_back({"b_critic", n.db_critic.host_ptr, HL_GAUSS_BINS});
+            return out;
+        };
+
+        const auto g_ref = grad_spans(n_gpu);
+        const float* grads_base = static_cast<const float*>([n_gpu.grads_arena.buf contents]);
+        for (const auto& sp : g_ref) {
+            const size_t off = static_cast<size_t>(sp.data - grads_base);
+            double max_e = 0.0, max_m = 0.0;
+            for (size_t i = 0; i < sp.count; ++i) {
+                const double a = sp.data[i], b = static_cast<double>(cpu_part.host_ptr[off + i]) * inv_n;
+                max_e = std::max(max_e, std::fabs(a - b));
+                max_m = std::max(max_m, std::fabs(a));
+            }
+            max_cpu_grad = std::max(max_cpu_grad, max_e / std::max(1e-4, max_m));
+        }
+
+        // 50/50 GPU [0, 16) + CpuMinGru [16, 24) split
+        run_gpu_slice(n_spl, 16u, met_spl);
+        cpu_pool.run(make_cpu_job(n_spl, 16u, MB));
+        run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+            const CpuGradAddParams cgp{padded_params, inv_n};
+            [enc setBuffer:n_spl.grads_arena.buf offset:0                    atIndex:0];
+            [enc setBuffer:cpu_part.buf          offset:cpu_part.offset_bytes atIndex:1];
+            [enc setBuffer:met_spl.buf           offset:met_spl.offset_bytes  atIndex:2];
+            [enc setBytes:&cgp length:sizeof(cgp) atIndex:3];
+            dispatch_1d(enc, ctx.pso("cpu_mingru_grad_add"), padded_params + 1u, 256u);
+        });
+        const auto g_spl = grad_spans(n_spl);
+        for (size_t s = 0; s < g_ref.size(); ++s) {
+            double max_e = 0.0, max_m = 0.0;
+            for (size_t i = 0; i < g_ref[s].count; ++i) {
+                max_e = std::max(max_e, std::fabs(static_cast<double>(g_ref[s].data[i]) - g_spl[s].data[i]));
+                max_m = std::max(max_m, std::fabs(static_cast<double>(g_ref[s].data[i])));
+            }
+            max_split_grad = std::max(max_split_grad, max_e / std::max(1e-4, max_m));
+        }
+    }
+
+    char detail[256];
+    std::snprintf(detail, sizeof(detail),
+                  "erf=%.2e q_sum=%.2e | V0=%.2e peak=%.2e jit=%.2e fwd=%.2e | FD64 grad=%.2e met=%.2e | CPU+GPU=%.2e/%.2e",
+                  max_erf_err, max_q_sum_err, zero_val_err, peak_rel_err, jit_val_err, train_fwd_val_err,
+                  max_fd_grad_rel, max_fd_met_err, max_cpu_grad, max_split_grad);
+    const bool ok = mode_refused && shape_and_muon_ok &&
+                    max_erf_err < 5e-7 && max_q_sum_err < 1e-6 && max_q_mean_err < 2e-3 &&
+                    zero_val_err < 1e-5 && peak_rel_err < 2e-3 && jit_act_diff == 0 &&
+                    jit_val_err < 2e-3 && train_fwd_val_err < 3e-3 &&
+                    max_fd_met_err < 1e-4 && max_fd_grad_rel < 5e-3 &&
+                    max_cpu_met < 2e-4 && max_cpu_grad < 6e-3 && max_split_grad < 6e-3;
+    return report("hl_gauss_critic", ok, detail);
+}
+
 }  // namespace mp

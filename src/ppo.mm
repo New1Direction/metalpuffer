@@ -652,11 +652,28 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
 
     // 1. Initialize Learner PufferNet(s) + Optional Frozen Opponent / KL Reference (GPU-Private Arenas!)
     const uint32_t rollout_batch = (cfg.backend == BackendType::CPU && !self_play && !multi_pol) ? B_half : B_slice;
+    if (cfg.hl_gauss) {
+        const bool hl_ok = use_fp16 && !cfg.use_bf16 && cfg.arch_type == ARCH_MINGRU && H == 32u &&
+                           L <= MAX_LAYERS && !conv_spec.enabled() && !entity_spec.enabled() && !has_cobs &&
+                           !self_play && !multi_pol && !use_kl_ref && !cfg.use_symlog &&
+                           !mp_is_continuous(act_spec.action_type) && O >= 1u && O <= 8u &&
+                           (T == 8u || T == 16u || T == 32u || T == 64u) && ((obs_dim_pad % 8u) == 0u);
+        if (!hl_ok) {
+            std::fprintf(stderr, "[metalpuffer] %s\n", hl_gauss_shape_note().c_str());
+            return result;
+        }
+        cfg.fused_rollout   = true;
+        cfg.fused_train_fwd = true;
+        if (L >= 1u && L <= 4u) cfg.fused_scan = true;
+        cfg.fused_heads     = true;
+    }
+
     PufferNet nets[MAX_POLICIES];
     for (uint32_t p = 0; p < num_pols; ++p) {
         nets[p].init(ctx, obs_dim, H, L, act_spec, rollout_batch, T, MB,
                      cfg.seed + static_cast<uint64_t>(p) * 1337ULL,
-                     use_fp16, false, conv_spec, cfg.use_symlog, c_obs_dim, cfg.arch_type, true, entity_spec);
+                     use_fp16, false, conv_spec, cfg.use_symlog, c_obs_dim, cfg.arch_type, true, entity_spec,
+                     cfg.hl_gauss);
     }
     PufferNet& net = nets[0];
     if (cfg.fused_env_rollout && !net.is_mlp() && net.can_fuse_rollout()) {
@@ -1077,7 +1094,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         if (jit_mega_kind != JitMegaKind::None) {
             pso_jit_megakernel = compile_jit_rollout_megakernel(
                 ctx, jit_mega_kind, espec.type, lenv.gpu_plugin.jit_full_src,
-                obs_dim_pad, L, O, T, has_mask, net.use_symlog
+                obs_dim_pad, L, O, T, has_mask, net.use_symlog, net.hl_gauss
             );
             if (!pso_jit_megakernel) jit_mega_kind = JitMegaKind::None;
         }
@@ -2079,6 +2096,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             pp.ent_coef        = cur_ent_coef;
             pp.grad_scale      = ppo_grad_scale;
             pp.kl_coef         = apply_kl ? cfg.kl_coef : 0.0f;
+            pp.hl_gauss        = pnet.hl_gauss ? 1u : 0u;
             for (uint32_t i = 0; i < MAX_ACT_BRANCHES; ++i) pp.branch_sizes[i] = act_spec.branch_sizes[i];
 
             // "FlashPPO" SRAM-Fused Training Mega-Kernel Fast Path (H=64, L=1, obs_dim_pad<=64, O<=12)

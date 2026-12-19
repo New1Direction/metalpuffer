@@ -18,7 +18,7 @@ inline bool v2_flags_set(const EngineConfig& c) {
 // reward clamp (in the advantage kernel), the init (on the host) and the schedule (it only sets the rate) are
 // outside them.
 inline bool v2_loss_flags_set(const EngineConfig& c) {
-    return c.vf_clip_coef > 0.0f || c.gae_recompute || c.opt != OptKind::AdamW || !c.adv_norm;
+    return c.vf_clip_coef > 0.0f || c.gae_recompute || c.opt != OptKind::AdamW || !c.adv_norm || c.hl_gauss;
 }
 
 // False, with the reason, when a v2 option is set on a mode that does not implement it.
@@ -51,7 +51,7 @@ inline bool v2_flags_supported(const EngineConfig& c, std::string* why) {
 // is checked where the network exists (ppo.mm), with fused_rollout_shape_note() and fused_train_shape_note().
 inline bool v2_speed_flags_supported(const EngineConfig& c, std::string* why) {
     if (!c.fused_rollout && !c.fused_env_rollout && !c.fused_train_fwd && !c.fused_train_bwd && !c.fused_gather &&
-        !c.fused_scan && !c.fused_heads && !c.cpu_mingru && !c.use_bf16) return true;
+        !c.fused_scan && !c.fused_heads && !c.cpu_mingru && !c.use_bf16 && !c.hl_gauss) return true;
     const char* mode = (c.algo == "td3")               ? "FastTD3 (--algo td3)"
                      : !c.bc_demo_path.empty()         ? "behaviour cloning (--bc)"
                      : c.eval_mode                     ? "evaluation (--eval)"
@@ -59,7 +59,8 @@ inline bool v2_speed_flags_supported(const EngineConfig& c, std::string* why) {
                                                        : nullptr;
     if (mode == nullptr) return true;
     if (why != nullptr) {
-        const char* flag = c.use_bf16          ? "--bf16"
+        const char* flag = c.hl_gauss          ? "--hl-gauss"
+                         : c.use_bf16          ? "--bf16"
                          : c.fused_env_rollout ? "--fused-env-rollout"
                          : c.fused_rollout     ? "--fused-rollout"
                          : c.fused_train_fwd ? "--fused-train-fwd"
@@ -89,6 +90,11 @@ inline std::string fused_train_bwd_shape_note() { return fused_train_shape_note(
 inline std::string fused_heads_shape_note() {
     return "--fused-heads needs --fused-train-fwd or --fused-scan on a shared-critic discrete/multidiscrete MinGRU "
            "network of hidden size 32 with up to 8 action outputs (without --kl-ref).";
+}
+
+inline std::string hl_gauss_shape_note() {
+    return "--hl-gauss is written for FP16 shared-critic discrete/multidiscrete MinGRU networks of hidden size 32 "
+           "(8, 16, 32 or 64 --bptt steps, up to 8 action outputs, without --bf16, --symlog, --self-play or --kl-ref).";
 }
 
 // --fused-gather moves the gather of observations into the fused forward, so it needs that kernel and the plain

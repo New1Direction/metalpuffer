@@ -339,6 +339,7 @@ struct EngineConfig {
     bool        fused_scan         = false; // --fused-scan: 8-simdgroup parallel affine fwd + 4-layer transcendental-free bwd
     bool        fused_heads        = false; // --fused-heads: inline critic fwd + single-pass actor/PPO-loss/head-bwd
     bool        cpu_mingru         = false; // --cpu-mingru: zero-staleness UMA CPU+SME2 recurrent co-training
+    bool        hl_gauss           = false; // --hl-gauss: 32-bin Fisher-normalized HL-Gauss distributional critic
     bool        use_bf16           = false; // --bf16: native Apple9 bfloat16 + hardware simdgroup_bfloat8x8 MMA
     OptKind     opt                = OptKind::AdamW;     // --opt adamw|muon
     MuonScope   muon_scope         = MuonScope::All;     // --muon-scope all|trunk
@@ -842,7 +843,8 @@ struct MetalCtx {
                                        "mingru_fast_train_fwd_h32_f16", "mingru_fast_train_bwd_layer_h32_f16",
                                        "mingru_flash_bwd_all_h32_f16",
                                        "mingru_bwd_reduce_all", "mingru_heads_ppo_loss_bwd_h32_f16",
-                                       "mingru_heads_ppo_finalize", "sgm_32x128_dw_db_f16",
+                                       "mingru_heads_ppo_finalize", "mingru_heads_ppo_loss_bwd_hl_h32_f16",
+                                       "mingru_heads_ppo_finalize_hl", "sgm_32x128_dw_db_f16",
                                        "cpu_mingru_grad_add"};
         const char* bf16_kernels[] = {"cast_f32_to_bf16", "adamw_fused_clip_step_bf16",
                                       "mingru_fused_rollout_sample_h32_bf16", "mingru_fast_train_fwd_h32_bf16",
@@ -1455,12 +1457,14 @@ struct PufferNet {
     bool       use_bf16        = false;
     bool       has_obs_rms     = false;
     bool       use_symlog      = false;
+    bool       hl_gauss        = false;
     bool       need_input_grad = false;
     bool       private_arenas  = true;
     // Opt-in per-phase GPU timing of the fp16 rollout body and training passes (MP_PROFILE_KERNELS=1). Null by
     // default, and then every encoder is created exactly as before.
     KernelProfiler* kprof      = nullptr;
 
+    uint32_t critic_bins() const { return hl_gauss ? HL_GAUSS_BINS : 1u; }
     bool has_critic_obs() const { return critic_obs_dim > 0u; }
     bool is_mlp() const { return arch_type == ARCH_MLP; }
     uint32_t blk_out_dim() const { return is_mlp() ? hidden_size : (3u * hidden_size); }
@@ -1793,9 +1797,11 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_mingru_fast_fwd       = nil;
     id<MTLComputePipelineState> pso_mingru_fast_bwd_all   = nil;
     id<MTLComputePipelineState> pso_mingru_bwd_red_all    = nil;
-    id<MTLComputePipelineState> pso_mingru_heads_loss_bwd = nil;
-    id<MTLComputePipelineState> pso_mingru_heads_finalize = nil;
-    id<MTLComputePipelineState> pso_sgm_dw_db_32x128      = nil;
+    id<MTLComputePipelineState> pso_mingru_heads_loss_bwd    = nil;
+    id<MTLComputePipelineState> pso_mingru_heads_finalize    = nil;
+    id<MTLComputePipelineState> pso_mingru_heads_loss_bwd_hl = nil;
+    id<MTLComputePipelineState> pso_mingru_heads_finalize_hl = nil;
+    id<MTLComputePipelineState> pso_sgm_dw_db_32x128         = nil;
 
     void init(
         const MetalCtx& ctx,
@@ -1814,7 +1820,8 @@ struct PufferNet {
         uint32_t critic_obs_dim_ = 0u,
         uint32_t arch_type_ = ARCH_MINGRU,
         bool private_arenas_ = true,
-        const EntitySpec& entity_spec_ = EntitySpec{}
+        const EntitySpec& entity_spec_ = EntitySpec{},
+        bool hl_gauss_ = false
     );
 
     void init_weights_orthogonal(uint64_t seed);
