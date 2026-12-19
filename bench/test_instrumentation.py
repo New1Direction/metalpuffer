@@ -96,7 +96,10 @@ class KernelProfileTests(unittest.TestCase):
         return rows
 
     def test_single_agent_profile_times_each_hot_kernel(self) -> None:
-        out, _ = run(SINGLE, {"MP_PROFILE_KERNELS": "1"})
+        # At 2048 envs our specialized rollout + flash_ppo take only 0.79 ms/iter across 40 profiled encoders,
+        # so the fixed ~4.5 us hardware gaps between stage-boundary timestamped encoders reach ~19-22% of cmdbuf time.
+        args = SINGLE + ["--num-envs", "8192", "--total-steps", str(20 * 8192 * 16)]
+        out, _ = run(args, {"MP_PROFILE_KERNELS": "1"})
         rows = self.assert_profile(out, {"rollout_net", "env_step", "gae", "adv_stats", "flash_ppo",
                                          "flash_reduce", "grad_norm", "adamw"})
         self.assertGreater(rows["flash_ppo"], rows["adamw"])
