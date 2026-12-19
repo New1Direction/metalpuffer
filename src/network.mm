@@ -2188,7 +2188,7 @@ void PufferNet::encode_fused_heads_ppo_loss_bwd(
     fp.db_act_off      = static_cast<uint32_t>(db_actor.offset_bytes  >> 2u);
     fp.dw_crt_off      = static_cast<uint32_t>(dW_critic.offset_bytes >> 2u);
     fp.db_crt_off      = static_cast<uint32_t>(db_critic.offset_bytes >> 2u);
-    fp.db_scale        = use_fp16 ? (1.0f / static_cast<float>(train_N)) : 1.0f;
+    fp.db_scale        = use_fp16 ? (1.0f / static_cast<float>(eff_train_n())) : 1.0f;
 
     [enc setBuffer:t_obs.buf             offset:0                         atIndex:0];
     [enc setBuffer:weights_f16_arena.buf offset:0                         atIndex:1];
@@ -2760,7 +2760,7 @@ void PufferNet::encode_train_backward_in_enc(
     const uint32_t O = actor_out_dim;
     const uint32_t L = num_layers;
     const uint32_t gw_scan = use_fp16 ? (H >> 1u) : H;
-    const float db_scale = use_fp16 ? (1.0f / static_cast<float>(train_N)) : 1.0f;
+    const float db_scale = use_fp16 ? (1.0f / static_cast<float>(eff_train_n())) : 1.0f;
 
     id<MTLBuffer> w_buf = active_weights_buf();
     const size_t h0_layer_bytes = static_cast<size_t>(cur_MB) * H * sizeof(float);

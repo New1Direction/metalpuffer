@@ -724,7 +724,9 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     // default because deferred updates raised early policy divergence in the 48-seed study.
     const char* lag_env = std::getenv("MP_CPU_LAG");
     const bool cpu_lag_cfg = cpu_share_wanted && (lag_env ? std::strcmp(lag_env, "1") == 0 : !self_play);
-    const uint32_t num_slots = (cfg.async_mode || cpu_lag_cfg) ? 2u : 1u;
+    const char* mg_lag_env = std::getenv("MP_MINGRU_LAG");
+    const bool mg_lag_cfg = cpu_mingru_wanted && (mg_lag_env ? std::strcmp(mg_lag_env, "1") == 0 : !self_play);
+    const uint32_t num_slots = (cfg.async_mode || cpu_lag_cfg || mg_lag_cfg) ? 2u : 1u;
 
     // 2. Register and finalize Static Contiguous Rollout Arenas:
     //    - gpu_rollout_arena (MTLResourceStorageModePrivate): GPU-private lossless compression!
@@ -934,8 +936,9 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         cpu_mingru_share = std::make_unique<CpuMinGruShare>(ctx.device, net.padded_param_count() + 8u, threads - 1u,
                                                             cpu_share_cfg);
         if (!cfg.quiet) {
-            std::printf("[metalpuffer] CPU+SME2 share: %u CPU threads co-train part of each MinGRU minibatch (%s, 0-lag UMA)\n",
-                        threads, cpu_share_cfg < 0.0f ? "auto-balanced" : "fixed fraction");
+            std::printf("[metalpuffer] CPU+SME2 share: %u CPU threads co-train part of each MinGRU minibatch (%s, %s)\n",
+                        threads, cpu_share_cfg < 0.0f ? "auto-balanced" : "fixed fraction",
+                        mg_lag_cfg ? "1-lag + 0-lag UMA" : "0-lag UMA");
         }
     }
     id<MTLComputePipelineState> pso_flash_red     = ctx.pso("flash_ppo_reduce");
@@ -1838,6 +1841,8 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     // Lag: the job deferred from the last iteration's first minibatch (0 = none) and its samples; the one this
     // iteration defers, submitted when the iteration's buffers end (its ready signal is the iteration's last command).
     const bool cpu_lag = cpu_lag_cfg && cpu_share != nullptr;
+    const bool mg_lag  = mg_lag_cfg && cpu_mingru_share != nullptr;
+    const bool any_lag = cpu_lag || mg_lag;
     bool       lag_defer_ok = false;  // set per iteration: the last one defers nothing
     uint64_t   lag_prev_v = 0;
     uint32_t   lag_prev_n = 0;
@@ -1845,14 +1850,29 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     CpuPpoJob  lag_next{};
     const uint32_t* lag_next_perm = nullptr;  // its permutation segment, copied on submit
     uint32_t   lag_next_perm_len = 0;
+    uint64_t        mg_lag_prev_v = 0;
+    uint32_t        mg_lag_prev_mb = 0;
+    bool            mg_lag_next_pending = false;
+    CpuMinGruJob    mg_lag_next{};
+    const uint32_t* mg_lag_next_perm = nullptr;
+    uint32_t        mg_lag_next_perm_len = 0;
     auto submit_lag = [&](id<MTLCommandBuffer> cb) {
         lag_prev_v = 0;
         lag_prev_n = 0;
-        if (!lag_next_pending) return;
-        lag_next_pending = false;
-        lag_prev_v = cpu_share->submit(lag_next, CpuShareKind::Lag, lag_next_perm, lag_next_perm_len);
-        lag_prev_n = lag_next.n_end - lag_next.n_begin;
-        [cb encodeSignalEvent:cpu_share->ready_event() value:lag_prev_v];
+        if (lag_next_pending) {
+            lag_next_pending = false;
+            lag_prev_v = cpu_share->submit(lag_next, CpuShareKind::Lag, lag_next_perm, lag_next_perm_len);
+            lag_prev_n = lag_next.n_end - lag_next.n_begin;
+            [cb encodeSignalEvent:cpu_share->ready_event() value:lag_prev_v];
+        }
+        mg_lag_prev_v  = 0;
+        mg_lag_prev_mb = 0;
+        if (mg_lag_next_pending) {
+            mg_lag_next_pending = false;
+            mg_lag_prev_v  = cpu_mingru_share->submit(mg_lag_next, MinGruShareKind::Lag, mg_lag_next_perm, mg_lag_next_perm_len);
+            mg_lag_prev_mb = mg_lag_next.seq_end - mg_lag_next.seq_begin;
+            [cb encodeSignalEvent:cpu_mingru_share->ready_event() value:mg_lag_prev_v];
+        }
     };
     auto wait_share_committed = [&](uint64_t v) {
         if (v == 0u) return;
@@ -2127,19 +2147,37 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                         adam_steps[pol] += 1ULL;
                         const uint32_t m_idx = pol * total_updates_per_iter + e * cfg.num_minibatches + mbi;
                         const size_t metrics_off = met_t.offset_bytes + static_cast<size_t>(m_idx) * sizeof(PpoMetricsBuf);
-                        const uint32_t spt    = std::max(1u, 64u / T);
+                        const uint32_t spt        = std::max(1u, 64u / T);
+                        const bool     lag_mb     = mg_lag && (pol == 0u) && (e == 0u) && (mbi == 0u);
                         const bool     can_mg_cpu = (cpu_mingru_share != nullptr) && (pol == 0u) && use_fused_heads &&
-                                                    (pp.normalize_adv == 0u);
-                        const uint32_t mb_gpu = can_mg_cpu ? cpu_mingru_share->gpu_sequences(MB, spt) : MB;
-                        const uint32_t n_gpu  = T * mb_gpu;
-                        const uint64_t cpu_v  = (mb_gpu < MB)
+                                                    (pp.normalize_adv == 0u) && (!lag_mb || lag_defer_ok);
+                        const uint32_t mb_split   = can_mg_cpu
+                            ? cpu_mingru_share->gpu_sequences(MB, spt, lag_mb ? MinGruShareKind::Lag : MinGruShareKind::Sync)
+                            : MB;
+                        const uint32_t mb_gpu     = (lag_mb && mb_split == 0u && mg_lag_prev_mb == 0u) ? MB : mb_split;
+                        const bool     sync_mg    = !lag_mb && (mb_gpu < MB);
+                        const uint32_t mb_cpu     = sync_mg ? (MB - mb_gpu) : (lag_mb ? mg_lag_prev_mb : 0u);
+                        const uint32_t n_gpu      = T * mb_gpu;
+                        const uint32_t n_eff      = T * (mb_gpu + mb_cpu);
+                        const uint64_t cpu_v      = sync_mg
                             ? cpu_mingru_share->submit(cpu_mingru_job(sl, perm_t, perm_off, pnet, cfg, pp, T, B, MB, mbi,
-                                                                      mb_gpu, use_rms, cpu_mingru_share->row()))
-                            : 0u;
+                                                                      mb_gpu, use_rms, cpu_mingru_share->row()),
+                                                       MinGruShareKind::Sync)
+                            : (lag_mb ? mg_lag_prev_v : 0u);
+                        if (lag_mb && mb_gpu < MB) {
+                            mg_lag_next          = cpu_mingru_job(sl, perm_t, perm_off, pnet, cfg, pp, T, B, MB, mbi,
+                                                                  mb_gpu, use_rms, cpu_mingru_share->row());
+                            mg_lag_next_perm     = (mg_lag_next.contiguous != 0u)
+                                ? nullptr
+                                : (mg_lag_next.perm + mg_lag_next.mb_offset);
+                            mg_lag_next_perm_len = (mg_lag_next.contiguous != 0u) ? 0u : MB;
+                            mg_lag_next_pending  = true;
+                        }
                         pnet.active_train_mb = (mb_gpu < MB) ? mb_gpu : 0u;
+                        pnet.active_eff_n    = n_eff;
                         if (cpu_v != 0u) {
                             if (enc) { [enc endEncoding]; enc = nil; }
-                            [cmd encodeSignalEvent:cpu_mingru_share->ready_event() value:cpu_v];
+                            if (sync_mg) [cmd encodeSignalEvent:cpu_mingru_share->ready_event() value:cpu_v];
                             cmd = next_cmd(cmd);
                             if (!prof_on) enc = [cmd computeCommandEncoder];
                         }
@@ -2250,9 +2288,11 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                         }
 
                         if (use_fused_heads) {
+                            PpoLossParams pp_eff = pp;
+                            pp_eff.N = n_eff;
                             prof_switch(enc, cmd, "heads_loss_bwd");
                             pnet.encode_fused_heads_ppo_loss_bwd(enc, u_actions, u_logprobs, u_values, u_adv, u_ret,
-                                                                 u_masks, met_t.buf, metrics_off, pp);
+                                                                 u_masks, met_t.buf, metrics_off, pp_eff);
                         } else {
                             prof_switch(enc, cmd, "ppo_loss");
                             [enc setBuffer:pnet.t_logits.buf   offset:pnet.t_logits.offset_bytes   atIndex:0];
@@ -2284,6 +2324,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
 
                         pnet.encode_train_backward_in_enc(enc, cmd, u_dones, use_fused_heads);
                         pnet.active_train_mb = 0u;
+                        pnet.active_eff_n    = 0u;
 
                         if (cpu_v != 0u) {
                             if (enc) { [enc endEncoding]; enc = nil; }
@@ -2293,7 +2334,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                             if (!prof_on) enc = [cmd computeCommandEncoder];
 
                             prof_switch(enc, cmd, "cpu_grad_add");
-                            const CpuGradAddParams cgp{padded_params, 1.0f / static_cast<float>(N_mb)};
+                            const CpuGradAddParams cgp{padded_params, 1.0f / static_cast<float>(n_eff)};
                             [enc setBuffer:pnet.grads_arena.buf            offset:0           atIndex:0];
                             [enc setBuffer:cpu_mingru_share->row_buffer()  offset:0           atIndex:1];
                             [enc setBuffer:met_t.buf                       offset:metrics_off atIndex:2];
@@ -3006,7 +3047,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             const float cur_lr = compute_iter_lr(it);
             cur_muon_lr = compute_iter_muon_lr(it);
             const bool measure_split = (it < 4u) || ((it & 31u) == 0u) || (it + 1u == total_iters);
-            const uint32_t slot = cpu_lag ? (it & 1u) : 0u, prev_slot = cpu_lag ? ((it + 1u) & 1u) : 0u;
+            const uint32_t slot = any_lag ? (it & 1u) : 0u, prev_slot = any_lag ? ((it + 1u) & 1u) : 0u;
             lag_defer_ok = (it + 1u < total_iters);
             int32_t cur_opp = -1;
             if (self_play) {

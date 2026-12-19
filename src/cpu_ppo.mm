@@ -1,4 +1,5 @@
 #include "cpu_ppo.hpp"
+#include "sme2_gemm.hpp"
 
 #define ACCELERATE_NEW_LAPACK 1
 #include <Accelerate/Accelerate.h>
@@ -141,17 +142,26 @@ inline float sum_first(const float* x, uint32_t n) {
     return t;
 }
 
+inline float16x4_t to_f16_clamped4(float32x4_t x) {
+    const float32x4_t c = vminnmq_f32(vmaxnmq_f32(x, vdupq_n_f32(-65504.0f)), vdupq_n_f32(65504.0f));
+    return vcvt_f16_f32(c);
+}
+
 // u += bias, then u = SiLU(u) and d = SiLU'(u), row by row (cols a multiple of 4), precise to about 2e-5.
-void bias_silu(float* __restrict u, float* __restrict d, const float* __restrict bias, uint32_t rows, uint32_t cols) {
+void bias_silu(float* __restrict u, uint16_t* __restrict out_u16, float* __restrict d, const float* __restrict bias,
+               uint32_t rows, uint32_t cols) {
     const float32x4_t one = vdupq_n_f32(1.0f);
     for (uint32_t r = 0; r < rows; ++r) {
-        float* ur = u + static_cast<size_t>(r) * cols;
-        float* dr = d + static_cast<size_t>(r) * cols;
+        const size_t off = static_cast<size_t>(r) * cols;
+        float* ur = u + off;
+        float* dr = d + off;
         for (uint32_t c = 0; c < cols; c += 4u) {
-            const float32x4_t x = vaddq_f32(vld1q_f32(ur + c), vld1q_f32(bias + c));
-            const float32x4_t e = exp4_act(vnegq_f32(x));
-            const float32x4_t s = recip4<1>(vaddq_f32(one, e));
-            vst1q_f32(ur + c, vmulq_f32(x, s));
+            const float32x4_t x   = vaddq_f32(vld1q_f32(ur + c), vld1q_f32(bias + c));
+            const float32x4_t e   = exp4_act(vnegq_f32(x));
+            const float32x4_t s   = recip4<1>(vaddq_f32(one, e));
+            const float32x4_t act = vmulq_f32(x, s);
+            if (out_u16 != nullptr) vst1_f16(reinterpret_cast<float16_t*>(out_u16 + off + c), to_f16_clamped4(act));
+            else                    vst1q_f32(ur + c, act);
             // SiLU' = s (1 + x (1 - s)), with 1 - s as e s: no cancellation where s is near 1
             vst1q_f32(dr + c, vmulq_f32(s, vfmaq_f32(one, x, vmulq_f32(e, s))));
         }
@@ -160,17 +170,20 @@ void bias_silu(float* __restrict u, float* __restrict d, const float* __restrict
 
 // g *= d elementwise, and acc[c] += column sums of the result (cols a multiple of 64: H is 64 or 128), the sums
 // kept in registers.
-void mul_colsum(float* __restrict g, const float* __restrict d, float* __restrict acc, uint32_t rows, uint32_t cols) {
+void mul_colsum(float* __restrict g, uint16_t* __restrict out_g16, const float* __restrict d, float* __restrict acc,
+                uint32_t rows, uint32_t cols) {
     constexpr uint32_t kVecs = 16u;
     for (uint32_t c0 = 0; c0 < cols; c0 += 4u * kVecs) {
         float32x4_t sum[kVecs];
         for (uint32_t i = 0; i < kVecs; ++i) sum[i] = vld1q_f32(acc + c0 + 4u * i);
         for (uint32_t r = 0; r < rows; ++r) {
-            float*       gr = g + static_cast<size_t>(r) * cols + c0;
-            const float* dr = d + static_cast<size_t>(r) * cols + c0;
+            const size_t off = static_cast<size_t>(r) * cols + c0;
+            float*       gr  = g + off;
+            const float* dr  = d + off;
             for (uint32_t i = 0; i < kVecs; ++i) {
                 const float32x4_t v = vmulq_f32(vld1q_f32(gr + 4u * i), vld1q_f32(dr + 4u * i));
-                vst1q_f32(gr + 4u * i, v);
+                if (out_g16 != nullptr) vst1_f16(reinterpret_cast<float16_t*>(out_g16 + off + 4u * i), to_f16_clamped4(v));
+                else                    vst1q_f32(gr + 4u * i, v);
                 sum[i] = vaddq_f32(sum[i], v);
             }
         }
@@ -181,19 +194,35 @@ void mul_colsum(float* __restrict g, const float* __restrict d, float* __restric
 // Job-wide values every thread reads: W matrices rounded to fp16 (as FlashPPO reads them) and the biases.
 struct Consts {
     uint32_t H = 0, K = 0, O = 0, O1 = 0;
-    std::vector<float> We, Wb, Wh;  // [H, K], [H, H], [O1, H] (actor rows, then the critic row)
-    std::vector<float> be, bb, bh;  // [H], [H], [O1]
+    bool     use_sme2 = false;
+    std::vector<float>    We, Wb, Wh;  // [H, K], [H, H], [O1, H] (actor rows, then the critic row)
+    std::vector<float>    be, bb, bh;  // [H], [H], [O1]
+    std::vector<uint16_t> We_pack, Wb_pack, Wbt_pack, w_tmp;
     void load(const CpuPpoJob& j) {
         H = j.hidden; K = j.fp.obs_dim_pad; O = j.pp.actor_out_dim; O1 = O + 1u;
+        use_sme2 = mp::sme2::available_f16() && (H % 32u == 0u) && (K % 2u == 0u);
         const float* w = j.weights;
-        auto load_f16_rounded = [](std::vector<float>& dst, const float* src, size_t n) {
-            dst.resize(n);
-            size_t i = 0;
-            for (; i + 4u <= n; i += 4u) vst1q_f32(dst.data() + i, vcvt_f32_f16(vcvt_f16_f32(vld1q_f32(src + i))));
-            for (; i < n; ++i) dst[i] = round_to_half(src[i]);
-        };
-        load_f16_rounded(We, w + j.fp.w_enc_off, static_cast<size_t>(H) * K);
-        load_f16_rounded(Wb, w + j.fp.w_blk_off, static_cast<size_t>(H) * H);
+        if (use_sme2) {
+            w_tmp.resize(static_cast<size_t>(H) * std::max(H, K));
+            mp::sme2::f32_to_f16_bits(w + j.fp.w_enc_off, w_tmp.data(), static_cast<size_t>(H) * K);
+            We_pack.resize(mp::sme2::packed_u16_size(H, K));
+            mp::sme2::pack_rows_u16(w_tmp.data(), H, K, We_pack.data());
+
+            mp::sme2::f32_to_f16_bits(w + j.fp.w_blk_off, w_tmp.data(), static_cast<size_t>(H) * H);
+            Wb_pack.resize(mp::sme2::packed_u16_size(H, H));
+            Wbt_pack.resize(mp::sme2::packed_u16_size(H, H));
+            mp::sme2::pack_rows_u16(w_tmp.data(), H, H, Wb_pack.data());
+            mp::sme2::pack_transposed_u16(w_tmp.data(), H, H, Wbt_pack.data());
+        } else {
+            auto load_f16_rounded = [](std::vector<float>& dst, const float* src, size_t n) {
+                dst.resize(n);
+                size_t i = 0;
+                for (; i + 4u <= n; i += 4u) vst1q_f32(dst.data() + i, vcvt_f32_f16(vcvt_f16_f32(vld1q_f32(src + i))));
+                for (; i < n; ++i) dst[i] = round_to_half(src[i]);
+            };
+            load_f16_rounded(We, w + j.fp.w_enc_off, static_cast<size_t>(H) * K);
+            load_f16_rounded(Wb, w + j.fp.w_blk_off, static_cast<size_t>(H) * H);
+        }
         Wh.resize(static_cast<size_t>(O1) * H);
         for (size_t i = 0; i < static_cast<size_t>(O) * H; i += 4u) {
             vst1q_f32(Wh.data() + i, vcvt_f32_f16(vcvt_f16_f32(vld1q_f32(w + j.fp.w_act_off + i))));
@@ -215,6 +244,7 @@ struct Consts {
 // are gathered into arrays, so the loss reads one value of 4 samples with one load.
 struct Workspace {
     std::vector<float>    X, H0, D0, H1, D1, G, G2;
+    std::vector<uint16_t> X16, H0_16, G16, G2_16, Apack;
     std::vector<float>    HT, dHT;                  // [O1, R4]
     std::vector<float>    adv, old_lp, old_v, ret;  // [R4]: normalized advantage, and the value targets (symlog'd)
     std::vector<int32_t>  act;                      // [branches, R4] (discrete)
@@ -222,9 +252,16 @@ struct Workspace {
     std::vector<uint32_t> src;
     std::vector<float>    dWe, dWb, dWh, dbe, dbb, dbh, dls, met;
     void reset(const Consts& k, uint32_t rows, uint32_t branches) {
-        const size_t R4 = (static_cast<size_t>(rows) + kLanes - 1u) / kLanes * kLanes;
-        const size_t RH = R4 * k.H;
-        X.resize(R4 * k.K);
+        const uint32_t R4_u32 = (rows + kLanes - 1u) / kLanes * kLanes;
+        const size_t   R4     = static_cast<size_t>(R4_u32);
+        const size_t   RH     = R4 * k.H;
+        if (k.use_sme2) {
+            X16.resize(R4 * k.K);
+            H0_16.resize(RH); G16.resize(RH); G2_16.resize(RH);
+            Apack.resize(mp::sme2::packed_u16_size(R4_u32, std::max(k.K, k.H)));
+        } else {
+            X.resize(R4 * k.K);
+        }
         H0.resize(RH); D0.resize(RH); H1.resize(RH); D1.resize(RH); G.resize(RH); G2.resize(RH);
         HT.resize(k.O1 * R4);
         dHT.resize(k.O1 * R4);
@@ -260,19 +297,36 @@ void gather(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t n0, uin
     for (uint32_t r = 0; r < R; ++r) {
         const uint32_t src = map_sample(j, n0 + r);
         ts.src[r] = src;
-        const float16_t* o = reinterpret_cast<const float16_t*>(j.obs + static_cast<size_t>(src) * K);
-        float* x = ts.X.data() + static_cast<size_t>(r) * K;
-        uint32_t c = 0;
-        for (; c + 8u <= K; c += 8u) {
-            const float16x8_t h8 = vld1q_f16(o + c);
-            vst1q_f32(x + c,      vcvt_f32_f16(vget_low_f16(h8)));
-            vst1q_f32(x + c + 4u, vcvt_f32_f16(vget_high_f16(h8)));
-        }
-        for (; c + 4u <= K; c += 4u) vst1q_f32(x + c, vcvt_f32_f16(vld1_f16(o + c)));
-        for (; c < K; ++c) x[c] = static_cast<float>(o[c]);
-        if (use_rms) {
-            for (uint32_t c = 0; c < K; ++c)
-                x[c] = (c < j.fp.obs_dim) ? std::clamp((x[c] - j.rms_mean[c]) * j.rms_inv_std[c], -10.0f, 10.0f) : 0.0f;
+        const uint16_t* o_u16 = j.obs + static_cast<size_t>(src) * K;
+        if (k.use_sme2) {
+            uint16_t* x16 = ts.X16.data() + static_cast<size_t>(r) * K;
+            if (!use_rms) {
+                std::memcpy(x16, o_u16, static_cast<size_t>(K) * sizeof(uint16_t));
+            } else {
+                const float16_t* o   = reinterpret_cast<const float16_t*>(o_u16);
+                float16_t*       d16 = reinterpret_cast<float16_t*>(x16);
+                for (uint32_t c = 0; c < K; ++c) {
+                    const float v = (c < j.fp.obs_dim)
+                        ? std::clamp((static_cast<float>(o[c]) - j.rms_mean[c]) * j.rms_inv_std[c], -10.0f, 10.0f)
+                        : 0.0f;
+                    d16[c] = static_cast<float16_t>(v);
+                }
+            }
+        } else {
+            const float16_t* o = reinterpret_cast<const float16_t*>(o_u16);
+            float* x = ts.X.data() + static_cast<size_t>(r) * K;
+            uint32_t c = 0;
+            for (; c + 8u <= K; c += 8u) {
+                const float16x8_t h8 = vld1q_f16(o + c);
+                vst1q_f32(x + c,      vcvt_f32_f16(vget_low_f16(h8)));
+                vst1q_f32(x + c + 4u, vcvt_f32_f16(vget_high_f16(h8)));
+            }
+            for (; c + 4u <= K; c += 4u) vst1q_f32(x + c, vcvt_f32_f16(vld1_f16(o + c)));
+            for (; c < K; ++c) x[c] = static_cast<float>(o[c]);
+            if (use_rms) {
+                for (uint32_t c = 0; c < K; ++c)
+                    x[c] = (c < j.fp.obs_dim) ? std::clamp((x[c] - j.rms_mean[c]) * j.rms_inv_std[c], -10.0f, 10.0f) : 0.0f;
+            }
         }
         ts.adv[r]    = (j.advantages[src] - adv_mean) * adv_inv_std;
         ts.old_lp[r] = j.old_logprobs[src];
@@ -478,10 +532,19 @@ void process_chunk(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t 
     const uint32_t R4 = (R + kLanes - 1u) / kLanes * kLanes;
     gather(j, k, ts, n0, R, R4);
     // Forward; the head's outputs transposed.
-    gemm(false, true, R, H, K, ts.X.data(), K, k.We.data(), K, 0.0f, ts.H0.data(), H);
-    bias_silu(ts.H0.data(), ts.D0.data(), k.be.data(), R, H);
-    gemm(false, true, R, H, H, ts.H0.data(), H, k.Wb.data(), H, 0.0f, ts.H1.data(), H);
-    bias_silu(ts.H1.data(), ts.D1.data(), k.bb.data(), R, H);
+    if (k.use_sme2) {
+        mp::sme2::pack_rows_u16(ts.X16.data(), R, K, ts.Apack.data());
+        mp::sme2::gemm_nt_packed_f16(R, H, K, ts.Apack.data(), k.We_pack.data(), false, ts.H0.data());
+        bias_silu(ts.H0.data(), ts.H0_16.data(), ts.D0.data(), k.be.data(), R, H);
+        mp::sme2::pack_rows_u16(ts.H0_16.data(), R, H, ts.Apack.data());
+        mp::sme2::gemm_nt_packed_f16(R, H, H, ts.Apack.data(), k.Wb_pack.data(), false, ts.H1.data());
+        bias_silu(ts.H1.data(), nullptr, ts.D1.data(), k.bb.data(), R, H);
+    } else {
+        gemm(false, true, R, H, K, ts.X.data(), K, k.We.data(), K, 0.0f, ts.H0.data(), H);
+        bias_silu(ts.H0.data(), nullptr, ts.D0.data(), k.be.data(), R, H);
+        gemm(false, true, R, H, H, ts.H0.data(), H, k.Wb.data(), H, 0.0f, ts.H1.data(), H);
+        bias_silu(ts.H1.data(), nullptr, ts.D1.data(), k.bb.data(), R, H);
+    }
     gemm(false, true, O1, R, H, k.Wh.data(), H, ts.H1.data(), H, 0.0f, ts.HT.data(), R4);
     add_head_bias(k, ts, R, R4);
     // Loss: d(loss)/d(head outputs) per sample.
@@ -503,11 +566,20 @@ void process_chunk(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t 
     gemm(false, false, O1, H, R, ts.dHT.data(), R4, ts.H1.data(), H, 1.0f, ts.dWh.data(), H);
     for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(ts.dHT.data() + static_cast<size_t>(a) * R4, R);
     gemm(true, false, R, H, O1, ts.dHT.data(), R4, k.Wh.data(), H, 0.0f, ts.G.data(), H);
-    mul_colsum(ts.G.data(), ts.D1.data(), ts.dbb.data(), R, H);
-    gemm(true, false, H, H, R, ts.G.data(), H, ts.H0.data(), H, 1.0f, ts.dWb.data(), H);
-    gemm(false, false, R, H, H, ts.G.data(), H, k.Wb.data(), H, 0.0f, ts.G2.data(), H);
-    mul_colsum(ts.G2.data(), ts.D0.data(), ts.dbe.data(), R, H);
-    gemm(true, false, H, K, R, ts.G2.data(), H, ts.X.data(), K, 1.0f, ts.dWe.data(), K);
+    if (k.use_sme2) {
+        mul_colsum(ts.G.data(), ts.G16.data(), ts.D1.data(), ts.dbb.data(), R, H);
+        mp::sme2::gemm_tn_acc_f16(R, H, H, ts.G16.data(), ts.H0_16.data(), ts.dWb.data());
+        mp::sme2::pack_rows_u16(ts.G16.data(), R, H, ts.Apack.data());
+        mp::sme2::gemm_nt_packed_f16(R, H, H, ts.Apack.data(), k.Wbt_pack.data(), false, ts.G2.data());
+        mul_colsum(ts.G2.data(), ts.G2_16.data(), ts.D0.data(), ts.dbe.data(), R, H);
+        mp::sme2::gemm_tn_acc_f16(R, H, K, ts.G2_16.data(), ts.X16.data(), ts.dWe.data());
+    } else {
+        mul_colsum(ts.G.data(), nullptr, ts.D1.data(), ts.dbb.data(), R, H);
+        gemm(true, false, H, H, R, ts.G.data(), H, ts.H0.data(), H, 1.0f, ts.dWb.data(), H);
+        gemm(false, false, R, H, H, ts.G.data(), H, k.Wb.data(), H, 0.0f, ts.G2.data(), H);
+        mul_colsum(ts.G2.data(), nullptr, ts.D0.data(), ts.dbe.data(), R, H);
+        gemm(true, false, H, K, R, ts.G2.data(), H, ts.X.data(), K, 1.0f, ts.dWe.data(), K);
+    }
 }
 
 }  // namespace

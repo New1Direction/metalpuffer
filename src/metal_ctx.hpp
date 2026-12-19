@@ -1901,8 +1901,10 @@ struct PufferNet {
     // --fused-heads: inline critic in fused forward + single-pass actor/PPO-loss/head-backward.
     bool fused_heads = false;
     mutable uint32_t active_train_mb = 0;  // >0 when UMA CPU+SME2 co-trains [active_train_mb, train_MB)
+    mutable uint32_t active_eff_n    = 0;  // >0 when deferred Lag slice adjusts minibatch denominator
     uint32_t cur_train_mb() const { return (active_train_mb > 0u) ? active_train_mb : train_MB; }
     uint32_t cur_train_n() const  { return train_T * cur_train_mb(); }
+    uint32_t eff_train_n() const  { return (active_eff_n > 0u) ? active_eff_n : train_N; }
     bool can_fuse_heads() const {
         return can_fuse_train_fwd() && !has_critic_obs() && !mp_is_continuous(act_spec.action_type) &&
                actor_out_dim >= 1u && actor_out_dim <= 8u;

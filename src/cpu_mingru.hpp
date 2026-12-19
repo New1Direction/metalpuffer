@@ -82,6 +82,11 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+enum class MinGruShareKind : uint32_t {
+    Sync = 0,  // sequences [MB_gpu, MB) trained concurrently with the GPU's [0, MB_gpu)
+    Lag  = 1,  // deferred tail of iteration's first minibatch, trained across the next GPU rollout
+};
+
 class CpuMinGruShare {
 public:
     // row_floats: padded_params + 8. fixed_share < 0 enables closed-loop GPU-timestamp auto-balancing.
@@ -91,8 +96,10 @@ public:
     CpuMinGruShare& operator=(const CpuMinGruShare&) = delete;
 
     // Sequences [0, MB_gpu) for the GPU, rounded down to a multiple of seqs_per_tile (64 / T); >= seqs_per_tile.
-    uint32_t gpu_sequences(uint32_t mb_total, uint32_t seqs_per_tile) const;
-    uint64_t submit(const CpuMinGruJob& job);
+    uint32_t gpu_sequences(uint32_t mb_total, uint32_t seqs_per_tile,
+                           MinGruShareKind kind = MinGruShareKind::Sync) const;
+    uint64_t submit(const CpuMinGruJob& job, MinGruShareKind kind = MinGruShareKind::Sync,
+                    const uint32_t* perm_segment = nullptr, uint32_t perm_len = 0u);
     void     set_gpu_part(uint64_t v, id<MTLCommandBuffer> cb, uint32_t mb_gpu);
     void     commit_after(uint64_t v, id<MTLCommandBuffer> cb);
     void     wait_committed(uint64_t v);
@@ -100,23 +107,35 @@ public:
     id<MTLSharedEvent> ready_event() const { return ready_; }
     id<MTLBuffer>      row_buffer() const { return row_buf_; }
     float*             row() const { return static_cast<float*>([row_buf_ contents]); }
-    float              share() const { return share_.load(std::memory_order_relaxed); }
+    float              share(MinGruShareKind kind = MinGruShareKind::Sync) const {
+        return bal_[idx(kind)].share.load(std::memory_order_relaxed);
+    }
     uint32_t           threads() const { return cpu_.threads(); }
 
 private:
     struct Job {
-        CpuMinGruJob         job;
-        uint64_t             v        = 0;
-        uint32_t             mb_gpu   = 0;
-        id<MTLCommandBuffer> gpu_part = nil;
-        id<MTLCommandBuffer> after    = nil;
-        bool                 done = false, committed = false, handed_late = false;
-        double               t_ready = 0.0, t_done = 0.0, t_commit = 0.0;
+        CpuMinGruJob          job;
+        MinGruShareKind       kind     = MinGruShareKind::Sync;
+        std::vector<uint32_t> perm;
+        uint64_t              v        = 0;
+        uint32_t              mb_gpu   = 0;
+        id<MTLCommandBuffer>  gpu_part = nil;
+        id<MTLCommandBuffer>  after    = nil;
+        bool                  done = false, committed = false, handed_late = false;
+        double                t_ready = 0.0, t_done = 0.0, t_commit = 0.0;
     };
     struct Stats {
         uint64_t jobs = 0, late = 0, late_handover = 0;
         double   share = 0.0, cpu_s = 0.0, gpu_s = 0.0, idle_s = 0.0, lead_s = 0.0, delay_s = 0.0;
     };
+    struct Balance {
+        std::atomic<float> share{0.0f};
+        double             rate_cpu    = 0.0;
+        double             rate_gpu    = 0.0;
+        double             lead_target = 0.0;
+        Stats              stats{};
+    };
+    static constexpr size_t idx(MinGruShareKind kind) { return static_cast<size_t>(kind); }
 
     void loop();
     void run(Job& j);
@@ -130,11 +149,7 @@ private:
     id<MTLBuffer>      row_buf_;
     const bool         auto_;
     const bool         debug_;
-    std::atomic<float> share_{0.0f};
-    double             rate_cpu_    = 0.0;
-    double             rate_gpu_    = 0.0;
-    double             lead_target_ = 0.0;
-    Stats              stats_{};
+    Balance            bal_[2];
 
     std::mutex              mu_;
     std::condition_variable cv_;

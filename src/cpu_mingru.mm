@@ -1,4 +1,5 @@
 #include "cpu_mingru.hpp"
+#include "sme2_gemm.hpp"
 
 #define ACCELERATE_NEW_LAPACK 1
 #include <Accelerate/Accelerate.h>
@@ -29,14 +30,16 @@ constexpr uint32_t kLanes       = 4u;
 constexpr float    kLn2         = 0.69314718056f;
 constexpr float    kIllegal     = -1e30f;
 
-constexpr float    kInitialShare  = 0.36f;
+constexpr float    kInitialShare  = 0.30f;
+constexpr float    kInitialLag    = 0.48f;
 constexpr float    kMinShare      = 0.02f;
-constexpr float    kMaxShare      = 0.75f;
+constexpr float    kMaxShareSync  = 0.78f;
+constexpr float    kMaxShareLag   = 0.88f;
 constexpr double   kRateSmoothing = 0.25;
-constexpr double   kInitialLead   = 90e-6;
-constexpr double   kMinLead       = 30e-6;
+constexpr double   kInitialLead   = 150e-6;
+constexpr double   kMinLead       = 40e-6;
 constexpr double   kMaxLead       = 450e-6;
-constexpr double   kLeadUp        = 30e-6;
+constexpr double   kLeadUp        = 25e-6;
 constexpr double   kLeadDown      = 2.0e-6;
 constexpr double   kIdleTolerance = 25e-6;
 constexpr double   kLateLead      = 80e-6;
@@ -179,37 +182,74 @@ inline float sum_first(const float* x, uint32_t n) {
     return t;
 }
 
+inline void store_act4_u16(uint16_t* dst, float32x4_t x, bool bf16) {
+    if (bf16) {
+        const uint32x4_t bits = vreinterpretq_u32_f32(x);
+        const uint32x4_t bias = vaddq_u32(vdupq_n_u32(0x7FFFu), vandq_u32(vshrq_n_u32(bits, 16), vdupq_n_u32(1u)));
+        vst1_u16(dst, vshrn_n_u32(vaddq_u32(bits, bias), 16));
+    } else {
+        vst1_f16(reinterpret_cast<float16_t*>(dst), vcvt_f16_f32(x));
+    }
+}
+
 struct Consts {
     uint32_t K = 0, L = 0, O = 0, O1 = 0;
-    bool     bf16 = false;
-    std::vector<float> We;
-    std::vector<float> Wb[kMaxLayers];
-    std::vector<float> Wh;
-    std::vector<float> be;
-    std::vector<float> bb[kMaxLayers];
-    std::vector<float> bh;
+    bool     bf16     = false;
+    bool     use_sme2 = false;
+    std::vector<float>    We;
+    std::vector<float>    Wb[kMaxLayers];
+    std::vector<float>    Wh;
+    std::vector<float>    be;
+    std::vector<float>    bb[kMaxLayers];
+    std::vector<float>    bh;
+    std::vector<uint16_t> We_pack;
+    std::vector<uint16_t> Wb_pack[kMaxLayers];
+    std::vector<uint16_t> Wbt_pack[kMaxLayers];
+    std::vector<uint16_t> w_tmp;
 
     void load(const CpuMinGruJob& j) {
-        K    = j.obs_dim_pad;
-        L    = j.num_layers;
-        O    = j.pp.actor_out_dim;
-        O1   = O + 1u;
-        bf16 = j.use_bf16 != 0u;
+        K        = j.obs_dim_pad;
+        L        = j.num_layers;
+        O        = j.pp.actor_out_dim;
+        O1       = O + 1u;
+        bf16     = j.use_bf16 != 0u;
+        use_sme2 = (K % 2u == 0u) && (bf16 ? sme2::available_bf16() : sme2::available_f16());
         const float* w = j.weights;
 
-        auto load_rounded = [this](std::vector<float>& dst, const float* src, size_t n) {
-            dst.resize(n);
-            size_t i = 0;
-            for (; i + 4u <= n; i += 4u) vst1q_f32(dst.data() + i, round_act4(vld1q_f32(src + i), bf16));
-            for (; i < n; ++i) dst[i] = bf16 ? round_to_bf16(src[i]) : round_to_half(src[i]);
-        };
+        if (use_sme2) {
+            auto to_u16 = [this](const float* src, size_t n) {
+                w_tmp.resize(n);
+                if (bf16) sme2::f32_to_bf16_bits(src, w_tmp.data(), n);
+                else      sme2::f32_to_f16_bits(src, w_tmp.data(), n);
+            };
+            to_u16(w + j.w_enc_off, static_cast<size_t>(kH) * K);
+            We_pack.resize(sme2::packed_u16_size(kH, K));
+            sme2::pack_rows_u16(w_tmp.data(), kH, K, We_pack.data());
 
-        load_rounded(We, w + j.w_enc_off, static_cast<size_t>(kH) * K);
-        be.assign(w + j.b_enc_off, w + j.b_enc_off + kH);
+            for (uint32_t l = 0; l < L; ++l) {
+                to_u16(w + j.w_blk_off[l], static_cast<size_t>(kH3) * kH);
+                Wb_pack[l].resize(sme2::packed_u16_size(kH3, kH));
+                Wbt_pack[l].resize(sme2::packed_u16_size(kH, kH3));
+                sme2::pack_rows_u16(w_tmp.data(), kH3, kH, Wb_pack[l].data());
+                sme2::pack_transposed_u16(w_tmp.data(), kH3, kH, Wbt_pack[l].data());
+                bb[l].assign(w + j.b_blk_off[l], w + j.b_blk_off[l] + kH3);
+            }
+            be.assign(w + j.b_enc_off, w + j.b_enc_off + kH);
+        } else {
+            auto load_rounded = [this](std::vector<float>& dst, const float* src, size_t n) {
+                dst.resize(n);
+                size_t i = 0;
+                for (; i + 4u <= n; i += 4u) vst1q_f32(dst.data() + i, round_act4(vld1q_f32(src + i), bf16));
+                for (; i < n; ++i) dst[i] = bf16 ? round_to_bf16(src[i]) : round_to_half(src[i]);
+            };
 
-        for (uint32_t l = 0; l < L; ++l) {
-            load_rounded(Wb[l], w + j.w_blk_off[l], static_cast<size_t>(kH3) * kH);
-            bb[l].assign(w + j.b_blk_off[l], w + j.b_blk_off[l] + kH3);
+            load_rounded(We, w + j.w_enc_off, static_cast<size_t>(kH) * K);
+            be.assign(w + j.b_enc_off, w + j.b_enc_off + kH);
+
+            for (uint32_t l = 0; l < L; ++l) {
+                load_rounded(Wb[l], w + j.w_blk_off[l], static_cast<size_t>(kH3) * kH);
+                bb[l].assign(w + j.b_blk_off[l], w + j.b_blk_off[l] + kH3);
+            }
         }
 
         Wh.resize(static_cast<size_t>(O1) * kH);
@@ -225,32 +265,48 @@ struct Consts {
 };
 
 struct Workspace {
-    std::vector<float>   X;                        // [R, K]
-    std::vector<float>   EncU, EncDSiLU;           // [R, 32]
-    std::vector<float>   LayerIn[kMaxLayers + 1];  // [R, 32]
-    std::vector<float>   Gates[kMaxLayers];        // [R, 96] post-activation (z, ht, g)
-    std::vector<float>   MgOut[kMaxLayers];        // [R, 32]
-    std::vector<float>   H0[kMaxLayers];           // [S, 32]
-    std::vector<float>   dGates;                   // [R, 96]
-    std::vector<float>   dCur, dSkip;              // [R, 32]
-    std::vector<float>   HT, dHT;                  // [O1, R4]
-    std::vector<float>   dones, rew, next_nonterm; // [R]
-    std::vector<float>   adv, old_lp, old_v, ret;  // [R4]
-    std::vector<int32_t> act;                      // [branches, R4]
-    std::vector<uint8_t> legal;                    // [O, R4]
+    std::vector<float>    X;                        // [R, K] (fallback path)
+    std::vector<uint16_t> X16;                      // [R, K] (SME2 native 16-bit path)
+    std::vector<uint16_t> LayerIn16[kMaxLayers];    // [R, 32]
+    std::vector<uint16_t> dGates16;                 // [R, 96]
+    std::vector<uint16_t> dCur16;                   // [R, 32]
+    std::vector<uint16_t> Apack;                    // scratch packed A for SME2 NT/NN
+    std::vector<float>    EncU, EncDSiLU;           // [R, 32]
+    std::vector<float>    LayerIn[kMaxLayers + 1];  // [R, 32]
+    std::vector<float>    Gates[kMaxLayers];        // [R, 96] post-activation (z, ht, g)
+    std::vector<float>    MgOut[kMaxLayers];        // [R, 32]
+    std::vector<float>    H0[kMaxLayers];           // [S, 32]
+    std::vector<float>    dGates;                   // [R, 96]
+    std::vector<float>    dCur, dSkip;              // [R, 32]
+    std::vector<float>    HT, dHT;                  // [O1, R4]
+    std::vector<float>    dones, rew, next_nonterm; // [R]
+    std::vector<float>    adv, old_lp, old_v, ret;  // [R4]
+    std::vector<int32_t>  act;                      // [branches, R4]
+    std::vector<uint8_t>  legal;                    // [O, R4]
 
-    std::vector<float>   dWe;
-    std::vector<float>   dWb[kMaxLayers];
-    std::vector<float>   dWh;
-    std::vector<float>   dbe;
-    std::vector<float>   dbb[kMaxLayers];
-    std::vector<float>   dbh;
-    std::vector<float>   met;
+    std::vector<float>    dWe;
+    std::vector<float>    dWb[kMaxLayers];
+    std::vector<float>    dWh;
+    std::vector<float>    dbe;
+    std::vector<float>    dbb[kMaxLayers];
+    std::vector<float>    dbh;
+    std::vector<float>    met;
 
     void reset(const Consts& k, uint32_t T, uint32_t max_seqs, uint32_t branches) {
-        const size_t R  = static_cast<size_t>(T) * max_seqs;
-        const size_t R4 = (R + kLanes - 1u) & ~static_cast<size_t>(kLanes - 1u);
-        X.resize(R * k.K);
+        const uint32_t R_u32 = T * max_seqs;
+        const size_t   R     = static_cast<size_t>(R_u32);
+        const size_t   R4    = (R + kLanes - 1u) & ~static_cast<size_t>(kLanes - 1u);
+        if (k.use_sme2) {
+            X16.resize(R * k.K);
+            for (uint32_t l = 0; l < k.L; ++l) LayerIn16[l].resize(R * kH);
+            dGates16.resize(R * kH3);
+            dCur16.resize(R * kH);
+            const uint32_t max_k = std::max({k.K, kH, kH3});
+            Apack.resize(sme2::packed_u16_size(R_u32, max_k));
+        } else {
+            X.resize(R * k.K);
+            dGates.resize(R * kH3);
+        }
         EncU.resize(R * kH);
         EncDSiLU.resize(R * kH);
         for (uint32_t l = 0; l <= k.L; ++l) LayerIn[l].resize(R * kH);
@@ -259,7 +315,6 @@ struct Workspace {
             MgOut[l].resize(R * kH);
             H0[l].resize(static_cast<size_t>(max_seqs) * kH);
         }
-        dGates.resize(R * kH3);
         dCur.resize(R * kH);
         dSkip.resize(R * kH);
         HT.resize(k.O1 * R4);
@@ -327,24 +382,48 @@ void gather_sequences(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uin
             const uint32_t src_b = env_ids[s];
             const size_t   src   = static_cast<size_t>(t) * j.B_total + src_b;
 
-            const float16_t* o = reinterpret_cast<const float16_t*>(j.obs + src * K);
-            float* x = ts.X.data() + static_cast<size_t>(r) * K;
-            uint32_t c = 0;
-            for (; c + 8u <= K; c += 8u) {
-                const float16x8_t h8 = vld1q_f16(o + c);
-                vst1q_f32(x + c,      vcvt_f32_f16(vget_low_f16(h8)));
-                vst1q_f32(x + c + 4u, vcvt_f32_f16(vget_high_f16(h8)));
-            }
-            for (; c + 4u <= K; c += 4u) vst1q_f32(x + c, vcvt_f32_f16(vld1_f16(o + c)));
-            for (; c < K; ++c) x[c] = static_cast<float>(o[c]);
-            if (use_rms) {
-                for (uint32_t d = 0; d < K; ++d) {
-                    x[d] = (d < j.obs_dim) ? std::clamp((x[d] - j.rms_mean[d]) * j.rms_inv_std[d], -10.0f, 10.0f) : 0.0f;
+            const uint16_t* o_u16 = j.obs + src * K;
+            if (k.use_sme2) {
+                uint16_t* x16 = ts.X16.data() + static_cast<size_t>(r) * K;
+                if (!use_rms && !k.bf16) {
+                    std::memcpy(x16, o_u16, static_cast<size_t>(K) * sizeof(uint16_t));
+                } else {
+                    const float16_t* o = reinterpret_cast<const float16_t*>(o_u16);
+                    for (uint32_t c = 0; c < K; c += 4u) {
+                        float32x4_t xf = vcvt_f32_f16(vld1_f16(o + c));
+                        if (use_rms) {
+                            float tmp[4];
+                            vst1q_f32(tmp, xf);
+                            for (uint32_t q = 0; q < 4u; ++q) {
+                                const uint32_t d = c + q;
+                                tmp[q] = (d < j.obs_dim)
+                                    ? std::clamp((tmp[q] - j.rms_mean[d]) * j.rms_inv_std[d], -10.0f, 10.0f)
+                                    : 0.0f;
+                            }
+                            xf = vld1q_f32(tmp);
+                        }
+                        store_act4_u16(x16 + c, xf, k.bf16);
+                    }
                 }
-            }
-
-            if (k.bf16) {
-                for (uint32_t d = 0; d < K; d += 4u) vst1q_f32(x + d, round_bf16_4(vld1q_f32(x + d)));
+            } else {
+                const float16_t* o = reinterpret_cast<const float16_t*>(o_u16);
+                float* x = ts.X.data() + static_cast<size_t>(r) * K;
+                uint32_t c = 0;
+                for (; c + 8u <= K; c += 8u) {
+                    const float16x8_t h8 = vld1q_f16(o + c);
+                    vst1q_f32(x + c,      vcvt_f32_f16(vget_low_f16(h8)));
+                    vst1q_f32(x + c + 4u, vcvt_f32_f16(vget_high_f16(h8)));
+                }
+                for (; c + 4u <= K; c += 4u) vst1q_f32(x + c, vcvt_f32_f16(vld1_f16(o + c)));
+                for (; c < K; ++c) x[c] = static_cast<float>(o[c]);
+                if (use_rms) {
+                    for (uint32_t d = 0; d < K; ++d) {
+                        x[d] = (d < j.obs_dim) ? std::clamp((x[d] - j.rms_mean[d]) * j.rms_inv_std[d], -10.0f, 10.0f) : 0.0f;
+                    }
+                }
+                if (k.bf16) {
+                    for (uint32_t d = 0; d < K; d += 4u) vst1q_f32(x + d, round_bf16_4(vld1q_f32(x + d)));
+                }
             }
 
             ts.dones[r]   = j.dones[src];
@@ -377,8 +456,8 @@ void gather_sequences(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uin
     }
 }
 
-void bias_silu_h32(const float* __restrict u_raw, float* __restrict out_x, float* __restrict out_d,
-                   const float* __restrict bias, uint32_t rows, bool bf16) {
+void bias_silu_h32(const float* __restrict u_raw, float* __restrict out_x, uint16_t* __restrict out_x16,
+                   float* __restrict out_d, const float* __restrict bias, uint32_t rows, bool bf16) {
     const float32x4_t one = vdupq_n_f32(1.0f);
     float32x4_t b[8];
     for (uint32_t q = 0; q < 8u; ++q) b[q] = vld1q_f32(bias + q * 4u);
@@ -388,7 +467,9 @@ void bias_silu_h32(const float* __restrict u_raw, float* __restrict out_x, float
             const float32x4_t raw   = vld1q_f32(u_raw + off + q * 4u);
             const float32x4_t u_fwd = vaddq_f32(raw, b[q]);
             const float32x4_t s_fwd = recip4<2>(vaddq_f32(one, exp4_act(vnegq_f32(u_fwd))));
-            vst1q_f32(out_x + off + q * 4u, round_act4(vmulq_f32(u_fwd, s_fwd), bf16));
+            const float32x4_t act   = vmulq_f32(u_fwd, s_fwd);
+            vst1q_f32(out_x + off + q * 4u, round_act4(act, bf16));
+            if (out_x16 != nullptr) store_act4_u16(out_x16 + off + q * 4u, act, bf16);
             const float32x4_t u_bwd = vaddq_f32(round_act4(raw, bf16), b[q]);
             const float32x4_t e_bwd = exp4_act(vnegq_f32(u_bwd));
             const float32x4_t s_bwd = recip4<2>(vaddq_f32(one, e_bwd));
@@ -401,7 +482,7 @@ void bias_silu_h32(const float* __restrict u_raw, float* __restrict out_x, float
 // recurrent states (<= 8 KB) hot on L1 stack so r = t*S + s streams monotonically through L1/L2 cache.
 void mingru_fwd_scan_h32(float* __restrict gates, const float* __restrict x_in, const float* __restrict h0,
                          const float* __restrict dones, const float* __restrict b_blk, float* __restrict mg_out,
-                         float* __restrict x_out, uint32_t T, uint32_t S, bool bf16) {
+                         float* __restrict x_out, uint16_t* __restrict x_out16, uint32_t T, uint32_t S, bool bf16) {
     const float32x4_t one  = vdupq_n_f32(1.0f);
     const float32x4_t zero = vdupq_n_f32(0.0f);
     float32x4_t bz[8], bh[8], bg[8];
@@ -435,13 +516,15 @@ void mingru_fwd_scan_h32(float* __restrict gates, const float* __restrict x_in, 
                 const float32x4_t h_new = vfmaq_f32(vmulq_f32(vsubq_f32(one, z), h_prev), z, ht);
                 vst1q_f32(hs + c, h_new);
                 const float32x4_t x_old = vld1q_f32(x_in + r32 + c);
-                const float32x4_t x_new = round_act4(vfmaq_f32(vmulq_f32(vsubq_f32(one, g), x_old), g, h_new), bf16);
+                const float32x4_t x_raw = vfmaq_f32(vmulq_f32(vsubq_f32(one, g), x_old), g, h_new);
+                const float32x4_t x_new = round_act4(x_raw, bf16);
 
                 vst1q_f32(gates + r96 + c, round_act4(z, bf16));
                 vst1q_f32(gates + r96 + kH + c, round_act4(ht, bf16));
                 vst1q_f32(gates + r96 + 2u * kH + c, round_act4(g, bf16));
                 vst1q_f32(mg_out + r32 + c, round_act4(h_new, bf16));
                 vst1q_f32(x_out + r32 + c, x_new);
+                if (x_out16 != nullptr) store_act4_u16(x_out16 + r32 + c, x_raw, bf16);
             }
         }
     }
@@ -450,8 +533,8 @@ void mingru_fwd_scan_h32(float* __restrict gates, const float* __restrict x_in, 
 // Transcendental-free linear-streaming MinGRU + highway backward scan; keeps dh_carry[S][32] (<= 8 KB) in L1 stack.
 void mingru_bwd_scan_h32(const float* __restrict dy_in, const float* __restrict x_in, const float* __restrict mg_out,
                          const float* __restrict gates, const float* __restrict h0, const float* __restrict dones,
-                         float* __restrict d_gates, float* __restrict d_skip, float* __restrict dbb, uint32_t T,
-                         uint32_t S, bool bf16) {
+                         float* __restrict d_gates, uint16_t* __restrict d_gates16, float* __restrict d_skip,
+                         float* __restrict dbb, uint32_t T, uint32_t S, bool bf16) {
     const float32x4_t one = vdupq_n_f32(1.0f);
     float32x4_t bz_acc[8], bh_acc[8], bg_acc[8];
     for (uint32_t q = 0; q < 8u; ++q) {
@@ -497,9 +580,15 @@ void mingru_bwd_scan_h32(const float* __restrict dy_in, const float* __restrict 
                 bh_acc[q] = vaddq_f32(bh_acc[q], dhr);
                 bg_acc[q] = vaddq_f32(bg_acc[q], dgl);
 
-                vst1q_f32(d_gates + r96 + c, round_act4(dzl, bf16));
-                vst1q_f32(d_gates + r96 + kH + c, round_act4(dhr, bf16));
-                vst1q_f32(d_gates + r96 + 2u * kH + c, round_act4(dgl, bf16));
+                if (d_gates16 != nullptr) {
+                    store_act4_u16(d_gates16 + r96 + c, dzl, bf16);
+                    store_act4_u16(d_gates16 + r96 + kH + c, dhr, bf16);
+                    store_act4_u16(d_gates16 + r96 + 2u * kH + c, dgl, bf16);
+                } else {
+                    vst1q_f32(d_gates + r96 + c, round_act4(dzl, bf16));
+                    vst1q_f32(d_gates + r96 + kH + c, round_act4(dhr, bf16));
+                    vst1q_f32(d_gates + r96 + 2u * kH + c, round_act4(dgl, bf16));
+                }
             }
         }
     }
@@ -511,15 +600,19 @@ void mingru_bwd_scan_h32(const float* __restrict dy_in, const float* __restrict 
     }
 }
 
-void mul_colsum_h32(float* __restrict g, const float* __restrict d, float* __restrict acc, uint32_t rows, bool bf16) {
+void mul_colsum_h32(float* __restrict g, uint16_t* __restrict out_g16, const float* __restrict d,
+                    float* __restrict acc, uint32_t rows, bool bf16) {
     float32x4_t sum[8];
     for (uint32_t q = 0; q < 8u; ++q) sum[q] = vld1q_f32(acc + q * 4u);
     for (uint32_t r = 0; r < rows; ++r) {
-        float*       gr = g + static_cast<size_t>(r) * kH;
-        const float* dr = d + static_cast<size_t>(r) * kH;
+        const size_t off = static_cast<size_t>(r) * kH;
+        float*       gr  = g + off;
+        const float* dr  = d + off;
         for (uint32_t q = 0; q < 8u; ++q) {
-            const float32x4_t v = round_act4(vmulq_f32(vld1q_f32(gr + q * 4u), vld1q_f32(dr + q * 4u)), bf16);
-            vst1q_f32(gr + q * 4u, v);
+            const float32x4_t prod = vmulq_f32(vld1q_f32(gr + q * 4u), vld1q_f32(dr + q * 4u));
+            const float32x4_t v    = round_act4(prod, bf16);
+            if (out_g16 != nullptr) store_act4_u16(out_g16 + off + q * 4u, prod, bf16);
+            else                    vst1q_f32(gr + q * 4u, v);
             sum[q] = vaddq_f32(sum[q], v);
         }
     }
@@ -679,13 +772,36 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
 
     gather_sequences(j, k, ts, s0, S);
 
-    // 1. Encoder + MinGRU + Heads Forward (SME2 cblas_sgemm + 8-NEON-register scans)
-    gemm(false, true, R, kH, K, ts.X.data(), K, k.We.data(), K, 0.0f, ts.EncU.data(), kH);
-    bias_silu_h32(ts.EncU.data(), ts.LayerIn[0].data(), ts.EncDSiLU.data(), k.be.data(), R, k.bf16);
-    for (uint32_t l = 0; l < L; ++l) {
-        gemm(false, true, R, kH3, kH, ts.LayerIn[l].data(), kH, k.Wb[l].data(), kH, 0.0f, ts.Gates[l].data(), kH3);
-        mingru_fwd_scan_h32(ts.Gates[l].data(), ts.LayerIn[l].data(), ts.H0[l].data(), ts.dones.data(), k.bb[l].data(),
-                            ts.MgOut[l].data(), ts.LayerIn[l + 1u].data(), T, S, k.bf16);
+    // 1. Encoder + MinGRU + Heads Forward (Native Apple M4 SME2 FP16/BF16 FMOPA/BFMOPA + 8-NEON-register scans)
+    auto sme_nt = [&](uint32_t M, uint32_t N, uint32_t Kd, const uint16_t* Ap, const uint16_t* Bp, bool acc, float* C) {
+        if (k.bf16) sme2::gemm_nt_packed_bf16(M, N, Kd, Ap, Bp, acc, C);
+        else        sme2::gemm_nt_packed_f16(M, N, Kd, Ap, Bp, acc, C);
+    };
+    auto sme_tn_acc = [&](uint32_t M, uint32_t N, uint32_t Kd, const uint16_t* A16, const uint16_t* B16, float* C) {
+        if (k.bf16) sme2::gemm_tn_acc_bf16(M, N, Kd, A16, B16, C);
+        else        sme2::gemm_tn_acc_f16(M, N, Kd, A16, B16, C);
+    };
+
+    if (k.use_sme2) {
+        sme2::pack_rows_u16(ts.X16.data(), R, K, ts.Apack.data());
+        sme_nt(R, kH, K, ts.Apack.data(), k.We_pack.data(), false, ts.EncU.data());
+        bias_silu_h32(ts.EncU.data(), ts.LayerIn[0].data(), (L > 0u) ? ts.LayerIn16[0].data() : nullptr,
+                      ts.EncDSiLU.data(), k.be.data(), R, k.bf16);
+        for (uint32_t l = 0; l < L; ++l) {
+            sme2::pack_rows_u16(ts.LayerIn16[l].data(), R, kH, ts.Apack.data());
+            sme_nt(R, kH3, kH, ts.Apack.data(), k.Wb_pack[l].data(), false, ts.Gates[l].data());
+            uint16_t* next_x16 = (l + 1u < L) ? ts.LayerIn16[l + 1u].data() : nullptr;
+            mingru_fwd_scan_h32(ts.Gates[l].data(), ts.LayerIn[l].data(), ts.H0[l].data(), ts.dones.data(),
+                                k.bb[l].data(), ts.MgOut[l].data(), ts.LayerIn[l + 1u].data(), next_x16, T, S, k.bf16);
+        }
+    } else {
+        gemm(false, true, R, kH, K, ts.X.data(), K, k.We.data(), K, 0.0f, ts.EncU.data(), kH);
+        bias_silu_h32(ts.EncU.data(), ts.LayerIn[0].data(), nullptr, ts.EncDSiLU.data(), k.be.data(), R, k.bf16);
+        for (uint32_t l = 0; l < L; ++l) {
+            gemm(false, true, R, kH3, kH, ts.LayerIn[l].data(), kH, k.Wb[l].data(), kH, 0.0f, ts.Gates[l].data(), kH3);
+            mingru_fwd_scan_h32(ts.Gates[l].data(), ts.LayerIn[l].data(), ts.H0[l].data(), ts.dones.data(),
+                                k.bb[l].data(), ts.MgOut[l].data(), ts.LayerIn[l + 1u].data(), nullptr, T, S, k.bf16);
+        }
     }
     gemm(false, true, O1, R, kH, k.Wh.data(), kH, ts.LayerIn[L].data(), kH, 0.0f, ts.HT.data(), R4);
     add_head_bias(k, ts, R, R4);
@@ -700,18 +816,32 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
     for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(ts.dHT.data() + static_cast<size_t>(a) * R4, R);
     gemm(true, false, R, kH, O1, ts.dHT.data(), R4, k.Wh.data(), kH, 0.0f, ts.dCur.data(), kH);
 
-    for (int li = static_cast<int>(L) - 1; li >= 0; --li) {
-        const uint32_t l = static_cast<uint32_t>(li);
-        mingru_bwd_scan_h32(ts.dCur.data(), ts.LayerIn[l].data(), ts.MgOut[l].data(), ts.Gates[l].data(),
-                            ts.H0[l].data(), ts.dones.data(), ts.dGates.data(), ts.dSkip.data(), ts.dbb[l].data(), T,
-                            S, k.bf16);
-        gemm(true, false, kH3, kH, R, ts.dGates.data(), kH3, ts.LayerIn[l].data(), kH, 1.0f, ts.dWb[l].data(), kH);
-        gemm(false, false, R, kH, kH3, ts.dGates.data(), kH3, k.Wb[l].data(), kH, 1.0f, ts.dSkip.data(), kH);
-        std::swap(ts.dCur, ts.dSkip);
+    if (k.use_sme2) {
+        for (int li = static_cast<int>(L) - 1; li >= 0; --li) {
+            const uint32_t l = static_cast<uint32_t>(li);
+            mingru_bwd_scan_h32(ts.dCur.data(), ts.LayerIn[l].data(), ts.MgOut[l].data(), ts.Gates[l].data(),
+                                ts.H0[l].data(), ts.dones.data(), nullptr, ts.dGates16.data(), ts.dSkip.data(),
+                                ts.dbb[l].data(), T, S, k.bf16);
+            sme_tn_acc(R, kH3, kH, ts.dGates16.data(), ts.LayerIn16[l].data(), ts.dWb[l].data());
+            sme2::pack_rows_u16(ts.dGates16.data(), R, kH3, ts.Apack.data());
+            sme_nt(R, kH, kH3, ts.Apack.data(), k.Wbt_pack[l].data(), true, ts.dSkip.data());
+            std::swap(ts.dCur, ts.dSkip);
+        }
+        mul_colsum_h32(ts.dCur.data(), ts.dCur16.data(), ts.EncDSiLU.data(), ts.dbe.data(), R, k.bf16);
+        sme_tn_acc(R, kH, K, ts.dCur16.data(), ts.X16.data(), ts.dWe.data());
+    } else {
+        for (int li = static_cast<int>(L) - 1; li >= 0; --li) {
+            const uint32_t l = static_cast<uint32_t>(li);
+            mingru_bwd_scan_h32(ts.dCur.data(), ts.LayerIn[l].data(), ts.MgOut[l].data(), ts.Gates[l].data(),
+                                ts.H0[l].data(), ts.dones.data(), ts.dGates.data(), nullptr, ts.dSkip.data(),
+                                ts.dbb[l].data(), T, S, k.bf16);
+            gemm(true, false, kH3, kH, R, ts.dGates.data(), kH3, ts.LayerIn[l].data(), kH, 1.0f, ts.dWb[l].data(), kH);
+            gemm(false, false, R, kH, kH3, ts.dGates.data(), kH3, k.Wb[l].data(), kH, 1.0f, ts.dSkip.data(), kH);
+            std::swap(ts.dCur, ts.dSkip);
+        }
+        mul_colsum_h32(ts.dCur.data(), nullptr, ts.EncDSiLU.data(), ts.dbe.data(), R, k.bf16);
+        gemm(true, false, kH, K, R, ts.dCur.data(), kH, ts.X.data(), K, 1.0f, ts.dWe.data(), K);
     }
-
-    mul_colsum_h32(ts.dCur.data(), ts.EncDSiLU.data(), ts.dbe.data(), R, k.bf16);
-    gemm(true, false, kH, K, R, ts.dCur.data(), kH, ts.X.data(), K, 1.0f, ts.dWe.data(), K);
 }
 
 }  // namespace
@@ -832,8 +962,9 @@ void CpuMinGru::run(const CpuMinGruJob& job) {
 
 CpuMinGruShare::CpuMinGruShare(id<MTLDevice> device, uint32_t row_floats, uint32_t workers, float fixed_share)
     : cpu_(workers), auto_(fixed_share < 0.0f), debug_(std::getenv("MP_CPU_SHARE_DEBUG") != nullptr) {
-    share_.store(auto_ ? kInitialShare : std::min(fixed_share, kMaxShare));
-    lead_target_ = kInitialLead;
+    bal_[idx(MinGruShareKind::Sync)].share.store(auto_ ? kInitialShare : std::min(fixed_share, kMaxShareSync));
+    bal_[idx(MinGruShareKind::Lag)].share.store(auto_ ? kInitialLag : std::min(fixed_share, kMaxShareLag));
+    for (Balance& b : bal_) b.lead_target = kInitialLead;
     ready_       = [device newSharedEvent];
     row_buf_     = [device newBufferWithLength:static_cast<NSUInteger>(row_floats) * sizeof(float)
                                        options:MTLResourceStorageModeShared];
@@ -847,32 +978,43 @@ CpuMinGruShare::~CpuMinGruShare() {
     }
     cv_.notify_all();
     thread_.join();
-    if (debug_ && stats_.jobs > 0u) {
-        const double n = static_cast<double>(stats_.jobs);
+    for (const MinGruShareKind kind : {MinGruShareKind::Sync, MinGruShareKind::Lag}) {
+        const Balance& b  = bal_[idx(kind)];
+        const Stats&   st = b.stats;
+        if (!debug_ || st.jobs == 0u) continue;
+        const double n = static_cast<double>(st.jobs);
         std::fprintf(stderr,
-                     "[cpu-mingru] %llu jobs: share %.3f | CPU %.3f ms, GPU %.3f ms/job | delay %.1f us, lead %.1f us | "
+                     "[cpu-mingru] %s: %llu jobs: share %.3f | CPU %.3f ms, GPU %.3f ms/job | delay %.1f us, lead %.1f us | "
                      "GPU waited in %llu jobs (%.1f us avg, %llu late handover) | lead target %.0f us\n",
-                     static_cast<unsigned long long>(stats_.jobs), stats_.share / n, stats_.cpu_s / n * 1e3,
-                     stats_.gpu_s / n * 1e3, stats_.delay_s / n * 1e6, stats_.lead_s / n * 1e6,
-                     static_cast<unsigned long long>(stats_.late), stats_.idle_s / n * 1e6,
-                     static_cast<unsigned long long>(stats_.late_handover), lead_target_ * 1e6);
+                     kind == MinGruShareKind::Lag ? "lag" : "sync",
+                     static_cast<unsigned long long>(st.jobs), st.share / n, st.cpu_s / n * 1e3,
+                     st.gpu_s / n * 1e3, st.delay_s / n * 1e6, st.lead_s / n * 1e6,
+                     static_cast<unsigned long long>(st.late), st.idle_s / n * 1e6,
+                     static_cast<unsigned long long>(st.late_handover), b.lead_target * 1e6);
     }
 }
 
-uint32_t CpuMinGruShare::gpu_sequences(uint32_t mb_total, uint32_t seqs_per_tile) const {
+uint32_t CpuMinGruShare::gpu_sequences(uint32_t mb_total, uint32_t seqs_per_tile, MinGruShareKind kind) const {
     const uint32_t tile = std::max(1u, seqs_per_tile);
-    const float    p    = share();
+    const float    p    = share(kind);
     if (p <= 0.0f || mb_total <= tile) return mb_total;
     uint32_t gpu = (static_cast<uint32_t>(static_cast<float>(mb_total) * (1.0f - p)) / tile) * tile;
     if (gpu == 0u) gpu = tile;
     return (gpu >= mb_total) ? mb_total : gpu;
 }
 
-uint64_t CpuMinGruShare::submit(const CpuMinGruJob& job) {
+uint64_t CpuMinGruShare::submit(const CpuMinGruJob& job, MinGruShareKind kind, const uint32_t* perm_segment,
+                                uint32_t perm_len) {
     std::lock_guard<std::mutex> lk(mu_);
     Job& j = jobs_.emplace_back();
     j.job  = job;
+    j.kind = kind;
     j.v    = ++next_v_;
+    if (perm_segment != nullptr) {
+        j.perm.assign(perm_segment, perm_segment + perm_len);
+        j.job.perm      = j.perm.data();
+        j.job.mb_offset = 0u;
+    }
     cv_.notify_all();
     return j.v;
 }
@@ -973,38 +1115,41 @@ void CpuMinGruShare::learn_locked() {
 }
 
 void CpuMinGruShare::learn_from(const Job& j) {
+    Balance&     b       = bal_[idx(j.kind)];
+    const float  max_sh  = (j.kind == MinGruShareKind::Lag) ? kMaxShareLag : kMaxShareSync;
     const double seq_cpu = static_cast<double>(j.job.seq_end - j.job.seq_begin);
     const double seq_gpu = static_cast<double>(j.mb_gpu);
     const double seq_mb  = static_cast<double>(j.job.seq_end);
     const double g0 = j.gpu_part.GPUStartTime, g1 = j.gpu_part.GPUEndTime, a0 = j.after.GPUStartTime;
     if (!(g1 > g0) || seq_cpu <= 0.0 || seq_gpu <= 0.0) return;
-    const double idle  = std::max(0.0, a0 - g1);
-    const double lead  = g1 - j.t_commit;
-    const double delay = j.t_ready - g0;
+    const double idle     = std::max(0.0, a0 - g1);
+    const double lead     = g1 - j.t_commit;
+    const double delay    = j.t_ready - g0;
     const bool   cpu_wait = j.handed_late || (idle > kIdleTolerance && lead < kLateLead);
     if (debug_) {
-        ++stats_.jobs;
-        stats_.share   += seq_cpu / seq_mb;
-        stats_.cpu_s   += j.t_done - j.t_ready;
-        stats_.gpu_s   += g1 - g0;
-        stats_.lead_s  += lead;
-        stats_.delay_s += delay;
+        Stats& st = b.stats;
+        ++st.jobs;
+        st.share   += seq_cpu / seq_mb;
+        st.cpu_s   += j.t_done - j.t_ready;
+        st.gpu_s   += g1 - g0;
+        st.lead_s  += lead;
+        st.delay_s += delay;
         if (cpu_wait) {
-            ++stats_.late;
-            stats_.idle_s += idle;
-            if (j.handed_late) ++stats_.late_handover;
+            ++st.late;
+            st.idle_s += idle;
+            if (j.handed_late) ++st.late_handover;
         }
     }
     if (!auto_) return;
-    smooth(rate_cpu_, seq_cpu / std::max(j.t_done - j.t_ready, 1e-6));
-    smooth(rate_gpu_, seq_gpu / (g1 - g0));
-    lead_target_ = cpu_wait ? std::min(lead_target_ + kLeadUp, kMaxLead)
-                            : std::max(lead_target_ - kLeadDown, kMinLead);
-    const double s_per_seq = 1.0 / rate_gpu_ + 1.0 / rate_cpu_;
-    const float  step      = static_cast<float>(kGain * (lead - lead_target_) / (s_per_seq * seq_mb));
-    const float  cur       = share_.load(std::memory_order_relaxed);
-    share_.store(std::clamp(cur + std::clamp(step, -kMaxStep, kMaxStep), kMinShare, kMaxShare),
-                 std::memory_order_relaxed);
+    smooth(b.rate_cpu, seq_cpu / std::max(j.t_done - j.t_ready, 1e-6));
+    smooth(b.rate_gpu, seq_gpu / (g1 - g0));
+    b.lead_target = cpu_wait ? std::min(b.lead_target + kLeadUp, kMaxLead)
+                             : std::max(b.lead_target - kLeadDown, kMinLead);
+    const double s_per_seq = 1.0 / b.rate_gpu + 1.0 / b.rate_cpu;
+    const float  step      = static_cast<float>(kGain * (lead - b.lead_target) / (s_per_seq * seq_mb));
+    const float  cur       = b.share.load(std::memory_order_relaxed);
+    b.share.store(std::clamp(cur + std::clamp(step, -kMaxStep, kMaxStep), kMinShare, max_sh),
+                  std::memory_order_relaxed);
 }
 
 }  // namespace mp

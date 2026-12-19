@@ -1127,6 +1127,37 @@ bool test_cpu_mingru_parity(const MetalCtx& ctx) {
                 worst_name       = g_ref[s].name;
             }
         }
+        // 4. Deferred MinGruShareKind::Lag handoff with scratch-permutation overwrite + BF16 SME2 check
+        {
+            CpuMinGruShare share(ctx.device, padded_params + 8u, 2u, 0.5f);
+            CpuMinGruJob lag_j = make_cpu_job(c_spl.net, mb_gpu, MB);
+            lag_j.partial      = share.row();
+            std::vector<uint32_t> scratch_perm(perm_t.u32_ptr(), perm_t.u32_ptr() + mb_off + MB);
+            lag_j.perm         = scratch_perm.data();
+            const uint64_t v   = share.submit(lag_j, MinGruShareKind::Lag, scratch_perm.data() + mb_off, MB);
+            std::fill(scratch_perm.begin(), scratch_perm.end(), 0u);  // deferred job must read its own perm copy!
+            @autoreleasepool {
+                id<MTLCommandBuffer> sig = [ctx.queue commandBuffer];
+                [sig encodeSignalEvent:share.ready_event() value:v];
+                [sig commit];
+                id<MTLCommandBuffer> after = [ctx.queue commandBuffer];
+                [after enqueue];
+                share.commit_after(v, after);
+                share.wait_committed(v);
+                [after waitUntilCompleted];
+            }
+            for (uint32_t i = 0; i < padded_params + 5u; ++i) {
+                const double diff = std::fabs(static_cast<double>(share.row()[i]) - cpu_part.host_ptr[i]);
+                if (diff > 1e-5) worst_split_grad = std::max(worst_split_grad, diff);
+            }
+
+            CpuMinGruJob bf_j = make_cpu_job(c_gpu.net, 0u, MB);
+            bf_j.use_bf16     = 1u;
+            cpu_pool.run(bf_j);
+            for (uint32_t i = 0; i < padded_params + 5u; ++i) {
+                if (!std::isfinite(cpu_part.host_ptr[i])) worst_cpu_grad = 1e9;
+            }
+        }
     }
 
     char detail[240];
