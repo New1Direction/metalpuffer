@@ -672,8 +672,8 @@ kernel void ppo_loss_grad_p1(
 
     uint N = p.N, O = p.actor_out_dim;
     float gscale = p.grad_scale;
-    float adv_mean = metrics->adv_mean;
-    float adv_inv_std = metrics->adv_inv_std;
+    float adv_mean = (p.normalize_adv != 0u) ? metrics->adv_mean : 0.0f;
+    float adv_inv_std = (p.normalize_adv != 0u) ? metrics->adv_inv_std : 1.0f;
 
     uint stride = num_groups * tg_size;
     for (uint i = gid * tg_size + lid; i < N; i += stride) {
@@ -750,8 +750,8 @@ kernel void ppo_loss_grad_p1_f16(
 
     uint N = p.N, O = p.actor_out_dim, O_pad = p.actor_out_pad;
     float gscale = p.grad_scale;
-    float adv_mean = metrics->adv_mean;
-    float adv_inv_std = metrics->adv_inv_std;
+    float adv_mean = (p.normalize_adv != 0u) ? metrics->adv_mean : 0.0f;
+    float adv_inv_std = (p.normalize_adv != 0u) ? metrics->adv_inv_std : 1.0f;
 
     uint stride = num_groups * tg_size;
     for (uint i = gid * tg_size + lid; i < N; i += stride) {

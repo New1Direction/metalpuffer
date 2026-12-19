@@ -50,7 +50,8 @@ inline bool v2_flags_supported(const EngineConfig& c, std::string* why) {
 // False, with the reason, when a v2 speed option is set on a mode that does not implement it. The network's shape
 // is checked where the network exists (ppo.mm), with fused_rollout_shape_note() and fused_train_shape_note().
 inline bool v2_speed_flags_supported(const EngineConfig& c, std::string* why) {
-    if (!c.fused_rollout && !c.fused_train_fwd && !c.fused_train_bwd && !c.fused_gather && !c.fused_scan) return true;
+    if (!c.fused_rollout && !c.fused_train_fwd && !c.fused_train_bwd && !c.fused_gather && !c.fused_scan &&
+        !c.fused_heads) return true;
     const char* mode = (c.algo == "td3")               ? "FastTD3 (--algo td3)"
                      : !c.bc_demo_path.empty()         ? "behaviour cloning (--bc)"
                      : c.eval_mode                     ? "evaluation (--eval)"
@@ -62,6 +63,7 @@ inline bool v2_speed_flags_supported(const EngineConfig& c, std::string* why) {
                          : c.fused_train_fwd ? "--fused-train-fwd"
                          : c.fused_train_bwd ? "--fused-train-bwd"
                          : c.fused_scan      ? "--fused-scan"
+                         : c.fused_heads     ? "--fused-heads"
                                              : "--fused-gather";
         *why = std::string(flag) + " applies to PPO training on the GPU only, not to " + mode + ".";
     }
@@ -80,6 +82,11 @@ inline std::string fused_train_shape_note(const char* flag) {
 }
 inline std::string fused_train_fwd_shape_note() { return fused_train_shape_note("--fused-train-fwd"); }
 inline std::string fused_train_bwd_shape_note() { return fused_train_shape_note("--fused-train-bwd"); }
+
+inline std::string fused_heads_shape_note() {
+    return "--fused-heads needs --fused-train-fwd or --fused-scan on a shared-critic discrete/multidiscrete MinGRU "
+           "network of hidden size 32 with up to 8 action outputs (without --kl-ref).";
+}
 
 // --fused-gather moves the gather of observations into the fused forward, so it needs that kernel and the plain
 // copy the gather would have been: half-float observations, no running normalisation, one policy.

@@ -334,6 +334,7 @@ struct EngineConfig {
     bool        fused_train_bwd    = false; // --fused-train-bwd: each layer's training backward, likewise
     bool        fused_gather       = false; // --fused-gather: the fused forward gathers the minibatch's observations
     bool        fused_scan         = false; // --fused-scan: 8-simdgroup parallel affine fwd + 4-layer transcendental-free bwd
+    bool        fused_heads        = false; // --fused-heads: inline critic fwd + single-pass actor/PPO-loss/head-bwd
     OptKind     opt                = OptKind::AdamW;     // --opt adamw|muon
     MuonScope   muon_scope         = MuonScope::All;     // --muon-scope all|trunk
     float       muon_lr            = 0.015f;             // --muon-lr: PufferLib's default learning rate
@@ -746,7 +747,8 @@ struct MetalCtx {
         const char* fused_kernels[] = {"mingru_fused_rollout_h32_f16", "mingru_fused_rollout_sample_h32_f16",
                                        "mingru_fused_train_fwd_h32_f16", "mingru_fused_train_bwd_h32_f16",
                                        "mingru_fast_train_fwd_h32_f16", "mingru_fast_train_bwd_layer_h32_f16",
-                                       "mingru_bwd_reduce_all"};
+                                       "mingru_bwd_reduce_all", "mingru_heads_ppo_loss_bwd_h32_f16",
+                                       "mingru_heads_ppo_finalize", "sgm_32x128_dw_db_f16"};
 
         const char* env_kernels[] = {
             "copy_f32", "copy_f16",
@@ -1652,9 +1654,12 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_mingru_fused_sample = nil;
     id<MTLComputePipelineState> pso_mingru_fused_fwd    = nil;
     id<MTLComputePipelineState> pso_mingru_fused_bwd    = nil;
-    id<MTLComputePipelineState> pso_mingru_fast_fwd     = nil;
-    id<MTLComputePipelineState> pso_mingru_fast_bwd_all = nil;
-    id<MTLComputePipelineState> pso_mingru_bwd_red_all  = nil;
+    id<MTLComputePipelineState> pso_mingru_fast_fwd       = nil;
+    id<MTLComputePipelineState> pso_mingru_fast_bwd_all   = nil;
+    id<MTLComputePipelineState> pso_mingru_bwd_red_all    = nil;
+    id<MTLComputePipelineState> pso_mingru_heads_loss_bwd = nil;
+    id<MTLComputePipelineState> pso_mingru_heads_finalize = nil;
+    id<MTLComputePipelineState> pso_sgm_dw_db_32x128      = nil;
 
     void init(
         const MetalCtx& ctx,
@@ -1679,7 +1684,7 @@ struct PufferNet {
     void init_weights_orthogonal(uint64_t seed);
     bool init_weights_uniform(uint64_t seed);
     bool muon_matrices(MuonScope scope, std::vector<MuonMat>* out) const;
-    void encode_fused_train_fwd(id<MTLComputeCommandEncoder> enc, const Tensor& mb_dones) const;
+    void encode_fused_train_fwd(id<MTLComputeCommandEncoder> enc, const Tensor& mb_dones, bool do_critic = false) const;
     void encode_fused_train_bwd(id<MTLComputeCommandEncoder> enc, uint32_t layer, const Tensor& dy, const Tensor& out,
                                 const Tensor& mb_dones, float scale) const;
     void sync_weights_to_fp16(const MetalCtx& ctx) const;
@@ -1754,9 +1759,25 @@ struct PufferNet {
     // --fused-scan: 256-thread parallel affine fwd + 4-layer persistent transcendental-free bwd.
     bool fused_scan = false;
     bool can_fuse_fast_scan() const { return can_fuse_train_fwd() && num_layers >= 1u && num_layers <= 4u; }
-    void encode_fast_train_fwd(id<MTLComputeCommandEncoder> enc, const Tensor& mb_dones, bool store_gates) const;
+    void encode_fast_train_fwd(id<MTLComputeCommandEncoder> enc, const Tensor& mb_dones, bool store_gates,
+                               bool do_critic = false, bool tile_top_x = false) const;
     void encode_fast_train_bwd_all(id<MTLComputeCommandEncoder> enc, const Tensor& mb_dones, float scale,
-                                   bool gates_stored) const;
+                                   bool gates_stored, bool dy_tiled = false) const;
+
+    // --fused-heads: inline critic in fused forward + single-pass actor/PPO-loss/head-backward.
+    bool fused_heads = false;
+    bool can_fuse_heads() const {
+        return can_fuse_train_fwd() && !has_critic_obs() && !mp_is_continuous(act_spec.action_type) &&
+               actor_out_dim >= 1u && actor_out_dim <= 8u;
+    }
+    bool can_single_enc_train() const { return use_fp16 && !(conv.enabled() && conv_use_mps) && !mps_train; }
+    void encode_fused_heads_ppo_loss_bwd(
+        id<MTLComputeCommandEncoder> enc,
+        const Tensor& u_actions, const Tensor& u_logprobs, const Tensor& u_values,
+        const Tensor& u_adv, const Tensor& u_ret, const Tensor& u_masks,
+        id<MTLBuffer> metrics_buf, size_t metrics_off,
+        const PpoLossParams& pp, bool write_logits = false
+    ) const;
 
     bool can_flash_ppo() const {
         return use_fp16 && is_mlp() && !conv.enabled() && !entity.enabled() && !has_critic_obs() &&
@@ -1838,6 +1859,10 @@ struct PufferNet {
 
     void encode_train_forward(id<MTLCommandBuffer> cmd, const Tensor& mb_dones) const;
     void encode_train_backward(id<MTLCommandBuffer> cmd, const Tensor& mb_dones) const;
+    void encode_train_forward_in_enc(__strong id<MTLComputeCommandEncoder>& enc, id<MTLCommandBuffer> cmd,
+                                     const Tensor& mb_dones, bool skip_heads = false) const;
+    void encode_train_backward_in_enc(__strong id<MTLComputeCommandEncoder>& enc, id<MTLCommandBuffer> cmd,
+                                      const Tensor& mb_dones, bool skip_heads = false) const;
 
     static bool peek_checkpoint(const std::string& path, CheckpointHeader& hdr);
     bool save_checkpoint(const std::string& path) const;

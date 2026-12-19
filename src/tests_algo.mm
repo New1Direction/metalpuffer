@@ -380,6 +380,7 @@ int run_algo_tests(const MetalCtx& ctx) {
         test_fused_train_bwd(ctx),
         test_fused_gather(ctx),
         test_fused_fast_scan(ctx),
+        test_fused_heads_loss(ctx),
     };
     const size_t total = sizeof(results) / sizeof(results[0]);
     const size_t passed = static_cast<size_t>(std::count(results, results + total, true));

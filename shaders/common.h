@@ -293,8 +293,39 @@ typedef struct {
     uint32_t gather;           // --fused-gather: 1 = each row's observation comes from the rollout's storage
     uint32_t src_envs;         //   its environments per step: the row of step t, environment e is t * src_envs + e
     uint32_t store_gates;      // --fused-scan: 1 = proj_off receives post-activation (z, h_tilde, g) in half
+    uint32_t do_critic;        // --fused-heads: 1 = compute t_values [T, MB] inline at the end of layer L-1
+    uint32_t tile_top_x;       // --fused-heads + --fused-scan: 1 = write x_off[num_layers] in tile-contiguous [tiles, 64, 32]
+    uint32_t w_crt_off;        // element offset (W_critic.offset_bytes >> 2)
+    uint32_t b_crt_off;        // element offset (b_critic.offset_bytes >> 2)
     uint32_t pad0;
 } FusedTrainFwdParams;
+
+// mingru_heads_ppo_loss_bwd_h32_f16 + mingru_heads_ppo_finalize (shaders/fused.metal): fuses Actor head forward,
+// PPO policy + value loss, metrics reduction, and Actor/Critic head backward (dX + dW + db) in one pass over x_top.
+typedef struct {
+    uint32_t MB;
+    uint32_t T;
+    uint32_t groups;
+    uint32_t tiles_per_group;
+    uint32_t tile_x;           // 1 = x_top is tile-contiguous [tiles, 64, 32], 0 = time-major [T, MB, 32]
+    uint32_t tile_dy;          // 1 = write d_cur in tile-contiguous [tiles, 64, 32], 0 = time-major [T, MB, 32]
+    uint32_t do_silu;          // 1 = apply SiLU'(enc_u + b_enc) when num_layers == 0
+    uint32_t write_logits;     // 1 = also write t_logits [N, O] (used by unit checks)
+    uint32_t x_top_off;        // half offset in act arena
+    uint32_t d_cur_off;        // half offset in act arena
+    uint32_t enc_u_off;        // half offset in act arena
+    uint32_t w_act_off;        // element offset in weights_f16
+    uint32_t b_act_off;        // element offset in weights_f32
+    uint32_t w_crt_off;        // element offset in weights_f16
+    uint32_t b_crt_off;        // element offset in weights_f32
+    uint32_t b_enc_off;        // element offset in weights_f32
+    uint32_t dw_act_off;       // float offset in grads_arena
+    uint32_t db_act_off;       // float offset in grads_arena
+    uint32_t dw_crt_off;       // float offset in grads_arena
+    uint32_t db_crt_off;       // float offset in grads_arena
+    float    db_scale;
+    uint32_t pad0;
+} FusedHeadsPpoParams;
 
 // mingru_fused_train_bwd_h32_f16 (shaders/fused.metal): one MinGRU + highway layer's backward pass. Offsets as in
 // FusedTrainFwdParams.

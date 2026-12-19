@@ -664,4 +664,177 @@ bool test_fused_fast_scan(const MetalCtx& ctx) {
     return report("fused_fast_scan", ran && worst_fwd_rel < 2e-3 && worst_bwd_rel < 3e-3, detail);
 }
 
+// --fused-heads (+ --fused-scan + 32x128 bwd_enc): inline critic in forward, single-pass actor/PPO-loss/head-backward
+// writing tile-contiguous t_d_cur (bypassing t_logits, t_d_logits and t_d_values), and tile-contiguous top-layer bwd.
+bool test_fused_heads_loss(const MetalCtx& ctx) {
+    double worst_val = 0.0, worst_met = 0.0, worst_grad = 0.0;
+    std::string worst_name;
+    bool bypassed = true, ran = true;
+    id<MTLComputePipelineState> pso_p1  = ctx.pso("ppo_loss_grad_p1_f16");
+    id<MTLComputePipelineState> pso_fin = ctx.pso("ppo_loss_metrics_finalize");
+
+    for (const uint32_t T : {8u, 16u, 32u, 64u}) {
+        TrainFwdCase c_ref(ctx, T, kTrainFwdSeqs, kBwdLayers);
+        TrainFwdCase c_fuz(ctx, T, kTrainFwdSeqs, kBwdLayers);
+        if (!c_fuz.net.can_fuse_heads()) return report("fused_heads_loss", false, "cannot fuse heads");
+
+        Pcg32 rng;
+        pcg32_seed(&rng, 20261225ULL + T, 55ULL);
+        for (uint32_t a = 0; a < TrainFwdCase::O; ++a) c_ref.net.b_actor.host_ptr[a] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.3f;
+        c_ref.net.b_critic.host_ptr[0] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.3f;
+        c_ref.net.sync_weights_to_fp16(ctx);
+        std::memcpy(c_fuz.net.b_actor.host_ptr, c_ref.net.b_actor.host_ptr, TrainFwdCase::O * sizeof(float));
+        c_fuz.net.b_critic.host_ptr[0] = c_ref.net.b_critic.host_ptr[0];
+        c_fuz.net.sync_weights_to_fp16(ctx);
+
+        const uint32_t N = c_ref.N;
+        Arena io;
+        Tensor act_t, lp_t, val_t, adv_t, ret_t, mask_t, part_t, met_ref_t, met_fuz_t;
+        io.reg(act_t,     {N});
+        io.reg(lp_t,      {N});
+        io.reg(val_t,     {N});
+        io.reg(adv_t,     {N});
+        io.reg(ret_t,     {N});
+        io.reg_bytes(mask_t, static_cast<size_t>(N) * TrainFwdCase::O);
+        io.reg(part_t,    {128u * 21u});
+        io.reg_bytes(met_ref_t, sizeof(PpoMetricsBuf));
+        io.reg_bytes(met_fuz_t, sizeof(PpoMetricsBuf));
+        io.finalize(ctx.device, "fused_heads_loss");
+
+        int32_t* acts = reinterpret_cast<int32_t*>(act_t.host_ptr);
+        for (uint32_t i = 0; i < N; ++i) {
+            acts[i]           = static_cast<int32_t>(i % TrainFwdCase::O);
+            lp_t.host_ptr[i]  = -1.2f - 0.3f * pcg32_uniform(&rng);
+            val_t.host_ptr[i] = pcg32_uniform(&rng) * 2.0f - 1.0f;
+            adv_t.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 1.5f;
+            ret_t.host_ptr[i] = pcg32_uniform(&rng) * 2.0f - 1.0f;
+        }
+        std::memset(mask_t.raw_ptr, 1, static_cast<size_t>(N) * TrainFwdCase::O);
+        met_ref_t.ptr<PpoMetricsBuf>()->adv_mean    = 0.0f;
+        met_ref_t.ptr<PpoMetricsBuf>()->adv_inv_std = 1.0f;
+        met_fuz_t.ptr<PpoMetricsBuf>()->adv_mean    = 0.0f;
+        met_fuz_t.ptr<PpoMetricsBuf>()->adv_inv_std = 1.0f;
+
+        PpoLossParams pp{};
+        pp.N               = N;
+        pp.actor_out_dim   = TrainFwdCase::O;
+        pp.actor_out_pad   = c_ref.net.actor_out_pad;
+        pp.normalize_adv   = 0u;
+        pp.action_type     = ACT_DISCRETE;
+        pp.action_branches = 1u;
+        pp.use_action_mask = 0u;
+        pp.use_symlog      = 0u;
+        pp.clip_coef       = 0.2f;
+        pp.vf_clip_coef    = 0.25f;
+        pp.vf_coef         = 0.5f;
+        pp.ent_coef        = 0.01f;
+        pp.grad_scale      = 1.0f;
+        pp.branch_sizes[0] = TrainFwdCase::O;
+
+        // 1. Reference unfused pass
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+            c_ref.net.encode_train_forward(cmd, c_ref.dones);
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            [enc setBuffer:c_ref.net.t_logits.buf   offset:c_ref.net.t_logits.offset_bytes   atIndex:0];
+            [enc setBuffer:c_ref.net.t_values.buf   offset:c_ref.net.t_values.offset_bytes   atIndex:1];
+            [enc setBuffer:act_t.buf                offset:act_t.offset_bytes                atIndex:2];
+            [enc setBuffer:lp_t.buf                 offset:lp_t.offset_bytes                 atIndex:3];
+            [enc setBuffer:val_t.buf                offset:val_t.offset_bytes                atIndex:4];
+            [enc setBuffer:adv_t.buf                offset:adv_t.offset_bytes                atIndex:5];
+            [enc setBuffer:ret_t.buf                offset:ret_t.offset_bytes                atIndex:6];
+            [enc setBuffer:met_ref_t.buf            offset:met_ref_t.offset_bytes            atIndex:7];
+            [enc setBuffer:c_ref.net.t_d_logits.buf offset:c_ref.net.t_d_logits.offset_bytes atIndex:8];
+            [enc setBuffer:c_ref.net.t_d_values.buf offset:c_ref.net.t_d_values.offset_bytes atIndex:9];
+            [enc setBuffer:part_t.buf               offset:part_t.offset_bytes               atIndex:10];
+            [enc setBuffer:c_ref.net.log_std.buf    offset:c_ref.net.log_std.offset_bytes    atIndex:11];
+            [enc setBytes:&pp length:sizeof(pp) atIndex:12];
+            [enc setBuffer:mask_t.buf               offset:mask_t.offset_bytes               atIndex:13];
+            [enc setBuffer:c_ref.net.t_logits.buf   offset:c_ref.net.t_logits.offset_bytes   atIndex:14];
+            [enc setBuffer:c_ref.net.log_std.buf    offset:c_ref.net.log_std.offset_bytes    atIndex:15];
+            dispatch_groups(enc, pso_p1, 128u, 256u);
+
+            [enc setBuffer:part_t.buf               offset:part_t.offset_bytes               atIndex:0];
+            [enc setBuffer:met_ref_t.buf            offset:met_ref_t.offset_bytes            atIndex:1];
+            [enc setBuffer:c_ref.net.d_log_std.buf  offset:c_ref.net.d_log_std.offset_bytes  atIndex:2];
+            [enc setBytes:&pp length:sizeof(pp) atIndex:3];
+            dispatch_groups(enc, pso_fin, 1u, 128u);
+            [enc endEncoding];
+            c_ref.net.encode_train_backward(cmd, c_ref.dones);
+            [cmd commit];
+            [cmd waitUntilCompleted];
+        }
+
+        // 2. Single-encoder --fused-scan + --fused-heads pass
+        c_fuz.net.fused_scan  = true;
+        c_fuz.net.fused_heads = true;
+        std::memset(c_fuz.net.t_logits.host_ptr,   0x7B, c_fuz.net.t_logits.byte_size());
+        std::memset(c_fuz.net.t_d_logits.host_ptr, 0x7B, c_fuz.net.t_d_logits.byte_size());
+        std::memset(c_fuz.net.t_d_values.host_ptr, 0x7B, c_fuz.net.t_d_values.byte_size());
+        const uint32_t before = c_fuz.net.fused_dispatches;
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            c_fuz.net.encode_train_forward_in_enc(enc, cmd, c_fuz.dones, true);
+            c_fuz.net.encode_fused_heads_ppo_loss_bwd(enc, act_t, lp_t, val_t, adv_t, ret_t, mask_t,
+                                                      met_fuz_t.buf, met_fuz_t.offset_bytes, pp, false);
+            c_fuz.net.encode_train_backward_in_enc(enc, cmd, c_fuz.dones, true);
+            [enc endEncoding];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+        }
+        ran = ran && (c_fuz.net.fused_dispatches == before + 3u);
+
+        const uint8_t* lg_bytes = reinterpret_cast<const uint8_t*>(c_fuz.net.t_logits.host_ptr);
+        const uint8_t* dl_bytes = reinterpret_cast<const uint8_t*>(c_fuz.net.t_d_logits.host_ptr);
+        const uint8_t* dv_bytes = reinterpret_cast<const uint8_t*>(c_fuz.net.t_d_values.host_ptr);
+        for (size_t i = 0; i < c_fuz.net.t_logits.byte_size();   ++i) bypassed = bypassed && (lg_bytes[i] == 0x7Bu);
+        for (size_t i = 0; i < c_fuz.net.t_d_logits.byte_size(); ++i) bypassed = bypassed && (dl_bytes[i] == 0x7Bu);
+        for (size_t i = 0; i < c_fuz.net.t_d_values.byte_size(); ++i) bypassed = bypassed && (dv_bytes[i] == 0x7Bu);
+
+        for (uint32_t i = 0; i < N; ++i) {
+            worst_val = std::max(worst_val, std::fabs(static_cast<double>(c_ref.net.t_values.host_ptr[i]) -
+                                                      static_cast<double>(c_fuz.net.t_values.host_ptr[i])));
+        }
+        const PpoMetricsBuf* mr = met_ref_t.ptr<PpoMetricsBuf>();
+        const PpoMetricsBuf* mf = met_fuz_t.ptr<PpoMetricsBuf>();
+        worst_met = std::max({worst_met,
+                              std::fabs(static_cast<double>(mr->pg_loss)   - mf->pg_loss),
+                              std::fabs(static_cast<double>(mr->vf_loss)   - mf->vf_loss),
+                              std::fabs(static_cast<double>(mr->ent_loss)  - mf->ent_loss),
+                              std::fabs(static_cast<double>(mr->approx_kl) - mf->approx_kl),
+                              std::fabs(static_cast<double>(mr->clipfrac)  - mf->clipfrac)});
+
+        std::vector<TrainFwdCase::FloatSpan> r_all = c_ref.gradients();
+        std::vector<TrainFwdCase::FloatSpan> f_all = c_fuz.gradients();
+        r_all.push_back({"actor weights",  c_ref.net.dW_actor.host_ptr,  static_cast<size_t>(TrainFwdCase::O) * TrainFwdCase::H});
+        r_all.push_back({"actor biases",   c_ref.net.db_actor.host_ptr,  TrainFwdCase::O});
+        r_all.push_back({"critic weights", c_ref.net.dW_critic.host_ptr, TrainFwdCase::H});
+        r_all.push_back({"critic bias",    c_ref.net.db_critic.host_ptr, 1u});
+        f_all.push_back({"actor weights",  c_fuz.net.dW_actor.host_ptr,  static_cast<size_t>(TrainFwdCase::O) * TrainFwdCase::H});
+        f_all.push_back({"actor biases",   c_fuz.net.db_actor.host_ptr,  TrainFwdCase::O});
+        f_all.push_back({"critic weights", c_fuz.net.dW_critic.host_ptr, TrainFwdCase::H});
+        f_all.push_back({"critic bias",    c_fuz.net.db_critic.host_ptr, 1u});
+
+        for (size_t s = 0; s < r_all.size(); ++s) {
+            double max_err = 0.0, max_mag = 0.0;
+            for (size_t k = 0; k < r_all[s].count; ++k) {
+                const double a = r_all[s].data[k], b = f_all[s].data[k];
+                max_err = std::max(max_err, std::fabs(a - b));
+                max_mag = std::max(max_mag, std::fabs(a));
+            }
+            const double rel = max_err / std::max(1e-4, max_mag);
+            if (rel > worst_grad) {
+                worst_grad = rel;
+                worst_name = r_all[s].name;
+            }
+        }
+    }
+    char detail[240];
+    std::snprintf(detail, sizeof(detail),
+                  "T 8..64: val err %.2e, metrics %.2e, grad rel %.2e (%s); head tensors %s",
+                  worst_val, worst_met, worst_grad, worst_name.c_str(), bypassed ? "bypassed" : "TOUCHED");
+    return report("fused_heads_loss", ran && bypassed && worst_val < 2e-3 && worst_met < 1e-3 && worst_grad < 3e-3, detail);
+}
+
 }  // namespace mp
