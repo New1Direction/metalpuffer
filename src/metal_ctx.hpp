@@ -1651,6 +1651,8 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_heads_sample       = nil;
     id<MTLComputePipelineState> pso_critic_boot        = nil;
     id<MTLComputePipelineState> pso_mlp_fused_h64      = nil;
+    id<MTLComputePipelineState> pso_mlp_fused_h64_spec = nil;
+    id<MTLComputePipelineState> pso_mlp_fused_h64_boot = nil;
     id<MTLComputePipelineState> pso_mlp_fused_h128     = nil;
     id<MTLComputePipelineState> pso_mingru_fused_h32    = nil;
     id<MTLComputePipelineState> pso_mingru_fused_sample = nil;

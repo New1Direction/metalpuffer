@@ -861,6 +861,31 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         spec.lane_loss       = flash_lane_loss(act_spec);
         if (id<MTLComputePipelineState> specialized = flash_ppo_h64_specialized(ctx, spec)) pso_flash_ppo = specialized;
     }
+    if (use_fp16 && net.hidden_size == 64u && net.can_fused_mlp_rollout() && flash_symlog_uniform) {
+        RolloutSpec rspec;
+        rspec.obs_dim_pad     = obs_dim_pad;
+        rspec.num_layers      = net.num_layers;
+        rspec.actor_out_dim   = O;
+        rspec.use_obs_rms     = use_rms;
+        rspec.boot_only       = false;
+        rspec.use_action_mask = has_mask;
+        rspec.use_symlog      = net.use_symlog;
+        rspec.skip_value      = has_cobs;
+        rspec.disc_1br_8      = (act_spec.action_type == ACT_DISCRETE && act_spec.action_branches == 1u && O <= 8u);
+        id<MTLComputePipelineState> pso_roll = rollout_mlp_h64_specialized(ctx, rspec);
+        rspec.boot_only       = true;
+        id<MTLComputePipelineState> pso_boot = rollout_mlp_h64_specialized(ctx, rspec);
+        for (uint32_t p = 0; p < num_pols; ++p) {
+            nets[p].pso_mlp_fused_h64_spec = pso_roll;
+            nets[p].pso_mlp_fused_h64_boot = pso_boot;
+        }
+        if (self_play) {
+            for (uint32_t k = 0; k < (sp_pipelined ? 2u : 1u); ++k) {
+                opp_nets[k].pso_mlp_fused_h64_spec = pso_roll;
+                opp_nets[k].pso_mlp_fused_h64_boot = pso_boot;
+            }
+        }
+    }
     const uint32_t flash_threads = net.flash_ppo_threads();
     // FlashPPO-128 is gradient-exact but compute-bound at H=128 (measured: ties/loses vs unfused SGM),
     // so it is opt-in via MP_FLASH128=1. H=64 FlashPPO (memory-bound regime) is always on.

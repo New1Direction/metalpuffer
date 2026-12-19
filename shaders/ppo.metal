@@ -1355,12 +1355,16 @@ kernel void flash_ppo_train_h64_f16(
     // Preload ENTIRE W_enc[64, K_obs] and W_blk[64, 64] into SRAM ONCE per TG!
     const uint  K8        = (K_obs + 7u) & ~7u;
     const bool  obs_keep  = K8 <= 40u;
+    const bool  h0_keep   = K8 <= 16u;  // 96*K8 + 32*64 <= 4096 halves -> keep h0 in sWenc tail too!
+    const bool  head_8    = O < 8u;     // O actor rows + 1 critic row fit in a single 8-row MMA fragment!
+    const uint  crt_row   = head_8 ? O : 12u;
     // dW_enc column fragments: enc_f0 for sg_n 0 (columns 0 ..), enc_f1 for sg_n 1 (columns enc_c1 ..).
     const uint  enc_f0    = (K8 / 8u + 1u) / 2u;
     const uint  enc_f1    = K8 / 8u - enc_f0;
     const uint  enc_c1    = enc_f0 * 8u;
     const uint  we_stride = obs_keep ? K8 : 64u;  // also the obs tile's stride
     threadgroup half* sObs = obs_keep ? sWenc + 64u * K8 : sWork;
+    threadgroup half* sH0  = h0_keep  ? sWenc + 96u * K8 : sWork;
     for (uint idx = lid; idx < 1024u; idx += 256u) {
         uint r  = idx >> 4;
         uint c4 = idx & 15u;
@@ -1419,14 +1423,15 @@ kernel void flash_ppo_train_h64_f16(
                 const uint c   = sg_n * 32u + j * 8u + fr_c;
                 const uint off = (sg_m * 8u + fr_r) * 64u + c;
                 float2 u0 = reinterpret_cast<thread float2&>(acc[j].thread_elements()) + float2(b_enc[c], b_enc[c + 1u]);
-                *(threadgroup half2*)(sU0   + off) = half2(u0);
-                *(threadgroup half2*)(sWork + off) = half2(u0 * flash_sigmoid2(u0));
+                float2 s0 = flash_sigmoid2(u0);
+                *(threadgroup half2*)(sU0 + off) = h0_keep ? half2(s0) : half2(u0);
+                *(threadgroup half2*)(sH0 + off) = half2(u0 * s0);
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
 
         // --------------------------------------------------------------------
-        // STAGE 2: Block 0 Forward -> u1 in sU1, h1 = SiLU(u1) in sWork (ZERO W loads!)
+        // STAGE 2: Block 0 Forward -> s1 = sigmoid(u1) in sU1, h1 = SiLU(u1) in sWork (ZERO W loads!)
         // --------------------------------------------------------------------
         {
             simdgroup_float8x8 acc[4];
@@ -1436,18 +1441,18 @@ kernel void flash_ppo_train_h64_f16(
             #pragma unroll
             for (uint kk = 0u; kk < 64u; kk += 8u) {
                 simdgroup_half8x8 af, bf[4];
-                simdgroup_load(af, sWork + (sg_m * 8u) * 64u + kk, 64u);
+                simdgroup_load(af, sH0 + (sg_m * 8u) * 64u + kk, 64u);
                 for (uint j = 0u; j < 4u; ++j) simdgroup_load(bf[j], sWblk + (sg_n * 32u + j * 8u) * 64u + kk, 64u, 0, true);
                 for (uint j = 0u; j < 4u; ++j) simdgroup_multiply_accumulate(acc[j], af, bf[j], acc[j]);
             }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (!h0_keep) threadgroup_barrier(mem_flags::mem_threadgroup);
             for (uint j = 0u; j < 4u; ++j) {
                 const uint c   = sg_n * 32u + j * 8u + fr_c;
                 const uint off = (sg_m * 8u + fr_r) * 64u + c;
-                half2  u1h = half2(reinterpret_cast<thread float2&>(acc[j].thread_elements()) + float2(b_blk[c], b_blk[c + 1u]));
-                float2 u1  = float2(u1h);
-                *(threadgroup half2*)(sU1   + off) = u1h;
-                *(threadgroup half2*)(sWork + off) = half2(u1 * flash_sigmoid2(u1));
+                float2 u1 = float2(half2(reinterpret_cast<thread float2&>(acc[j].thread_elements()) + float2(b_blk[c], b_blk[c + 1u])));
+                float2 s1 = flash_sigmoid2(u1);
+                *(threadgroup half2*)(sU1   + off) = half2(s1);
+                *(threadgroup half2*)(sWork + off) = half2(u1 * s1);
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
@@ -1488,11 +1493,12 @@ kernel void flash_ppo_train_h64_f16(
             float d_val = 0.0f;
             threadgroup half* da_row = sDAct + e_head * 20u;
             if (lane_loss) {
-                da_row[sub_head]      = 0.0h;
-                da_row[sub_head + 8u] = 0.0h;
+                da_row[sub_head] = 0.0h;
+                if (!head_8) da_row[sub_head + 8u] = 0.0h;
                 simdgroup_barrier(mem_flags::mem_threadgroup);
             } else if (sub_head == 0u) {
-                for (uint a = 0u; a < 16u; ++a) da_row[a] = 0.0h;
+                const uint z_end = head_8 ? 8u : 16u;
+                for (uint a = 0u; a < z_end; ++a) da_row[a] = 0.0h;
             }
 
             if (lane_loss && b < N) {
@@ -1547,7 +1553,7 @@ kernel void flash_ppo_train_h64_f16(
                 float vl_c   = vc_d * vc_d;
                 d_val        = (v_clip && vl_c > vl_u) ? 0.0f : (pp.vf_coef * v_diff);
                 if (sub_head == 0u) {
-                    da_row[12] = mp_gh(d_val);
+                    da_row[crt_row] = mp_gh(d_val);
                     acc_pg  += (pg_clip && pg2 > pg1) ? pg2 : pg1;
                     acc_vf  += 0.5f * ((v_clip && vl_c > vl_u) ? vl_c : vl_u);
                     acc_ent += eb;
@@ -1680,7 +1686,7 @@ kernel void flash_ppo_train_h64_f16(
                 float vl_c   = vc_d * vc_d;
                 float vf_l   = 0.5f * ((v_clip && vl_c > vl_u) ? vl_c : vl_u);
                 d_val        = (v_clip && vl_c > vl_u) ? 0.0f : (vf_c * v_diff);
-                da_row[12]   = mp_gh(d_val);
+                da_row[crt_row] = mp_gh(d_val);
 
                 acc_pg  += pg_l;
                 acc_vf  += vf_l;
@@ -1703,18 +1709,18 @@ kernel void flash_ppo_train_h64_f16(
 
             threadgroup half* u1e = sU1 + e_head * 64u + d0_head;
             if (b < N) {
-                float4 u1_0 = float4(*(threadgroup const half4*)(u1e + 0u));
-                float4 u1_1 = float4(*(threadgroup const half4*)(u1e + 4u));
-                float4 s0 = flash_sigmoid4(u1_0), s1 = flash_sigmoid4(u1_1);
-                *(threadgroup half4*)(u1e + 0u) = half4(dx0 * s0 * (1.0f + u1_0 * (1.0f - s0)));
-                *(threadgroup half4*)(u1e + 4u) = half4(dx1 * s1 * (1.0f + u1_1 * (1.0f - s1)));
+                // Algebraic zero-SRAM sigmoid elimination: SiLU'(u1) = s1 + h1 * (1 - s1), with h1 already in x0, x1!
+                float4 s0 = float4(*(threadgroup const half4*)(u1e + 0u));
+                float4 s1 = float4(*(threadgroup const half4*)(u1e + 4u));
+                *(threadgroup half4*)(u1e + 0u) = half4(dx0 * (s0 + x0 * (1.0f - s0)));
+                *(threadgroup half4*)(u1e + 4u) = half4(dx1 * (s1 + x1 * (1.0f - s1)));
             } else {
                 *(threadgroup half4*)(u1e + 0u) = half4(0.0h);
                 *(threadgroup half4*)(u1e + 4u) = half4(0.0h);
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
 
-            if (lid < 13u) {
+            if (lid <= crt_row) {
                 float s = 0.0f;
                 for (uint e = 0u; e < 32u; ++e) s += float(sDAct[e * 20u + lid]);
                 acc_db_head += s;
@@ -1725,35 +1731,47 @@ kernel void flash_ppo_train_h64_f16(
                 acc_dls_col += s;
             }
 
-            #pragma unroll
-            for (uint kk = 0u; kk < 32u; kk += 8u) {
-                simdgroup_half8x8 af, bf0, bf1;
-                simdgroup_load(af,  sDAct + kk * 20u + hm * 8u, 20u, 0, true);
-                simdgroup_load(bf0, sWork + kk * 64u + hn * 16u + 0u, 64u, 0, false);
-                simdgroup_load(bf1, sWork + kk * 64u + hn * 16u + 8u, 64u, 0, false);
-                simdgroup_multiply_accumulate(acc_dW_head[0], af, bf0, acc_dW_head[0]);
-                simdgroup_multiply_accumulate(acc_dW_head[1], af, bf1, acc_dW_head[1]);
+            if (head_8) {
+                #pragma unroll
+                for (uint kk = 0u; kk < 32u; kk += 8u) {
+                    simdgroup_half8x8 af, bf0;
+                    simdgroup_load(af,  sDAct + kk * 20u, 20u, 0, true);
+                    simdgroup_load(bf0, sWork + kk * 64u + sgid * 8u, 64u, 0, false);
+                    simdgroup_multiply_accumulate(acc_dW_head[0], af, bf0, acc_dW_head[0]);
+                }
+            } else {
+                #pragma unroll
+                for (uint kk = 0u; kk < 32u; kk += 8u) {
+                    simdgroup_half8x8 af, bf0, bf1;
+                    simdgroup_load(af,  sDAct + kk * 20u + hm * 8u, 20u, 0, true);
+                    simdgroup_load(bf0, sWork + kk * 64u + hn * 16u + 0u, 64u, 0, false);
+                    simdgroup_load(bf1, sWork + kk * 64u + hn * 16u + 8u, 64u, 0, false);
+                    simdgroup_multiply_accumulate(acc_dW_head[0], af, bf0, acc_dW_head[0]);
+                    simdgroup_multiply_accumulate(acc_dW_head[1], af, bf1, acc_dW_head[1]);
+                }
             }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (!h0_keep) threadgroup_barrier(mem_flags::mem_threadgroup);
         }
 
         // --------------------------------------------------------------------
-        // STAGE 4: Blk0 Backward (ZERO W_blk loads — reads pinned sWblk!)
+        // STAGE 4: Blk0 Backward (ZERO W_blk loads — reads pinned sWblk & sH0!)
         // --------------------------------------------------------------------
         {
             for (uint q = 0u; q < 2u; ++q) {
                 uint off = (q * 16u + er) * 64u + ec4 * 4u;
-                float4 u0 = float4(*(threadgroup const half4*)(sU0 + off));
-                *(threadgroup half4*)(sWork + off) = half4(u0 * flash_sigmoid4(u0));
+                if (!h0_keep) {
+                    float4 u0 = float4(*(threadgroup const half4*)(sU0 + off));
+                    *(threadgroup half4*)(sWork + off) = half4(u0 * flash_sigmoid4(u0));
+                }
                 acc_db_blk += float4(*(threadgroup const half4*)(sU1 + off));
             }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (!h0_keep) threadgroup_barrier(mem_flags::mem_threadgroup);
 
             #pragma unroll
             for (uint kk = 0u; kk < 32u; kk += 8u) {
                 simdgroup_half8x8 af[2], bf[4];
-                for (uint i = 0u; i < 2u; ++i) simdgroup_load(af[i], sU1   + kk * 64u + (sg_m * 16u + i * 8u), 64u, 0, true);
-                for (uint j = 0u; j < 4u; ++j) simdgroup_load(bf[j], sWork + kk * 64u + (sg_n * 32u + j * 8u), 64u, 0, false);
+                for (uint i = 0u; i < 2u; ++i) simdgroup_load(af[i], sU1 + kk * 64u + (sg_m * 16u + i * 8u), 64u, 0, true);
+                for (uint j = 0u; j < 4u; ++j) simdgroup_load(bf[j], sH0 + kk * 64u + (sg_n * 32u + j * 8u), 64u, 0, false);
                 for (uint i = 0u; i < 2u; ++i)
                     for (uint j = 0u; j < 4u; ++j)
                         simdgroup_multiply_accumulate(acc_dW_blk[i][j], af[i], bf[j], acc_dW_blk[i][j]);
@@ -1776,9 +1794,15 @@ kernel void flash_ppo_train_h64_f16(
                 float2 du0 = float2(0.0f);
                 if (m0 + r < N) {
                     float2 dx = reinterpret_cast<thread float2&>(acc_dx[j].thread_elements());
-                    float2 u0 = float2(*(threadgroup const half2*)(sU0 + off));
-                    float2 s  = flash_sigmoid2(u0);
-                    du0 = dx * s * (1.0f + u0 * (1.0f - s));
+                    if (h0_keep) {
+                        float2 s0 = float2(*(threadgroup const half2*)(sU0 + off));
+                        float2 h0 = float2(*(threadgroup const half2*)(sH0 + off));
+                        du0 = dx * (s0 + h0 * (1.0f - s0));
+                    } else {
+                        float2 u0 = float2(*(threadgroup const half2*)(sU0 + off));
+                        float2 s  = flash_sigmoid2(u0);
+                        du0 = dx * s * (1.0f + u0 * (1.0f - s));
+                    }
                 }
                 *(threadgroup half2*)(sU0 + off) = half2(du0);
                 acc_db_enc2[j] += du0;
@@ -1871,16 +1895,20 @@ kernel void flash_ppo_train_h64_f16(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    // 3. Flush acc_dW_head [16, 64] -> dW_actor [O, 64] + dW_critic [1, 64] (row 12)
-    simdgroup_store(acc_dW_head[0], sEp + (hm * 8u) * 64u + hn * 16u + 0u, 64u);
-    simdgroup_store(acc_dW_head[1], sEp + (hm * 8u) * 64u + hn * 16u + 8u, 64u);
+    // 3. Flush acc_dW_head -> dW_actor [O, 64] + dW_critic [1, 64] (row crt_row)
+    if (head_8) {
+        simdgroup_store(acc_dW_head[0], sEp + sgid * 8u, 64u);
+    } else {
+        simdgroup_store(acc_dW_head[0], sEp + (hm * 8u) * 64u + hn * 16u + 0u, 64u);
+        simdgroup_store(acc_dW_head[1], sEp + (hm * 8u) * 64u + hn * 16u + 8u, 64u);
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (er < O) {
         *(device float4*)(pbase + fp.w_act_off + (size_t)er * 64u + ec4 * 4u) =
             *(threadgroup float4*)(sEp + er * 64u + ec4 * 4u);
-    } else if (er == 12u) {
+    } else if (er == crt_row) {
         *(device float4*)(pbase + fp.w_crt_off + ec4 * 4u) =
-            *(threadgroup float4*)(sEp + 12u * 64u + ec4 * 4u);
+            *(threadgroup float4*)(sEp + crt_row * 64u + ec4 * 4u);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -1912,7 +1940,7 @@ kernel void flash_ppo_train_h64_f16(
     // 5. Write db_act, db_crt, d_log_std directly + reduce metrics[5] across 32 threads!
     if (lid < O) {
         pbase[fp.b_act_off + lid] = acc_db_head;
-    } else if (lid == 12u) {
+    } else if (lid == crt_row) {
         pbase[fp.b_crt_off] = acc_db_head;
     } else if (mp_is_continuous(pp.action_type) && lid >= 16u && lid < 16u + pp.action_branches) {
         pbase[fp.log_std_off + (lid - 16u)] = acc_dls_col;

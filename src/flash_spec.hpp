@@ -36,4 +36,32 @@ inline id<MTLComputePipelineState> flash_ppo_h64_specialized(const MetalCtx& ctx
         {FLASH_FC_FLAGS, flash_spec_flags(s)}});
 }
 
+struct RolloutSpec {
+    uint32_t obs_dim_pad     = 0;
+    uint32_t num_layers      = 0;
+    uint32_t actor_out_dim   = 0;
+    bool     use_obs_rms     = false;
+    bool     boot_only       = false;
+    bool     use_action_mask = false;
+    bool     use_symlog      = false;
+    bool     skip_value      = false;
+    bool     disc_1br_8      = false;
+};
+
+inline uint32_t rollout_spec_flags(const RolloutSpec& s) {
+    return (s.use_obs_rms     ? ROLL_SPEC_OBS_RMS     : 0u) |
+           (s.boot_only       ? ROLL_SPEC_BOOT_ONLY   : 0u) |
+           (s.use_action_mask ? ROLL_SPEC_ACTION_MASK : 0u) |
+           (s.use_symlog      ? ROLL_SPEC_SYMLOG      : 0u) |
+           (s.skip_value      ? ROLL_SPEC_SKIP_VAL    : 0u) |
+           (s.disc_1br_8      ? ROLL_SPEC_DISC_1BR_8  : 0u);
+}
+
+inline id<MTLComputePipelineState> rollout_mlp_h64_specialized(const MetalCtx& ctx, const RolloutSpec& s) {
+    if (s.obs_dim_pad == 0u || s.actor_out_dim == 0u) return nil;
+    return ctx.pso_with_uint_constants("sgm_mlp_fused_rollout_h64_f16", {
+        {ROLL_FC_K_OBS, s.obs_dim_pad}, {ROLL_FC_L, s.num_layers}, {ROLL_FC_O, s.actor_out_dim},
+        {ROLL_FC_FLAGS, rollout_spec_flags(s)}});
+}
+
 }  // namespace mp

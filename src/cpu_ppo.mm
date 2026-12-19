@@ -40,7 +40,6 @@ inline float fast_exp(float x) {
     return __builtin_bit_cast(float, __builtin_bit_cast(int32_t, p) + (static_cast<int32_t>(n) << 23));
 }
 
-inline float half_bits_to_float(uint16_t bits) { return static_cast<float>(__builtin_bit_cast(_Float16, bits)); }
 inline float round_to_half(float x) { return static_cast<float>(static_cast<_Float16>(x)); }
 inline float grad_half(float x) { return std::fmin(std::fmax(x, -1024.0f), 1024.0f); }  // mp_gh's clamp
 inline float symlog(float x) { return std::copysign(std::log1p(std::fabs(x)), x); }
@@ -187,13 +186,22 @@ struct Consts {
     void load(const CpuPpoJob& j) {
         H = j.hidden; K = j.fp.obs_dim_pad; O = j.pp.actor_out_dim; O1 = O + 1u;
         const float* w = j.weights;
-        We.resize(static_cast<size_t>(H) * K);
-        Wb.resize(static_cast<size_t>(H) * H);
+        auto load_f16_rounded = [](std::vector<float>& dst, const float* src, size_t n) {
+            dst.resize(n);
+            size_t i = 0;
+            for (; i + 4u <= n; i += 4u) vst1q_f32(dst.data() + i, vcvt_f32_f16(vcvt_f16_f32(vld1q_f32(src + i))));
+            for (; i < n; ++i) dst[i] = round_to_half(src[i]);
+        };
+        load_f16_rounded(We, w + j.fp.w_enc_off, static_cast<size_t>(H) * K);
+        load_f16_rounded(Wb, w + j.fp.w_blk_off, static_cast<size_t>(H) * H);
         Wh.resize(static_cast<size_t>(O1) * H);
-        for (size_t i = 0; i < We.size(); ++i) We[i] = round_to_half(w[j.fp.w_enc_off + i]);
-        for (size_t i = 0; i < Wb.size(); ++i) Wb[i] = round_to_half(w[j.fp.w_blk_off + i]);
-        for (size_t i = 0; i < static_cast<size_t>(O) * H; ++i) Wh[i] = round_to_half(w[j.fp.w_act_off + i]);
-        for (uint32_t c = 0; c < H; ++c) Wh[static_cast<size_t>(O) * H + c] = round_to_half(w[j.fp.w_crt_off + c]);
+        for (size_t i = 0; i < static_cast<size_t>(O) * H; i += 4u) {
+            vst1q_f32(Wh.data() + i, vcvt_f32_f16(vcvt_f16_f32(vld1q_f32(w + j.fp.w_act_off + i))));
+        }
+        for (uint32_t c = 0; c < H; c += 4u) {
+            vst1q_f32(Wh.data() + static_cast<size_t>(O) * H + c,
+                      vcvt_f32_f16(vcvt_f16_f32(vld1q_f32(w + j.fp.w_crt_off + c))));
+        }
         be.assign(w + j.fp.b_enc_off, w + j.fp.b_enc_off + H);
         bb.assign(w + j.fp.b_blk_off, w + j.fp.b_blk_off + H);
         bh.resize(O1);
@@ -252,9 +260,16 @@ void gather(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t n0, uin
     for (uint32_t r = 0; r < R; ++r) {
         const uint32_t src = map_sample(j, n0 + r);
         ts.src[r] = src;
-        const uint16_t* o = j.obs + static_cast<size_t>(src) * K;
+        const float16_t* o = reinterpret_cast<const float16_t*>(j.obs + static_cast<size_t>(src) * K);
         float* x = ts.X.data() + static_cast<size_t>(r) * K;
-        for (uint32_t c = 0; c < K; ++c) x[c] = half_bits_to_float(o[c]);
+        uint32_t c = 0;
+        for (; c + 8u <= K; c += 8u) {
+            const float16x8_t h8 = vld1q_f16(o + c);
+            vst1q_f32(x + c,      vcvt_f32_f16(vget_low_f16(h8)));
+            vst1q_f32(x + c + 4u, vcvt_f32_f16(vget_high_f16(h8)));
+        }
+        for (; c + 4u <= K; c += 4u) vst1q_f32(x + c, vcvt_f32_f16(vld1_f16(o + c)));
+        for (; c < K; ++c) x[c] = static_cast<float>(o[c]);
         if (use_rms) {
             for (uint32_t c = 0; c < K; ++c)
                 x[c] = (c < j.fp.obs_dim) ? std::clamp((x[c] - j.rms_mean[c]) * j.rms_inv_std[c], -10.0f, 10.0f) : 0.0f;
@@ -593,18 +608,23 @@ void CpuPpo::run(const CpuPpoJob& job) {
     }
 
     // Sum the threads' gradients into the partial row at the parameters' offsets.
+    auto add_vec = [](float* dst, const float* src, size_t n) {
+        size_t i = 0;
+        for (; i + 4u <= n; i += 4u) vst1q_f32(dst + i, vaddq_f32(vld1q_f32(dst + i), vld1q_f32(src + i)));
+        for (; i < n; ++i) dst[i] += src[i];
+    };
     const Consts& k = m.consts;
     const uint32_t used = helpers > 0u ? static_cast<uint32_t>(m.states.size()) : 1u;
     const bool cont = mp_is_continuous(job.pp.action_type);
     for (uint32_t t = 0; t < used; ++t) {
         const Workspace& ts = m.states[t];
-        for (size_t i = 0; i < ts.dWe.size(); ++i) out[fp.w_enc_off + i] += ts.dWe[i];
-        for (size_t i = 0; i < ts.dWb.size(); ++i) out[fp.w_blk_off + i] += ts.dWb[i];
-        for (size_t i = 0; i < static_cast<size_t>(k.O) * k.H; ++i) out[fp.w_act_off + i] += ts.dWh[i];
-        for (uint32_t c = 0; c < k.H; ++c) out[fp.w_crt_off + c] += ts.dWh[static_cast<size_t>(k.O) * k.H + c];
-        for (uint32_t c = 0; c < k.H; ++c) out[fp.b_enc_off + c] += ts.dbe[c];
-        for (uint32_t c = 0; c < k.H; ++c) out[fp.b_blk_off + c] += ts.dbb[c];
-        for (uint32_t a = 0; a < k.O; ++a) out[fp.b_act_off + a] += ts.dbh[a];
+        add_vec(out + fp.w_enc_off, ts.dWe.data(), ts.dWe.size());
+        add_vec(out + fp.w_blk_off, ts.dWb.data(), ts.dWb.size());
+        add_vec(out + fp.w_act_off, ts.dWh.data(), static_cast<size_t>(k.O) * k.H);
+        add_vec(out + fp.w_crt_off, ts.dWh.data() + static_cast<size_t>(k.O) * k.H, k.H);
+        add_vec(out + fp.b_enc_off, ts.dbe.data(), k.H);
+        add_vec(out + fp.b_blk_off, ts.dbb.data(), k.H);
+        add_vec(out + fp.b_act_off, ts.dbh.data(), k.O);
         out[fp.b_crt_off] += ts.dbh[k.O];
         if (cont)
             for (uint32_t d = 0; d < job.pp.action_branches; ++d) out[fp.log_std_off + d] += ts.dls[d];

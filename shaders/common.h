@@ -82,6 +82,18 @@ MP_INLINE bool mp_is_continuous(uint32_t t) {
 #define FLASH_SPEC_ACTION_MASK  8u
 #define FLASH_SPEC_LANE_LOSS    16u
 
+// sgm_mlp_fused_rollout_h64_f16 specialization (shaders/puffernet.metal, src/flash_spec.hpp).
+#define ROLL_FC_K_OBS           20
+#define ROLL_FC_L               21
+#define ROLL_FC_O               22
+#define ROLL_FC_FLAGS           23
+#define ROLL_SPEC_OBS_RMS       1u
+#define ROLL_SPEC_BOOT_ONLY     2u
+#define ROLL_SPEC_ACTION_MASK   4u
+#define ROLL_SPEC_SYMLOG        8u
+#define ROLL_SPEC_SKIP_VAL      16u
+#define ROLL_SPEC_DISC_1BR_8    32u
+
 // ============================================================================
 // PCG32 Inline RNG (Bit-Exact Across C11 CPU & Metal GPU)
 // ============================================================================

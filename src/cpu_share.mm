@@ -19,8 +19,9 @@ constexpr double   kInitialLead   = 100e-6;   // s the CPU aims to commit before
 constexpr double   kMinLead       = 20e-6;
 constexpr double   kMaxLead       = 600e-6;
 constexpr double   kLeadUp        = 25e-6;    // after a job the GPU waited for
-constexpr double   kLeadDown      = 1e-6;     // after one it did not
-constexpr double   kIdleTolerance = 5e-6;     // a gap this small between the GPU's part and the next buffer is no wait
+constexpr double   kLeadDown      = 1.5e-6;   // after one it did not
+constexpr double   kIdleTolerance = 25e-6;    // ignore normal Metal command-buffer boundary transition gaps
+constexpr double   kLateLead      = 80e-6;    // only attribute idle gap to CPU when commit lead was < 80 us
 constexpr double   kGain          = 0.2;      // fraction of the lead error corrected per job (the split acts a few jobs late)
 constexpr float    kMaxStep       = 0.02f;    // most the share moves per job
 constexpr double   kStopTimeout   = 5.0;      // s a stopping share waits for a ready signal before giving up
@@ -203,9 +204,10 @@ void CpuPpoShare::learn_from(const Job& j) {
     const double n_mb  = static_cast<double>(j.job.n_end);
     const double g0 = j.gpu_part.GPUStartTime, g1 = j.gpu_part.GPUEndTime, a0 = j.after.GPUStartTime;
     if (!(g1 > g0) || n_cpu <= 0.0 || n_gpu <= 0.0) return;
-    const double idle  = std::max(0.0, a0 - g1);
-    const double lead  = g1 - j.t_commit;
-    const double delay = j.t_ready - g0;
+    const double idle     = std::max(0.0, a0 - g1);
+    const double lead     = g1 - j.t_commit;
+    const double delay    = j.t_ready - g0;
+    const bool   cpu_wait = j.handed_late || (idle > kIdleTolerance && lead < kLateLead);
     if (debug_) {
         Stats& st = b.stats;
         ++st.jobs;
@@ -214,7 +216,7 @@ void CpuPpoShare::learn_from(const Job& j) {
         st.gpu_s   += g1 - g0;
         st.lead_s  += lead;
         st.delay_s += delay;
-        if (idle > kIdleTolerance) {
+        if (cpu_wait) {
             ++st.late;
             st.idle_s += idle;
             if (j.handed_late) ++st.late_handover;
@@ -223,8 +225,8 @@ void CpuPpoShare::learn_from(const Job& j) {
     if (!auto_) return;
     smooth(b.rate_cpu, n_cpu / std::max(j.t_done - j.t_ready, 1e-6));
     smooth(b.rate_gpu, n_gpu / (g1 - g0));
-    b.lead_target = (idle > kIdleTolerance) ? std::min(b.lead_target + kLeadUp, kMaxLead)
-                                            : std::max(b.lead_target - kLeadDown, kMinLead);
+    b.lead_target = cpu_wait ? std::min(b.lead_target + kLeadUp, kMaxLead)
+                             : std::max(b.lead_target - kLeadDown, kMinLead);
     // Moving one sample from the GPU to the CPU shortens the lead by 1/rate_gpu + 1/rate_cpu (rates include fixed
     // costs, so this is only the controller's gain; the loop settles where the measured lead meets the target).
     const double s_per_sample = 1.0 / b.rate_gpu + 1.0 / b.rate_cpu;

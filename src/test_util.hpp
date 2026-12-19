@@ -69,5 +69,6 @@ bool test_fused_gather(const MetalCtx& ctx);
 bool test_fused_fast_scan(const MetalCtx& ctx);
 bool test_fused_heads_loss(const MetalCtx& ctx);
 bool test_cpu_mingru_parity(const MetalCtx& ctx);
+bool test_flash_rollout_spec(const MetalCtx& ctx);
 
 }  // namespace mp

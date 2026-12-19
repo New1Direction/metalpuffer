@@ -1,6 +1,7 @@
 // Checks of the fused kernels (shaders/fused.metal) against the kernels they replace.
 #include "algo_opts.hpp"
 #include "cpu_mingru.hpp"
+#include "flash_spec.hpp"
 #include "test_util.hpp"
 
 #include <cmath>
@@ -1133,6 +1134,102 @@ bool test_cpu_mingru_parity(const MetalCtx& ctx) {
     return report("cpu_mingru_parity",
                   worst_cpu_grad < 3e-3 && worst_cpu_met < 1e-3 && worst_split_grad < 3e-3 && worst_split_met < 1e-3,
                   detail);
+}
+
+// Specialized sgm_mlp_fused_rollout_h64_f16 (function constants + zero-stack scalar discrete sampler + boot_only)
+// vs generic pso_mlp_fused_h64: 0 differing bits on sample outputs/RNGs and <= 1-ULP FMA contraction on boot_only.
+bool test_flash_rollout_spec(const MetalCtx& ctx) {
+    size_t diff_act = 0, diff_lp = 0, diff_val = 0, diff_rng = 0;
+    double boot_err = 0.0;
+    for (const bool masked : {false, true}) {
+        constexpr uint32_t B = 200u, obs_dim = 16u, H = 64u, L = 1u, O = 5u;
+        PufferNet net_gen, net_spc;
+        net_gen.init(ctx, obs_dim, H, L, ActionSpec::discrete(O), B, 8u, 64u, 2026ULL, true, false, ConvSpec{}, false,
+                     0u, ARCH_MLP, false);
+        net_spc.init(ctx, obs_dim, H, L, ActionSpec::discrete(O), B, 8u, 64u, 2026ULL, true, false, ConvSpec{}, false,
+                     0u, ARCH_MLP, false);
+
+        Pcg32 rng;
+        pcg32_seed(&rng, 20261231ULL + (masked ? 1ULL : 0ULL), 99ULL);
+        for (uint32_t a = 0; a < O; ++a) net_gen.b_actor.host_ptr[a] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.4f;
+        net_gen.b_critic.host_ptr[0] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.4f;
+        std::memcpy(net_spc.b_actor.host_ptr, net_gen.b_actor.host_ptr, O * sizeof(float));
+        net_spc.b_critic.host_ptr[0] = net_gen.b_critic.host_ptr[0];
+        net_gen.sync_weights_to_fp16(ctx);
+        net_spc.sync_weights_to_fp16(ctx);
+
+        RolloutSpec rs{};
+        rs.obs_dim_pad     = net_spc.obs_dim_pad;
+        rs.num_layers      = L;
+        rs.actor_out_dim   = O;
+        rs.use_action_mask = masked;
+        rs.disc_1br_8      = true;
+        net_spc.pso_mlp_fused_h64_spec = rollout_mlp_h64_specialized(ctx, rs);
+        rs.boot_only = true;
+        net_spc.pso_mlp_fused_h64_boot = rollout_mlp_h64_specialized(ctx, rs);
+        if (!net_spc.pso_mlp_fused_h64_spec || !net_spc.pso_mlp_fused_h64_boot) {
+            return report("flash_rollout_spec", false, "failed to specialize sgm_mlp_fused_rollout_h64_f16");
+        }
+
+        Arena io;
+        Tensor obs_t, mask_t, rng_g, rng_s, act_g, act_s, lp_g, lp_s, val_g, val_s, boot_g, boot_s;
+        io.reg(obs_t, {B, net_gen.obs_dim_pad}, sizeof(half_t));
+        io.reg_bytes(mask_t, static_cast<size_t>(B) * O);
+        io.reg_bytes(rng_g,  static_cast<size_t>(B) * sizeof(Pcg32));
+        io.reg_bytes(rng_s,  static_cast<size_t>(B) * sizeof(Pcg32));
+        io.reg(act_g,  {B});
+        io.reg(act_s,  {B});
+        io.reg(lp_g,   {B});
+        io.reg(lp_s,   {B});
+        io.reg(val_g,  {B});
+        io.reg(val_s,  {B});
+        io.reg(boot_g, {B});
+        io.reg(boot_s, {B});
+        io.finalize(ctx.device, "flash_rollout_spec");
+
+        half_t* op = obs_t.ptr<half_t>();
+        for (size_t i = 0; i < static_cast<size_t>(B) * net_gen.obs_dim_pad; ++i) {
+            op[i] = static_cast<half_t>(pcg32_uniform(&rng) * 2.0f - 1.0f);
+        }
+        uint8_t* mp_b = static_cast<uint8_t*>(mask_t.raw_ptr);
+        for (size_t i = 0; i < static_cast<size_t>(B) * O; ++i) {
+            mp_b[i] = (!masked || pcg32_uniform(&rng) > 0.35f) ? 1u : 0u;
+        }
+        Pcg32* rg = rng_g.ptr<Pcg32>();
+        Pcg32* rs_p = rng_s.ptr<Pcg32>();
+        for (uint32_t b = 0; b < B; ++b) {
+            pcg32_seed(&rg[b], 5000ULL + b, 3ULL * b + 1ULL);
+            rs_p[b] = rg[b];
+        }
+
+        run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+            net_gen.encode_rollout_mlp_fused_sample(enc, obs_t.buf, obs_t.offset_bytes, rng_g.buf, rng_g.offset_bytes,
+                                                    act_g.buf, act_g.offset_bytes, lp_g.buf, lp_g.offset_bytes,
+                                                    val_g.buf, val_g.offset_bytes, mask_t.buf, mask_t.offset_bytes,
+                                                    false, masked, false);
+            net_gen.encode_rollout_mlp_fused_boot(enc, obs_t.buf, obs_t.offset_bytes, boot_g.buf, boot_g.offset_bytes,
+                                                  false);
+            net_spc.encode_rollout_mlp_fused_sample(enc, obs_t.buf, obs_t.offset_bytes, rng_s.buf, rng_s.offset_bytes,
+                                                    act_s.buf, act_s.offset_bytes, lp_s.buf, lp_s.offset_bytes,
+                                                    val_s.buf, val_s.offset_bytes, mask_t.buf, mask_t.offset_bytes,
+                                                    false, masked, false);
+            net_spc.encode_rollout_mlp_fused_boot(enc, obs_t.buf, obs_t.offset_bytes, boot_s.buf, boot_s.offset_bytes,
+                                                  false);
+        });
+
+        for (uint32_t b = 0; b < B; ++b) {
+            if (std::memcmp(&act_g.host_ptr[b], &act_s.host_ptr[b], sizeof(float)) != 0) ++diff_act;
+            if (std::memcmp(&lp_g.host_ptr[b],  &lp_s.host_ptr[b],  sizeof(float)) != 0) ++diff_lp;
+            if (std::memcmp(&val_g.host_ptr[b], &val_s.host_ptr[b], sizeof(float)) != 0) ++diff_val;
+            boot_err = std::max(boot_err, std::fabs(static_cast<double>(boot_g.host_ptr[b]) - boot_s.host_ptr[b]));
+            if (std::memcmp(&rg[b], &rs_p[b], sizeof(Pcg32)) != 0) ++diff_rng;
+        }
+    }
+    char detail[180];
+    std::snprintf(detail, sizeof(detail), "differ (unmasked+masked): act %zu, lp %zu, val %zu, rng %zu, boot err %.2e",
+                  diff_act, diff_lp, diff_val, diff_rng, boot_err);
+    return report("flash_rollout_spec",
+                  diff_act == 0 && diff_lp == 0 && diff_val == 0 && diff_rng == 0 && boot_err < 1e-6, detail);
 }
 
 }  // namespace mp

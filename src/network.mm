@@ -1644,7 +1644,10 @@ void PufferNet::encode_rollout_mlp_fused_sample(
     [enc setBytes:&fp length:sizeof(fp) atIndex:10];
     [enc setBytes:&sp length:sizeof(sp) atIndex:11];
     if (hidden_size == 64u) {
-        dispatch_groups(enc, pso_mlp_fused_h64, (rollout_B + 63u) / 64u, 256u);
+        id<MTLComputePipelineState> pso = (!deterministic && pso_mlp_fused_h64_spec != nil)
+                                              ? pso_mlp_fused_h64_spec
+                                              : pso_mlp_fused_h64;
+        dispatch_groups(enc, pso, (rollout_B + 63u) / 64u, 256u);
     } else {
         dispatch_groups(enc, pso_mlp_fused_h128, (rollout_B + 31u) / 32u, 256u);
     }
@@ -1694,7 +1697,8 @@ void PufferNet::encode_rollout_mlp_fused_boot(
     [enc setBytes:&fp length:sizeof(fp) atIndex:10];
     [enc setBytes:&sp length:sizeof(sp) atIndex:11];
     if (hidden_size == 64u) {
-        dispatch_groups(enc, pso_mlp_fused_h64, (rollout_B + 63u) / 64u, 256u);
+        id<MTLComputePipelineState> pso = (pso_mlp_fused_h64_boot != nil) ? pso_mlp_fused_h64_boot : pso_mlp_fused_h64;
+        dispatch_groups(enc, pso, (rollout_B + 63u) / 64u, 256u);
     } else {
         dispatch_groups(enc, pso_mlp_fused_h128, (rollout_B + 31u) / 32u, 256u);
     }

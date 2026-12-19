@@ -3805,6 +3805,12 @@ static inline half4 load_obs4_maybe_rms(
     return half4(out);
 }
 
+constant uint ROLL_K_OBS_FC [[function_constant(ROLL_FC_K_OBS)]];
+constant uint ROLL_L_FC     [[function_constant(ROLL_FC_L)]];
+constant uint ROLL_O_FC     [[function_constant(ROLL_FC_O)]];
+constant uint ROLL_FLAGS_FC [[function_constant(ROLL_FC_FLAGS)]];
+constant bool ROLL_SPECIALIZED = is_function_constant_defined(ROLL_K_OBS_FC);
+
 kernel void sgm_mlp_fused_rollout_h64_f16(
     device const half*           obs          [[buffer(0)]],
     device const half*           weights_f16  [[buffer(1)]],
@@ -3826,6 +3832,24 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
     uint B = fp.B;
     uint m0 = tgid * 64u;
     if (m0 >= B) return;
+
+    const uint K = ROLL_SPECIALIZED ? ROLL_K_OBS_FC : fp.obs_dim_pad;
+    const uint L = ROLL_SPECIALIZED ? ROLL_L_FC     : fp.num_layers;
+    const uint O = ROLL_SPECIALIZED ? ROLL_O_FC     : sp.actor_out_dim;
+    const uint rflags = ROLL_SPECIALIZED ? ROLL_FLAGS_FC
+        : ((fp.use_obs_rms    != 0u ? ROLL_SPEC_OBS_RMS     : 0u) |
+           (fp.boot_only      != 0u ? ROLL_SPEC_BOOT_ONLY   : 0u) |
+           (sp.use_action_mask != 0u ? ROLL_SPEC_ACTION_MASK : 0u) |
+           (sp.use_symlog     != 0u ? ROLL_SPEC_SYMLOG      : 0u) |
+           (sp.skip_value     != 0u ? ROLL_SPEC_SKIP_VAL    : 0u) |
+           ((sp.action_type == ACT_DISCRETE && sp.action_branches == 1u && sp.actor_out_dim <= 8u && sp.deterministic == 0u)
+                ? ROLL_SPEC_DISC_1BR_8 : 0u));
+    const bool use_rms   = (rflags & ROLL_SPEC_OBS_RMS)     != 0u;
+    const bool boot_only = (rflags & ROLL_SPEC_BOOT_ONLY)   != 0u;
+    const bool use_mask  = (rflags & ROLL_SPEC_ACTION_MASK) != 0u;
+    const bool use_sl    = (rflags & ROLL_SPEC_SYMLOG)      != 0u;
+    const bool skip_val  = (rflags & ROLL_SPEC_SKIP_VAL)    != 0u;
+    const bool disc_fast = (rflags & ROLL_SPEC_DISC_1BR_8)  != 0u;
 
     uint sg_m = sgid >> 1; // 0..3 -> 16 envs each
     uint sg_n = sgid & 1u; // 0..1 -> 32 cols each
@@ -3849,14 +3873,13 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
                 acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
 
         device const half* W_enc = weights_f16 + fp.w_enc_off;
-        uint K = fp.obs_dim_pad;
         for (uint k0 = 0u; k0 < K; k0 += 32u) {
             for (uint idx = lid; idx < 512u; idx += 256u) {
                 uint r  = idx >> 3;
                 uint c4 = idx & 7u;
                 uint gc = k0 + c4 * 4u;
                 *(threadgroup half4*)(sX + r * 36u + c4 * 4u) =
-                    load_obs4_maybe_rms(obs, rms_mean, rms_inv_std, m0 + r, gc, B, fp.obs_dim, K, fp.use_obs_rms);
+                    load_obs4_maybe_rms(obs, rms_mean, rms_inv_std, m0 + r, gc, B, fp.obs_dim, K, use_rms ? 1u : 0u);
                 *(threadgroup half4*)(sW + r * 36u + c4 * 4u) =
                     (gc < K) ? *(device const half4*)(W_enc + (size_t)r * K + gc) : half4(0.0h);
             }
@@ -3889,7 +3912,7 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
     }
 
     // 2. Stacked MLP Layers (L = 0..8): sX stays pinned in SRAM!
-    for (uint l = 0u; l < fp.num_layers; ++l) {
+    for (uint l = 0u; l < L; ++l) {
         simdgroup_float8x8 acc[2][4];
         for (uint i = 0u; i < 2u; ++i)
             for (uint j = 0u; j < 4u; ++j)
@@ -3954,17 +3977,88 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
     acc_v += simd_shuffle_xor(acc_v, 1u);
     acc_v += simd_shuffle_xor(acc_v, 2u);
     float val = acc_v + weights_f32[fp.b_crt_off];
-    if (sp.use_symlog != 0u) val = mp_symexp(val);
+    if (use_sl) val = mp_symexp(val);
 
-    if (fp.boot_only != 0u) {
+    if (boot_only) {
         if (b < B && sub == 0u) values[b] = val;
         return;
     }
 
-    float head_out[MAX_ACT_HEAD_DIM];
-    uint O = sp.actor_out_dim;
     device const half* W_act = weights_f16 + fp.w_act_off;
     device const float* b_act = weights_f32 + fp.b_act_off;
+    if (disc_fast) {
+        // Zero-stack scalar-register categorical sampler for single-branch discrete O <= 8.
+        float lg[8];
+        #pragma unroll
+        for (uint a = 0u; a < O; ++a) {
+            device const half* wa = W_act + (size_t)a * 64u + d0;
+            float acc_a = dot(x0, float4(*(device const half4*)(wa + 0u)))
+                        + dot(x1, float4(*(device const half4*)(wa + 4u)))
+                        + dot(x2, float4(*(device const half4*)(wa + 8u)))
+                        + dot(x3, float4(*(device const half4*)(wa + 12u)));
+            acc_a += simd_shuffle_xor(acc_a, 1u);
+            acc_a += simd_shuffle_xor(acc_a, 2u);
+            lg[a] = acc_a + b_act[a];
+        }
+        if (b < B && sub == 0u) {
+            bool any_legal = false;
+            if (use_mask) {
+                #pragma unroll
+                for (uint a = 0u; a < O; ++a) {
+                    if (action_masks[b * O + a] != 0u) any_legal = true;
+                }
+            }
+            const bool apply_m = use_mask && any_legal;
+            float max_l  = -1e30f;
+            uint  argmax = 0u;
+            #pragma unroll
+            for (uint a = 0u; a < O; ++a) {
+                const bool legal = !apply_m || (action_masks[b * O + a] != 0u);
+                if (legal && lg[a] > max_l) {
+                    max_l  = lg[a];
+                    argmax = a;
+                }
+            }
+            float sum_e = 0.0f;
+            float pr[8];
+            #pragma unroll
+            for (uint a = 0u; a < O; ++a) {
+                const bool legal = !apply_m || (action_masks[b * O + a] != 0u);
+                const float ev   = legal ? exp(lg[a] - max_l) : 0.0f;
+                pr[a]  = ev;
+                sum_e += ev;
+            }
+            const float lse   = max_l + log(sum_e);
+            const float inv_s = 1.0f / sum_e;
+            Pcg32 rng = rngs[b];
+            const float u = pcg32_uniform(&rng);
+            float cdf    = 0.0f;
+            uint  chosen = argmax;
+            bool  picked = false;
+            #pragma unroll
+            for (uint a = 0u; a < O; ++a) {
+                if (!picked && pr[a] > 0.0f) {
+                    cdf += pr[a] * inv_s;
+                    if (u < cdf) {
+                        chosen = a;
+                        picked = true;
+                    }
+                }
+            }
+            float chosen_lg = lg[0];
+            #pragma unroll
+            for (uint a = 1u; a < O; ++a) {
+                if (chosen == a) chosen_lg = lg[a];
+            }
+            ((device int32_t*)actions)[b] = (int32_t)chosen;
+            rngs[b]     = rng;
+            logprobs[b] = chosen_lg - lse;
+            if (!skip_val) values[b] = val;
+        }
+        return;
+    }
+
+    float head_out[MAX_ACT_HEAD_DIM];
     for (uint a = 0u; a < O; ++a) {
         device const half* wa = W_act + (size_t)a * 64u + d0;
         float acc_a = dot(x0, float4(*(device const half4*)(wa + 0u)))
