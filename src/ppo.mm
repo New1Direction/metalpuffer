@@ -370,9 +370,21 @@ struct OpponentSnapshot {
 
 struct SelfPlayPool {
     std::vector<OpponentSnapshot> slots;
-    uint32_t count    = 0;
-    uint32_t next_rep = 1; // slot 0 stays pinned as the Elo 1000 anchor!
+    uint32_t count       = 0;
+    uint32_t next_rep    = 1; // slot 0 stays pinned as the Elo 1000 anchor!
     float    learner_elo = 1000.0f;
+
+    // Zero-copy GPU-private FP16/FP32 opponent pool (eliminates per-iter CPU memcpy + opp_sync GPU kernel!).
+    bool                  gpu_pool     = false;
+    size_t                f16_stride   = 0;
+    size_t                f32_stride   = 0;
+    size_t                rms_stride   = 0;
+    size_t                rms_half     = 0;
+    id<MTLBuffer>         pool_f16_buf = nil;
+    id<MTLBuffer>         pool_f32_buf = nil;
+    id<MTLBuffer>         pool_rms_buf = nil;
+    std::vector<uint32_t> slot_phys;
+    uint32_t              stage_phys[2] = {0u, 0u};
 
     void init(uint32_t max_pool, size_t weight_bytes, uint32_t obs_dim) {
         max_pool = std::max(2u, max_pool);
@@ -382,9 +394,67 @@ struct SelfPlayPool {
             s.rms_mean.resize(obs_dim, 0.0f);
             s.rms_inv_std.resize(obs_dim, 1.0f);
         }
-        count = 0;
-        next_rep = 1;
+        count       = 0;
+        next_rep    = 1;
         learner_elo = 1000.0f;
+        gpu_pool    = false;
+    }
+
+    void init_gpu_pool(id<MTLDevice> device, const PufferNet& net, uint32_t obs_dim) {
+        auto align256 = [](size_t n) { return (n + 255u) & ~static_cast<size_t>(255u); };
+        const uint32_t max_pool = static_cast<uint32_t>(slots.size());
+        const uint32_t phys_n   = max_pool + 2u;
+        f16_stride   = align256(net.weights_f16_arena.total_bytes);
+        f32_stride   = align256(net.weights_arena.total_bytes);
+        rms_half     = align256(std::max<size_t>(16u, static_cast<size_t>(obs_dim) * sizeof(float)));
+        rms_stride   = 2u * rms_half;
+        pool_f16_buf = [device newBufferWithLength:static_cast<NSUInteger>(phys_n) * f16_stride options:MTLResourceStorageModePrivate];
+        pool_f32_buf = [device newBufferWithLength:static_cast<NSUInteger>(phys_n) * f32_stride options:MTLResourceStorageModePrivate];
+        pool_rms_buf = [device newBufferWithLength:static_cast<NSUInteger>(phys_n) * rms_stride options:MTLResourceStorageModePrivate];
+        slot_phys.resize(max_pool);
+        for (uint32_t i = 0; i < max_pool; ++i) slot_phys[i] = i;
+        stage_phys[0] = max_pool;
+        stage_phys[1] = max_pool + 1u;
+        gpu_pool      = (pool_f16_buf != nil && pool_f32_buf != nil && pool_rms_buf != nil);
+    }
+
+    void encode_gpu_copy(id<MTLBlitCommandEncoder> blit, const PufferNet& net, uint32_t phys_idx, uint32_t obs_dim) const {
+        [blit copyFromBuffer:net.weights_f16_arena.buf sourceOffset:0
+                    toBuffer:pool_f16_buf destinationOffset:static_cast<size_t>(phys_idx) * f16_stride
+                        size:net.weights_f16_arena.total_bytes];
+        [blit copyFromBuffer:net.weights_arena.buf sourceOffset:0
+                    toBuffer:pool_f32_buf destinationOffset:static_cast<size_t>(phys_idx) * f32_stride
+                        size:net.weights_arena.total_bytes];
+        if (net.has_obs_rms && obs_dim > 0u) {
+            const size_t rb   = static_cast<size_t>(obs_dim) * sizeof(float);
+            const size_t base = static_cast<size_t>(phys_idx) * rms_stride;
+            [blit copyFromBuffer:net.rms_mean.buf    sourceOffset:net.rms_mean.offset_bytes    toBuffer:pool_rms_buf destinationOffset:base            size:rb];
+            [blit copyFromBuffer:net.rms_inv_std.buf sourceOffset:net.rms_inv_std.offset_bytes toBuffer:pool_rms_buf destinationOffset:base + rms_half size:rb];
+        }
+    }
+
+    void commit_gpu_slot0(bool has_rms) {
+        count             = 1u;
+        next_rep          = 1u;
+        auto& dst         = slots[0];
+        dst.has_rms       = has_rms;
+        dst.elo           = learner_elo;
+        dst.wr_ema        = 0.5;
+        dst.matches       = 0;
+        dst.iter_id       = 0u;
+    }
+
+    void commit_gpu_stage(uint32_t parity, bool has_rms, uint32_t iter_id) {
+        uint32_t idx = (count < slots.size()) ? count++ : next_rep;
+        if (idx >= slots.size()) idx = 1u;
+        if (count >= slots.size()) next_rep = (idx + 1u < slots.size()) ? (idx + 1u) : 1u;
+        std::swap(slot_phys[idx], stage_phys[parity & 1u]);
+        auto& dst   = slots[idx];
+        dst.has_rms = has_rms;
+        dst.elo     = learner_elo;
+        dst.wr_ema  = 0.5;
+        dst.matches = 0;
+        dst.iter_id = iter_id;
     }
 
     void snapshot(const PufferNet& net, uint32_t iter_id) {
@@ -433,6 +503,14 @@ struct SelfPlayPool {
 
     void load_into(uint32_t idx, PufferNet& opp_net) const {
         const auto& src = slots[idx];
+        if (gpu_pool) {
+            const size_t phys = static_cast<size_t>(slot_phys[idx]);
+            opp_net.bind_external_weights(pool_f16_buf, phys * f16_stride,
+                                          pool_f32_buf, phys * f32_stride,
+                                          pool_rms_buf, phys * rms_stride, phys * rms_stride + rms_half,
+                                          src.has_rms);
+            return;
+        }
         std::memcpy(opp_net.weights_arena.buf.contents, src.weights.data(), src.weights.size());
         opp_net.has_obs_rms = src.has_rms;
         if (src.has_rms) {
@@ -684,6 +762,11 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             if (cfg.use_bf16) opp_nets[k].enable_bf16(ctx);
         }
         sp_pool.init(cfg.sp_pool_size, net.weights_arena.total_bytes, obs_dim);
+        const bool has_fe_sp = conv_spec.enabled() || entity_spec.enabled();
+        const bool sp_gpu_fused = sp_pipelined && use_fp16 && !has_fe_sp && !has_cobs &&
+                                  ((net.is_mlp() && net.can_fused_mlp_rollout()) ||
+                                   (!net.is_mlp() && net.fused_rollout && net.can_fuse_rollout()));
+        if (sp_gpu_fused) sp_pool.init_gpu_pool(ctx.device, net, obs_dim);
     }
 
     PufferNet ref_net;
@@ -1031,6 +1114,12 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 }
             }
             [enc endEncoding];
+            if (self_play && sp_pool.gpu_pool) {
+                id<MTLBlitCommandEncoder> sblit = [cmd blitCommandEncoder];
+                sp_pool.encode_gpu_copy(sblit, net, sp_pool.slot_phys[0], obs_dim);
+                [sblit endEncoding];
+                sp_pool.commit_gpu_slot0(net.has_obs_rms);
+            }
             [cmd commit];
             [cmd waitUntilCompleted];
         }
@@ -1062,7 +1151,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 }
             }
         }
-        if (self_play) sp_pool.snapshot(net, 0u);
+        if (self_play && !sp_pool.gpu_pool) sp_pool.snapshot(net, 0u);
     }
 
     Pcg32 host_rng;
@@ -1174,7 +1263,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 : (concurrent ? [cmd computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]
                               : [cmd computeCommandEncoder]);
             auto barrier = [&]() { if (concurrent) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers]; };
-            if (self_play) {
+            if (self_play && !opp_cur->has_external_weights()) {
                 prof_switch(enc, cmd, "opp_sync");
                 opp_cur->encode_sync_weights_to_fp16(enc);
             }
@@ -1319,7 +1408,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 : (concurrent ? [cmd computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]
                               : [cmd computeCommandEncoder]);
             auto barrier = [&]() { if (concurrent) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers]; };
-            if (self_play) {
+            if (self_play && !opp_cur->has_external_weights()) {
                 prof_switch(enc, cmd, "opp_sync");
                 opp_cur->encode_sync_weights_to_fp16(enc);
             }
@@ -2767,9 +2856,11 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     id<MTLBuffer> sp_snap_rms[2] = {nil, nil};
     if (sp_pipelined) {
         sp_ring_end = [ctx.device newBufferWithLength:2u * sizeof(uint32_t) options:MTLResourceStorageModeShared];
-        for (uint32_t k = 0; k < 2u; ++k) {
-            sp_snap_w[k]   = [ctx.device newBufferWithLength:net.weights_arena.total_bytes options:MTLResourceStorageModeShared];
-            sp_snap_rms[k] = [ctx.device newBufferWithLength:2u * obs_dim * sizeof(float) options:MTLResourceStorageModeShared];
+        if (!sp_pool.gpu_pool) {
+            for (uint32_t k = 0; k < 2u; ++k) {
+                sp_snap_w[k]   = [ctx.device newBufferWithLength:net.weights_arena.total_bytes options:MTLResourceStorageModeShared];
+                sp_snap_rms[k] = [ctx.device newBufferWithLength:2u * obs_dim * sizeof(float) options:MTLResourceStorageModeShared];
+            }
         }
     }
     auto sp_snapshot_due = [&](uint32_t it) -> bool {
@@ -2781,12 +2872,16 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         [blit copyFromBuffer:stats_tensor.buf sourceOffset:stats_tensor.offset_bytes + offsetof(EpisodeStatsBuf, write_idx)
                     toBuffer:sp_ring_end destinationOffset:k * sizeof(uint32_t) size:sizeof(uint32_t)];
         if (sp_snapshot_due(it)) {
-            [blit copyFromBuffer:net.weights_arena.buf sourceOffset:0
-                        toBuffer:sp_snap_w[k] destinationOffset:0 size:net.weights_arena.total_bytes];
-            if (net.has_obs_rms) {
-                const size_t rb = static_cast<size_t>(obs_dim) * sizeof(float);
-                [blit copyFromBuffer:net.rms_mean.buf    sourceOffset:net.rms_mean.offset_bytes    toBuffer:sp_snap_rms[k] destinationOffset:0  size:rb];
-                [blit copyFromBuffer:net.rms_inv_std.buf sourceOffset:net.rms_inv_std.offset_bytes toBuffer:sp_snap_rms[k] destinationOffset:rb size:rb];
+            if (sp_pool.gpu_pool) {
+                sp_pool.encode_gpu_copy(blit, net, sp_pool.stage_phys[k], obs_dim);
+            } else {
+                [blit copyFromBuffer:net.weights_arena.buf sourceOffset:0
+                            toBuffer:sp_snap_w[k] destinationOffset:0 size:net.weights_arena.total_bytes];
+                if (net.has_obs_rms) {
+                    const size_t rb = static_cast<size_t>(obs_dim) * sizeof(float);
+                    [blit copyFromBuffer:net.rms_mean.buf    sourceOffset:net.rms_mean.offset_bytes    toBuffer:sp_snap_rms[k] destinationOffset:0  size:rb];
+                    [blit copyFromBuffer:net.rms_inv_std.buf sourceOffset:net.rms_inv_std.offset_bytes toBuffer:sp_snap_rms[k] destinationOffset:rb size:rb];
+                }
             }
         }
         [blit endEncoding];
@@ -2826,7 +2921,9 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         if (self_play && opp_id_used >= 0) {
             if (bs.eps > 0u) sp_pool.record_batch_result(static_cast<uint32_t>(opp_id_used), bs.win_sum / static_cast<double>(bs.eps), bs.eps);
             if (sp_snapshot_due(finished_it)) {
-                if (sp_pipelined) {
+                if (sp_pool.gpu_pool) {
+                    sp_pool.commit_gpu_stage(finished_it & 1u, net.has_obs_rms, finished_it + 1u);
+                } else if (sp_pipelined) {
                     const uint32_t k = finished_it & 1u;
                     const float* rms = static_cast<const float*>(sp_snap_rms[k].contents);
                     sp_pool.snapshot_from(sp_snap_w[k].contents, net.has_obs_rms ? rms : nullptr,

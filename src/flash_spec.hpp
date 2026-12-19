@@ -31,9 +31,15 @@ inline uint32_t flash_spec_flags(const FlashSpec& s) {
 // nil when the specialization is unavailable: the caller keeps the generic pipeline.
 inline id<MTLComputePipelineState> flash_ppo_h64_specialized(const MetalCtx& ctx, const FlashSpec& s) {
     if (s.obs_dim_pad == 0u || s.obs_dim_pad > 64u || s.actor_out_dim == 0u || s.minibatch == 0u) return nil;
-    return ctx.pso_with_uint_constants("flash_ppo_train_h64_f16", {
+    const bool compact = s.lane_loss && (s.actor_out_dim < 8u) && (s.obs_dim_pad <= 40u);
+    const std::initializer_list<std::pair<uint32_t, uint32_t>> fcs = {
         {FLASH_FC_K_OBS, s.obs_dim_pad}, {FLASH_FC_O, s.actor_out_dim}, {FLASH_FC_MB, s.minibatch},
-        {FLASH_FC_FLAGS, flash_spec_flags(s)}});
+        {FLASH_FC_FLAGS, flash_spec_flags(s)}};
+    if (compact) {
+        id<MTLComputePipelineState> fast_pso = ctx.pso_with_uint_constants("flash_ppo_train_h64_fast_f16", fcs);
+        if (fast_pso && fast_pso.maxTotalThreadsPerThreadgroup >= 256u) return fast_pso;
+    }
+    return ctx.pso_with_uint_constants("flash_ppo_train_h64_f16", fcs);
 }
 
 struct RolloutSpec {

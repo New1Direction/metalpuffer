@@ -910,7 +910,7 @@ struct MetalCtx {
             "gather_minibatch_scalars", "gather_minibatch_h0", "gather_minibatch_h0_f16",
             "gather_minibatch_masks", "copy_u8",
             "adv_stats_p1", "adv_stats_perm_p1", "adv_stats_p2",
-            "flash_ppo_train_h64_f16", "flash_ppo_train_h128_f16", "flash_ppo_reduce",
+            "flash_ppo_train_h64_f16", "flash_ppo_train_h64_fast_f16", "flash_ppo_train_h128_f16", "flash_ppo_reduce",
             "rnd_mse_err_and_grad_f16", "rnd_rms_p1", "rnd_rms_p2", "rnd_apply_bonus",
             "td3_actor_explore_f16", "td3_replay_push_f16", "td3_replay_sample_f16",
             "td3_target_sa_pack_f16", "td3_critic_loss_grad_f16",
@@ -1925,6 +1925,27 @@ struct PufferNet {
     }
     const char* flash_ppo_kernel() const { return (hidden_size == 128u) ? "flash_ppo_train_h128_f16" : "flash_ppo_train_h64_f16"; }
     uint32_t    flash_ppo_threads() const { return (hidden_size == 128u) ? 512u : 256u; }
+
+    // Zero-copy GPU-resident self-play opponent pool overrides (binds slot directly without CPU memcpy or opp_sync).
+    id<MTLBuffer> ext_w_f16_buf    = nil;
+    size_t        ext_w_f16_off    = 0;
+    id<MTLBuffer> ext_w_f32_buf    = nil;
+    size_t        ext_w_f32_off    = 0;
+    id<MTLBuffer> ext_rms_buf      = nil;
+    size_t        ext_rms_mean_off = 0;
+    size_t        ext_rms_inv_off  = 0;
+    bool has_external_weights() const { return ext_w_f16_buf != nil; }
+    void bind_external_weights(id<MTLBuffer> wf16, size_t wf16_off, id<MTLBuffer> wf32, size_t wf32_off,
+                               id<MTLBuffer> rbuf, size_t rmean_off, size_t rinv_off, bool use_obs_rms) {
+        ext_w_f16_buf    = wf16;
+        ext_w_f16_off    = wf16_off;
+        ext_w_f32_buf    = wf32;
+        ext_w_f32_off    = wf32_off;
+        ext_rms_buf      = rbuf;
+        ext_rms_mean_off = rmean_off;
+        ext_rms_inv_off  = rinv_off;
+        has_obs_rms      = use_obs_rms;
+    }
 
     void encode_rollout_mlp_fused_sample(
         id<MTLComputeCommandEncoder> enc,

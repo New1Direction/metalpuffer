@@ -1644,11 +1644,11 @@ void PufferNet::encode_rollout_mlp_fused_sample(
     sp.skip_value      = has_critic_obs() ? 1u : 0u;
     for (uint32_t i = 0; i < MAX_ACT_BRANCHES; ++i) sp.branch_sizes[i] = act_spec.branch_sizes[i];
 
-    [enc setBuffer:obs_buf               offset:obs_offset               atIndex:0];
-    [enc setBuffer:weights_f16_arena.buf offset:0                        atIndex:1];
-    [enc setBuffer:weights_arena.buf     offset:0                        atIndex:2];
-    [enc setBuffer:rms_mean.buf          offset:rms_mean.offset_bytes    atIndex:3];
-    [enc setBuffer:rms_inv_std.buf       offset:rms_inv_std.offset_bytes atIndex:4];
+    [enc setBuffer:obs_buf                                            offset:obs_offset                                            atIndex:0];
+    [enc setBuffer:(ext_w_f16_buf ? ext_w_f16_buf : weights_f16_arena.buf) offset:(ext_w_f16_buf ? ext_w_f16_off : 0u)             atIndex:1];
+    [enc setBuffer:(ext_w_f32_buf ? ext_w_f32_buf : weights_arena.buf)     offset:(ext_w_f32_buf ? ext_w_f32_off : 0u)             atIndex:2];
+    [enc setBuffer:(ext_rms_buf   ? ext_rms_buf   : rms_mean.buf)          offset:(ext_rms_buf   ? ext_rms_mean_off : rms_mean.offset_bytes)    atIndex:3];
+    [enc setBuffer:(ext_rms_buf   ? ext_rms_buf   : rms_inv_std.buf)       offset:(ext_rms_buf   ? ext_rms_inv_off  : rms_inv_std.offset_bytes) atIndex:4];
     [enc setBuffer:rng_buf               offset:rng_offset               atIndex:5];
     [enc setBuffer:act_buf               offset:act_offset               atIndex:6];
     [enc setBuffer:lp_buf                offset:lp_offset                atIndex:7];
@@ -1764,14 +1764,14 @@ void PufferNet::encode_rollout_mingru_fused_sample(
     sp.skip_value      = has_critic_obs() ? 1u : 0u;
     for (uint32_t i = 0; i < MAX_ACT_BRANCHES; ++i) sp.branch_sizes[i] = act_spec.branch_sizes[i];
 
-    [enc setBuffer:obs_buf               offset:obs_offset               atIndex:0];
-    [enc setBuffer:weights_f16_arena.buf offset:0                        atIndex:1];
-    [enc setBuffer:weights_arena.buf     offset:0                        atIndex:2];
+    [enc setBuffer:obs_buf                                            offset:obs_offset                                            atIndex:0];
+    [enc setBuffer:(ext_w_f16_buf ? ext_w_f16_buf : weights_f16_arena.buf) offset:(ext_w_f16_buf ? ext_w_f16_off : 0u)             atIndex:1];
+    [enc setBuffer:(ext_w_f32_buf ? ext_w_f32_buf : weights_arena.buf)     offset:(ext_w_f32_buf ? ext_w_f32_off : 0u)             atIndex:2];
     [enc setBuffer:done_buf              offset:done_offset              atIndex:3];
     [enc setBuffer:h_in_buf              offset:h_in_base_offset         atIndex:4];
     [enc setBuffer:h_out_buf             offset:h_out_base_offset        atIndex:5];
-    [enc setBuffer:rms_mean.buf          offset:rms_mean.offset_bytes    atIndex:6];
-    [enc setBuffer:rms_inv_std.buf       offset:rms_inv_std.offset_bytes atIndex:7];
+    [enc setBuffer:(ext_rms_buf   ? ext_rms_buf   : rms_mean.buf)          offset:(ext_rms_buf   ? ext_rms_mean_off : rms_mean.offset_bytes)    atIndex:6];
+    [enc setBuffer:(ext_rms_buf   ? ext_rms_buf   : rms_inv_std.buf)       offset:(ext_rms_buf   ? ext_rms_inv_off  : rms_inv_std.offset_bytes) atIndex:7];
     [enc setBuffer:rng_buf               offset:rng_offset               atIndex:8];
     [enc setBuffer:act_buf               offset:act_offset               atIndex:9];
     [enc setBuffer:lp_buf                offset:lp_offset                atIndex:10];

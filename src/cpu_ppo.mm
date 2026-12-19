@@ -198,9 +198,13 @@ struct Consts {
     std::vector<float>    We, Wb, Wh;  // [H, K], [H, H], [O1, H] (actor rows, then the critic row)
     std::vector<float>    be, bb, bh;  // [H], [H], [O1]
     std::vector<uint16_t> We_pack, Wb_pack, Wbt_pack, w_tmp;
-    void load(const CpuPpoJob& j) {
+    void load(const CpuPpoJob& j, uint32_t num_threads) {
         H = j.hidden; K = j.fp.obs_dim_pad; O = j.pp.actor_out_dim; O1 = O + 1u;
-        use_sme2 = mp::sme2::available_f16() && (H % 32u == 0u) && (K % 2u == 0u);
+        // Apple M4 has 2 physical SME2 units (1 shared by 4 P-cores, 1 shared by 6 E-cores): use native FP16 SME2
+        // widening when <= 2 threads run (1 thread/SME2 unit, zero streaming contention) or MP_CPU_PPO_SME2=1;
+        // at 9 threads, Accelerate's cblas_sgemm dynamically spills contended cores onto per-core NEON pipes (+6% SPS).
+        const bool force_sme2 = std::getenv("MP_CPU_PPO_SME2") != nullptr;
+        use_sme2 = mp::sme2::available_f16() && (H % 32u == 0u) && (K % 2u == 0u) && (num_threads <= 2u || force_sme2);
         const float* w = j.weights;
         if (use_sme2) {
             w_tmp.resize(static_cast<size_t>(H) * std::max(H, K));
@@ -656,7 +660,7 @@ void CpuPpo::run(const CpuPpoJob& job) {
     std::memset(out, 0, (static_cast<size_t>(fp.padded_params) + 8u) * sizeof(float));
     if (job.n_end <= job.n_begin) return;
 
-    m.consts.load(job);
+    m.consts.load(job, threads());
     m.job        = &job;
     // About kChunksPerThread chunks per thread (so a late thread holds up little), rounded to 32 rows, at most chunk_rows.
     const uint32_t rows = job.n_end - job.n_begin;
