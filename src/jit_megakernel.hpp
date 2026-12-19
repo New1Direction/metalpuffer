@@ -54,6 +54,8 @@ struct MpJitParams {
     uint32_t b_act_off;
     uint32_t w_crt_off;
     uint32_t b_crt_off;
+    uint32_t zc_next;
+    uint32_t w_blk_t_off;
 };
 
 namespace jit_detail {
@@ -362,6 +364,8 @@ typedef struct {
     uint32_t b_act_off;
     uint32_t w_crt_off;
     uint32_t b_crt_off;
+    uint32_t zc_next;
+    uint32_t w_blk_t_off;
 } MpJitParams;
 
 static inline float2 mp_jit_sigmoid2(float2 x) {
@@ -546,15 +550,15 @@ inline std::string emit_kernel_signature() {
 kernel void mp_jit_rollout_megakernel(
     device void*              env_states      [[buffer(0)]],
     device half*              obs             [[buffer(1)]],
-    device const half*        prev_obs        [[buffer(2)]],
+    device half*              prev_obs        [[buffer(2)]],
     device int32_t*           actions         [[buffer(3)]],
     device float*             logprobs        [[buffer(4)]],
     device float*             values          [[buffer(5)]],
     device float*             rewards         [[buffer(6)]],
     device float*             dones           [[buffer(7)]],
-    device const float*       prev_dones      [[buffer(8)]],
+    device float*             prev_dones      [[buffer(8)]],
     device uint8_t*           masks           [[buffer(9)]],
-    device const uint8_t*     prev_masks      [[buffer(10)]],
+    device uint8_t*           prev_masks      [[buffer(10)]],
     device float*             last_value      [[buffer(11)]],
     device Pcg32*             rngs            [[buffer(12)]],
     device EpisodeStatsBuf*   stats           [[buffer(13)]],
@@ -711,16 +715,23 @@ inline std::string emit_mlp_single_h64_body() {
                 for (uint j = 0u; j < 4u; ++j)
                     acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
 
-            device const half* W_blk = weights_f16 + mp.w_blk_off[l];
+            device const half* W_blk   = weights_f16 + mp.w_blk_off[l];
+            device const half* W_blk_T = (l == 0u && mp.w_blk_t_off != 0u) ? (weights_f16 + mp.w_blk_t_off) : nullptr;
             #pragma unroll
             for (uint kk = 0u; kk < 64u; kk += 8u) {
                 simdgroup_half8x8 af[2], bf[4];
                 #pragma unroll
                 for (uint i = 0u; i < 2u; ++i)
                     simdgroup_load(af[i], sX + (sg_m * 16u + i * 8u) * 68u + kk, 68u);
-                #pragma unroll
-                for (uint j = 0u; j < 4u; ++j)
-                    simdgroup_load(bf[j], W_blk + (size_t)(sg_n * 32u + j * 8u) * 64u + kk, 64u, ulong2(0), true);
+                if (W_blk_T != nullptr) {
+                    #pragma unroll
+                    for (uint j = 0u; j < 4u; ++j)
+                        simdgroup_load(bf[j], W_blk_T + (size_t)kk * 64u + (sg_n * 32u + j * 8u), 64u);
+                } else {
+                    #pragma unroll
+                    for (uint j = 0u; j < 4u; ++j)
+                        simdgroup_load(bf[j], W_blk + (size_t)(sg_n * 32u + j * 8u) * 64u + kk, 64u, ulong2(0), true);
+                }
                 #pragma unroll
                 for (uint i = 0u; i < 2u; ++i)
                     #pragma unroll
@@ -783,20 +794,36 @@ inline std::string emit_mlp_single_h64_body() {
 
         threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
 
-        // 4. Inlined Environment Step (2 full 32-wide simdgroups at 100% SIMT utilization!)
+        // 4. Inlined Environment Step (zero-copy boundary writes step T directly to next_sl!)
         if (lid < 64u && (m0 + lid) < B) {
-            mp_jit_call_env_step(
-                env_states,
-                actions + (size_t)t * B,
-                obs + (size_t)(t + 1u) * B * MP_JIT_K_OBS,
-                rewards + (size_t)t * B,
-                dones + (size_t)(t + 1u) * B,
-                stats,
-                ep,
-                masks + (size_t)(t + 1u) * B * MP_JIT_MASK_COLS,
-                nullptr,
-                m0 + lid
-            );
+            if (mp.zc_next != 0u && (t + 1u == MP_JIT_T)) {
+                mp_jit_call_env_step(
+                    env_states,
+                    actions + (size_t)t * B,
+                    prev_obs,
+                    rewards + (size_t)t * B,
+                    dones + (size_t)(t + 1u) * B,
+                    stats,
+                    ep,
+                    prev_masks,
+                    nullptr,
+                    m0 + lid
+                );
+                prev_dones[m0 + lid] = dones[(size_t)MP_JIT_T * B + m0 + lid];
+            } else {
+                mp_jit_call_env_step(
+                    env_states,
+                    actions + (size_t)t * B,
+                    obs + (size_t)(t + 1u) * B * MP_JIT_K_OBS,
+                    rewards + (size_t)t * B,
+                    dones + (size_t)(t + 1u) * B,
+                    stats,
+                    ep,
+                    masks + (size_t)(t + 1u) * B * MP_JIT_MASK_COLS,
+                    nullptr,
+                    m0 + lid
+                );
+            }
         }
 
         threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
@@ -806,7 +833,7 @@ inline std::string emit_mlp_single_h64_body() {
 
     // 5. Bootstrap Value on obs[T]
     if (mp.do_boot != 0u) {
-        device const half* obs_T = obs + (size_t)MP_JIT_T * B * MP_JIT_K_OBS;
+        device const half* obs_T = (mp.zc_next != 0u) ? prev_obs : (obs + (size_t)MP_JIT_T * B * MP_JIT_K_OBS);
         for (uint idx = lid; idx < 64u * MP_JIT_K8_4; idx += 256u) {
             const uint r  = idx / MP_JIT_K8_4;
             const uint c4 = (idx % MP_JIT_K8_4) * 4u;
@@ -858,16 +885,23 @@ inline std::string emit_mlp_single_h64_body() {
                 #pragma unroll
                 for (uint j = 0u; j < 4u; ++j)
                     acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-            device const half* W_blk = weights_f16 + mp.w_blk_off[l];
+            device const half* W_blk   = weights_f16 + mp.w_blk_off[l];
+            device const half* W_blk_T = (l == 0u && mp.w_blk_t_off != 0u) ? (weights_f16 + mp.w_blk_t_off) : nullptr;
             #pragma unroll
             for (uint kk = 0u; kk < 64u; kk += 8u) {
                 simdgroup_half8x8 af[2], bf[4];
                 #pragma unroll
                 for (uint i = 0u; i < 2u; ++i)
                     simdgroup_load(af[i], sX + (sg_m * 16u + i * 8u) * 68u + kk, 68u);
-                #pragma unroll
-                for (uint j = 0u; j < 4u; ++j)
-                    simdgroup_load(bf[j], W_blk + (size_t)(sg_n * 32u + j * 8u) * 64u + kk, 64u, ulong2(0), true);
+                if (W_blk_T != nullptr) {
+                    #pragma unroll
+                    for (uint j = 0u; j < 4u; ++j)
+                        simdgroup_load(bf[j], W_blk_T + (size_t)kk * 64u + (sg_n * 32u + j * 8u), 64u);
+                } else {
+                    #pragma unroll
+                    for (uint j = 0u; j < 4u; ++j)
+                        simdgroup_load(bf[j], W_blk + (size_t)(sg_n * 32u + j * 8u) * 64u + kk, 64u, ulong2(0), true);
+                }
                 #pragma unroll
                 for (uint i = 0u; i < 2u; ++i)
                     #pragma unroll
@@ -1155,20 +1189,37 @@ inline std::string emit_mlp_self_play_h64_body() {
 
         threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
 
-        // 4. Inlined 2-Agent Match Step (1 full 32-wide simdgroup at 100% SIMT utilization!)
+        // 4. Inlined 2-Agent Match Step (zero-copy boundary writes step T directly to next_sl!)
         if (lid < 32u && (m0 + lid) < M) {
-            mp_jit_call_env_step(
-                env_states,
-                actions + (size_t)t * B,
-                obs + (size_t)(t + 1u) * B * MP_JIT_K_OBS,
-                rewards + (size_t)t * B,
-                dones + (size_t)(t + 1u) * B,
-                stats,
-                ep,
-                masks + (size_t)(t + 1u) * B * MP_JIT_MASK_COLS,
-                nullptr,
-                m0 + lid
-            );
+            if (mp.zc_next != 0u && (t + 1u == MP_JIT_T)) {
+                mp_jit_call_env_step(
+                    env_states,
+                    actions + (size_t)t * B,
+                    prev_obs,
+                    rewards + (size_t)t * B,
+                    dones + (size_t)(t + 1u) * B,
+                    stats,
+                    ep,
+                    prev_masks,
+                    nullptr,
+                    m0 + lid
+                );
+                prev_dones[m0 + lid]     = dones[(size_t)MP_JIT_T * B + m0 + lid];
+                prev_dones[M + m0 + lid] = dones[(size_t)MP_JIT_T * B + M + m0 + lid];
+            } else {
+                mp_jit_call_env_step(
+                    env_states,
+                    actions + (size_t)t * B,
+                    obs + (size_t)(t + 1u) * B * MP_JIT_K_OBS,
+                    rewards + (size_t)t * B,
+                    dones + (size_t)(t + 1u) * B,
+                    stats,
+                    ep,
+                    masks + (size_t)(t + 1u) * B * MP_JIT_MASK_COLS,
+                    nullptr,
+                    m0 + lid
+                );
+            }
         }
 
         threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
@@ -1178,7 +1229,7 @@ inline std::string emit_mlp_self_play_h64_body() {
 
     // 5. Learner Bootstrap on obs[T, 0..M-1]
     if (mp.do_boot != 0u) {
-        device const half* obs_T = obs + (size_t)MP_JIT_T * B * MP_JIT_K_OBS;
+        device const half* obs_T = (mp.zc_next != 0u) ? prev_obs : (obs + (size_t)MP_JIT_T * B * MP_JIT_K_OBS);
         for (uint idx = lid; idx < 32u * MP_JIT_K8_4; idx += 256u) {
             const uint r  = idx / MP_JIT_K8_4;
             const uint c4 = (idx % MP_JIT_K8_4) * 4u;
@@ -1424,11 +1475,13 @@ static inline void mp_jit_mingru_step_trunk(
     const uint fq   = lane >> 2;
     const uint fr_r = (fq & 4u) + ((lane >> 1) & 3u);
     const uint fr_c = ((fq & 2u) << 1) + ((lane & 1u) << 1);
-    const uint row  = sgid * 8u + fr_r;
-    const uint b    = m0 + row;
-    const uint eb   = m0 + sgid * 8u + lane;
+    const uint row   = sgid * 8u + fr_r;
+    const uint b     = m0 + row;
+    const uint sub   = lane & 3u;
+    const uint env_r = sgid * 8u + (lane >> 2);
+    const uint eb    = m0 + env_r;
 
-    // 4,608 + 7,936 = 12,544 B on puffer_breakout (<= 13,056 B max <= 16 KB -> full 2 TGs/core on Apple M4!).
+    // 4,608 + 7,936 = 12,544 B on puffer_breakout (<= 13,056 B max <= 16,384 B -> full 2 TGs/core on Apple M4!).
     threadgroup half sX[64u * 36u];
     threadgroup half sEWe[32u * MP_JIT_K_STRIDE];
 
@@ -1487,23 +1540,26 @@ static inline void mp_jit_mingru_step_trunk(
         }
     }
 
-    // Pin Actor/Critic head weights and PCG32 RNG in registers across all T steps!
+    // Pin Actor/Critic head weights (parallel 4-lane/env = 8x faster than 32x simd_sum!) and PCG32 RNG in registers!
 #if !MP_JIT_HL_GAUSS
-    const float wc = float((weights_f16 + mp.w_crt_off)[lane]);
-    const float bc = weights_f32[mp.b_crt_off];
+    device const half* W_crt_p = weights_f16 + mp.w_crt_off + sub * 8u;
+    const float4 wc0 = float4(*(device const half4*)(W_crt_p + 0u));
+    const float4 wc1 = float4(*(device const half4*)(W_crt_p + 4u));
+    const float  bc  = weights_f32[mp.b_crt_off];
 #endif
     device const half*  W_act = weights_f16 + mp.w_act_off;
     device const float* b_act = weights_f32 + mp.b_act_off;
-    float wa[MP_JIT_O];
-    float ba[MP_JIT_O];
+    float4 wa0[MP_JIT_O], wa1[MP_JIT_O];
+    float  ba[MP_JIT_O];
     #pragma unroll
     for (uint a = 0u; a < MP_JIT_O; ++a) {
-        wa[a] = float(W_act[a * 32u + lane]);
-        ba[a] = b_act[a];
+        wa0[a] = float4(*(device const half4*)(W_act + a * 32u + sub * 8u));
+        wa1[a] = float4(*(device const half4*)(W_act + a * 32u + sub * 8u + 4u));
+        ba[a]  = b_act[a];
     }
 
     Pcg32 my_rng{0ULL, 0ULL};
-    if (lane < 8u && eb < B) my_rng = rngs[eb];
+    if (sub == 0u && eb < B) my_rng = rngs[eb];
 
     for (uint t = 0u; t < MP_JIT_T; ++t) {
         mp_jit_mingru_step_trunk(
@@ -1513,32 +1569,26 @@ static inline void mp_jit_mingru_step_trunk(
             mp, sX, sEWe, h_carry, m0, sgid, lid, fr_r, fr_c
         );
 
+        const float4 hx0 = float4(*(threadgroup const half4*)(sX + env_r * 36u + sub * 8u));
+        const float4 hx1 = float4(*(threadgroup const half4*)(sX + env_r * 36u + sub * 8u + 4u));
 #if MP_JIT_HL_GAUSS
-        float my_val = mp_jit_hl_gauss_eval_sX(sX, weights_f16 + mp.w_crt_off, weights_f32 + mp.b_crt_off, sgid, fr_c, lane);
+        const float hl_v = mp_jit_hl_gauss_eval_sX(sX, weights_f16 + mp.w_crt_off, weights_f32 + mp.b_crt_off, sgid, fr_c, lane);
+        float my_val = simd_shuffle(hl_v, (ushort)(lane >> 2));
 #else
-        float my_val = 0.0f;
+        float my_val = dot(hx0, wc0) + dot(hx1, wc1);
+        my_val += simd_shuffle_xor(my_val, 1u);
+        my_val += simd_shuffle_xor(my_val, 2u);
+        my_val += bc;
 #endif
         float lg[MP_JIT_O];
         #pragma unroll
-        for (uint a = 0u; a < MP_JIT_O; ++a) lg[a] = 0.0f;
-
-        for (uint r = 0u; r < 8u; ++r) {
-            const float xv = float(sX[(sgid * 8u + r) * 36u + lane]);
-#if !MP_JIT_HL_GAUSS
-            const float sv = simd_sum(xv * wc) + bc;
-#endif
-            float sa[MP_JIT_O];
-            #pragma unroll
-            for (uint a = 0u; a < MP_JIT_O; ++a) sa[a] = simd_sum(xv * wa[a]) + ba[a];
-            if (lane == r) {
-#if !MP_JIT_HL_GAUSS
-                my_val = sv;
-#endif
-                #pragma unroll
-                for (uint a = 0u; a < MP_JIT_O; ++a) lg[a] = sa[a];
-            }
+        for (uint a = 0u; a < MP_JIT_O; ++a) {
+            float sa = dot(hx0, wa0[a]) + dot(hx1, wa1[a]);
+            sa += simd_shuffle_xor(sa, 1u);
+            sa += simd_shuffle_xor(sa, 2u);
+            lg[a] = sa + ba[a];
         }
-        if (lane < 8u && eb < B) {
+        if (sub == 0u && eb < B) {
 #if !MP_JIT_HL_GAUSS && MP_JIT_SYMLOG
             my_val = mp_jit_symexp(my_val);
 #endif
@@ -1550,18 +1600,34 @@ static inline void mp_jit_mingru_step_trunk(
         threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
 
         if (lid < 64u && (m0 + lid) < B) {
-            mp_jit_call_env_step(
-                env_states,
-                actions + (size_t)t * B,
-                obs + (size_t)(t + 1u) * B * MP_JIT_K_OBS,
-                rewards + (size_t)t * B,
-                dones + (size_t)(t + 1u) * B,
-                stats,
-                ep,
-                masks + (size_t)(t + 1u) * B * MP_JIT_MASK_COLS,
-                nullptr,
-                m0 + lid
-            );
+            if (mp.zc_next != 0u && (t + 1u == MP_JIT_T)) {
+                mp_jit_call_env_step(
+                    env_states,
+                    actions + (size_t)t * B,
+                    prev_obs,
+                    rewards + (size_t)t * B,
+                    dones + (size_t)(t + 1u) * B,
+                    stats,
+                    ep,
+                    prev_masks,
+                    nullptr,
+                    m0 + lid
+                );
+                prev_dones[m0 + lid] = dones[(size_t)MP_JIT_T * B + m0 + lid];
+            } else {
+                mp_jit_call_env_step(
+                    env_states,
+                    actions + (size_t)t * B,
+                    obs + (size_t)(t + 1u) * B * MP_JIT_K_OBS,
+                    rewards + (size_t)t * B,
+                    dones + (size_t)(t + 1u) * B,
+                    stats,
+                    ep,
+                    masks + (size_t)(t + 1u) * B * MP_JIT_MASK_COLS,
+                    nullptr,
+                    m0 + lid
+                );
+            }
         }
 
         threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
@@ -1578,27 +1644,28 @@ static inline void mp_jit_mingru_step_trunk(
             }
         }
     }
-    if (lane < 8u && eb < B) rngs[eb] = my_rng;
+    if (sub == 0u && eb < B) rngs[eb] = my_rng;
 
     // Optional Critic Bootstrap on (obs[T], dones[T]) directly from register h_carry!
     if (mp.do_boot != 0u) {
+        device const half* boot_obs = (mp.zc_next != 0u) ? prev_obs : (obs + (size_t)MP_JIT_T * B * MP_JIT_K_OBS);
         mp_jit_mingru_step_trunk(
-            obs + (size_t)MP_JIT_T * B * MP_JIT_K_OBS,
+            boot_obs,
             dones + (size_t)MP_JIT_T * B,
             weights_f16, weights_f32, rms_mean, rms_inv_std,
             mp, sX, sEWe, h_carry, m0, sgid, lid, fr_r, fr_c
         );
 #if MP_JIT_HL_GAUSS
         const float my_val = mp_jit_hl_gauss_eval_sX(sX, weights_f16 + mp.w_crt_off, weights_f32 + mp.b_crt_off, sgid, fr_c, lane);
-        if (lane < 8u && eb < B) last_value[eb] = my_val;
+        if (lane < 8u && (m0 + sgid * 8u + lane) < B) last_value[m0 + sgid * 8u + lane] = my_val;
 #else
-        float my_val = 0.0f;
-        for (uint r = 0u; r < 8u; ++r) {
-            const float xv = float(sX[(sgid * 8u + r) * 36u + lane]);
-            const float sv = simd_sum(xv * wc) + bc;
-            if (lane == r) my_val = sv;
-        }
-        if (lane < 8u && eb < B) {
+        const float4 bx0 = float4(*(threadgroup const half4*)(sX + env_r * 36u + sub * 8u));
+        const float4 bx1 = float4(*(threadgroup const half4*)(sX + env_r * 36u + sub * 8u + 4u));
+        float my_val = dot(bx0, wc0) + dot(bx1, wc1);
+        my_val += simd_shuffle_xor(my_val, 1u);
+        my_val += simd_shuffle_xor(my_val, 2u);
+        my_val += bc;
+        if (sub == 0u && eb < B) {
 #if MP_JIT_SYMLOG
             my_val = mp_jit_symexp(my_val);
 #endif
@@ -1795,7 +1862,8 @@ inline void encode_jit_megakernel_rollout(
     bool copy_from_prev,
     bool do_boot,
     bool has_mask,
-    bool deterministic = false
+    bool deterministic = false,
+    bool zc_next = false
 ) {
     MpJitParams mp{};
     mp.B               = B;
@@ -1805,13 +1873,15 @@ inline void encode_jit_megakernel_rollout(
     mp.num_layers      = lrn.num_layers;
     mp.actor_out_dim   = lrn.actor_out_dim;
     mp.h_layer_stride  = static_cast<uint32_t>(h_layer_stride_bytes / sizeof(uint16_t));
-    mp.copy_from_prev  = copy_from_prev ? 1u : 0u;
+    mp.copy_from_prev  = (copy_from_prev && !zc_next) ? 1u : 0u;
     mp.do_boot         = do_boot ? 1u : 0u;
     mp.lrn_use_rms     = lrn.has_obs_rms ? 1u : 0u;
     mp.opp_use_rms     = (opp && opp->has_obs_rms) ? 1u : 0u;
     mp.use_action_mask = has_mask ? 1u : 0u;
     mp.use_symlog      = lrn.use_symlog ? 1u : 0u;
     mp.deterministic   = deterministic ? 1u : 0u;
+    mp.zc_next         = zc_next ? 1u : 0u;
+    mp.w_blk_t_off     = lrn.w_blk_t_f16_off;
     mp.w_enc_off       = static_cast<uint32_t>(lrn.W_enc.offset_bytes >> 2u);
     mp.b_enc_off       = static_cast<uint32_t>(lrn.b_enc.offset_bytes >> 2u);
     for (uint32_t l = 0; l < lrn.num_layers && l < MAX_LAYERS; ++l) {

@@ -340,6 +340,14 @@ typedef struct {
     float    gamma;
     float    gae_lambda;
     uint32_t rms_norm;
+    uint32_t skip_obs_write;   // 1 = bwd_enc reads obs_src via perm directly, so skip writing gathered t_obs
+    uint32_t perm_dones_h0;    // 1 = dones & h0_src are ungathered rollout buffers indexed via perm[b]
+    uint32_t h0_src_stride;    // src_envs * 32 halves per layer when perm_dones_h0 == 1
+    uint32_t fuse_heads_loss;  // 1 = evaluate Actor heads + PPO loss + head dW/db + d_cur inline out of SRAM
+    uint32_t d_cur_off;        // half offset in act arena for tile-contiguous d_cur [tiles, 64, 32]
+    uint32_t w_act_off;        // half element offset (offset_bytes >> 2) in weights_f16_arena
+    uint32_t b_act_off;        // float element offset (offset_bytes >> 2) in weights_arena
+    uint32_t heads_groups;     // total tile groups written to dw_part for mingru_heads_ppo_finalize
 } FusedTrainFwdParams;
 
 // mingru_heads_ppo_loss_bwd_h32_f16 + mingru_heads_ppo_finalize (shaders/fused.metal): fuses Actor head forward,
@@ -367,6 +375,10 @@ typedef struct {
     uint32_t db_crt_off;       // float offset in grads_arena
     float    db_scale;
     uint32_t hl_gauss;
+    uint32_t perm_scalars;     // 1 = actions, old_logprobs, old_values (and adv/ret if !adv_is_mb) indexed via perm
+    uint32_t adv_is_mb;        // 1 = advantages & returns are already [T, MB] even when perm_scalars == 1
+    uint32_t src_envs;
+    uint32_t contiguous;
 } FusedHeadsPpoParams;
 
 typedef struct {
@@ -451,6 +463,10 @@ typedef struct {
     uint32_t proj_off[8];
     uint32_t h0_off[8];
     uint32_t rms_norm;
+    uint32_t perm_dones_h0;    // 1 = dones & h0_src are ungathered rollout buffers indexed via perm[b]
+    uint32_t src_envs;
+    uint32_t h0_src_stride;
+    uint32_t gae_contiguous;
 } FusedFlashBwdAllParams;
 
 typedef struct {
@@ -482,7 +498,38 @@ typedef struct {
     uint32_t b_crt_off;
     uint32_t log_std_off;
     uint32_t cpu_slices;     // 1 = flash_ppo_reduce adds CpuPpo's row (its buffer 5)
+    uint32_t w_enc_t_off;    // half offset in weights_f16_arena for W_enc^T [obs_dim_pad, 64] (0 = disabled)
+    uint32_t w_blk_t_off;    // half offset in weights_f16_arena for W_blk^T [64, 64] (0 = disabled)
 } FlashPpoParams;
+
+typedef struct {
+    uint32_t total_params;
+    uint32_t w_enc_off;
+    uint32_t enc_cols;
+    uint32_t w_blk_off;
+    uint32_t w_enc_t_off;
+    uint32_t w_blk_t_off;
+} FlashTransParams;
+
+typedef struct {
+    uint32_t M;
+    uint32_t N;
+    uint32_t K;
+    uint32_t dy_stride;
+    uint32_t split_k;
+    uint32_t write_db;
+    float    scale;
+    uint32_t MB;
+    uint32_t src_envs;
+    uint32_t contiguous;
+} SgmDwGatherParams;
+
+typedef struct {
+    uint32_t num_mats;
+    uint32_t has_f16;
+    float    muon_lr;
+    float    momentum;
+} MuonFusedParams;
 
 typedef struct {
     uint32_t N;

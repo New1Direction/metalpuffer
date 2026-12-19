@@ -208,6 +208,9 @@ struct Consts {
     std::vector<uint16_t> We_pack;
     std::vector<uint16_t> Wb_pack[kMaxLayers];
     std::vector<uint16_t> Wbt_pack[kMaxLayers];
+    std::vector<uint16_t> We_T_16;
+    std::vector<uint16_t> Wb_T_16[kMaxLayers];
+    std::vector<uint16_t> Wb_16[kMaxLayers];
     std::vector<uint16_t> w_tmp;
 
     void load(const CpuMinGruJob& j) {
@@ -228,9 +231,14 @@ struct Consts {
                 if (bf16) sme2::f32_to_bf16_bits(src, w_tmp.data(), n);
                 else      sme2::f32_to_f16_bits(src, w_tmp.data(), n);
             };
+            const bool need_neon_fallback = (!bf16) && (sme2::default_sme2_tickets() < 16);
             to_u16(w + j.w_enc_off, static_cast<size_t>(kH) * K);
             We_pack.resize(sme2::packed_u16_size(kH, K));
             sme2::pack_rows_u16(w_tmp.data(), kH, K, We_pack.data());
+            if (need_neon_fallback) {
+                We_T_16.resize(static_cast<size_t>(K) * kH);
+                sme2::transpose_rm_u16(w_tmp.data(), kH, K, We_T_16.data());
+            }
 
             for (uint32_t l = 0; l < L; ++l) {
                 to_u16(w + j.w_blk_off[l], static_cast<size_t>(kH3) * kH);
@@ -238,6 +246,11 @@ struct Consts {
                 Wbt_pack[l].resize(sme2::packed_u16_size(kH, kH3));
                 sme2::pack_rows_u16(w_tmp.data(), kH3, kH, Wb_pack[l].data());
                 sme2::pack_transposed_u16(w_tmp.data(), kH3, kH, Wbt_pack[l].data());
+                if (need_neon_fallback) {
+                    Wb_16[l] = w_tmp;
+                    Wb_T_16[l].resize(static_cast<size_t>(kH) * kH3);
+                    sme2::transpose_rm_u16(w_tmp.data(), kH3, kH, Wb_T_16[l].data());
+                }
                 bb[l].assign(w + j.b_blk_off[l], w + j.b_blk_off[l] + kH3);
             }
             be.assign(w + j.b_enc_off, w + j.b_enc_off + kH);
@@ -352,7 +365,7 @@ struct Workspace {
     }
 };
 
-void gather_sequences(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32_t s0, uint32_t S) {
+void gather_sequences(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32_t s0, uint32_t S, bool pack_for_sme2) {
     const uint32_t T        = j.T;
     const uint32_t K        = k.K;
     const uint32_t O        = k.O;
@@ -364,6 +377,9 @@ void gather_sequences(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uin
     const bool     sl       = (!k.hl_gauss) && (j.pp.use_symlog != 0u);
     const bool     recomp   = j.gae_recompute != 0u;
     const bool     clamp_r  = j.clamp_rewards != 0u;
+    const bool     norm_adv = (j.pp.normalize_adv != 0u) && (j.metrics != nullptr);
+    const float    adv_mean = norm_adv ? j.metrics->adv_mean    : 0.0f;
+    const float    adv_istd = norm_adv ? j.metrics->adv_inv_std : 1.0f;
 
     uint32_t env_ids[64];
     for (uint32_t s = 0; s < S; ++s) {
@@ -416,7 +432,7 @@ void gather_sequences(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uin
                         store_act4_u16(x16 + c, xf, k.bf16);
                     }
                 }
-                if (((R & 3u) == 0u) && ((K & 7u) == 0u) && ((r & 3u) == 3u)) {
+                if (pack_for_sme2 && ((R & 3u) == 0u) && ((K & 7u) == 0u) && ((r & 3u) == 3u)) {
                     sme2::pack4_stage_u32(reinterpret_cast<const uint32_t*>(ts.X16.data() + static_cast<size_t>(r - 3u) * K),
                                           r - 3u, K >> 1u, ts.Apack.data());
                 }
@@ -449,7 +465,7 @@ void gather_sequences(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uin
                 ts.rew[r]          = clamp_r ? std::clamp(rw, -1.0f, 1.0f) : rw;
                 ts.next_nonterm[r] = 1.0f - j.dones[src + j.B_total];
             } else {
-                ts.adv[r]     = j.advantages[src];
+                ts.adv[r]     = (j.advantages[src] - adv_mean) * adv_istd;
                 ts.ret_raw[r] = j.returns[src];
                 ts.ret[r]     = sl ? symlog(j.returns[src]) : j.returns[src];
             }
@@ -470,7 +486,7 @@ void gather_sequences(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uin
             for (uint32_t a = 0; a < O; ++a) ts.legal[static_cast<size_t>(a) * R4 + r] = 1u;
         }
     }
-    if (k.use_sme2) {
+    if (k.use_sme2 && pack_for_sme2) {
         if (((R & 3u) == 0u) && ((K & 7u) == 0u)) sme2::zero_pack_tail_u32(R, K >> 1u, ts.Apack.data());
         else                                      sme2::pack_rows_u16(ts.X16.data(), R, K, ts.Apack.data());
     }
@@ -1124,9 +1140,13 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
     const uint32_t R  = T * S;
     const uint32_t R4 = (R + kLanes - 1u) & ~(kLanes - 1u);
 
-    gather_sequences(j, k, ts, s0, S);
+    const bool use_hybrid_f16 = k.use_sme2 && !k.bf16;
+    sme2::Sme2Ticket fwd_tk(use_hybrid_f16 ? sme2::default_sme2_tickets() : 64);
+    const bool fwd_sme = k.use_sme2 && (!use_hybrid_f16 || fwd_tk.held);
 
-    // 1. Encoder + MinGRU + Heads Forward (Native Apple M4 SME2 FP16/BF16 FMOPA/BFMOPA + fused NEON scan-pack)
+    gather_sequences(j, k, ts, s0, S, fwd_sme);
+
+    // 1. Encoder + MinGRU + Heads Forward (2-Ticket Apple M4 SME2 + Parallel Zero-Pack FP16->FP32 NEON Hybrid!)
     auto sme_nt = [&](uint32_t M, uint32_t N, uint32_t Kd, const uint16_t* Ap, const uint16_t* Bp, bool acc, float* C) {
         if (k.bf16) sme2::gemm_nt_packed_bf16(M, N, Kd, Ap, Bp, acc, C);
         else        sme2::gemm_nt_packed_f16(M, N, Kd, Ap, Bp, acc, C);
@@ -1137,16 +1157,29 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
     };
 
     if (k.use_sme2) {
-        sme_nt(R, kH, K, ts.Apack.data(), k.We_pack.data(), false, ts.EncU.data());
-        bias_silu_h32(ts.EncU.data(), ts.LayerIn[0].data(), (L > 0u) ? ts.LayerIn16[0].data() : nullptr,
-                      (L > 0u) ? ts.Apack.data() : nullptr, ts.EncDSiLU.data(), k.be.data(), R, k.bf16);
-        for (uint32_t l = 0; l < L; ++l) {
-            sme_nt(R, kH3, kH, ts.Apack.data(), k.Wb_pack[l].data(), false, ts.Gates[l].data());
-            uint16_t* next_x16   = (l + 1u < L) ? ts.LayerIn16[l + 1u].data() : nullptr;
-            uint16_t* next_xpack = (l + 1u < L) ? ts.Apack.data()             : nullptr;
-            mingru_fwd_scan_h32(ts.Gates[l].data(), ts.LayerIn[l].data(), ts.H0[l].data(), ts.dones.data(),
-                                k.bb[l].data(), ts.MgOut[l].data(), ts.LayerIn[l + 1u].data(),
-                                next_x16, next_xpack, T, S, k.bf16, k.rms_norm);
+        if (fwd_sme) {
+            sme_nt(R, kH, K, ts.Apack.data(), k.We_pack.data(), false, ts.EncU.data());
+            bias_silu_h32(ts.EncU.data(), ts.LayerIn[0].data(), (L > 0u) ? ts.LayerIn16[0].data() : nullptr,
+                          (L > 0u) ? ts.Apack.data() : nullptr, ts.EncDSiLU.data(), k.be.data(), R, k.bf16);
+            for (uint32_t l = 0; l < L; ++l) {
+                sme_nt(R, kH3, kH, ts.Apack.data(), k.Wb_pack[l].data(), false, ts.Gates[l].data());
+                uint16_t* next_x16   = (l + 1u < L) ? ts.LayerIn16[l + 1u].data() : nullptr;
+                uint16_t* next_xpack = (l + 1u < L) ? ts.Apack.data()             : nullptr;
+                mingru_fwd_scan_h32(ts.Gates[l].data(), ts.LayerIn[l].data(), ts.H0[l].data(), ts.dones.data(),
+                                    k.bb[l].data(), ts.MgOut[l].data(), ts.LayerIn[l + 1u].data(),
+                                    next_x16, next_xpack, T, S, k.bf16, k.rms_norm);
+            }
+        } else {
+            sme2::neon_gemm_nn_f16(R, kH, K, ts.X16.data(), k.We_T_16.data(), false, ts.EncU.data());
+            bias_silu_h32(ts.EncU.data(), ts.LayerIn[0].data(), (L > 0u) ? ts.LayerIn16[0].data() : nullptr,
+                          nullptr, ts.EncDSiLU.data(), k.be.data(), R, false);
+            for (uint32_t l = 0; l < L; ++l) {
+                sme2::neon_gemm_nn_f16(R, kH3, kH, ts.LayerIn16[l].data(), k.Wb_T_16[l].data(), false, ts.Gates[l].data());
+                uint16_t* next_x16 = (l + 1u < L) ? ts.LayerIn16[l + 1u].data() : nullptr;
+                mingru_fwd_scan_h32(ts.Gates[l].data(), ts.LayerIn[l].data(), ts.H0[l].data(), ts.dones.data(),
+                                    k.bb[l].data(), ts.MgOut[l].data(), ts.LayerIn[l + 1u].data(),
+                                    next_x16, nullptr, T, S, false, k.rms_norm);
+            }
         }
     } else {
         gemm(false, true, R, kH, K, ts.X.data(), K, k.We.data(), K, 0.0f, ts.EncU.data(), kH);
@@ -1184,17 +1217,31 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
     }
 
     if (k.use_sme2) {
-        for (int li = static_cast<int>(L) - 1; li >= 0; --li) {
-            const uint32_t l = static_cast<uint32_t>(li);
-            mingru_bwd_scan_h32(ts.dCur.data(), ts.LayerIn[l].data(), ts.MgOut[l].data(), ts.Gates[l].data(),
-                                ts.H0[l].data(), ts.dones.data(), nullptr, ts.dGates16.data(), ts.Apack.data(),
-                                ts.dSkip.data(), ts.dbb[l].data(), T, S, k.bf16, k.rms_norm);
-            sme_tn_acc(R, kH3, kH, ts.dGates16.data(), ts.LayerIn16[l].data(), ts.dWb[l].data());
-            sme_nt(R, kH, kH3, ts.Apack.data(), k.Wbt_pack[l].data(), true, ts.dSkip.data());
-            std::swap(ts.dCur, ts.dSkip);
+        if (fwd_sme) {
+            for (int li = static_cast<int>(L) - 1; li >= 0; --li) {
+                const uint32_t l = static_cast<uint32_t>(li);
+                mingru_bwd_scan_h32(ts.dCur.data(), ts.LayerIn[l].data(), ts.MgOut[l].data(), ts.Gates[l].data(),
+                                    ts.H0[l].data(), ts.dones.data(), nullptr, ts.dGates16.data(), ts.Apack.data(),
+                                    ts.dSkip.data(), ts.dbb[l].data(), T, S, k.bf16, k.rms_norm);
+                sme_tn_acc(R, kH3, kH, ts.dGates16.data(), ts.LayerIn16[l].data(), ts.dWb[l].data());
+                sme_nt(R, kH, kH3, ts.Apack.data(), k.Wbt_pack[l].data(), true, ts.dSkip.data());
+                std::swap(ts.dCur, ts.dSkip);
+            }
+            mul_colsum_h32(ts.dCur.data(), ts.dCur16.data(), ts.EncDSiLU.data(), ts.dbe.data(), R, k.bf16);
+            sme_tn_acc(R, kH, K, ts.dCur16.data(), ts.X16.data(), ts.dWe.data());
+        } else {
+            for (int li = static_cast<int>(L) - 1; li >= 0; --li) {
+                const uint32_t l = static_cast<uint32_t>(li);
+                mingru_bwd_scan_h32(ts.dCur.data(), ts.LayerIn[l].data(), ts.MgOut[l].data(), ts.Gates[l].data(),
+                                    ts.H0[l].data(), ts.dones.data(), nullptr, ts.dGates16.data(), nullptr,
+                                    ts.dSkip.data(), ts.dbb[l].data(), T, S, false, k.rms_norm);
+                sme2::neon_gemm_tn_acc_f16(R, kH3, kH, ts.dGates16.data(), ts.LayerIn16[l].data(), ts.dWb[l].data());
+                sme2::neon_gemm_nn_f16(R, kH, kH3, ts.dGates16.data(), k.Wb_16[l].data(), true, ts.dSkip.data());
+                std::swap(ts.dCur, ts.dSkip);
+            }
+            mul_colsum_h32(ts.dCur.data(), ts.dCur16.data(), ts.EncDSiLU.data(), ts.dbe.data(), R, false);
+            sme2::neon_gemm_tn_acc_f16(R, kH, K, ts.dCur16.data(), ts.X16.data(), ts.dWe.data());
         }
-        mul_colsum_h32(ts.dCur.data(), ts.dCur16.data(), ts.EncDSiLU.data(), ts.dbe.data(), R, k.bf16);
-        sme_tn_acc(R, kH, K, ts.dCur16.data(), ts.X16.data(), ts.dWe.data());
     } else {
         for (int li = static_cast<int>(L) - 1; li >= 0; --li) {
             const uint32_t l = static_cast<uint32_t>(li);

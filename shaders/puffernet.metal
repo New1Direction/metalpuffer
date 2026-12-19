@@ -1727,6 +1727,33 @@ kernel void cast_f32_to_f16(
     }
 }
 
+kernel void cast_f32_to_f16_trans(
+    device const float*        src [[buffer(0)]],
+    device half*               dst [[buffer(1)]],
+    constant FlashTransParams& p   [[buffer(2)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    if (tid < p.total_params) {
+        const half hw = half(src[tid]);
+        dst[tid] = hw;
+        const uint enc_end = p.w_enc_off + 64u * p.enc_cols;
+        if (tid >= p.w_enc_off && tid < enc_end) {
+            const uint rel = tid - p.w_enc_off;
+            const uint r   = rel / p.enc_cols;
+            const uint c   = rel - r * p.enc_cols;
+            dst[p.w_enc_t_off + c * 64u + r] = hw;
+        } else if (tid >= p.w_blk_off && tid < p.w_blk_off + 4096u) {
+            const uint rel = tid - p.w_blk_off;
+            dst[p.w_blk_t_off + (rel & 63u) * 64u + (rel >> 6)] = hw;
+        }
+    }
+    const uint k8 = (p.enc_cols + 7u) & ~7u;
+    const uint pad_elems = (k8 - p.enc_cols) * 64u;
+    if (tid < pad_elems) {
+        dst[p.w_enc_t_off + p.enc_cols * 64u + tid] = 0.0h;
+    }
+}
+
 kernel void cast_obs_f32_to_f16_pad(
     device const float*     src     [[buffer(0)]], // [N, obs_dim]
     device half*            dst     [[buffer(1)]], // [N, obs_dim_pad]

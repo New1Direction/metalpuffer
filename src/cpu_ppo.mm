@@ -198,26 +198,34 @@ struct Consts {
     bool     use_sme2 = false;
     std::vector<float>    We, Wb, Wh;  // [H, K], [H, H], [O1, H] (actor rows, then the critic row)
     std::vector<float>    be, bb, bh;  // [H], [H], [O1]
-    std::vector<uint16_t> We_pack, Wb_pack, Wbt_pack, w_tmp;
+    std::vector<uint16_t> We_pack, Wb_pack, Wbt_pack, We_T_16, Wb_T_16, Wb_16, w_tmp;
     void load(const CpuPpoJob& j, uint32_t num_threads) {
         H = j.hidden; K = j.fp.obs_dim_pad; O = j.pp.actor_out_dim; O1 = O + 1u;
-        // Apple M4 has 2 physical SME2 units (1 shared by 4 P-cores, 1 shared by 6 E-cores): use native FP16 SME2
-        // widening when <= 2 threads run (1 thread/SME2 unit, zero streaming contention) or MP_CPU_PPO_SME2=1;
-        // at 9 threads, Accelerate's cblas_sgemm dynamically spills contended cores onto per-core NEON pipes (+6% SPS).
         const bool force_sme2 = std::getenv("MP_CPU_PPO_SME2") != nullptr;
-        use_sme2 = mp::sme2::available_f16() && (H % 32u == 0u) && (K % 2u == 0u) && (num_threads <= 2u || force_sme2);
+        use_sme2 = mp::sme2::available_f16() && (H % 32u == 0u) && (K % 2u == 0u) &&
+                   (num_threads <= 2u || force_sme2) && (std::getenv("MP_NO_CPU_PPO_F16") == nullptr);
         const float* w = j.weights;
         if (use_sme2) {
+            const bool need_neon_fallback = mp::sme2::default_sme2_tickets() < 16;
             w_tmp.resize(static_cast<size_t>(H) * std::max(H, K));
             mp::sme2::f32_to_f16_bits(w + j.fp.w_enc_off, w_tmp.data(), static_cast<size_t>(H) * K);
             We_pack.resize(mp::sme2::packed_u16_size(H, K));
             mp::sme2::pack_rows_u16(w_tmp.data(), H, K, We_pack.data());
+            if (need_neon_fallback) {
+                We_T_16.resize(static_cast<size_t>(K) * H);
+                mp::sme2::transpose_rm_u16(w_tmp.data(), H, K, We_T_16.data());
+            }
 
-            mp::sme2::f32_to_f16_bits(w + j.fp.w_blk_off, w_tmp.data(), static_cast<size_t>(H) * H);
+            Wb_16.resize(static_cast<size_t>(H) * H);
+            mp::sme2::f32_to_f16_bits(w + j.fp.w_blk_off, Wb_16.data(), static_cast<size_t>(H) * H);
             Wb_pack.resize(mp::sme2::packed_u16_size(H, H));
             Wbt_pack.resize(mp::sme2::packed_u16_size(H, H));
-            mp::sme2::pack_rows_u16(w_tmp.data(), H, H, Wb_pack.data());
-            mp::sme2::pack_transposed_u16(w_tmp.data(), H, H, Wbt_pack.data());
+            mp::sme2::pack_rows_u16(Wb_16.data(), H, H, Wb_pack.data());
+            mp::sme2::pack_transposed_u16(Wb_16.data(), H, H, Wbt_pack.data());
+            if (need_neon_fallback) {
+                Wb_T_16.resize(static_cast<size_t>(H) * H);
+                mp::sme2::transpose_rm_u16(Wb_16.data(), H, H, Wb_T_16.data());
+            }
         } else {
             auto load_f16_rounded = [](std::vector<float>& dst, const float* src, size_t n) {
                 dst.resize(n);
@@ -550,6 +558,85 @@ void apply_vtrace_ret(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32
     }
 }
 
+// Fused register-pinned NEON head forward + bias for H=64, O1 <= 9 (eliminates cblas_sgemm + add_head_bias pass).
+void heads_fwd_bias_h64_neon(const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
+    const uint32_t O1 = k.O1;
+    const float* __restrict H1 = ts.H1.data();
+    float* __restrict HT       = ts.HT.data();
+    for (uint32_t a = 0; a < O1; ++a) {
+        const float* __restrict wa = k.Wh.data() + static_cast<size_t>(a) * 64u;
+        const float ba = k.bh[a];
+        float32x4_t w[16];
+        for (uint32_t q = 0; q < 16u; ++q) w[q] = vld1q_f32(wa + q * 4u);
+        float* __restrict dst = HT + static_cast<size_t>(a) * R4;
+        uint32_t r = 0;
+        for (; r + 4u <= R; r += 4u) {
+            float out[4];
+            for (uint32_t s = 0; s < 4u; ++s) {
+                const float* __restrict x = H1 + static_cast<size_t>(r + s) * 64u;
+                float32x4_t s0 = vmulq_f32(vld1q_f32(x +  0u), w[0]);
+                float32x4_t s1 = vmulq_f32(vld1q_f32(x +  4u), w[1]);
+                float32x4_t s2 = vmulq_f32(vld1q_f32(x +  8u), w[2]);
+                float32x4_t s3 = vmulq_f32(vld1q_f32(x + 12u), w[3]);
+                for (uint32_t q = 4u; q < 16u; q += 4u) {
+                    s0 = vfmaq_f32(s0, vld1q_f32(x + (q + 0u) * 4u), w[q + 0u]);
+                    s1 = vfmaq_f32(s1, vld1q_f32(x + (q + 1u) * 4u), w[q + 1u]);
+                    s2 = vfmaq_f32(s2, vld1q_f32(x + (q + 2u) * 4u), w[q + 2u]);
+                    s3 = vfmaq_f32(s3, vld1q_f32(x + (q + 3u) * 4u), w[q + 3u]);
+                }
+                out[s] = vaddvq_f32(vaddq_f32(vaddq_f32(s0, s1), vaddq_f32(s2, s3))) + ba;
+            }
+            vst1q_f32(dst + r, vld1q_f32(out));
+        }
+        for (; r < R; ++r) {
+            const float* __restrict x = H1 + static_cast<size_t>(r) * 64u;
+            float32x4_t acc = vdupq_n_f32(0.0f);
+            for (uint32_t q = 0; q < 16u; ++q) acc = vfmaq_f32(acc, vld1q_f32(x + q * 4u), w[q]);
+            dst[r] = vaddvq_f32(acc) + ba;
+        }
+        for (; r < R4; ++r) dst[r] = 0.0f;
+    }
+}
+
+// Fused register-pinned NEON head backward (dWh + dbh + dX -> G) in ONE pass over H1 for H=64, O1 <= 9.
+void heads_bwd_all_h64_neon(const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
+    const uint32_t O1          = k.O1;
+    const float* __restrict H1 = ts.H1.data();
+    const float* __restrict dH = ts.dHT.data();
+    float* __restrict G        = ts.G.data();
+
+    // 1. dX (G [R, 64] = dHT^T @ Wh) + dbh [O1]
+    for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(dH + static_cast<size_t>(a) * R4, R);
+
+    for (uint32_t r = 0; r < R; ++r) {
+        float* __restrict gr = G + static_cast<size_t>(r) * 64u;
+        const float d0 = dH[r];
+        const float* __restrict w0 = k.Wh.data();
+        float32x4_t g[16];
+        for (uint32_t q = 0; q < 16u; ++q) g[q] = vmulq_n_f32(vld1q_f32(w0 + q * 4u), d0);
+        for (uint32_t a = 1u; a < O1; ++a) {
+            const float da = dH[static_cast<size_t>(a) * R4 + r];
+            const float* __restrict wa = k.Wh.data() + static_cast<size_t>(a) * 64u;
+            for (uint32_t q = 0; q < 16u; ++q) g[q] = vfmaq_n_f32(g[q], vld1q_f32(wa + q * 4u), da);
+        }
+        for (uint32_t q = 0; q < 16u; ++q) vst1q_f32(gr + q * 4u, g[q]);
+    }
+
+    // 2. dWh [O1, 64] += dHT [O1, R] @ H1 [R, 64]
+    for (uint32_t a = 0; a < O1; ++a) {
+        const float* __restrict da_row = dH + static_cast<size_t>(a) * R4;
+        float* __restrict dw_row       = ts.dWh.data() + static_cast<size_t>(a) * 64u;
+        float32x4_t dw[16];
+        for (uint32_t q = 0; q < 16u; ++q) dw[q] = vld1q_f32(dw_row + q * 4u);
+        for (uint32_t r = 0; r < R; ++r) {
+            const float da = da_row[r];
+            const float* __restrict x = H1 + static_cast<size_t>(r) * 64u;
+            for (uint32_t q = 0; q < 16u; ++q) dw[q] = vfmaq_n_f32(dw[q], vld1q_f32(x + q * 4u), da);
+        }
+        for (uint32_t q = 0; q < 16u; ++q) vst1q_f32(dw_row + q * 4u, dw[q]);
+    }
+}
+
 // Forward, loss and backward for samples [n0, n0 + R) of the job, added to the thread's sums.
 void process_chunk(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t n0, uint32_t R) {
     const uint32_t H = k.H, K = k.K, O = k.O, O1 = k.O1;
@@ -557,11 +644,18 @@ void process_chunk(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t 
     gather(j, k, ts, n0, R, R4);
     // Forward; the head's outputs transposed.
     if (k.use_sme2) {
-        mp::sme2::pack_rows_u16(ts.X16.data(), R, K, ts.Apack.data());
-        mp::sme2::gemm_nt_packed_f16(R, H, K, ts.Apack.data(), k.We_pack.data(), false, ts.H0.data());
-        bias_silu(ts.H0.data(), ts.H0_16.data(), ts.D0.data(), k.be.data(), R, H);
-        mp::sme2::pack_rows_u16(ts.H0_16.data(), R, H, ts.Apack.data());
-        mp::sme2::gemm_nt_packed_f16(R, H, H, ts.Apack.data(), k.Wb_pack.data(), false, ts.H1.data());
+        mp::sme2::Sme2Ticket tk;
+        if (tk.held) {
+            mp::sme2::pack_rows_u16(ts.X16.data(), R, K, ts.Apack.data());
+            mp::sme2::gemm_nt_packed_f16(R, H, K, ts.Apack.data(), k.We_pack.data(), false, ts.H0.data());
+            bias_silu(ts.H0.data(), ts.H0_16.data(), ts.D0.data(), k.be.data(), R, H);
+            mp::sme2::pack_rows_u16(ts.H0_16.data(), R, H, ts.Apack.data());
+            mp::sme2::gemm_nt_packed_f16(R, H, H, ts.Apack.data(), k.Wb_pack.data(), false, ts.H1.data());
+        } else {
+            mp::sme2::neon_gemm_nn_f16(R, H, K, ts.X16.data(), k.We_T_16.data(), false, ts.H0.data());
+            bias_silu(ts.H0.data(), ts.H0_16.data(), ts.D0.data(), k.be.data(), R, H);
+            mp::sme2::neon_gemm_nn_f16(R, H, H, ts.H0_16.data(), k.Wb_T_16.data(), false, ts.H1.data());
+        }
         bias_silu(ts.H1.data(), nullptr, ts.D1.data(), k.bb.data(), R, H);
     } else {
         gemm(false, true, R, H, K, ts.X.data(), K, k.We.data(), K, 0.0f, ts.H0.data(), H);
@@ -569,8 +663,12 @@ void process_chunk(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t 
         gemm(false, true, R, H, H, ts.H0.data(), H, k.Wb.data(), H, 0.0f, ts.H1.data(), H);
         bias_silu(ts.H1.data(), nullptr, ts.D1.data(), k.bb.data(), R, H);
     }
-    gemm(false, true, O1, R, H, k.Wh.data(), H, ts.H1.data(), H, 0.0f, ts.HT.data(), R4);
-    add_head_bias(k, ts, R, R4);
+    if (H == 64u && O1 <= 9u && R <= 640u) {
+        heads_fwd_bias_h64_neon(k, ts, R, R4);
+    } else {
+        gemm(false, true, O1, R, H, k.Wh.data(), H, ts.H1.data(), H, 0.0f, ts.HT.data(), R4);
+        add_head_bias(k, ts, R, R4);
+    }
     // Loss: d(loss)/d(head outputs) per sample (policy loss first so --vtrace-lag reuses pi/mu ratios at zero cost).
     if (mp_is_continuous(j.pp.action_type)) {
         float mu[16], d[16];
@@ -590,16 +688,28 @@ void process_chunk(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t 
     if (j.vtrace_lag != 0u) apply_vtrace_ret(j, k, ts, R, R4);
     value_loss(j, k, ts, R, R4);
     // Backward: heads, then the block, then the encoder.
-    gemm(false, false, O1, H, R, ts.dHT.data(), R4, ts.H1.data(), H, 1.0f, ts.dWh.data(), H);
-    for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(ts.dHT.data() + static_cast<size_t>(a) * R4, R);
-    gemm(true, false, R, H, O1, ts.dHT.data(), R4, k.Wh.data(), H, 0.0f, ts.G.data(), H);
+    if (H == 64u && O1 <= 9u && R <= 640u) {
+        heads_bwd_all_h64_neon(k, ts, R, R4);
+    } else {
+        gemm(false, false, O1, H, R, ts.dHT.data(), R4, ts.H1.data(), H, 1.0f, ts.dWh.data(), H);
+        for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(ts.dHT.data() + static_cast<size_t>(a) * R4, R);
+        gemm(true, false, R, H, O1, ts.dHT.data(), R4, k.Wh.data(), H, 0.0f, ts.G.data(), H);
+    }
     if (k.use_sme2) {
         mul_colsum(ts.G.data(), ts.G16.data(), ts.D1.data(), ts.dbb.data(), R, H);
-        mp::sme2::gemm_tn_acc_f16(R, H, H, ts.G16.data(), ts.H0_16.data(), ts.dWb.data());
-        mp::sme2::pack_rows_u16(ts.G16.data(), R, H, ts.Apack.data());
-        mp::sme2::gemm_nt_packed_f16(R, H, H, ts.Apack.data(), k.Wbt_pack.data(), false, ts.G2.data());
-        mul_colsum(ts.G2.data(), ts.G2_16.data(), ts.D0.data(), ts.dbe.data(), R, H);
-        mp::sme2::gemm_tn_acc_f16(R, H, K, ts.G2_16.data(), ts.X16.data(), ts.dWe.data());
+        mp::sme2::Sme2Ticket tk;
+        if (tk.held) {
+            mp::sme2::gemm_tn_acc_f16(R, H, H, ts.G16.data(), ts.H0_16.data(), ts.dWb.data());
+            mp::sme2::pack_rows_u16(ts.G16.data(), R, H, ts.Apack.data());
+            mp::sme2::gemm_nt_packed_f16(R, H, H, ts.Apack.data(), k.Wbt_pack.data(), false, ts.G2.data());
+            mul_colsum(ts.G2.data(), ts.G2_16.data(), ts.D0.data(), ts.dbe.data(), R, H);
+            mp::sme2::gemm_tn_acc_f16(R, H, K, ts.G2_16.data(), ts.X16.data(), ts.dWe.data());
+        } else {
+            mp::sme2::neon_gemm_tn_acc_f16(R, H, H, ts.G16.data(), ts.H0_16.data(), ts.dWb.data());
+            mp::sme2::neon_gemm_nn_f16(R, H, H, ts.G16.data(), k.Wb_16.data(), false, ts.G2.data());
+            mul_colsum(ts.G2.data(), ts.G2_16.data(), ts.D0.data(), ts.dbe.data(), R, H);
+            mp::sme2::neon_gemm_tn_acc_f16(R, H, K, ts.G2_16.data(), ts.X16.data(), ts.dWe.data());
+        }
     } else {
         mul_colsum(ts.G.data(), nullptr, ts.D1.data(), ts.dbb.data(), R, H);
         gemm(true, false, H, H, R, ts.G.data(), H, ts.H0.data(), H, 1.0f, ts.dWb.data(), H);

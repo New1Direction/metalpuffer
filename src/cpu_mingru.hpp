@@ -65,8 +65,9 @@ struct CpuMinGruJob {
     uint32_t        b_act_off     = 0;
     uint32_t        w_crt_off     = 0;
     uint32_t        b_crt_off     = 0;
-    PpoLossParams   pp{};
-    float*          partial       = nullptr;  // [padded_params + 8]: unscaled grad sums + 5 metric sums
+    PpoLossParams       pp{};
+    const PpoMetricsBuf* metrics  = nullptr;  // supplies adv_mean & adv_inv_std when pp.normalize_adv != 0
+    float*              partial   = nullptr;  // [padded_params + 8]: unscaled grad sums + 5 metric sums
 };
 
 class CpuMinGru {

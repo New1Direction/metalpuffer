@@ -1449,6 +1449,7 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
             spec.use_symlog      = c.use_symlog;
             spec.use_action_mask = use_mask;
             spec.lane_loss       = flash_lane_loss(as);
+            spec.use_w_trans     = (net_fl.w_enc_t_f16_off != 0u);
             pso_spec = flash_ppo_h64_specialized(ctx, spec);
             if (!pso_spec) {
                 std::printf("  FLASHPPO SRAM PARITY [%s spec]: specialized pipeline unavailable | FAIL\n", c.label);
@@ -1557,6 +1558,8 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
             fp.w_crt_off     = static_cast<uint32_t>(net_fl.W_critic.offset_bytes        >> 2u);
             fp.b_crt_off     = static_cast<uint32_t>(net_fl.b_critic.offset_bytes        >> 2u);
             fp.log_std_off   = static_cast<uint32_t>(net_fl.log_std.offset_bytes         >> 2u);
+            fp.w_enc_t_off   = net_fl.w_enc_t_f16_off;
+            fp.w_blk_t_off   = net_fl.w_blk_t_f16_off;
 
         @autoreleasepool {
             id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];

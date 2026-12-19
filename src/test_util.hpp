@@ -79,5 +79,6 @@ bool test_flash_reduce_norm(const MetalCtx& ctx);
 bool test_flash_mingru_fwd_gae(const MetalCtx& ctx);
 bool test_tensor_core_cnn_and_flash_entity(const MetalCtx& ctx);
 bool test_vtrace_and_rmsnorm(const MetalCtx& ctx);
+bool test_round4_flash_zero_gather(const MetalCtx& ctx);
 
 }  // namespace mp

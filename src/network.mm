@@ -328,6 +328,57 @@ static inline void dispatch_sgm_dw_db_32x128(
     }
 }
 
+static inline void dispatch_sgm_dw_db_32x128_gather(
+    id<MTLComputeCommandEncoder> enc,
+    id<MTLComputePipelineState> pso_dw_db_gather,
+    id<MTLComputePipelineState> pso_dw_red,
+    const Tensor& dY,
+    id<MTLBuffer> x_src_buf, size_t x_src_off,
+    id<MTLBuffer> perm_buf, size_t perm_off,
+    const Tensor& dW,
+    const Tensor& db,
+    const Tensor& dw_part,
+    const Tensor& db_part,
+    uint32_t M, uint32_t N, uint32_t K, uint32_t dy_stride,
+    uint32_t write_db, float scale,
+    uint32_t MB, uint32_t src_envs, bool contiguous
+) {
+    const uint32_t gx       = (N + 127u) / 128u;
+    const uint32_t gy       = (M + 31u) / 32u;
+    const uint32_t base_tgs = std::max(1u, gx * gy);
+    const uint32_t k_tiles  = std::max(1u, (K + 31u) / 32u);
+    const uint32_t max_sk_w = static_cast<uint32_t>(dw_part.numel / std::max<size_t>(1u, static_cast<size_t>(M) * N));
+    const uint32_t max_sk_b = (write_db && M > 0u) ? static_cast<uint32_t>(db_part.numel / M) : 128u;
+    const uint32_t want_sk  = (64u + base_tgs - 1u) / base_tgs;
+    uint32_t split_k        = std::min({64u, k_tiles, max_sk_w, max_sk_b, want_sk});
+    if (split_k == 0u) split_k = 1u;
+
+    SgmDwGatherParams gp{M, N, K, dy_stride, split_k, write_db, scale, MB, src_envs, contiguous ? 1u : 0u};
+    [enc setBuffer:dY.buf    offset:dY.offset_bytes atIndex:0];
+    [enc setBuffer:x_src_buf offset:x_src_off       atIndex:1];
+    if (split_k == 1u) {
+        [enc setBuffer:dW.buf   offset:dW.offset_bytes atIndex:2];
+        [enc setBuffer:db.buf   offset:db.offset_bytes atIndex:3];
+        [enc setBytes:&gp length:sizeof(gp) atIndex:4];
+        [enc setBuffer:perm_buf offset:perm_off        atIndex:5];
+        dispatch_groups_3d(enc, pso_dw_db_gather, gx, gy, 1u, 256u);
+    } else {
+        [enc setBuffer:dw_part.buf offset:dw_part.offset_bytes atIndex:2];
+        [enc setBuffer:db_part.buf offset:db_part.offset_bytes atIndex:3];
+        [enc setBytes:&gp length:sizeof(gp) atIndex:4];
+        [enc setBuffer:perm_buf offset:perm_off                atIndex:5];
+        dispatch_groups_3d(enc, pso_dw_db_gather, gx, gy, split_k, 256u);
+
+        SgmDwParams sp{M, N, K, dy_stride, split_k, write_db, scale, 0u};
+        [enc setBuffer:dw_part.buf offset:dw_part.offset_bytes atIndex:0];
+        [enc setBuffer:db_part.buf offset:db_part.offset_bytes atIndex:1];
+        [enc setBuffer:dW.buf      offset:dW.offset_bytes      atIndex:2];
+        [enc setBuffer:db.buf      offset:db.offset_bytes      atIndex:3];
+        [enc setBytes:&sp length:sizeof(sp) atIndex:4];
+        dispatch_1d(enc, pso_dw_red, M * N + (write_db ? M : 0u), 256u);
+    }
+}
+
 static inline void dispatch_heads_train_fwd(
     id<MTLComputeCommandEncoder> enc,
     id<MTLComputePipelineState> pso,
@@ -458,9 +509,19 @@ void PufferNet::init(
     opt_v_arena.finalize(ctx.device,   "opt_v",        private_arenas);
 
     weights_f16_arena.reset();
+    w_enc_t_f16_off = 0u;
+    w_blk_t_f16_off = 0u;
     if (use_fp16) {
         Tensor dummy_f16;
-        weights_f16_arena.reg_bytes(dummy_f16, weights_arena.total_bytes / 2u);
+        size_t f16_bytes = weights_arena.total_bytes / 2u;
+        if (is_mlp() && num_layers == 1u && hidden_size == 64u && !conv.enabled() && !entity.enabled() && enc_in_pad <= 64u) {
+            const uint32_t base_h = static_cast<uint32_t>(weights_arena.total_bytes / sizeof(float));
+            const uint32_t k8     = (enc_in_pad + 7u) & ~7u;
+            w_enc_t_f16_off = base_h;
+            w_blk_t_f16_off = base_h + k8 * 64u;
+            f16_bytes       = static_cast<size_t>(w_blk_t_f16_off + 4096u) * sizeof(uint16_t);
+        }
+        weights_f16_arena.reg_bytes(dummy_f16, f16_bytes);
         weights_f16_arena.finalize(ctx.device, "weights_fp16", private_arenas);
     }
 
@@ -663,7 +724,8 @@ void PufferNet::init(
     }
 
     // 3. Cache PSOs
-    pso_cast_f32_to_f16    = ctx.pso("cast_f32_to_f16");
+    pso_cast_f32_to_f16       = ctx.pso("cast_f32_to_f16");
+    pso_cast_f32_to_f16_trans = ctx.pso("cast_f32_to_f16_trans");
     pso_cast_obs           = ctx.pso("cast_obs_f32_to_f16_pad");
     pso_norm_obs_f16       = ctx.pso("norm_obs_f16_to_f16");
     pso_norm_obs_f32       = ctx.pso("norm_obs_f32_to_f32");
@@ -724,14 +786,17 @@ void PufferNet::init(
     pso_mingru_fused_sample = ctx.pso("mingru_fused_rollout_sample_h32_f16");
     pso_mingru_fused_fwd    = ctx.pso("mingru_fused_train_fwd_h32_f16");
     pso_mingru_fused_bwd    = ctx.pso("mingru_fused_train_bwd_h32_f16");
-    pso_mingru_fast_fwd       = ctx.pso("mingru_fast_train_fwd_h32_f16");
-    pso_mingru_fast_bwd_all   = ctx.pso("mingru_flash_bwd_all_h32_f16");
-    pso_mingru_bwd_red_all    = ctx.pso("mingru_bwd_reduce_all");
+    pso_mingru_fast_fwd          = ctx.pso("mingru_fast_train_fwd_h32_f16");
+    pso_mingru_flash_fwd_heads   = ctx.pso("mingru_flash_fwd_heads_h32_f16");
+    pso_mingru_fast_bwd_all      = ctx.pso("mingru_flash_bwd_all_h32_f16");
+    pso_mingru_fast_bwd_all_512  = ctx.pso("mingru_flash_bwd_all_512_h32_f16");
+    pso_mingru_bwd_red_all       = ctx.pso("mingru_bwd_reduce_all");
     pso_mingru_heads_loss_bwd    = ctx.pso("mingru_heads_ppo_loss_bwd_h32_f16");
     pso_mingru_heads_finalize    = ctx.pso("mingru_heads_ppo_finalize");
     pso_mingru_heads_loss_bwd_hl = ctx.pso("mingru_heads_ppo_loss_bwd_hl_h32_f16");
     pso_mingru_heads_finalize_hl = ctx.pso("mingru_heads_ppo_finalize_hl");
     pso_sgm_dw_db_32x128         = ctx.pso("sgm_32x128_dw_db_f16");
+    pso_sgm_dw_db_32x128_gather  = ctx.pso("sgm_32x128_dw_db_gather_f16");
 
     // 4. Orthogonal weight init + FP16 shadow sync
     init_weights_orthogonal(seed);
@@ -1163,6 +1228,21 @@ bool PufferNet::muon_matrices(MuonScope scope, std::vector<MuonMat>* out) const 
 void PufferNet::encode_sync_weights_to_fp16(id<MTLComputeCommandEncoder> enc) const {
     if (!use_fp16) return;
     uint32_t cnt = padded_param_count();
+    if (w_enc_t_f16_off != 0u && !use_bf16 && pso_cast_f32_to_f16_trans != nil) {
+        const FlashTransParams tp{
+            cnt,
+            static_cast<uint32_t>(W_enc.offset_bytes >> 2u),
+            enc_in_pad,
+            static_cast<uint32_t>(layers[0].W_blk.offset_bytes >> 2u),
+            w_enc_t_f16_off,
+            w_blk_t_f16_off
+        };
+        [enc setBuffer:weights_arena.buf     offset:0 atIndex:0];
+        [enc setBuffer:weights_f16_arena.buf offset:0 atIndex:1];
+        [enc setBytes:&tp length:sizeof(tp) atIndex:2];
+        dispatch_1d(enc, pso_cast_f32_to_f16_trans, std::max(cnt, 512u), 256u);
+        return;
+    }
     [enc setBuffer:weights_arena.buf     offset:0 atIndex:0];
     [enc setBuffer:weights_f16_arena.buf offset:0 atIndex:1];
     [enc setBytes:&cnt length:sizeof(cnt) atIndex:2];
@@ -1183,13 +1263,18 @@ void PufferNet::sync_weights_to_fp16(const MetalCtx& ctx) const {
 
 bool PufferNet::enable_bf16(const MetalCtx& ctx) {
     if (!use_fp16 || !ctx.lib_bf16) return false;
-    use_bf16                  = true;
-    pso_cast_f32_to_f16       = ctx.pso("cast_f32_to_bf16");
-    pso_mingru_fused_sample   = ctx.pso("mingru_fused_rollout_sample_h32_bf16");
-    pso_mingru_fast_fwd       = ctx.pso("mingru_fast_train_fwd_h32_bf16");
-    pso_mingru_fast_bwd_all   = ctx.pso("mingru_flash_bwd_all_h32_bf16");
-    pso_mingru_heads_loss_bwd = ctx.pso("mingru_heads_ppo_loss_bwd_h32_bf16");
-    pso_sgm_dw_db_32x128      = ctx.pso("sgm_32x128_dw_db_bf16");
+    use_bf16                    = true;
+    w_enc_t_f16_off             = 0u;
+    w_blk_t_f16_off             = 0u;
+    pso_cast_f32_to_f16         = ctx.pso("cast_f32_to_bf16");
+    pso_mingru_fused_sample     = ctx.pso("mingru_fused_rollout_sample_h32_bf16");
+    pso_mingru_fast_fwd         = ctx.pso("mingru_fast_train_fwd_h32_bf16");
+    pso_mingru_flash_fwd_heads  = nil;
+    pso_mingru_fast_bwd_all     = ctx.pso("mingru_flash_bwd_all_h32_bf16");
+    pso_mingru_fast_bwd_all_512 = nil;
+    pso_mingru_heads_loss_bwd   = ctx.pso("mingru_heads_ppo_loss_bwd_h32_bf16");
+    pso_sgm_dw_db_32x128        = ctx.pso("sgm_32x128_dw_db_bf16");
+    pso_sgm_dw_db_32x128_gather = nil;
     sync_weights_to_fp16(ctx);
     return true;
 }
@@ -2219,6 +2304,114 @@ void PufferNet::encode_fast_train_fwd(id<MTLComputeCommandEncoder> enc, const Te
     ++fused_dispatches;
 }
 
+void PufferNet::encode_flash_fwd_heads_ppo(
+    id<MTLComputeCommandEncoder> enc,
+    const Tensor& sl_dones,
+    const Tensor& sl_rewards,
+    const Tensor& sl_h0,
+    const Tensor& sl_actions,
+    const Tensor& sl_logprobs,
+    const Tensor& sl_values,
+    const Tensor& sl_masks,
+    const Tensor& sl_adv,
+    const Tensor& sl_ret,
+    id<MTLBuffer> metrics_buf,
+    size_t metrics_off,
+    const PpoLossParams& pp,
+    bool gae_recompute,
+    bool clamp_rewards,
+    float gamma,
+    float gae_lambda
+) const {
+    const auto halves = [](const Tensor& t) { return static_cast<uint32_t>(t.offset_bytes / sizeof(uint16_t)); };
+    const uint32_t cur_MB        = cur_train_mb();
+    const uint32_t seqs_per_tile = 64u / train_T;
+    const uint32_t total_tiles   = (cur_MB + seqs_per_tile - 1u) / seqs_per_tile;
+    const uint32_t groups        = std::min(80u, std::max(1u, total_tiles));
+    const ZeroGatherSource& zg   = fused_zero_gather;
+    const bool has_zg            = zg.obs != nil;
+
+    FusedTrainFwdParams fp{};
+    fp.MB              = cur_MB;
+    fp.T               = train_T;
+    fp.K               = enc_in_pad;
+    fp.num_layers      = num_layers;
+    fp.w_enc_off       = static_cast<uint32_t>(W_enc.offset_bytes >> 2u);
+    fp.b_enc_off       = static_cast<uint32_t>(b_enc.offset_bytes >> 2u);
+    fp.obs_off         = halves(t_obs);
+    fp.enc_u_off       = halves(t_enc_u);
+    fp.store_gates     = 1u;
+    fp.do_critic       = 1u;
+    fp.tile_top_x      = 1u;
+    fp.w_crt_off       = static_cast<uint32_t>(W_critic.offset_bytes >> 2u);
+    fp.b_crt_off       = static_cast<uint32_t>(b_critic.offset_bytes >> 2u);
+    fp.hl_gauss        = 0u;
+    fp.gather          = has_zg ? 1u : 0u;
+    fp.src_envs        = zg.src_envs;
+    fp.do_gae          = gae_recompute ? 1u : 0u;
+    fp.gae_contiguous  = zg.contiguous ? 1u : 0u;
+    fp.clamp_rewards   = clamp_rewards ? 1u : 0u;
+    fp.gamma           = gamma;
+    fp.gae_lambda      = gae_lambda;
+    fp.rms_norm        = rms_norm ? 1u : 0u;
+    fp.skip_obs_write  = (has_zg && pso_sgm_dw_db_32x128_gather != nil && (enc_in_pad & 3u) == 0u) ? 1u : 0u;
+    fp.perm_dones_h0   = 1u;
+    fp.h0_src_stride   = zg.src_envs * hidden_size;
+    fp.fuse_heads_loss = 1u;
+    fp.d_cur_off       = halves((num_layers > 0u) ? t_d_cur : t_d_enc_u);
+    fp.w_act_off       = static_cast<uint32_t>(W_actor.offset_bytes >> 2u);
+    fp.b_act_off       = static_cast<uint32_t>(b_actor.offset_bytes >> 2u);
+    fp.heads_groups    = groups;
+    for (uint32_t l = 0; l <= num_layers; ++l) fp.x_off[l] = halves(t_layer_in[l]);
+    for (uint32_t l = 0; l < num_layers; ++l) {
+        fp.w_blk_off[l] = static_cast<uint32_t>(layers[l].W_blk.offset_bytes >> 2u);
+        fp.b_blk_off[l] = static_cast<uint32_t>(layers[l].b_blk.offset_bytes >> 2u);
+        fp.proj_off[l]  = halves(t_blk_proj[l]);
+        fp.mg_off[l]    = halves(t_mg_out[l]);
+        fp.h0_off[l]    = halves(t_h0_all) + l * cur_MB * hidden_size;
+    }
+
+    id<MTLBuffer> perm_buf = (zg.perm != nil) ? zg.perm : t_obs.buf;
+    const size_t  perm_off = (zg.perm != nil) ? zg.perm_offset : 0u;
+
+    [enc setBuffer:t_obs.buf                 offset:0                         atIndex:0];
+    [enc setBuffer:weights_f16_arena.buf     offset:0                         atIndex:1];
+    [enc setBuffer:weights_arena.buf         offset:0                         atIndex:2];
+    [enc setBuffer:sl_dones.buf              offset:sl_dones.offset_bytes     atIndex:3];
+    [enc setBytes:&fp length:sizeof(fp)      atIndex:4];
+    [enc setBuffer:(has_zg ? zg.obs : t_obs.buf) offset:(has_zg ? zg.obs_offset : 0u) atIndex:5];
+    [enc setBuffer:perm_buf                  offset:perm_off                  atIndex:6];
+    [enc setBuffer:sl_rewards.buf            offset:sl_rewards.offset_bytes   atIndex:7];
+    [enc setBuffer:sl_h0.buf                 offset:sl_h0.offset_bytes        atIndex:8];
+    [enc setBuffer:sl_actions.buf            offset:sl_actions.offset_bytes   atIndex:9];
+    [enc setBuffer:sl_logprobs.buf           offset:sl_logprobs.offset_bytes  atIndex:10];
+    [enc setBuffer:sl_values.buf             offset:sl_values.offset_bytes    atIndex:11];
+    [enc setBuffer:sl_masks.buf              offset:sl_masks.offset_bytes     atIndex:12];
+    [enc setBuffer:t_dw_partials.buf         offset:t_dw_partials.offset_bytes atIndex:13];
+    [enc setBytes:&pp length:sizeof(pp)      atIndex:14];
+    [enc setBuffer:sl_adv.buf                offset:sl_adv.offset_bytes       atIndex:15];
+    [enc setBuffer:sl_ret.buf                offset:sl_ret.offset_bytes       atIndex:16];
+    [enc setBuffer:metrics_buf               offset:metrics_off               atIndex:17];
+    dispatch_groups(enc, pso_mingru_flash_fwd_heads, groups, 256u);
+
+    FusedHeadsPpoParams fhp{};
+    fhp.MB         = cur_MB;
+    fhp.T          = train_T;
+    fhp.groups     = groups;
+    fhp.dw_act_off = static_cast<uint32_t>(dW_actor.offset_bytes  >> 2u);
+    fhp.db_act_off = static_cast<uint32_t>(db_actor.offset_bytes  >> 2u);
+    fhp.dw_crt_off = static_cast<uint32_t>(dW_critic.offset_bytes >> 2u);
+    fhp.db_crt_off = static_cast<uint32_t>(db_critic.offset_bytes >> 2u);
+    fhp.db_scale   = use_fp16 ? (1.0f / static_cast<float>(eff_train_n())) : 1.0f;
+    [enc setBuffer:t_dw_partials.buf offset:t_dw_partials.offset_bytes atIndex:0];
+    [enc setBuffer:grads_arena.buf   offset:0                          atIndex:1];
+    [enc setBuffer:metrics_buf       offset:metrics_off                atIndex:2];
+    [enc setBytes:&fhp length:sizeof(fhp) atIndex:3];
+    [enc setBytes:&pp  length:sizeof(pp)  atIndex:4];
+    dispatch_groups(enc, pso_mingru_heads_finalize, 1u, 256u);
+    ++fused_dispatches;
+}
+
 void PufferNet::encode_fast_train_bwd_all(id<MTLComputeCommandEncoder> enc, const Tensor& mb_dones, float scale,
                                           bool /*gates_stored*/, bool dy_tiled) const {
     constexpr uint32_t kMaxPartials = 128u;
@@ -2229,20 +2422,31 @@ void PufferNet::encode_fast_train_bwd_all(id<MTLComputeCommandEncoder> enc, cons
     const uint32_t h0_base       = halves(t_h0_all);
     const uint32_t seqs_per_tile = kRowsPerTile / train_T;
     const uint32_t tiles         = (cur_MB + seqs_per_tile - 1u) / seqs_per_tile;
-    const uint32_t groups        = std::min(kMaxPartials, std::max(1u, tiles));
+    const ZeroGatherSource& zg   = fused_zero_gather;
+    const bool     want_512      = (zg.dones != nil) || (std::getenv("MP_BWD_512") != nullptr);
+    const bool     use_512       = want_512 && !use_bf16 && num_layers >= 1u && num_layers <= 4u &&
+                                   pso_mingru_fast_bwd_all_512 != nil &&
+                                   pso_mingru_fast_bwd_all_512.maxTotalThreadsPerThreadgroup >= 512u;
+    const uint32_t groups        = use_512 ? std::min(20u, std::max(1u, (tiles + 1u) / 2u))
+                                           : std::min(kMaxPartials, std::max(1u, tiles));
+    const bool     perm_dh       = use_512 && (zg.dones != nil);
 
     FusedFlashBwdAllParams fp{};
-    fp.MB            = cur_MB;
-    fp.T             = train_T;
-    fp.num_layers    = num_layers;
-    fp.groups        = groups;
-    fp.tiles         = tiles;
-    fp.dy_time_major = dy_tiled ? 0u : 1u;
-    fp.dy_off        = halves(t_d_cur);
-    fp.enc_u_off     = halves(t_enc_u);
-    fp.out_off       = halves(t_d_enc_u);
-    fp.b_enc_off     = static_cast<uint32_t>(b_enc.offset_bytes >> 2u);
-    fp.rms_norm      = rms_norm ? 1u : 0u;
+    fp.MB             = cur_MB;
+    fp.T              = train_T;
+    fp.num_layers     = num_layers;
+    fp.groups         = groups;
+    fp.tiles          = tiles;
+    fp.dy_time_major  = dy_tiled ? 0u : 1u;
+    fp.dy_off         = halves(t_d_cur);
+    fp.enc_u_off      = halves(t_enc_u);
+    fp.out_off        = halves(t_d_enc_u);
+    fp.b_enc_off      = static_cast<uint32_t>(b_enc.offset_bytes >> 2u);
+    fp.rms_norm       = rms_norm ? 1u : 0u;
+    fp.perm_dones_h0  = perm_dh ? 1u : 0u;
+    fp.src_envs       = zg.src_envs;
+    fp.h0_src_stride  = zg.src_envs * H;
+    fp.gae_contiguous = zg.contiguous ? 1u : 0u;
     for (uint32_t l = 0; l < num_layers; ++l) {
         fp.w_blk_off[l] = static_cast<uint32_t>(layers[l].W_blk.offset_bytes >> 2u);
         fp.x_off[l]     = halves(t_layer_in[l]);
@@ -2253,12 +2457,22 @@ void PufferNet::encode_fast_train_bwd_all(id<MTLComputeCommandEncoder> enc, cons
     [enc setBuffer:t_obs.buf              offset:0                             atIndex:0];
     [enc setBuffer:weights_f16_arena.buf  offset:0                             atIndex:1];
     [enc setBuffer:weights_arena.buf      offset:0                             atIndex:2];
-    [enc setBuffer:mb_dones.buf           offset:mb_dones.offset_bytes         atIndex:3];
+    [enc setBuffer:(perm_dh ? zg.dones : mb_dones.buf) offset:(perm_dh ? zg.dones_offset : mb_dones.offset_bytes) atIndex:3];
     [enc setBytes:&fp length:sizeof(fp)   atIndex:4];
     [enc setBuffer:t_d_h0_all.buf         offset:t_d_h0_all.offset_bytes       atIndex:5];
     [enc setBuffer:t_dw_partials.buf      offset:t_dw_partials.offset_bytes    atIndex:6];
     [enc setBuffer:t_db_sk_partials.buf   offset:t_db_sk_partials.offset_bytes atIndex:7];
-    dispatch_groups(enc, pso_mingru_fast_bwd_all, groups, 256u);
+    if (use_512) {
+        id<MTLBuffer> pbuf = (zg.perm != nil) ? zg.perm : t_obs.buf;
+        const size_t  poff = (zg.perm != nil) ? zg.perm_offset : 0u;
+        id<MTLBuffer> hbuf = perm_dh ? zg.h0 : t_obs.buf;
+        const size_t  hoff = perm_dh ? zg.h0_offset : 0u;
+        [enc setBuffer:pbuf offset:poff atIndex:8];
+        [enc setBuffer:hbuf offset:hoff atIndex:9];
+        dispatch_groups(enc, pso_mingru_fast_bwd_all_512, groups, 512u);
+    } else {
+        dispatch_groups(enc, pso_mingru_fast_bwd_all, groups, 256u);
+    }
 
     FusedBwdReduceAllParams rp{};
     rp.num_layers = num_layers;
@@ -3077,7 +3291,17 @@ void PufferNet::encode_train_backward_in_enc(
         // 4. Encoder Backward (t_d_enc_u already has SiLU_bwd applied!)
         prof_begin_or_split(kprof, enc, cmd, "bwd_enc");
         const Tensor& enc_in_t = (conv.enabled() || entity.enabled()) ? t_enc_in : t_obs;
-        if ((fused_train_bwd || fused_scan || fused_heads) && H == 32u && (enc_in_pad & 3u) == 0u) {
+        if (fused_zero_gather.obs != nil && pso_sgm_dw_db_32x128_gather != nil &&
+            !conv.enabled() && !entity.enabled() && H == 32u && (enc_in_pad & 3u) == 0u) {
+            id<MTLBuffer> pbuf = (fused_zero_gather.perm != nil) ? fused_zero_gather.perm : t_obs.buf;
+            const size_t  poff = (fused_zero_gather.perm != nil) ? fused_zero_gather.perm_offset : 0u;
+            dispatch_sgm_dw_db_32x128_gather(
+                enc, pso_sgm_dw_db_32x128_gather, pso_sgm_dw_red,
+                t_d_enc_u, fused_zero_gather.obs, fused_zero_gather.obs_offset, pbuf, poff,
+                dW_enc, db_enc, t_dw_partials, t_db_sk_partials,
+                H, enc_in_pad, N, H, 1u, db_scale,
+                cur_train_mb(), fused_zero_gather.src_envs, fused_zero_gather.contiguous);
+        } else if ((fused_train_bwd || fused_scan || fused_heads) && H == 32u && (enc_in_pad & 3u) == 0u) {
             dispatch_sgm_dw_db_32x128(enc, pso_sgm_dw_db_32x128, pso_sgm_dw_red,
                                       t_d_enc_u, enc_in_t, dW_enc, db_enc,
                                       t_dw_partials, t_db_sk_partials,

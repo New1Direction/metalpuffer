@@ -15,6 +15,7 @@ struct FlashSpec {
     bool     use_symlog      = false;
     bool     use_action_mask = false;
     bool     lane_loss       = false;  // flash_lane_loss(): the loss runs on all 8 lanes of a sample
+    bool     use_w_trans     = false;  // pre-transposed W_enc^T & W_blk^T available -> 15.0 KB 2-TG/core kernel!
 };
 
 // The 8-lane loss covers single-branch discrete actions with at most 8 choices (the kernel's own rule when generic).
@@ -36,6 +37,10 @@ inline id<MTLComputePipelineState> flash_ppo_h64_specialized(const MetalCtx& ctx
         {FLASH_FC_K_OBS, s.obs_dim_pad}, {FLASH_FC_O, s.actor_out_dim}, {FLASH_FC_MB, s.minibatch},
         {FLASH_FC_FLAGS, flash_spec_flags(s)}};
     if (compact) {
+        if (s.use_w_trans) {
+            id<MTLComputePipelineState> pso_2tg = ctx.pso_with_uint_constants("flash_ppo_train_h64_2tg_f16", fcs);
+            if (pso_2tg && pso_2tg.maxTotalThreadsPerThreadgroup >= 256u) return pso_2tg;
+        }
         id<MTLComputePipelineState> fast_pso = ctx.pso_with_uint_constants("flash_ppo_train_h64_fast_f16", fcs);
         if (fast_pso && fast_pso.maxTotalThreadsPerThreadgroup >= 256u) return fast_pso;
     }

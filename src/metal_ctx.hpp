@@ -839,14 +839,16 @@ struct MetalCtx {
             }
         }
 
-        const char* opt_kernels[] = {"muon_step", "adamw_masked_clip_step"};
+        const char* opt_kernels[] = {"muon_step", "adamw_masked_clip_step", "muon_and_adamw_step"};
         const char* fused_kernels[] = {"mingru_fused_rollout_h32_f16", "mingru_fused_rollout_sample_h32_f16",
                                        "mingru_fused_train_fwd_h32_f16", "mingru_fused_train_bwd_h32_f16",
-                                       "mingru_fast_train_fwd_h32_f16", "mingru_fast_train_bwd_layer_h32_f16",
-                                       "mingru_flash_bwd_all_h32_f16",
+                                       "mingru_fast_train_fwd_h32_f16", "mingru_flash_fwd_heads_h32_f16",
+                                       "mingru_fast_train_bwd_layer_h32_f16",
+                                       "mingru_flash_bwd_all_h32_f16", "mingru_flash_bwd_all_512_h32_f16",
                                        "mingru_bwd_reduce_all", "mingru_heads_ppo_loss_bwd_h32_f16",
                                        "mingru_heads_ppo_finalize", "mingru_heads_ppo_loss_bwd_hl_h32_f16",
-                                       "mingru_heads_ppo_finalize_hl", "sgm_32x128_dw_db_f16",
+                                       "mingru_heads_ppo_finalize_hl",
+                                       "sgm_32x128_dw_db_f16", "sgm_32x128_dw_db_gather_f16",
                                        "cpu_mingru_grad_add", "cpu_mingru_grad_add_and_norm"};
         const char* bf16_kernels[] = {"cast_f32_to_bf16", "adamw_fused_clip_step_bf16",
                                       "mingru_fused_rollout_sample_h32_bf16", "mingru_fast_train_fwd_h32_bf16",
@@ -866,7 +868,7 @@ struct MetalCtx {
         };
         const char* nn_kernels[] = {
             "fill_f32",
-            "cast_f32_to_f16", "cast_obs_f32_to_f16_pad",
+            "cast_f32_to_f16", "cast_f32_to_f16_trans", "cast_obs_f32_to_f16_pad",
             "norm_obs_f16_to_f16", "norm_obs_f32_to_f32",
             "obs_rms_update_f16", "obs_rms_update_f32",
             "conv2d_3x3_silu_fwd", "conv2d_3x3_silu_fwd_f16",
@@ -916,7 +918,8 @@ struct MetalCtx {
             "gather_minibatch_scalars", "gather_minibatch_h0", "gather_minibatch_h0_f16",
             "gather_minibatch_masks", "copy_u8",
             "adv_stats_p1", "adv_stats_perm_p1", "adv_stats_p2",
-            "flash_ppo_train_h64_f16", "flash_ppo_train_h64_fast_f16", "flash_ppo_train_h128_f16",
+            "flash_ppo_train_h64_f16", "flash_ppo_train_h64_fast_f16", "flash_ppo_train_h64_2tg_f16",
+            "flash_ppo_train_h128_f16",
             "flash_ppo_reduce", "flash_ppo_reduce_and_norm",
             "rnd_mse_err_and_grad_f16", "rnd_rms_p1", "rnd_rms_p2", "rnd_apply_bonus",
             "td3_actor_explore_f16", "td3_replay_push_f16", "td3_replay_sample_f16",
@@ -925,7 +928,7 @@ struct MetalCtx {
             "ppo_loss_grad_p1", "ppo_loss_grad_p1_f16",
             "bc_loss_grad_p1", "bc_loss_grad_p1_f16",
             "ppo_loss_metrics_finalize",
-            "grad_norm_sq_p1", "adamw_fused_clip_step", "adamw_fused_clip_step_f16",
+            "grad_norm_sq_p1", "adamw_fused_clip_step", "adamw_fused_clip_step_f16", "adamw_fused_clip_step_f16_trans",
         };
 
         auto compile_list = [&](id<MTLLibrary> lib, const char** names, size_t count) -> bool {
@@ -1477,6 +1480,8 @@ struct PufferNet {
     // Static UMA arenas
     Arena weights_arena;
     Arena weights_f16_arena;
+    uint32_t w_enc_t_f16_off = 0;  // half offset in weights_f16_arena for W_enc^T [K8, 64] (H=64, L=1 FlashPPO 2-TG/core)
+    uint32_t w_blk_t_f16_off = 0;  // half offset in weights_f16_arena for W_blk^T [64, 64]
     Arena grads_arena;
     Arena opt_m_arena;
     Arena opt_v_arena;
@@ -1741,7 +1746,8 @@ struct PufferNet {
     MPSMatrix* m_t_d_obs      = nil;
 
     // Cached PSOs
-    id<MTLComputePipelineState> pso_cast_f32_to_f16    = nil;
+    id<MTLComputePipelineState> pso_cast_f32_to_f16       = nil;
+    id<MTLComputePipelineState> pso_cast_f32_to_f16_trans = nil;
     id<MTLComputePipelineState> pso_cast_obs           = nil;
     id<MTLComputePipelineState> pso_norm_obs_f16       = nil;
     id<MTLComputePipelineState> pso_norm_obs_f32       = nil;
@@ -1805,14 +1811,17 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_mingru_fused_sample = nil;
     id<MTLComputePipelineState> pso_mingru_fused_fwd    = nil;
     id<MTLComputePipelineState> pso_mingru_fused_bwd    = nil;
-    id<MTLComputePipelineState> pso_mingru_fast_fwd       = nil;
-    id<MTLComputePipelineState> pso_mingru_fast_bwd_all   = nil;
-    id<MTLComputePipelineState> pso_mingru_bwd_red_all    = nil;
+    id<MTLComputePipelineState> pso_mingru_fast_fwd          = nil;
+    id<MTLComputePipelineState> pso_mingru_flash_fwd_heads   = nil;
+    id<MTLComputePipelineState> pso_mingru_fast_bwd_all      = nil;
+    id<MTLComputePipelineState> pso_mingru_fast_bwd_all_512  = nil;
+    id<MTLComputePipelineState> pso_mingru_bwd_red_all       = nil;
     id<MTLComputePipelineState> pso_mingru_heads_loss_bwd    = nil;
     id<MTLComputePipelineState> pso_mingru_heads_finalize    = nil;
     id<MTLComputePipelineState> pso_mingru_heads_loss_bwd_hl = nil;
     id<MTLComputePipelineState> pso_mingru_heads_finalize_hl = nil;
     id<MTLComputePipelineState> pso_sgm_dw_db_32x128         = nil;
+    id<MTLComputePipelineState> pso_sgm_dw_db_32x128_gather  = nil;
 
     void init(
         const MetalCtx& ctx,
@@ -1922,6 +1931,40 @@ struct PufferNet {
         float         gae_lambda     = 0.95f;
     };
     GaeSource fused_gae_source;
+
+    struct ZeroGatherSource {
+        id<MTLBuffer> obs          = nil;
+        size_t        obs_offset   = 0;
+        id<MTLBuffer> dones        = nil;
+        size_t        dones_offset = 0;
+        id<MTLBuffer> h0           = nil;
+        size_t        h0_offset    = 0;
+        id<MTLBuffer> perm         = nil;
+        size_t        perm_offset  = 0;
+        uint32_t      src_envs     = 0;
+        bool          contiguous   = false;
+    };
+    ZeroGatherSource fused_zero_gather;
+
+    void encode_flash_fwd_heads_ppo(
+        id<MTLComputeCommandEncoder> enc,
+        const Tensor& sl_dones,
+        const Tensor& sl_rewards,
+        const Tensor& sl_h0,
+        const Tensor& sl_actions,
+        const Tensor& sl_logprobs,
+        const Tensor& sl_values,
+        const Tensor& sl_masks,
+        const Tensor& sl_adv,
+        const Tensor& sl_ret,
+        id<MTLBuffer> metrics_buf,
+        size_t metrics_off,
+        const PpoLossParams& pp,
+        bool gae_recompute,
+        bool clamp_rewards,
+        float gamma,
+        float gae_lambda
+    ) const;
 
     // --fused-train-bwd: each MinGRU + highway layer's backward pass as one dispatch (shaders/fused.metal).
     bool fused_train_bwd = false;

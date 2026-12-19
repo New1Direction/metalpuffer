@@ -4402,4 +4402,408 @@ bool test_vtrace_and_rmsnorm(const MetalCtx& ctx) {
     return report("vtrace_and_rmsnorm", ok, detail);
 }
 
+bool test_round4_flash_zero_gather(const MetalCtx& ctx) {
+    // 1. Zero-gather mingru_flash_fwd_heads_h32_f16 + 512-thread bwd + sgm_32x128_dw_db_gather_f16
+    //    (with t_obs poisoned to NaN to prove skip_obs_write=1 bypasses t_obs completely!)
+    //    + 8-thread Hybrid 2-ticket SME2 + zero-pack NEON CpuMinGru with adv_norm (adv_mean != 0, adv_inv_std != 1)
+    double max_grad_rel = 0.0, max_met_err = 0.0, cpu_norm_grad_rel = 0.0, cpu_norm_met_err = 0.0;
+    {
+        constexpr uint32_t T = 32u, B = 32u, MB = 16u, N_mb = T * MB, obs_dim = 118u, K = 120u, H = 32u, L = 4u, O = 3u;
+        for (int mode = 0; mode < 2; ++mode) {
+            const bool do_gae = (mode == 0);
+            PufferNet net_ref, net_zg;
+            net_ref.init(ctx, obs_dim, H, L, ActionSpec::discrete(O), 0u, T, MB, 202701ULL, true, false, ConvSpec{},
+                         false, 0u, ARCH_MINGRU, false);
+            net_zg.init(ctx, obs_dim, H, L, ActionSpec::discrete(O), 0u, T, MB, 202701ULL, true, false, ConvSpec{},
+                        false, 0u, ARCH_MINGRU, false);
+            for (PufferNet* n : {&net_ref, &net_zg}) {
+                n->fused_scan  = true;
+                n->fused_heads = true;
+            }
+
+            Pcg32 rng;
+            pcg32_seed(&rng, 202702ULL + static_cast<uint64_t>(mode), 31ULL);
+            for (size_t i = 0; i < net_ref.b_enc.numel; ++i)
+                net_ref.b_enc.host_ptr[i] = net_zg.b_enc.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.25f;
+            for (uint32_t l = 0; l < L; ++l) {
+                for (size_t i = 0; i < net_ref.layers[l].b_blk.numel; ++i)
+                    net_ref.layers[l].b_blk.host_ptr[i] = net_zg.layers[l].b_blk.host_ptr[i] =
+                        (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.25f;
+            }
+            net_ref.b_critic.host_ptr[0] = net_zg.b_critic.host_ptr[0] = 0.12f;
+            net_ref.sync_weights_to_fp16(ctx);
+            net_zg.sync_weights_to_fp16(ctx);
+
+            Arena ar;
+            Tensor sl_obs, sl_dones, sl_rew, sl_h0, sl_act, sl_lp, sl_val, sl_adv, sl_ret, sl_masks, perm;
+            Tensor mb_act, mb_lp, mb_val, mb_dones, mb_adv, mb_ret, mb_masks, met_ref, met_zg;
+            ar.reg(sl_obs,   {T, B, K}, sizeof(half_t));
+            ar.reg(sl_dones, {T + 1u, B});
+            ar.reg(sl_rew,   {T, B});
+            ar.reg(sl_h0,    {L, B, H}, sizeof(half_t));
+            ar.reg(sl_act,   {T, B}, sizeof(int32_t));
+            ar.reg(sl_lp,    {T, B});
+            ar.reg(sl_val,   {T, B});
+            ar.reg(sl_adv,   {T, B});
+            ar.reg(sl_ret,   {T, B});
+            ar.reg(sl_masks, {T, B, O}, sizeof(uint8_t));
+            ar.reg(perm,     {B}, sizeof(uint32_t));
+            ar.reg(mb_act,   {N_mb}, sizeof(int32_t));
+            ar.reg(mb_lp,    {N_mb});
+            ar.reg(mb_val,   {N_mb});
+            ar.reg(mb_dones, {N_mb});
+            ar.reg(mb_adv,   {N_mb});
+            ar.reg(mb_ret,   {N_mb});
+            ar.reg(mb_masks, {N_mb, O}, sizeof(uint8_t));
+            ar.reg_bytes(met_ref, sizeof(PpoMetricsBuf));
+            ar.reg_bytes(met_zg,  sizeof(PpoMetricsBuf));
+            ar.finalize(ctx.device, "r4_zg_test", false);
+
+            std::vector<uint32_t> pv(B);
+            for (uint32_t b = 0; b < B; ++b) pv[b] = b;
+            for (uint32_t b = B - 1u; b > 0u; --b) {
+                const uint32_t j = pcg32_next(&rng) % (b + 1u);
+                std::swap(pv[b], pv[j]);
+            }
+            for (uint32_t b = 0; b < B; ++b) perm.u32_ptr()[b] = pv[b];
+
+            for (uint32_t r = 0; r < T * B; ++r) {
+                for (uint32_t c = 0; c < obs_dim; ++c)
+                    sl_obs.ptr<half_t>()[r * K + c] = static_cast<half_t>(pcg32_uniform(&rng) * 2.0f - 1.0f);
+                for (uint32_t c = obs_dim; c < K; ++c)
+                    sl_obs.ptr<half_t>()[r * K + c] = static_cast<half_t>(0.0f);
+                sl_rew.host_ptr[r]       = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 2.5f;
+                sl_act.ptr<int32_t>()[r] = static_cast<int32_t>(pcg32_next(&rng) % O);
+                sl_lp.host_ptr[r]        = -1.1f + pcg32_uniform(&rng) * 0.3f;
+                sl_val.host_ptr[r]       = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 1.2f;
+                sl_adv.host_ptr[r]       = (pcg32_uniform(&rng) * 2.0f - 0.5f) * 2.0f;
+                sl_ret.host_ptr[r]       = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 2.5f;
+                for (uint32_t a = 0; a < O; ++a) sl_masks.u8_ptr()[r * O + a] = 1u;
+                sl_masks.u8_ptr()[r * O + ((sl_act.ptr<int32_t>()[r] + 1) % O)] = 0u;
+            }
+            for (uint32_t i = 0; i < (T + 1u) * B; ++i)
+                sl_dones.host_ptr[i] = (pcg32_uniform(&rng) < 0.12f) ? 1.0f : 0.0f;
+            for (size_t i = 0; i < static_cast<size_t>(L) * B * H; ++i)
+                sl_h0.ptr<half_t>()[i] = static_cast<half_t>((pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.35f);
+
+            const uint32_t mb_off = MB;  // test non-zero minibatch offset inside perm!
+            const float adv_mean    = do_gae ? 0.0f : 0.37f;
+            const float adv_inv_std = do_gae ? 1.0f : 0.73f;
+            met_ref.ptr<PpoMetricsBuf>()->adv_mean    = adv_mean;
+            met_ref.ptr<PpoMetricsBuf>()->adv_inv_std = adv_inv_std;
+            met_zg.ptr<PpoMetricsBuf>()->adv_mean     = adv_mean;
+            met_zg.ptr<PpoMetricsBuf>()->adv_inv_std  = adv_inv_std;
+
+            // Poison net_zg.t_obs with 0x7E00 (FP16 NaN) to verify skip_obs_write=1 never writes or reads t_obs!
+            uint16_t* zg_obs_u16 = reinterpret_cast<uint16_t*>(net_zg.t_obs.raw_ptr);
+            for (size_t i = 0; i < net_zg.t_obs.numel; ++i) zg_obs_u16[i] = 0x7E00u;
+
+            PpoLossParams pp{};
+            pp.N               = N_mb;
+            pp.actor_out_dim   = O;
+            pp.actor_out_pad   = net_ref.actor_out_pad;
+            pp.normalize_adv   = do_gae ? 0u : 1u;
+            pp.action_type     = ACT_DISCRETE;
+            pp.action_branches = 1u;
+            pp.use_action_mask = 1u;
+            pp.clip_coef       = 0.25f;
+            pp.vf_clip_coef    = 0.5f;
+            pp.vf_coef         = 0.5f;
+            pp.ent_coef        = 0.01f;
+            pp.grad_scale      = 1.0f;
+            pp.branch_sizes[0] = O;
+
+            @autoreleasepool {
+                id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+
+                const GatherParams gp{T, B, MB, obs_dim, K, H, L, mb_off, 1u, 0u, O, do_gae ? 1u : 0u};
+                [enc setBuffer:sl_obs.buf              offset:sl_obs.offset_bytes              atIndex:0];
+                [enc setBuffer:perm.buf                offset:perm.offset_bytes                atIndex:1];
+                [enc setBuffer:net_ref.t_obs.buf       offset:net_ref.t_obs.offset_bytes       atIndex:2];
+                [enc setBuffer:net_ref.rms_mean.buf    offset:net_ref.rms_mean.offset_bytes    atIndex:3];
+                [enc setBuffer:net_ref.rms_inv_std.buf offset:net_ref.rms_inv_std.offset_bytes atIndex:4];
+                [enc setBytes:&gp length:sizeof(gp) atIndex:5];
+                dispatch_1d(enc, ctx.pso("gather_minibatch_obs_f16"), N_mb * (K >> 2u));
+
+                [enc setBuffer:sl_act.buf   offset:sl_act.offset_bytes   atIndex:0];
+                [enc setBuffer:sl_lp.buf    offset:sl_lp.offset_bytes    atIndex:1];
+                [enc setBuffer:sl_val.buf   offset:sl_val.offset_bytes   atIndex:2];
+                [enc setBuffer:sl_dones.buf offset:sl_dones.offset_bytes atIndex:3];
+                [enc setBuffer:sl_adv.buf   offset:sl_adv.offset_bytes   atIndex:4];
+                [enc setBuffer:sl_ret.buf   offset:sl_ret.offset_bytes   atIndex:5];
+                [enc setBuffer:perm.buf     offset:perm.offset_bytes     atIndex:6];
+                [enc setBuffer:mb_act.buf   offset:mb_act.offset_bytes   atIndex:7];
+                [enc setBuffer:mb_lp.buf    offset:mb_lp.offset_bytes    atIndex:8];
+                [enc setBuffer:mb_val.buf   offset:mb_val.offset_bytes   atIndex:9];
+                [enc setBuffer:mb_dones.buf offset:mb_dones.offset_bytes atIndex:10];
+                [enc setBuffer:mb_adv.buf   offset:mb_adv.offset_bytes   atIndex:11];
+                [enc setBuffer:mb_ret.buf   offset:mb_ret.offset_bytes   atIndex:12];
+                [enc setBytes:&gp length:sizeof(gp) atIndex:13];
+                dispatch_1d(enc, ctx.pso("gather_minibatch_scalars"), N_mb);
+
+                [enc setBuffer:sl_h0.buf                offset:sl_h0.offset_bytes                atIndex:0];
+                [enc setBuffer:perm.buf                 offset:perm.offset_bytes                 atIndex:1];
+                [enc setBuffer:net_ref.t_h0_all.buf     offset:net_ref.t_h0_all.offset_bytes     atIndex:2];
+                [enc setBytes:&gp length:sizeof(gp) atIndex:3];
+                dispatch_1d(enc, ctx.pso("gather_minibatch_h0_f16"), L * MB * (H >> 2u));
+
+                [enc setBuffer:sl_masks.buf offset:sl_masks.offset_bytes atIndex:0];
+                [enc setBuffer:perm.buf     offset:perm.offset_bytes     atIndex:1];
+                [enc setBuffer:mb_masks.buf offset:mb_masks.offset_bytes atIndex:2];
+                [enc setBytes:&gp length:sizeof(gp) atIndex:3];
+                dispatch_1d(enc, ctx.pso("gather_minibatch_masks"), N_mb * O);
+
+                if (do_gae) {
+                    net_ref.fused_gae_source = {
+                        sl_rew.buf, sl_rew.offset_bytes,
+                        mb_adv.buf, mb_adv.offset_bytes,
+                        mb_ret.buf, mb_ret.offset_bytes,
+                        perm.buf,   perm.offset_bytes + mb_off * sizeof(uint32_t),
+                        B,          false, true, 0.99f, 0.95f
+                    };
+                }
+                net_ref.encode_train_forward_in_enc(enc, cmd, mb_dones, true);
+                net_ref.fused_gae_source = {};
+                net_ref.encode_fused_heads_ppo_loss_bwd(enc, mb_act, mb_lp, mb_val, mb_adv, mb_ret, mb_masks,
+                                                        met_ref.buf, met_ref.offset_bytes, pp, false);
+                net_ref.encode_train_backward_in_enc(enc, cmd, mb_dones, true);
+
+                // Zero-Gather Fused Round 4 Path
+                net_zg.fused_zero_gather = {
+                    sl_obs.buf,   sl_obs.offset_bytes,
+                    sl_dones.buf, sl_dones.offset_bytes,
+                    sl_h0.buf,    sl_h0.offset_bytes,
+                    perm.buf,     perm.offset_bytes + mb_off * sizeof(uint32_t),
+                    B,            false
+                };
+                net_zg.encode_flash_fwd_heads_ppo(
+                    enc, sl_dones, sl_rew, sl_h0, sl_act, sl_lp, sl_val, sl_masks,
+                    sl_adv, sl_ret, met_zg.buf, met_zg.offset_bytes, pp,
+                    do_gae, true, 0.99f, 0.95f
+                );
+                net_zg.encode_train_backward_in_enc(enc, cmd, sl_dones, true);
+                net_zg.fused_zero_gather = {};
+
+                [enc endEncoding];
+                [cmd commit];
+                [cmd waitUntilCompleted];
+            }
+
+            const uint32_t P = net_ref.padded_param_count();
+            const float* gr = static_cast<const float*>([net_ref.grads_arena.buf contents]);
+            const float* gz = static_cast<const float*>([net_zg.grads_arena.buf contents]);
+            double diff_sq = 0.0, ref_sq = 0.0;
+            for (uint32_t i = 0; i < P; ++i) {
+                if (!std::isfinite(gz[i])) return report("round4_flash_zero_gath", false, "non-finite zero-gather grad");
+                const double d = static_cast<double>(gz[i]) - static_cast<double>(gr[i]);
+                diff_sq += d * d;
+                ref_sq  += static_cast<double>(gr[i]) * static_cast<double>(gr[i]);
+            }
+            max_grad_rel = std::max(max_grad_rel, std::sqrt(diff_sq / std::max(1e-12, ref_sq)));
+
+            const PpoMetricsBuf* mr = met_ref.ptr<PpoMetricsBuf>();
+            const PpoMetricsBuf* mz = met_zg.ptr<PpoMetricsBuf>();
+            for (uint32_t m = 0; m < 5u; ++m) {
+                max_met_err = std::max(max_met_err, std::fabs(static_cast<double>((&mr->pg_loss)[m]) - (&mz->pg_loss)[m]));
+            }
+
+            // Mode 1: verify 8-thread Hybrid 2-ticket SME2 + overflow zero-pack NEON CpuMinGru with adv_norm!
+            if (!do_gae) {
+                std::vector<float> cpu_part(P + 8u, 0.0f);
+                CpuMinGruJob cj{};
+                cj.obs          = reinterpret_cast<const uint16_t*>(sl_obs.raw_ptr);
+                cj.h0_saved     = reinterpret_cast<const uint16_t*>(sl_h0.raw_ptr);
+                cj.actions      = sl_act.raw_ptr;
+                cj.old_logprobs = sl_lp.host_ptr;
+                cj.old_values   = sl_val.host_ptr;
+                cj.dones        = sl_dones.host_ptr;
+                cj.advantages   = sl_adv.host_ptr;
+                cj.returns      = sl_ret.host_ptr;
+                cj.masks        = sl_masks.u8_ptr();
+                cj.perm         = perm.u32_ptr();
+                cj.weights      = static_cast<const float*>([net_ref.weights_arena.buf contents]);
+                cj.metrics      = mr;
+                cj.T            = T;
+                cj.B_total      = B;
+                cj.MB_total     = MB;
+                cj.mb_offset    = mb_off;
+                cj.seq_begin    = 0u;
+                cj.seq_end      = MB;
+                cj.obs_dim      = obs_dim;
+                cj.obs_dim_pad  = K;
+                cj.num_layers   = L;
+                cj.padded_params = P;
+                cj.w_enc_off    = static_cast<uint32_t>(net_ref.W_enc.offset_bytes >> 2u);
+                cj.b_enc_off    = static_cast<uint32_t>(net_ref.b_enc.offset_bytes >> 2u);
+                for (uint32_t l = 0; l < L; ++l) {
+                    cj.w_blk_off[l] = static_cast<uint32_t>(net_ref.layers[l].W_blk.offset_bytes >> 2u);
+                    cj.b_blk_off[l] = static_cast<uint32_t>(net_ref.layers[l].b_blk.offset_bytes >> 2u);
+                }
+                cj.w_act_off = static_cast<uint32_t>(net_ref.W_actor.offset_bytes  >> 2u);
+                cj.b_act_off = static_cast<uint32_t>(net_ref.b_actor.offset_bytes  >> 2u);
+                cj.w_crt_off = static_cast<uint32_t>(net_ref.W_critic.offset_bytes >> 2u);
+                cj.b_crt_off = static_cast<uint32_t>(net_ref.b_critic.offset_bytes >> 2u);
+                cj.pp        = pp;
+                cj.partial   = cpu_part.data();
+
+                CpuMinGru pool(7u, 2u);  // 8 concurrent threads (caller + 7 workers) -> forces 2 SME2 + 6 NEON!
+                pool.run(cj);
+
+                const double inv_n = 1.0 / static_cast<double>(N_mb);
+                double cd_sq = 0.0;
+                for (uint32_t i = 0; i < P; ++i) {
+                    const double d = static_cast<double>(cpu_part[i]) * inv_n - static_cast<double>(gr[i]);
+                    cd_sq += d * d;
+                }
+                cpu_norm_grad_rel = std::sqrt(cd_sq / std::max(1e-12, ref_sq));
+                for (uint32_t m = 0; m < 5u; ++m) {
+                    cpu_norm_met_err = std::max(cpu_norm_met_err,
+                                                std::fabs(static_cast<double>(cpu_part[P + m]) * inv_n - (&mr->pg_loss)[m]));
+                }
+            }
+        }
+    }
+
+    // 2. adamw_fused_clip_step_f16_trans bit-exactness vs sync_weights_to_fp16 + zc_next 2-slot JIT boundary check
+    size_t trans_half_diffs = 0, zc_act_diffs = 0;
+    double zc_boot_err = 0.0;
+    {
+        PufferNet net_a, net_b;
+        net_a.init(ctx, 18u, 64u, 1u, ActionSpec::discrete(5u), 64u, 8u, 64u, 202710ULL, true, false, ConvSpec{},
+                   false, 0u, ARCH_MLP, false);
+        net_b.init(ctx, 18u, 64u, 1u, ActionSpec::discrete(5u), 64u, 8u, 64u, 202710ULL, true, false, ConvSpec{},
+                   false, 0u, ARCH_MLP, false);
+        const uint32_t P = net_a.padded_param_count();
+        Pcg32 rng;
+        pcg32_seed(&rng, 202711ULL, 5ULL);
+        float* ga = static_cast<float*>([net_a.grads_arena.buf contents]);
+        for (uint32_t i = 0; i < P; ++i) ga[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.1f;
+
+        Arena ar;
+        Tensor norm_p, met_t;
+        ar.reg(norm_p, {128u});
+        ar.reg_bytes(met_t, sizeof(PpoMetricsBuf));
+        ar.finalize(ctx.device, "r4_trans_test", false);
+
+        const AdamWParams ap{P, 128u, 1e-3f, 0.9f, 0.999f, 1e-5f, 1e-4f, 0.5f, 10.0f, 1000.0f};
+        const FlashTransParams tp{
+            P,
+            static_cast<uint32_t>(net_a.W_enc.offset_bytes >> 2u),
+            net_a.enc_in_pad,
+            static_cast<uint32_t>(net_a.layers[0].W_blk.offset_bytes >> 2u),
+            net_a.w_enc_t_f16_off,
+            net_a.w_blk_t_f16_off
+        };
+        run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+            [enc setBuffer:net_a.grads_arena.buf offset:0 atIndex:0];
+            [enc setBuffer:norm_p.buf offset:norm_p.offset_bytes atIndex:1];
+            [enc setBytes:&ap length:sizeof(ap) atIndex:2];
+            dispatch_groups(enc, ctx.pso("grad_norm_sq_p1"), 128u, 256u);
+
+            [enc setBuffer:net_a.weights_arena.buf     offset:0 atIndex:0];
+            [enc setBuffer:net_a.weights_f16_arena.buf offset:0 atIndex:1];
+            [enc setBuffer:net_a.grads_arena.buf       offset:0 atIndex:2];
+            [enc setBuffer:net_a.opt_m_arena.buf       offset:0 atIndex:3];
+            [enc setBuffer:net_a.opt_v_arena.buf       offset:0 atIndex:4];
+            [enc setBuffer:norm_p.buf                  offset:norm_p.offset_bytes atIndex:5];
+            [enc setBuffer:met_t.buf                   offset:met_t.offset_bytes  atIndex:6];
+            [enc setBytes:&ap length:sizeof(ap) atIndex:7];
+            [enc setBytes:&tp length:sizeof(tp) atIndex:8];
+            dispatch_1d(enc, ctx.pso("adamw_fused_clip_step_f16_trans"), P, 256u);
+        });
+        std::memcpy([net_b.weights_arena.buf contents], [net_a.weights_arena.buf contents], net_a.weights_arena.total_bytes);
+        net_b.sync_weights_to_fp16(ctx);
+
+        const size_t total_halves = net_a.weights_f16_arena.total_bytes / sizeof(uint16_t);
+        const uint16_t* ha = static_cast<const uint16_t*>([net_a.weights_f16_arena.buf contents]);
+        const uint16_t* hb = static_cast<const uint16_t*>([net_b.weights_f16_arena.buf contents]);
+        for (size_t i = 0; i < total_halves; ++i) {
+            if (ha[i] != hb[i]) ++trans_half_diffs;
+        }
+
+        // zc_next 2-slot JIT boundary check on MlpSingleH64 (which also exercises W_blk_T non-transposed load!)
+        constexpr uint32_t B = 64u, T = 8u, K = 20u, O = 5u;
+        id<MTLComputePipelineState> pso_jit = compile_jit_rollout_megakernel(
+            ctx, JitMegaKind::MlpSingleH64, EnvType::Squared, "", K, 1u, O, T, false, false);
+        if (!pso_jit) return report("round4_flash_zero_gath", false, "MlpSingleH64 JIT compile failed");
+
+        struct TwoSlot {
+            Arena  ar;
+            Tensor states, rngs, stats, h_dummy, obs[2], act[2], lp[2], val[2], rew[2], dones[2], masks[2], boot[2];
+        } cp, zc;
+        for (TwoSlot* s : {&cp, &zc}) {
+            s->ar.reg_bytes(s->states, static_cast<size_t>(B) * sizeof(SquaredState));
+            s->ar.reg_bytes(s->rngs,   static_cast<size_t>(B) * sizeof(Pcg32));
+            s->ar.reg_bytes(s->stats,  sizeof(EpisodeStatsBuf));
+            s->ar.reg(s->h_dummy, {1u, B, 64u}, sizeof(half_t));
+            for (int k = 0; k < 2; ++k) {
+                s->ar.reg(s->obs[k],   {T + 1u, B, K}, sizeof(half_t));
+                s->ar.reg(s->act[k],   {T, B}, sizeof(int32_t));
+                s->ar.reg(s->lp[k],    {T, B});
+                s->ar.reg(s->val[k],   {T, B});
+                s->ar.reg(s->rew[k],   {T, B});
+                s->ar.reg(s->dones[k], {T + 1u, B});
+                s->ar.reg(s->masks[k], {T + 1u, B, 1u}, sizeof(uint8_t));
+                s->ar.reg(s->boot[k],  {B});
+            }
+            s->ar.finalize(ctx.device, "r4_zc_test", false);
+        }
+        const EnvKernelParams ep_init{B, 18u, K, 424242u, 0u, 1u, O, 0.0f, 0u, 0u, 0u, 0u};
+        const EnvKernelParams ep_step{B, 18u, K, 0u,      0u, 1u, O, 0.0f, 0u, 0u, 0u, 0u};
+        SampleParams sp_rng{};
+        sp_rng.B = B; sp_rng.H = 64u; sp_rng.actor_out_dim = O; sp_rng.step_seed_lo = 424242u;
+        for (TwoSlot* s : {&cp, &zc}) {
+            run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+                [enc setBuffer:s->rngs.buf offset:s->rngs.offset_bytes atIndex:0];
+                [enc setBytes:&sp_rng length:sizeof(sp_rng) atIndex:1];
+                dispatch_1d(enc, ctx.pso("policy_rng_init"), B);
+                [enc setBuffer:s->states.buf offset:s->states.offset_bytes atIndex:0];
+                [enc setBuffer:s->obs[0].buf offset:s->obs[0].offset_bytes atIndex:1];
+                [enc setBytes:&ep_init length:sizeof(ep_init) atIndex:2];
+                dispatch_1d(enc, ctx.pso("env_squared_init_f16"), B);
+            });
+        }
+        const size_t step_obs_bytes = static_cast<size_t>(B) * K * sizeof(half_t);
+        for (int it = 0; it < 2; ++it) {
+            const int cur = it & 1, prv = (it + 1) & 1, nxt = (it + 1) & 1;
+            run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+                encode_jit_megakernel_rollout(
+                    enc, pso_jit, JitMegaKind::MlpSingleH64, net_a, nullptr,
+                    cp.states, cp.obs[cur], cp.obs[prv], T * step_obs_bytes,
+                    cp.act[cur], cp.lp[cur], cp.val[cur], cp.rew[cur],
+                    cp.dones[cur], cp.dones[prv], T * B * sizeof(float),
+                    cp.masks[cur], cp.masks[prv], T * B,
+                    cp.boot[cur], cp.rngs, cp.stats, cp.h_dummy, cp.h_dummy, B * 64u * 2u,
+                    ep_step, B, T, it > 0, true, false, false, false);
+                encode_jit_megakernel_rollout(
+                    enc, pso_jit, JitMegaKind::MlpSingleH64, net_a, nullptr,
+                    zc.states, zc.obs[cur], zc.obs[nxt], 0u,
+                    zc.act[cur], zc.lp[cur], zc.val[cur], zc.rew[cur],
+                    zc.dones[cur], zc.dones[nxt], 0u,
+                    zc.masks[cur], zc.masks[nxt], 0u,
+                    zc.boot[cur], zc.rngs, zc.stats, zc.h_dummy, zc.h_dummy, B * 64u * 2u,
+                    ep_step, B, T, false, true, false, false, true);
+            });
+            for (uint32_t i = 0; i < T * B; ++i) {
+                if (cp.act[cur].ptr<int32_t>()[i] != zc.act[cur].ptr<int32_t>()[i]) ++zc_act_diffs;
+            }
+            for (uint32_t b = 0; b < B; ++b) {
+                zc_boot_err = std::max(zc_boot_err,
+                                       static_cast<double>(std::fabs(cp.boot[cur].host_ptr[b] - zc.boot[cur].host_ptr[b])));
+            }
+        }
+    }
+
+    char detail[240];
+    std::snprintf(detail, sizeof(detail),
+                  "zg grad=%.2e met=%.2e | 8T sme2+neon norm=%.2e/%.2e | trans_diff=%zu | zc_act=%zu/%.1e",
+                  max_grad_rel, max_met_err, cpu_norm_grad_rel, cpu_norm_met_err,
+                  trans_half_diffs, zc_act_diffs, zc_boot_err);
+    const bool ok = max_grad_rel < 1e-4 && max_met_err < 1e-6 &&
+                    cpu_norm_grad_rel < 2e-3 && cpu_norm_met_err < 1e-5 &&
+                    trans_half_diffs == 0u && zc_act_diffs == 0u && zc_boot_err == 0.0;
+    return report("round4_flash_zero_gath", ok, detail);
+}
+
 }  // namespace mp

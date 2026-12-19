@@ -70,32 +70,27 @@ struct MuonOpt {
         return true;
     }
 
-    // Encodes one step. `norm_partials` holds grad_norm_sq_p1's 128 partial sums of this step's gradient.
+    // Encodes one step in a single fused dispatch (TGs 0..num_mats-1 run Newton-Schulz on Muon matrices while
+    // TGs num_mats..num_mats+1 concurrently update non-Muon biases/heads on idle M4 GPU cores).
     void encode(id<MTLComputeCommandEncoder> enc, const MetalCtx& ctx, const PufferNet& net,
                 const Tensor& norm_partials, id<MTLBuffer> metrics_buf, size_t metrics_off,
                 const MuonStepArgs& a) const {
-        const MuonParams mp{net.use_bf16 ? 2u : (net.use_fp16 ? 1u : 0u), a.muon_lr, a.momentum, a.adamw.weight_decay,
-                            a.adamw.max_grad_norm};
-        // Without an fp16 mirror the kernels never touch buffer 1; it still needs a buffer bound.
+        const MuonFusedParams mfp{num_mats, net.use_bf16 ? 2u : (net.use_fp16 ? 1u : 0u), a.muon_lr, a.momentum};
         id<MTLBuffer> mirror = net.use_fp16 ? net.weights_f16_arena.buf : net.weights_arena.buf;
         [enc setBuffer:net.weights_arena.buf offset:0                          atIndex:0];
         [enc setBuffer:mirror                offset:0                          atIndex:1];
         [enc setBuffer:net.grads_arena.buf   offset:0                          atIndex:2];
         [enc setBuffer:net.opt_m_arena.buf   offset:0                          atIndex:3];
-        [enc setBuffer:norm_partials.buf     offset:norm_partials.offset_bytes atIndex:4];
-        [enc setBuffer:scratch_t.buf         offset:scratch_t.offset_bytes     atIndex:5];
-        [enc setBuffer:mats_t.buf            offset:mats_t.offset_bytes        atIndex:6];
-        [enc setBytes:&mp length:sizeof(mp) atIndex:7];
-        dispatch_groups(enc, ctx.pso("muon_step"), num_mats, kThreads);
-
-        // After Muon has read the gradient: AdamW on the rest, which also zeroes the whole gradient.
         [enc setBuffer:net.opt_v_arena.buf   offset:0                          atIndex:4];
         [enc setBuffer:norm_partials.buf     offset:norm_partials.offset_bytes atIndex:5];
         [enc setBuffer:metrics_buf           offset:metrics_off                atIndex:6];
-        [enc setBuffer:mask_t.buf            offset:mask_t.offset_bytes        atIndex:7];
-        [enc setBytes:&a.adamw length:sizeof(a.adamw) atIndex:8];
-        [enc setBytes:&mp      length:sizeof(mp)      atIndex:9];
-        dispatch_1d(enc, ctx.pso("adamw_masked_clip_step"), a.adamw.total_params, 256u);
+        [enc setBuffer:scratch_t.buf         offset:scratch_t.offset_bytes     atIndex:7];
+        [enc setBuffer:mats_t.buf            offset:mats_t.offset_bytes        atIndex:8];
+        [enc setBuffer:mask_t.buf            offset:mask_t.offset_bytes        atIndex:9];
+        [enc setBytes:&a.adamw length:sizeof(a.adamw) atIndex:10];
+        [enc setBytes:&mfp     length:sizeof(mfp)     atIndex:11];
+        dispatch_groups(enc, ctx.pso("muon_and_adamw_step"), num_mats + 2u, kThreads);
+        if (net.w_enc_t_f16_off != 0u && !net.use_bf16) net.encode_sync_weights_to_fp16(enc);
     }
 };
 

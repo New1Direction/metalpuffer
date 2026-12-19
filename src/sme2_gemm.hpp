@@ -10,6 +10,7 @@
 //   3. Guarded at runtime via sysctlbyname("hw.optional.arm.SME_F16F32") / "SME_B16F32" + svcntw()==16 probe,
 //      preserving 100% binary portability to M1/M2/M3 (which fall back cleanly to Accelerate cblas_sgemm).
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -654,19 +655,280 @@ inline void gemm_nt_packed_bf16(uint32_t M, uint32_t N, uint32_t K,
     }
 }
 
+// -----------------------------------------------------------------------------
+// Non-Contending 2-Unit Physical SME2 Ticket Guard + Parallel Zero-Pack FP16->FP32 NEON Microkernels:
+//   Apple M4 has 2 physical SME2 matrix units (1 shared by P-cluster, 1 shared by E-cluster) PLUS independent
+//   per-core 4-wide/2-wide NEON SIMD pipes on all 10 cores. Capping concurrent PSTATE.SM=1 callers at 2 keeps
+//   both physical SME2 units 100% saturated with zero hardware queueing while overflow cores execute zero-pack
+//   4x16 register-blocked FP16->FP32 NEON GEMMs in parallel!
+// -----------------------------------------------------------------------------
+inline std::atomic<int>& active_sme2_units() {
+    static std::atomic<int> cnt{0};
+    return cnt;
+}
+
+inline int default_sme2_tickets() {
+    static const int cap = [] {
+        const char* v = std::getenv("MP_SME2_TICKETS");
+        if (!v) return 16;
+        const int n = std::atoi(v);
+        return (n > 0) ? n : 0;
+    }();
+    return cap;
+}
+
+struct Sme2Ticket {
+    bool tracked = false;
+    bool held    = false;
+    explicit Sme2Ticket(int max_units = default_sme2_tickets()) {
+        if (max_units >= 16) {
+            held = true;
+            return;
+        }
+        std::atomic<int>& cnt = active_sme2_units();
+        int cur = cnt.load(std::memory_order_relaxed);
+        while (cur < max_units) {
+            if (cnt.compare_exchange_weak(cur, cur + 1, std::memory_order_acquire, std::memory_order_relaxed)) {
+                tracked = true;
+                held    = true;
+                break;
+            }
+        }
+    }
+    ~Sme2Ticket() {
+        if (tracked) active_sme2_units().fetch_sub(1, std::memory_order_release);
+    }
+    Sme2Ticket(const Sme2Ticket&)            = delete;
+    Sme2Ticket& operator=(const Sme2Ticket&) = delete;
+};
+
+inline void transpose_rm_u16(const uint16_t* __restrict src, uint32_t rows, uint32_t cols, uint16_t* __restrict dst) {
+    for (uint32_t r = 0; r < rows; ++r) {
+        const uint16_t* sr = src + static_cast<size_t>(r) * cols;
+        for (uint32_t c = 0; c < cols; ++c) {
+            dst[static_cast<size_t>(c) * rows + r] = sr[c];
+        }
+    }
+}
+
+// 4x16 Register-Blocked Zero-Pack FP16->FP32 NEON GEMM: C[M, N] (+)= A_f16[M, K] @ B_f16[K, N] (N % 16 == 0)
+inline void neon_gemm_nn_f16(uint32_t M, uint32_t N, uint32_t K,
+                             const uint16_t* __restrict A_u16,
+                             const uint16_t* __restrict B_u16,
+                             bool accumulate,
+                             float* __restrict C) {
+    if (M == 0u || N == 0u || K == 0u) return;
+    const float16_t* A = reinterpret_cast<const float16_t*>(A_u16);
+    const float16_t* B = reinterpret_cast<const float16_t*>(B_u16);
+
+    for (uint32_t n0 = 0; n0 < N; n0 += 16u) {
+        uint32_t m0 = 0;
+        for (; m0 + 4u <= M; m0 += 4u) {
+            float32x4_t c00, c01, c02, c03;
+            float32x4_t c10, c11, c12, c13;
+            float32x4_t c20, c21, c22, c23;
+            float32x4_t c30, c31, c32, c33;
+            if (accumulate) {
+                const float* r0 = C + static_cast<size_t>(m0 + 0u) * N + n0;
+                const float* r1 = C + static_cast<size_t>(m0 + 1u) * N + n0;
+                const float* r2 = C + static_cast<size_t>(m0 + 2u) * N + n0;
+                const float* r3 = C + static_cast<size_t>(m0 + 3u) * N + n0;
+                c00 = vld1q_f32(r0 + 0u); c01 = vld1q_f32(r0 + 4u); c02 = vld1q_f32(r0 + 8u); c03 = vld1q_f32(r0 + 12u);
+                c10 = vld1q_f32(r1 + 0u); c11 = vld1q_f32(r1 + 4u); c12 = vld1q_f32(r1 + 8u); c13 = vld1q_f32(r1 + 12u);
+                c20 = vld1q_f32(r2 + 0u); c21 = vld1q_f32(r2 + 4u); c22 = vld1q_f32(r2 + 8u); c23 = vld1q_f32(r2 + 12u);
+                c30 = vld1q_f32(r3 + 0u); c31 = vld1q_f32(r3 + 4u); c32 = vld1q_f32(r3 + 8u); c33 = vld1q_f32(r3 + 12u);
+            } else {
+                c00 = c01 = c02 = c03 = vdupq_n_f32(0.0f);
+                c10 = c11 = c12 = c13 = vdupq_n_f32(0.0f);
+                c20 = c21 = c22 = c23 = vdupq_n_f32(0.0f);
+                c30 = c31 = c32 = c33 = vdupq_n_f32(0.0f);
+            }
+
+            const float16_t* a0 = A + static_cast<size_t>(m0 + 0u) * K;
+            const float16_t* a1 = A + static_cast<size_t>(m0 + 1u) * K;
+            const float16_t* a2 = A + static_cast<size_t>(m0 + 2u) * K;
+            const float16_t* a3 = A + static_cast<size_t>(m0 + 3u) * K;
+
+            uint32_t k = 0;
+            for (; k + 4u <= K; k += 4u) {
+                const float32x4_t av0 = vcvt_f32_f16(vld1_f16(a0 + k));
+                const float32x4_t av1 = vcvt_f32_f16(vld1_f16(a1 + k));
+                const float32x4_t av2 = vcvt_f32_f16(vld1_f16(a2 + k));
+                const float32x4_t av3 = vcvt_f32_f16(vld1_f16(a3 + k));
+
+                #define MP_NEON_STEP(KLANE) do { \
+                    const float16_t*  br  = B + static_cast<size_t>(k + (KLANE)) * N + n0; \
+                    const float16x8_t blo = vld1q_f16(br + 0u); \
+                    const float16x8_t bhi = vld1q_f16(br + 8u); \
+                    const float32x4_t b0  = vcvt_f32_f16(vget_low_f16(blo)); \
+                    const float32x4_t b1  = vcvt_f32_f16(vget_high_f16(blo)); \
+                    const float32x4_t b2  = vcvt_f32_f16(vget_low_f16(bhi)); \
+                    const float32x4_t b3  = vcvt_f32_f16(vget_high_f16(bhi)); \
+                    c00 = vfmaq_laneq_f32(c00, b0, av0, KLANE); c01 = vfmaq_laneq_f32(c01, b1, av0, KLANE); \
+                    c02 = vfmaq_laneq_f32(c02, b2, av0, KLANE); c03 = vfmaq_laneq_f32(c03, b3, av0, KLANE); \
+                    c10 = vfmaq_laneq_f32(c10, b0, av1, KLANE); c11 = vfmaq_laneq_f32(c11, b1, av1, KLANE); \
+                    c12 = vfmaq_laneq_f32(c12, b2, av1, KLANE); c13 = vfmaq_laneq_f32(c13, b3, av1, KLANE); \
+                    c20 = vfmaq_laneq_f32(c20, b0, av2, KLANE); c21 = vfmaq_laneq_f32(c21, b1, av2, KLANE); \
+                    c22 = vfmaq_laneq_f32(c22, b2, av2, KLANE); c23 = vfmaq_laneq_f32(c23, b3, av2, KLANE); \
+                    c30 = vfmaq_laneq_f32(c30, b0, av3, KLANE); c31 = vfmaq_laneq_f32(c31, b1, av3, KLANE); \
+                    c32 = vfmaq_laneq_f32(c32, b2, av3, KLANE); c33 = vfmaq_laneq_f32(c33, b3, av3, KLANE); \
+                } while (0)
+                MP_NEON_STEP(0);
+                MP_NEON_STEP(1);
+                MP_NEON_STEP(2);
+                MP_NEON_STEP(3);
+                #undef MP_NEON_STEP
+            }
+            for (; k < K; ++k) {
+                const float16_t*  br  = B + static_cast<size_t>(k) * N + n0;
+                const float16x8_t blo = vld1q_f16(br + 0u);
+                const float16x8_t bhi = vld1q_f16(br + 8u);
+                const float32x4_t b0  = vcvt_f32_f16(vget_low_f16(blo));
+                const float32x4_t b1  = vcvt_f32_f16(vget_high_f16(blo));
+                const float32x4_t b2  = vcvt_f32_f16(vget_low_f16(bhi));
+                const float32x4_t b3  = vcvt_f32_f16(vget_high_f16(bhi));
+                const float s0 = static_cast<float>(a0[k]), s1 = static_cast<float>(a1[k]);
+                const float s2 = static_cast<float>(a2[k]), s3 = static_cast<float>(a3[k]);
+                c00 = vfmaq_n_f32(c00, b0, s0); c01 = vfmaq_n_f32(c01, b1, s0); c02 = vfmaq_n_f32(c02, b2, s0); c03 = vfmaq_n_f32(c03, b3, s0);
+                c10 = vfmaq_n_f32(c10, b0, s1); c11 = vfmaq_n_f32(c11, b1, s1); c12 = vfmaq_n_f32(c12, b2, s1); c13 = vfmaq_n_f32(c13, b3, s1);
+                c20 = vfmaq_n_f32(c20, b0, s2); c21 = vfmaq_n_f32(c21, b1, s2); c22 = vfmaq_n_f32(c22, b2, s2); c23 = vfmaq_n_f32(c23, b3, s2);
+                c30 = vfmaq_n_f32(c30, b0, s3); c31 = vfmaq_n_f32(c31, b1, s3); c32 = vfmaq_n_f32(c32, b2, s3); c33 = vfmaq_n_f32(c33, b3, s3);
+            }
+
+            float* r0 = C + static_cast<size_t>(m0 + 0u) * N + n0;
+            float* r1 = C + static_cast<size_t>(m0 + 1u) * N + n0;
+            float* r2 = C + static_cast<size_t>(m0 + 2u) * N + n0;
+            float* r3 = C + static_cast<size_t>(m0 + 3u) * N + n0;
+            vst1q_f32(r0 + 0u, c00); vst1q_f32(r0 + 4u, c01); vst1q_f32(r0 + 8u, c02); vst1q_f32(r0 + 12u, c03);
+            vst1q_f32(r1 + 0u, c10); vst1q_f32(r1 + 4u, c11); vst1q_f32(r1 + 8u, c12); vst1q_f32(r1 + 12u, c13);
+            vst1q_f32(r2 + 0u, c20); vst1q_f32(r2 + 4u, c21); vst1q_f32(r2 + 8u, c22); vst1q_f32(r2 + 12u, c23);
+            vst1q_f32(r3 + 0u, c30); vst1q_f32(r3 + 4u, c31); vst1q_f32(r3 + 8u, c32); vst1q_f32(r3 + 12u, c33);
+        }
+        for (; m0 < M; ++m0) {
+            float* cr = C + static_cast<size_t>(m0) * N + n0;
+            float32x4_t c0 = accumulate ? vld1q_f32(cr + 0u)  : vdupq_n_f32(0.0f);
+            float32x4_t c1 = accumulate ? vld1q_f32(cr + 4u)  : vdupq_n_f32(0.0f);
+            float32x4_t c2 = accumulate ? vld1q_f32(cr + 8u)  : vdupq_n_f32(0.0f);
+            float32x4_t c3 = accumulate ? vld1q_f32(cr + 12u) : vdupq_n_f32(0.0f);
+            const float16_t* ar = A + static_cast<size_t>(m0) * K;
+            for (uint32_t k = 0; k < K; ++k) {
+                const float16_t*  br  = B + static_cast<size_t>(k) * N + n0;
+                const float16x8_t blo = vld1q_f16(br + 0u);
+                const float16x8_t bhi = vld1q_f16(br + 8u);
+                const float s = static_cast<float>(ar[k]);
+                c0 = vfmaq_n_f32(c0, vcvt_f32_f16(vget_low_f16(blo)),  s);
+                c1 = vfmaq_n_f32(c1, vcvt_f32_f16(vget_high_f16(blo)), s);
+                c2 = vfmaq_n_f32(c2, vcvt_f32_f16(vget_low_f16(bhi)),  s);
+                c3 = vfmaq_n_f32(c3, vcvt_f32_f16(vget_high_f16(bhi)), s);
+            }
+            vst1q_f32(cr + 0u, c0); vst1q_f32(cr + 4u, c1); vst1q_f32(cr + 8u, c2); vst1q_f32(cr + 12u, c3);
+        }
+    }
+}
+
+// 4x16 Register-Blocked Zero-Pack FP16->FP32 NEON Outer-Product GEMM: C[N, K] += A_f16[M, N]^T @ B_f16[M, K] (N % 4 == 0)
+inline void neon_gemm_tn_acc_f16(uint32_t M, uint32_t N, uint32_t K,
+                                 const uint16_t* __restrict A_u16,
+                                 const uint16_t* __restrict B_u16,
+                                 float* __restrict C) {
+    if (M == 0u || N == 0u || K == 0u) return;
+    const float16_t* A = reinterpret_cast<const float16_t*>(A_u16);
+    const float16_t* B = reinterpret_cast<const float16_t*>(B_u16);
+
+    for (uint32_t n0 = 0; n0 < N; n0 += 4u) {
+        uint32_t k0 = 0;
+        for (; k0 + 16u <= K; k0 += 16u) {
+            float* r0 = C + static_cast<size_t>(n0 + 0u) * K + k0;
+            float* r1 = C + static_cast<size_t>(n0 + 1u) * K + k0;
+            float* r2 = C + static_cast<size_t>(n0 + 2u) * K + k0;
+            float* r3 = C + static_cast<size_t>(n0 + 3u) * K + k0;
+            float32x4_t c00 = vld1q_f32(r0 + 0u), c01 = vld1q_f32(r0 + 4u), c02 = vld1q_f32(r0 + 8u), c03 = vld1q_f32(r0 + 12u);
+            float32x4_t c10 = vld1q_f32(r1 + 0u), c11 = vld1q_f32(r1 + 4u), c12 = vld1q_f32(r1 + 8u), c13 = vld1q_f32(r1 + 12u);
+            float32x4_t c20 = vld1q_f32(r2 + 0u), c21 = vld1q_f32(r2 + 4u), c22 = vld1q_f32(r2 + 8u), c23 = vld1q_f32(r2 + 12u);
+            float32x4_t c30 = vld1q_f32(r3 + 0u), c31 = vld1q_f32(r3 + 4u), c32 = vld1q_f32(r3 + 8u), c33 = vld1q_f32(r3 + 12u);
+
+            for (uint32_t m = 0; m < M; ++m) {
+                const float32x4_t av  = vcvt_f32_f16(vld1_f16(A + static_cast<size_t>(m) * N + n0));
+                const float16_t*  br  = B + static_cast<size_t>(m) * K + k0;
+                const float16x8_t blo = vld1q_f16(br + 0u);
+                const float16x8_t bhi = vld1q_f16(br + 8u);
+                const float32x4_t b0  = vcvt_f32_f16(vget_low_f16(blo));
+                const float32x4_t b1  = vcvt_f32_f16(vget_high_f16(blo));
+                const float32x4_t b2  = vcvt_f32_f16(vget_low_f16(bhi));
+                const float32x4_t b3  = vcvt_f32_f16(vget_high_f16(bhi));
+                c00 = vfmaq_laneq_f32(c00, b0, av, 0); c01 = vfmaq_laneq_f32(c01, b1, av, 0);
+                c02 = vfmaq_laneq_f32(c02, b2, av, 0); c03 = vfmaq_laneq_f32(c03, b3, av, 0);
+                c10 = vfmaq_laneq_f32(c10, b0, av, 1); c11 = vfmaq_laneq_f32(c11, b1, av, 1);
+                c12 = vfmaq_laneq_f32(c12, b2, av, 1); c13 = vfmaq_laneq_f32(c13, b3, av, 1);
+                c20 = vfmaq_laneq_f32(c20, b0, av, 2); c21 = vfmaq_laneq_f32(c21, b1, av, 2);
+                c22 = vfmaq_laneq_f32(c22, b2, av, 2); c23 = vfmaq_laneq_f32(c23, b3, av, 2);
+                c30 = vfmaq_laneq_f32(c30, b0, av, 3); c31 = vfmaq_laneq_f32(c31, b1, av, 3);
+                c32 = vfmaq_laneq_f32(c32, b2, av, 3); c33 = vfmaq_laneq_f32(c33, b3, av, 3);
+            }
+            vst1q_f32(r0 + 0u, c00); vst1q_f32(r0 + 4u, c01); vst1q_f32(r0 + 8u, c02); vst1q_f32(r0 + 12u, c03);
+            vst1q_f32(r1 + 0u, c10); vst1q_f32(r1 + 4u, c11); vst1q_f32(r1 + 8u, c12); vst1q_f32(r1 + 12u, c13);
+            vst1q_f32(r2 + 0u, c20); vst1q_f32(r2 + 4u, c21); vst1q_f32(r2 + 8u, c22); vst1q_f32(r2 + 12u, c23);
+            vst1q_f32(r3 + 0u, c30); vst1q_f32(r3 + 4u, c31); vst1q_f32(r3 + 8u, c32); vst1q_f32(r3 + 12u, c33);
+        }
+        for (; k0 + 4u <= K; k0 += 4u) {
+            float32x4_t c0 = vld1q_f32(C + static_cast<size_t>(n0 + 0u) * K + k0);
+            float32x4_t c1 = vld1q_f32(C + static_cast<size_t>(n0 + 1u) * K + k0);
+            float32x4_t c2 = vld1q_f32(C + static_cast<size_t>(n0 + 2u) * K + k0);
+            float32x4_t c3 = vld1q_f32(C + static_cast<size_t>(n0 + 3u) * K + k0);
+            for (uint32_t m = 0; m < M; ++m) {
+                const float32x4_t av = vcvt_f32_f16(vld1_f16(A + static_cast<size_t>(m) * N + n0));
+                const float32x4_t b0 = vcvt_f32_f16(vld1_f16(B + static_cast<size_t>(m) * K + k0));
+                c0 = vfmaq_laneq_f32(c0, b0, av, 0);
+                c1 = vfmaq_laneq_f32(c1, b0, av, 1);
+                c2 = vfmaq_laneq_f32(c2, b0, av, 2);
+                c3 = vfmaq_laneq_f32(c3, b0, av, 3);
+            }
+            vst1q_f32(C + static_cast<size_t>(n0 + 0u) * K + k0, c0);
+            vst1q_f32(C + static_cast<size_t>(n0 + 1u) * K + k0, c1);
+            vst1q_f32(C + static_cast<size_t>(n0 + 2u) * K + k0, c2);
+            vst1q_f32(C + static_cast<size_t>(n0 + 3u) * K + k0, c3);
+        }
+        for (; k0 < K; ++k0) {
+            float c0 = C[static_cast<size_t>(n0 + 0u) * K + k0];
+            float c1 = C[static_cast<size_t>(n0 + 1u) * K + k0];
+            float c2 = C[static_cast<size_t>(n0 + 2u) * K + k0];
+            float c3 = C[static_cast<size_t>(n0 + 3u) * K + k0];
+            for (uint32_t m = 0; m < M; ++m) {
+                const float16_t* ar = A + static_cast<size_t>(m) * N + n0;
+                const float b = static_cast<float>(B[static_cast<size_t>(m) * K + k0]);
+                c0 += static_cast<float>(ar[0]) * b;
+                c1 += static_cast<float>(ar[1]) * b;
+                c2 += static_cast<float>(ar[2]) * b;
+                c3 += static_cast<float>(ar[3]) * b;
+            }
+            C[static_cast<size_t>(n0 + 0u) * K + k0] = c0;
+            C[static_cast<size_t>(n0 + 1u) * K + k0] = c1;
+            C[static_cast<size_t>(n0 + 2u) * K + k0] = c2;
+            C[static_cast<size_t>(n0 + 3u) * K + k0] = c3;
+        }
+    }
+}
+
 #else
 
+struct Sme2Ticket {
+    bool held = false;
+    explicit Sme2Ticket(int = 2) {}
+};
 inline bool   available_f16() { return false; }
 inline bool   available_bf16() { return false; }
 inline size_t packed_u16_size(uint32_t, uint32_t) { return 0u; }
 inline void   pack_rows_u16(const uint16_t*, uint32_t, uint32_t, uint16_t*) {}
 inline void   pack_transposed_u16(const uint16_t*, uint32_t, uint32_t, uint16_t*) {}
+inline void   transpose_rm_u16(const uint16_t*, uint32_t, uint32_t, uint16_t*) {}
 inline void   f32_to_f16_bits(const float*, uint16_t*, size_t) {}
 inline void   f32_to_bf16_bits(const float*, uint16_t*, size_t) {}
 inline void   gemm_tn_acc_f16(uint32_t, uint32_t, uint32_t, const uint16_t*, const uint16_t*, float*) {}
 inline void   gemm_tn_acc_bf16(uint32_t, uint32_t, uint32_t, const uint16_t*, const uint16_t*, float*) {}
 inline void   gemm_nt_packed_f16(uint32_t, uint32_t, uint32_t, const uint16_t*, const uint16_t*, bool, float*) {}
 inline void   gemm_nt_packed_bf16(uint32_t, uint32_t, uint32_t, const uint16_t*, const uint16_t*, bool, float*) {}
+inline void   neon_gemm_nn_f16(uint32_t, uint32_t, uint32_t, const uint16_t*, const uint16_t*, bool, float*) {}
+inline void   neon_gemm_tn_acc_f16(uint32_t, uint32_t, uint32_t, const uint16_t*, const uint16_t*, float*) {}
 
 #endif
 

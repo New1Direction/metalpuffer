@@ -41,37 +41,37 @@ static inline float clip_scale_of(device const float* partial_norm, threadgroup 
 // times the result. One threadgroup of 256 threads per matrix: every product is small, and the steps run one after
 // another through device scratch memory, so one dispatch does the whole step. It reads the gradient and leaves it
 // for adamw_masked_clip_step to zero.
-kernel void muon_step(
-    device float*         weights      [[buffer(0)]],
-    device half*          weights_f16  [[buffer(1)]],
-    device const float*   grads        [[buffer(2)]],
-    device float*         momentum     [[buffer(3)]],
-    device const float*   partial_norm [[buffer(4)]],
-    device float*         scratch      [[buffer(5)]],
-    device const MuonMat* mats         [[buffer(6)]],
-    constant MuonParams&  p            [[buffer(7)]],
-    uint gid  [[threadgroup_position_in_grid]],
-    uint sgid [[simdgroup_index_in_threadgroup]],
-    uint lid  [[thread_position_in_threadgroup]]
+static inline void muon_matrix_body(
+    device float*         weights,
+    device half*          weights_f16,
+    device float*         grads,
+    device float*         momentum,
+    device const float*   partial_norm,
+    device float*         scratch,
+    const MuonMat         mt,
+    const uint            has_f16,
+    const float           lr,
+    const float           mom_coef,
+    const float           weight_decay,
+    const float           max_grad_norm,
+    const bool            zero_grads,
+    threadgroup float*    sS,
+    threadgroup float*    sGram,
+    uint                  sgid,
+    uint                  lid
 ) {
     const uint tg = 256u;
-    threadgroup float sdata[256];
-    threadgroup float sS[32u * 132u];
-    threadgroup float sGram[32u * 36u];
-    threadgroup float sPoly[32u * 36u];
+    threadgroup float* sdata = sGram;  // Aliased onto sGram (1,152 floats >= 256 floats -> 0 B extra SRAM!)
 
     float grad_norm;
-    const float clip = clip_scale_of(partial_norm, sdata, lid, p.max_grad_norm, grad_norm);
+    const float clip = clip_scale_of(partial_norm, sdata, lid, max_grad_norm, grad_norm);
 
-    const MuonMat mt = mats[gid];
     const uint R = mt.rows, C = mt.cols, count = R * C;
     const bool wide = R <= C;
     const uint n = wide ? R : C;
     const uint m = wide ? C : R;
 
-    // Pure-FP32 SRAM + simdgroup_float8x8 Newton-Schulz fast path (zero mem_device barriers, zero DRAM scratch traffic).
-    // For !wide (R > C), storing S = X^T [n, m] uses identical steps since Gram and Poly are symmetric:
-    //   Gram = X^T X = S S^T, and (X Poly)^T = Poly^T X^T = Poly S.
+    // Pure-FP32 21.5 KB-SRAM + simdgroup_float8x8 Newton-Schulz fast path (sPoly eliminated in-place in sGram!).
     if (n <= 32u && m <= 128u) {
         const uint n_pad = (n + 7u) & ~7u;
         const uint m_pad = (m + 7u) & ~7u;
@@ -87,13 +87,24 @@ kernel void muon_step(
             uint idx = (row < mt.seg_rows[0]) ? mt.seg_off[0] + row * mt.stride + col
                                               : mt.seg_off[1] + (row - mt.seg_rows[0]) * mt.stride + col;
             float g = grads[idx] * clip;
-            float mom = p.momentum * momentum[idx] + g;
+            if (zero_grads) grads[idx] = 0.0f;
+            float mom = mom_coef * momentum[idx] + g;
             momentum[idx] = mom;
-            float u = g + p.momentum * mom;
+            float u = g + mom_coef * mom;
             uint si = wide ? row : col;
             uint sk = wide ? col : row;
             sS[si * 132u + sk] = u;
             sum += u * u;
+        }
+        if (zero_grads && C < mt.stride) {
+            const uint pad_cols = mt.stride - C;
+            const uint pad_tot  = R * pad_cols;
+            for (uint p_e = lid; p_e < pad_tot; p_e += tg) {
+                uint row = p_e / pad_cols, col = C + (p_e % pad_cols);
+                uint idx = (row < mt.seg_rows[0]) ? mt.seg_off[0] + row * mt.stride + col
+                                                  : mt.seg_off[1] + (row - mt.seg_rows[0]) * mt.stride + col;
+                grads[idx] = 0.0f;
+            }
         }
         sdata[lid] = sum;
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -135,7 +146,7 @@ kernel void muon_step(
             if (bi1 < nt2) simdgroup_store(g_acc1, sGram + gi1 * 36u + gj1, 36u);
             threadgroup_barrier(mem_flags::mem_threadgroup);
 
-            // 2. Poly [n_pad, n_pad] = a I + b Gram + c Gram^2
+            // 2. Poly [n_pad, n_pad] = a I + b Gram + c Gram^2 in-place in sGram (0 B sPoly!)
             simdgroup_float8x8 p_acc0 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
             simdgroup_float8x8 p_acc1 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
             for (uint kk = 0u; kk < n_pad; kk += 8u) {
@@ -152,14 +163,23 @@ kernel void muon_step(
                     simdgroup_multiply_accumulate(p_acc1, a1, b1, p_acc1);
                 }
             }
-            if (bi0 < nt2) simdgroup_store(p_acc0, sPoly + gi0 * 36u + gj0, 36u);
-            if (bi1 < nt2) simdgroup_store(p_acc1, sPoly + gi1 * 36u + gj1, 36u);
+            float g_saved[4];
+            for (uint q = 0u; q < 4u; ++q) {
+                const uint idx = lid + q * tg;
+                g_saved[q] = (idx < n_pad * n_pad) ? sGram[(idx / n_pad) * 36u + (idx % n_pad)] : 0.0f;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (bi0 < nt2) simdgroup_store(p_acc0, sGram + gi0 * 36u + gj0, 36u);
+            if (bi1 < nt2) simdgroup_store(p_acc1, sGram + gi1 * 36u + gj1, 36u);
             threadgroup_barrier(mem_flags::mem_threadgroup);
 
-            for (uint idx = lid; idx < n_pad * n_pad; idx += tg) {
-                uint i = idx / n_pad, j = idx % n_pad;
-                uint off = i * 36u + j;
-                sPoly[off] = (i < n && j < n) ? (c * sPoly[off] + b * sGram[off] + ((i == j) ? a : 0.0f)) : 0.0f;
+            for (uint q = 0u; q < 4u; ++q) {
+                const uint idx = lid + q * tg;
+                if (idx < n_pad * n_pad) {
+                    uint i = idx / n_pad, j = idx % n_pad;
+                    uint off = i * 36u + j;
+                    sGram[off] = (i < n && j < n) ? (c * sGram[off] + b * g_saved[q] + ((i == j) ? a : 0.0f)) : 0.0f;
+                }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -174,7 +194,7 @@ kernel void muon_step(
                         simdgroup_load(bf, sS + jj * 132u + col, 132u);
                         for (uint i = 0u; i < nt; ++i) {
                             simdgroup_float8x8 af;
-                            simdgroup_load(af, sPoly + (i * 8u) * 36u + jj, 36u);
+                            simdgroup_load(af, sGram + (i * 8u) * 36u + jj, 36u);
                             simdgroup_multiply_accumulate(s_acc[i], af, bf, s_acc[i]);
                         }
                     }
@@ -186,8 +206,8 @@ kernel void muon_step(
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
 
-        const float step = p.lr * sqrt(max(1.0f, float(R) / float(C)));
-        const float keep = 1.0f - p.lr * p.weight_decay;
+        const float step = lr * sqrt(max(1.0f, float(R) / float(C)));
+        const float keep = 1.0f - lr * weight_decay;
         for (uint e = lid; e < count; e += tg) {
             uint row = e / C, col = e % C;
             uint idx = (row < mt.seg_rows[0]) ? mt.seg_off[0] + row * mt.stride + col
@@ -196,8 +216,8 @@ kernel void muon_step(
             uint sk = wide ? col : row;
             float w = weights[idx] * keep - step * sS[si * 132u + sk];
             weights[idx] = w;
-            if (p.has_f16 == 1u) weights_f16[idx] = half(w);
-            else if (p.has_f16 == 2u) ((device bfloat*)weights_f16)[idx] = bfloat(w);
+            if (has_f16 == 1u) weights_f16[idx] = half(w);
+            else if (has_f16 == 2u) ((device bfloat*)weights_f16)[idx] = bfloat(w);
         }
         return;
     }
@@ -210,11 +230,22 @@ kernel void muon_step(
     for (uint e = lid; e < count; e += tg) {
         uint idx = muon_index(mt, e);
         float g = grads[idx] * clip;
-        float m = p.momentum * momentum[idx] + g;
+        if (zero_grads) grads[idx] = 0.0f;
+        float m = mom_coef * momentum[idx] + g;
         momentum[idx] = m;
-        float u = g + p.momentum * m;
+        float u = g + mom_coef * m;
         x0[e] = u;
         sum += u * u;
+    }
+    if (zero_grads && C < mt.stride) {
+        const uint pad_cols = mt.stride - C;
+        const uint pad_tot  = R * pad_cols;
+        for (uint p_e = lid; p_e < pad_tot; p_e += tg) {
+            uint row = p_e / pad_cols, col = C + (p_e % pad_cols);
+            uint idx = (row < mt.seg_rows[0]) ? mt.seg_off[0] + row * mt.stride + col
+                                              : mt.seg_off[1] + (row - mt.seg_rows[0]) * mt.stride + col;
+            grads[idx] = 0.0f;
+        }
     }
     sdata[lid] = sum;
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -261,15 +292,86 @@ kernel void muon_step(
         threadgroup_barrier(mem_flags::mem_device);
     }
 
-    // Five steps leave the orthogonalised update in x1.
-    const float step = p.lr * sqrt(max(1.0f, float(R) / float(C)));
-    const float keep = 1.0f - p.lr * p.weight_decay;
+    const float step = lr * sqrt(max(1.0f, float(R) / float(C)));
+    const float keep = 1.0f - lr * weight_decay;
     for (uint e = lid; e < count; e += tg) {
         uint idx = muon_index(mt, e);
         float w = weights[idx] * keep - step * x1[e];
         weights[idx] = w;
-        if (p.has_f16 == 1u) weights_f16[idx] = half(w);
-        else if (p.has_f16 == 2u) ((device bfloat*)weights_f16)[idx] = bfloat(w);
+        if (has_f16 == 1u) weights_f16[idx] = half(w);
+        else if (has_f16 == 2u) ((device bfloat*)weights_f16)[idx] = bfloat(w);
+    }
+}
+
+kernel void muon_step(
+    device float*         weights      [[buffer(0)]],
+    device half*          weights_f16  [[buffer(1)]],
+    device const float*   grads        [[buffer(2)]],
+    device float*         momentum     [[buffer(3)]],
+    device const float*   partial_norm [[buffer(4)]],
+    device float*         scratch      [[buffer(5)]],
+    device const MuonMat* mats         [[buffer(6)]],
+    constant MuonParams&  p            [[buffer(7)]],
+    uint gid  [[threadgroup_position_in_grid]],
+    uint sgid [[simdgroup_index_in_threadgroup]],
+    uint lid  [[thread_position_in_threadgroup]]
+) {
+    threadgroup float sS[32u * 132u];
+    threadgroup float sGram[32u * 36u];
+    muon_matrix_body(weights, weights_f16, (device float*)grads, momentum, partial_norm, scratch,
+                     mats[gid], p.has_f16, p.lr, p.momentum, p.weight_decay, p.max_grad_norm,
+                     false, sS, sGram, sgid, lid);
+}
+
+// Single-dispatch fused Muon + AdamW step: TGs 0..num_mats-1 run Newton-Schulz on Muon matrices (zeroing their own
+// disjoint matrix + row-padding gradients), while TG num_mats concurrently updates all non-Muon parameters on an idle
+// M4 GPU core with zero inter-kernel barrier!
+kernel void muon_and_adamw_step(
+    device float*             weights      [[buffer(0)]],
+    device half*              weights_f16  [[buffer(1)]],
+    device float*             grads        [[buffer(2)]],
+    device float*             opt_m        [[buffer(3)]],
+    device float*             opt_v        [[buffer(4)]],
+    device const float*       partial_norm [[buffer(5)]],
+    device PpoMetricsBuf*     metrics      [[buffer(6)]],
+    device float*             scratch      [[buffer(7)]],
+    device const MuonMat*     mats         [[buffer(8)]],
+    device const uchar*       mask         [[buffer(9)]],
+    constant AdamWParams&     ap           [[buffer(10)]],
+    constant MuonFusedParams& mp           [[buffer(11)]],
+    uint gid  [[threadgroup_position_in_grid]],
+    uint sgid [[simdgroup_index_in_threadgroup]],
+    uint lid  [[thread_position_in_threadgroup]]
+) {
+    threadgroup float sS[32u * 132u];
+    threadgroup float sGram[32u * 36u];
+    if (gid < mp.num_mats) {
+        muon_matrix_body(weights, weights_f16, grads, opt_m, partial_norm, scratch,
+                         mats[gid], mp.has_f16, mp.muon_lr, mp.momentum, ap.weight_decay, ap.max_grad_norm,
+                         true, sS, sGram, sgid, lid);
+        return;
+    }
+    float grad_norm;
+    const float clip = clip_scale_of(partial_norm, sGram, lid, ap.max_grad_norm, grad_norm);
+    if (gid == mp.num_mats && lid == 0u) metrics->grad_norm = grad_norm;
+
+    const uint adam_tg  = gid - mp.num_mats;
+    const uint num_atgs = 2u;  // 2 TGs cover all ~16K params in <= 33 loop steps on idle GPU cores 6..7!
+    for (uint idx = adam_tg * 256u + lid; idx < ap.total_params; idx += num_atgs * 256u) {
+        const uchar mk = mask[idx];
+        if (mk == 1u) continue;
+        const float eff_lr = (mk == 2u) ? (ap.lr * 0.35355339f) : ap.lr;
+        float g = grads[idx] * clip;
+        float m = ap.beta1 * opt_m[idx] + (1.0f - ap.beta1) * g;
+        float v = ap.beta2 * opt_v[idx] + (1.0f - ap.beta2) * g * g;
+        opt_m[idx] = m;
+        opt_v[idx] = v;
+        float w = weights[idx];
+        w = w * (1.0f - eff_lr * ap.weight_decay) - eff_lr * (m * ap.bc1_inv) / (sqrt(v * ap.bc2_inv) + ap.eps);
+        weights[idx] = w;
+        if (mp.has_f16 == 1u) weights_f16[idx] = half(w);
+        else if (mp.has_f16 == 2u) ((device bfloat*)weights_f16)[idx] = bfloat(w);
+        grads[idx] = 0.0f;
     }
 }
 
