@@ -404,6 +404,24 @@ typedef struct {
 } FusedTrainBwdFastParams;
 
 typedef struct {
+    uint32_t MB;
+    uint32_t T;
+    uint32_t num_layers;
+    uint32_t groups;
+    uint32_t tiles;
+    uint32_t dy_time_major;    // 1 if incoming top dy is time-major [T, MB, 32], 0 if tile-contiguous [tiles, 64, 32]
+    uint32_t dy_off;
+    uint32_t enc_u_off;
+    uint32_t out_off;
+    uint32_t b_enc_off;
+    uint32_t w_blk_off[8];
+    uint32_t x_off[8];
+    uint32_t mg_off[8];
+    uint32_t proj_off[8];
+    uint32_t h0_off[8];
+} FusedFlashBwdAllParams;
+
+typedef struct {
     uint32_t num_layers;
     uint32_t groups;
     float    scale;

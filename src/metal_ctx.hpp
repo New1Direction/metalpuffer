@@ -839,12 +839,14 @@ struct MetalCtx {
         const char* fused_kernels[] = {"mingru_fused_rollout_h32_f16", "mingru_fused_rollout_sample_h32_f16",
                                        "mingru_fused_train_fwd_h32_f16", "mingru_fused_train_bwd_h32_f16",
                                        "mingru_fast_train_fwd_h32_f16", "mingru_fast_train_bwd_layer_h32_f16",
+                                       "mingru_flash_bwd_all_h32_f16",
                                        "mingru_bwd_reduce_all", "mingru_heads_ppo_loss_bwd_h32_f16",
                                        "mingru_heads_ppo_finalize", "sgm_32x128_dw_db_f16",
                                        "cpu_mingru_grad_add"};
         const char* bf16_kernels[] = {"cast_f32_to_bf16", "adamw_fused_clip_step_bf16",
                                       "mingru_fused_rollout_sample_h32_bf16", "mingru_fast_train_fwd_h32_bf16",
-                                      "mingru_fast_train_bwd_layer_h32_bf16", "mingru_heads_ppo_loss_bwd_h32_bf16",
+                                      "mingru_fast_train_bwd_layer_h32_bf16", "mingru_flash_bwd_all_h32_bf16",
+                                      "mingru_heads_ppo_loss_bwd_h32_bf16",
                                       "sgm_32x128_dw_db_bf16"};
         const char* render_kernels[] = {"mp_live_grid_render", "mp_live_blit_rgba"};
 

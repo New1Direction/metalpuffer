@@ -692,7 +692,7 @@ void PufferNet::init(
     pso_mingru_fused_fwd    = ctx.pso("mingru_fused_train_fwd_h32_f16");
     pso_mingru_fused_bwd    = ctx.pso("mingru_fused_train_bwd_h32_f16");
     pso_mingru_fast_fwd       = ctx.pso("mingru_fast_train_fwd_h32_f16");
-    pso_mingru_fast_bwd_all   = ctx.pso("mingru_fast_train_bwd_layer_h32_f16");
+    pso_mingru_fast_bwd_all   = ctx.pso("mingru_flash_bwd_all_h32_f16");
     pso_mingru_bwd_red_all    = ctx.pso("mingru_bwd_reduce_all");
     pso_mingru_heads_loss_bwd = ctx.pso("mingru_heads_ppo_loss_bwd_h32_f16");
     pso_mingru_heads_finalize = ctx.pso("mingru_heads_ppo_finalize");
@@ -1148,7 +1148,7 @@ bool PufferNet::enable_bf16(const MetalCtx& ctx) {
     pso_cast_f32_to_f16       = ctx.pso("cast_f32_to_bf16");
     pso_mingru_fused_sample   = ctx.pso("mingru_fused_rollout_sample_h32_bf16");
     pso_mingru_fast_fwd       = ctx.pso("mingru_fast_train_fwd_h32_bf16");
-    pso_mingru_fast_bwd_all   = ctx.pso("mingru_fast_train_bwd_layer_h32_bf16");
+    pso_mingru_fast_bwd_all   = ctx.pso("mingru_flash_bwd_all_h32_bf16");
     pso_mingru_heads_loss_bwd = ctx.pso("mingru_heads_ppo_loss_bwd_h32_bf16");
     pso_sgm_dw_db_32x128      = ctx.pso("sgm_32x128_dw_db_bf16");
     sync_weights_to_fp16(ctx);
@@ -2105,43 +2105,35 @@ void PufferNet::encode_fast_train_bwd_all(id<MTLComputeCommandEncoder> enc, cons
     const uint32_t h0_base       = halves(t_h0_all);
     const uint32_t seqs_per_tile = kRowsPerTile / train_T;
     const uint32_t tiles         = (cur_MB + seqs_per_tile - 1u) / seqs_per_tile;
-    const uint32_t groups        = std::min(kMaxPartials, tiles);
-    const size_t   h0_layer_bytes = static_cast<size_t>(cur_MB) * H * sizeof(float);
-    const size_t   dw_layer_bytes = static_cast<size_t>(groups) * 3072u * sizeof(float);
-    const size_t   db_layer_bytes = static_cast<size_t>(groups) * 96u * sizeof(float);
+    const uint32_t groups        = std::min(kMaxPartials, std::max(1u, tiles));
 
-    const Tensor* cur_t  = &t_d_cur;
-    const Tensor* prev_t = &t_d_prev;
-    for (int li = static_cast<int>(num_layers) - 1; li >= 0; --li) {
-        const uint32_t l = static_cast<uint32_t>(li);
-        const Tensor& out_t = (l > 0u) ? *prev_t : t_d_enc_u;
-        FusedTrainBwdFastParams fp{};
-        fp.MB              = cur_MB;
-        fp.T               = train_T;
-        fp.groups          = groups;
-        fp.tiles_per_group = (tiles + groups - 1u) / groups;
-        fp.dy_time_major   = (!dy_tiled && (l + 1u == num_layers)) ? 1u : 0u;
-        fp.to_encoder      = (l == 0u) ? 1u : 0u;
-        fp.w_blk_off       = static_cast<uint32_t>(layers[l].W_blk.offset_bytes >> 2u);
-        fp.b_enc_off       = static_cast<uint32_t>(b_enc.offset_bytes >> 2u);
-        fp.dy_off          = halves(*cur_t);
-        fp.x_off           = halves(t_layer_in[l]);
-        fp.mg_off          = halves(t_mg_out[l]);
-        fp.proj_off        = halves(t_blk_proj[l]);
-        fp.h0_off          = h0_base + l * cur_MB * H;
-        fp.enc_u_off       = halves(t_enc_u);
-        fp.out_off         = halves(out_t);
-        [enc setBuffer:t_obs.buf             offset:0                                                 atIndex:0];
-        [enc setBuffer:weights_f16_arena.buf offset:0                                                 atIndex:1];
-        [enc setBuffer:weights_arena.buf     offset:0                                                 atIndex:2];
-        [enc setBuffer:mb_dones.buf          offset:mb_dones.offset_bytes                             atIndex:3];
-        [enc setBytes:&fp length:sizeof(fp) atIndex:4];
-        [enc setBuffer:t_d_h0_all.buf        offset:t_d_h0_all.offset_bytes + l * h0_layer_bytes      atIndex:5];
-        [enc setBuffer:t_dw_partials.buf     offset:t_dw_partials.offset_bytes + l * dw_layer_bytes   atIndex:6];
-        [enc setBuffer:t_db_sk_partials.buf  offset:t_db_sk_partials.offset_bytes + l * db_layer_bytes atIndex:7];
-        dispatch_groups(enc, pso_mingru_fast_bwd_all, groups, 256u);
-        if (l > 0u) std::swap(cur_t, prev_t);
+    FusedFlashBwdAllParams fp{};
+    fp.MB            = cur_MB;
+    fp.T             = train_T;
+    fp.num_layers    = num_layers;
+    fp.groups        = groups;
+    fp.tiles         = tiles;
+    fp.dy_time_major = dy_tiled ? 0u : 1u;
+    fp.dy_off        = halves(t_d_cur);
+    fp.enc_u_off     = halves(t_enc_u);
+    fp.out_off       = halves(t_d_enc_u);
+    fp.b_enc_off     = static_cast<uint32_t>(b_enc.offset_bytes >> 2u);
+    for (uint32_t l = 0; l < num_layers; ++l) {
+        fp.w_blk_off[l] = static_cast<uint32_t>(layers[l].W_blk.offset_bytes >> 2u);
+        fp.x_off[l]     = halves(t_layer_in[l]);
+        fp.mg_off[l]    = halves(t_mg_out[l]);
+        fp.proj_off[l]  = halves(t_blk_proj[l]);
+        fp.h0_off[l]    = h0_base + l * cur_MB * H;
     }
+    [enc setBuffer:t_obs.buf              offset:0                             atIndex:0];
+    [enc setBuffer:weights_f16_arena.buf  offset:0                             atIndex:1];
+    [enc setBuffer:weights_arena.buf      offset:0                             atIndex:2];
+    [enc setBuffer:mb_dones.buf           offset:mb_dones.offset_bytes         atIndex:3];
+    [enc setBytes:&fp length:sizeof(fp)   atIndex:4];
+    [enc setBuffer:t_d_h0_all.buf         offset:t_d_h0_all.offset_bytes       atIndex:5];
+    [enc setBuffer:t_dw_partials.buf      offset:t_dw_partials.offset_bytes    atIndex:6];
+    [enc setBuffer:t_db_sk_partials.buf   offset:t_db_sk_partials.offset_bytes atIndex:7];
+    dispatch_groups(enc, pso_mingru_fast_bwd_all, groups, 256u);
 
     FusedBwdReduceAllParams rp{};
     rp.num_layers = num_layers;
