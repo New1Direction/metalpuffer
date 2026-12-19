@@ -2,6 +2,7 @@
 #include "algo_opts.hpp"
 #include "cpu_mingru.hpp"
 #include "flash_spec.hpp"
+#include "jit_megakernel.hpp"
 #include "live_view.hpp"
 #include "muon.hpp"
 #include "test_util.hpp"
@@ -1564,6 +1565,540 @@ bool test_live_render_offscreen(const MetalCtx& ctx) {
                   "5 GPU envs x {64x64 (4096 envs), 1x1} private->BGRA8: min %zu color bins, alpha=255",
                   min_colors);
     return report("live_render_offscreen", all_ok, detail);
+}
+
+bool test_jit_megakernel_rollout(const MetalCtx& ctx) {
+    id<MTLComputePipelineState> pso_copy_f16 = ctx.pso("copy_f16");
+    id<MTLComputePipelineState> pso_copy_f32 = ctx.pso("copy_f32");
+    id<MTLComputePipelineState> pso_copy_u8  = ctx.pso("copy_u8");
+    id<MTLComputePipelineState> pso_fill_f32 = ctx.pso("fill_f32");
+    id<MTLComputePipelineState> pso_rng_init = ctx.pso("policy_rng_init");
+
+    size_t total_act_diff = 0, total_rng_diff = 0, total_state_diff = 0, total_mask_diff = 0;
+    double max_val_err = 0.0, max_lp_err = 0.0, max_boot_err = 0.0, max_h_err = 0.0, max_obs_err = 0.0;
+
+    auto randomize_net_and_rms = [&](PufferNet& n, uint64_t seed_base, bool enable_rms) {
+        Pcg32 rng;
+        pcg32_seed(&rng, seed_base, 17ULL);
+        for (size_t i = 0; i < n.b_enc.numel; ++i) n.b_enc.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.35f;
+        for (uint32_t l = 0; l < n.num_layers; ++l) {
+            for (size_t i = 0; i < n.layers[l].b_blk.numel; ++i) {
+                n.layers[l].b_blk.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.35f;
+            }
+        }
+        for (size_t i = 0; i < n.b_actor.numel; ++i) n.b_actor.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.35f;
+        n.b_critic.host_ptr[0] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.35f;
+        n.has_obs_rms = enable_rms;
+        if (enable_rms) {
+            n.rms_count.host_ptr[0] = 100.0f;
+            for (uint32_t d = 0; d < n.obs_dim; ++d) {
+                n.rms_mean.host_ptr[d]    = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.25f;
+                n.rms_inv_std.host_ptr[d] = 0.7f + pcg32_uniform(&rng) * 0.8f;
+            }
+        }
+        n.sync_weights_to_fp16(ctx);
+    };
+
+    // ------------------------------------------------------------------------
+    // Case 1: MlpSingleH64 (Built-in Breakout, B=130 -> 2*64 + 2 tail, T=8, L=1)
+    // ------------------------------------------------------------------------
+    {
+        constexpr uint32_t B = 130u, T = 8u, H = 64u, L = 1u, O = BREAKOUT_ACTIONS;
+        constexpr uint32_t obs_dim = BREAKOUT_OBS_DIM, K = (obs_dim + 3u) & ~3u;
+        PufferNet net;
+        net.init(ctx, obs_dim, H, L, ActionSpec::discrete(O), B, T, B, 202601ULL, true, false, ConvSpec{}, true, 0u,
+                 ARCH_MLP, false);
+        randomize_net_and_rms(net, 202602ULL, true);
+
+        id<MTLComputePipelineState> pso_mega = compile_jit_rollout_megakernel(
+            ctx, JitMegaKind::MlpSingleH64, EnvType::Breakout, "", K, L, O, T, false, true);
+        if (!pso_mega) return report("jit_megakernel", false, "MlpSingleH64 compile failed");
+        id<MTLComputePipelineState> pso_init = ctx.pso("env_breakout_init_f16");
+        id<MTLComputePipelineState> pso_step = ctx.pso("env_breakout_step_f16");
+
+        struct Side {
+            Arena  ar;
+            Tensor states, rngs, stats, h_dummy;
+            Tensor obs[2], actions[2], lp[2], val[2], rew[2], dones[2], masks[2], boot[2];
+        } ref, jit;
+
+        for (Side* s : {&ref, &jit}) {
+            s->ar.reg_bytes(s->states, static_cast<size_t>(B) * sizeof(BreakoutState));
+            s->ar.reg_bytes(s->rngs,   static_cast<size_t>(B) * sizeof(Pcg32));
+            s->ar.reg_bytes(s->stats,  sizeof(EpisodeStatsBuf));
+            s->ar.reg(s->h_dummy, {1u, B, H}, sizeof(half_t));
+            for (int k = 0; k < 2; ++k) {
+                s->ar.reg(s->obs[k],     {T + 1u, B, K}, sizeof(half_t));
+                s->ar.reg(s->actions[k], {T, B},         sizeof(int32_t));
+                s->ar.reg(s->lp[k],      {T, B});
+                s->ar.reg(s->val[k],     {T, B});
+                s->ar.reg(s->rew[k],     {T, B});
+                s->ar.reg(s->dones[k],   {T + 1u, B});
+                s->ar.reg(s->masks[k],   {T + 1u, B, 1u}, sizeof(uint8_t));
+                s->ar.reg(s->boot[k],    {B});
+            }
+            s->ar.finalize(ctx.device, "jit_test_mlp_single", false);
+        }
+
+        const EnvKernelParams ep_init{B, obs_dim, K, 12345u, 0u, 1u, O, 0.0f, 0u, 0u, 0u, 0u};
+        const EnvKernelParams ep_step{B, obs_dim, K, 0u,     0u, 1u, O, 0.0f, 0u, 0u, 0u, 0u};
+        SampleParams sp_rng{};
+        sp_rng.B = B; sp_rng.H = H; sp_rng.actor_out_dim = O; sp_rng.step_seed_lo = 12345u;
+        const float one_f = 1.0f;
+
+        for (Side* s : {&ref, &jit}) {
+            run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+                [enc setBuffer:s->rngs.buf offset:s->rngs.offset_bytes atIndex:0];
+                [enc setBytes:&sp_rng length:sizeof(sp_rng) atIndex:1];
+                dispatch_1d(enc, pso_rng_init, B);
+
+                [enc setBuffer:s->states.buf offset:s->states.offset_bytes atIndex:0];
+                [enc setBuffer:s->obs[0].buf offset:s->obs[0].offset_bytes atIndex:1];
+                [enc setBytes:&ep_init length:sizeof(ep_init) atIndex:2];
+                dispatch_1d(enc, pso_init, B);
+
+                uint32_t cnt = B;
+                [enc setBuffer:s->dones[0].buf offset:s->dones[0].offset_bytes atIndex:0];
+                [enc setBytes:&cnt   length:sizeof(cnt)   atIndex:1];
+                [enc setBytes:&one_f length:sizeof(one_f) atIndex:2];
+                dispatch_1d(enc, pso_fill_f32, B);
+            });
+        }
+
+        const size_t step_obs_bytes = static_cast<size_t>(B) * K * sizeof(half_t);
+        for (int it = 0; it < 2; ++it) {
+            const int cur = it & 1, prv = (it + 1) & 1;
+            const bool cprev = (it > 0);
+            run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+                if (cprev) {
+                    uint32_t oc = B * K;
+                    [enc setBuffer:ref.obs[prv].buf offset:ref.obs[prv].offset_bytes + T * step_obs_bytes atIndex:0];
+                    [enc setBuffer:ref.obs[cur].buf offset:ref.obs[cur].offset_bytes                      atIndex:1];
+                    [enc setBytes:&oc length:sizeof(oc) atIndex:2];
+                    dispatch_1d(enc, pso_copy_f16, oc);
+                    uint32_t dc = B;
+                    [enc setBuffer:ref.dones[prv].buf offset:ref.dones[prv].offset_bytes + T * B * sizeof(float) atIndex:0];
+                    [enc setBuffer:ref.dones[cur].buf offset:ref.dones[cur].offset_bytes                         atIndex:1];
+                    [enc setBytes:&dc length:sizeof(dc) atIndex:2];
+                    dispatch_1d(enc, pso_copy_f32, dc);
+                }
+                for (uint32_t t = 0; t < T; ++t) {
+                    const size_t f_off = static_cast<size_t>(t) * B * sizeof(float);
+                    net.encode_rollout_mlp_fused_sample(
+                        enc,
+                        ref.obs[cur].buf,     ref.obs[cur].offset_bytes     + t * step_obs_bytes,
+                        ref.rngs.buf,         ref.rngs.offset_bytes,
+                        ref.actions[cur].buf, ref.actions[cur].offset_bytes + f_off,
+                        ref.lp[cur].buf,      ref.lp[cur].offset_bytes      + f_off,
+                        ref.val[cur].buf,     ref.val[cur].offset_bytes     + f_off,
+                        ref.masks[cur].buf,   ref.masks[cur].offset_bytes   + t * B,
+                        true, false, false);
+                    [enc setBuffer:ref.states.buf       offset:ref.states.offset_bytes                             atIndex:0];
+                    [enc setBuffer:ref.actions[cur].buf offset:ref.actions[cur].offset_bytes + f_off               atIndex:1];
+                    [enc setBuffer:ref.obs[cur].buf     offset:ref.obs[cur].offset_bytes + (t + 1u) * step_obs_bytes atIndex:2];
+                    [enc setBuffer:ref.rew[cur].buf     offset:ref.rew[cur].offset_bytes + f_off                   atIndex:3];
+                    [enc setBuffer:ref.dones[cur].buf   offset:ref.dones[cur].offset_bytes + (t + 1u) * B * sizeof(float) atIndex:4];
+                    [enc setBuffer:ref.stats.buf        offset:ref.stats.offset_bytes                              atIndex:5];
+                    [enc setBytes:&ep_step length:sizeof(ep_step) atIndex:6];
+                    dispatch_1d(enc, pso_step, B);
+                }
+                net.encode_rollout_mlp_fused_boot(
+                    enc, ref.obs[cur].buf, ref.obs[cur].offset_bytes + T * step_obs_bytes,
+                    ref.boot[cur].buf, ref.boot[cur].offset_bytes, true);
+            });
+
+            run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+                encode_jit_megakernel_rollout(
+                    enc, pso_mega, JitMegaKind::MlpSingleH64,
+                    net, nullptr,
+                    jit.states,
+                    jit.obs[cur], jit.obs[prv], T * step_obs_bytes,
+                    jit.actions[cur], jit.lp[cur], jit.val[cur], jit.rew[cur],
+                    jit.dones[cur], jit.dones[prv], T * B * sizeof(float),
+                    jit.masks[cur], jit.masks[prv], T * B,
+                    jit.boot[cur], jit.rngs, jit.stats,
+                    jit.h_dummy, jit.h_dummy, static_cast<size_t>(B) * H * sizeof(half_t),
+                    ep_step, B, T, cprev, true, false, false);
+            });
+
+            const auto* ar = ref.actions[cur].ptr<int32_t>();
+            const auto* aj = jit.actions[cur].ptr<int32_t>();
+            for (uint32_t i = 0; i < T * B; ++i) {
+                if (ar[i] != aj[i]) ++total_act_diff;
+                max_lp_err  = std::max(max_lp_err,  static_cast<double>(std::fabs(ref.lp[cur].host_ptr[i]  - jit.lp[cur].host_ptr[i])));
+                max_val_err = std::max(max_val_err, static_cast<double>(std::fabs(ref.val[cur].host_ptr[i] - jit.val[cur].host_ptr[i])));
+            }
+            for (uint32_t b = 0; b < B; ++b) {
+                max_boot_err = std::max(max_boot_err, static_cast<double>(std::fabs(ref.boot[cur].host_ptr[b] - jit.boot[cur].host_ptr[b])));
+            }
+            const auto* ob_r = ref.obs[cur].ptr<half_t>();
+            const auto* ob_j = jit.obs[cur].ptr<half_t>();
+            for (size_t i = 0; i < static_cast<size_t>(T + 1u) * B * K; ++i) {
+                max_obs_err = std::max(max_obs_err, std::fabs(static_cast<double>(ob_r[i]) - static_cast<double>(ob_j[i])));
+            }
+        }
+        const auto* rr = ref.rngs.ptr<Pcg32>();
+        const auto* rj = jit.rngs.ptr<Pcg32>();
+        for (uint32_t b = 0; b < B; ++b) {
+            if (rr[b].state != rj[b].state || rr[b].inc != rj[b].inc) ++total_rng_diff;
+        }
+        if (std::memcmp(ref.states.raw_ptr, jit.states.raw_ptr, static_cast<size_t>(B) * sizeof(BreakoutState)) != 0) {
+            ++total_state_diff;
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Case 2: MlpSelfPlayH64 (gpu_duel_arena.metal, B=140 -> M=70 = 2*32 + 6 tail, T=8, L=1, mask+ext opp)
+    // ------------------------------------------------------------------------
+    {
+        GpuMetalPlugin plug;
+        if (!plug.load(ctx, "examples/gpu_duel_arena.metal", true)) {
+            return report("jit_megakernel", false, "failed to load examples/gpu_duel_arena.metal");
+        }
+        constexpr uint32_t B = 140u, M = B / 2u, T = 8u, H = 64u, L = 1u;
+        const uint32_t obs_dim = plug.env_spec.obs_dim, K = (obs_dim + 3u) & ~3u;
+        const uint32_t O       = plug.env_spec.act_spec.actor_out_dim;
+
+        PufferNet lrn, opp_src, opp;
+        lrn.init(ctx, obs_dim, H, L, plug.env_spec.act_spec, M, T, M, 202610ULL, true, false, ConvSpec{}, true, 0u, ARCH_MLP, false);
+        opp_src.init(ctx, obs_dim, H, L, plug.env_spec.act_spec, M, 0u, 0u, 202611ULL, true, false, ConvSpec{}, true, 0u, ARCH_MLP, false);
+        opp.init(ctx, obs_dim, H, L, plug.env_spec.act_spec, M, 0u, 0u, 202612ULL, true, false, ConvSpec{}, true, 0u, ARCH_MLP, false);
+        randomize_net_and_rms(lrn, 202620ULL, true);
+        randomize_net_and_rms(opp_src, 202621ULL, true);
+        opp.bind_external_weights(opp_src.weights_f16_arena.buf, 0u,
+                                  opp_src.weights_arena.buf, 0u,
+                                  opp_src.obs_rms_arena.buf, opp_src.rms_mean.offset_bytes, opp_src.rms_inv_std.offset_bytes,
+                                  true);
+
+        id<MTLComputePipelineState> pso_mega = compile_jit_rollout_megakernel(
+            ctx, JitMegaKind::MlpSelfPlayH64, EnvType::PluginGpu, plug.jit_full_src, K, L, O, T, true, true);
+        if (!pso_mega) return report("jit_megakernel", false, "MlpSelfPlayH64 compile failed");
+
+        struct Side {
+            Arena  ar;
+            Tensor states, rngs, stats, h_dummy;
+            Tensor obs[2], actions[2], lp[2], val[2], rew[2], dones[2], masks[2], boot[2];
+        } ref, jit;
+
+        for (Side* s : {&ref, &jit}) {
+            s->ar.reg_bytes(s->states, static_cast<size_t>(B) * plug.env_spec.state_bytes);
+            s->ar.reg_bytes(s->rngs,   static_cast<size_t>(B) * sizeof(Pcg32));
+            s->ar.reg_bytes(s->stats,  sizeof(EpisodeStatsBuf));
+            s->ar.reg(s->h_dummy, {1u, B, H}, sizeof(half_t));
+            for (int k = 0; k < 2; ++k) {
+                s->ar.reg(s->obs[k],     {T + 1u, B, K}, sizeof(half_t));
+                s->ar.reg(s->actions[k], {T, B},         sizeof(int32_t));
+                s->ar.reg(s->lp[k],      {T, B});
+                s->ar.reg(s->val[k],     {T, B});
+                s->ar.reg(s->rew[k],     {T, B});
+                s->ar.reg(s->dones[k],   {T + 1u, B});
+                s->ar.reg(s->masks[k],   {T + 1u, B, O}, sizeof(uint8_t));
+                s->ar.reg(s->boot[k],    {B});
+            }
+            s->ar.finalize(ctx.device, "jit_test_mlp_sp", false);
+        }
+
+        const EnvKernelParams ep_init{B, obs_dim, K, 54321u, 0u, 1u, O, 0.0f, 0u, 0u, 0u, 0u};
+        const EnvKernelParams ep_step{B, obs_dim, K, 0u,     0u, 1u, O, 0.0f, 0u, 0u, 0u, 0u};
+        SampleParams sp_rng{};
+        sp_rng.B = B; sp_rng.H = H; sp_rng.actor_out_dim = O; sp_rng.step_seed_lo = 54321u;
+        const float one_f = 1.0f;
+
+        for (Side* s : {&ref, &jit}) {
+            run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+                [enc setBuffer:s->rngs.buf offset:s->rngs.offset_bytes atIndex:0];
+                [enc setBytes:&sp_rng length:sizeof(sp_rng) atIndex:1];
+                dispatch_1d(enc, pso_rng_init, B);
+
+                [enc setBuffer:s->states.buf   offset:s->states.offset_bytes   atIndex:0];
+                [enc setBuffer:s->obs[0].buf   offset:s->obs[0].offset_bytes   atIndex:1];
+                [enc setBytes:&ep_init length:sizeof(ep_init) atIndex:2];
+                [enc setBuffer:s->masks[0].buf offset:s->masks[0].offset_bytes atIndex:3];
+                dispatch_1d(enc, plug.pso_init, M);
+
+                uint32_t cnt = B;
+                [enc setBuffer:s->dones[0].buf offset:s->dones[0].offset_bytes atIndex:0];
+                [enc setBytes:&cnt   length:sizeof(cnt)   atIndex:1];
+                [enc setBytes:&one_f length:sizeof(one_f) atIndex:2];
+                dispatch_1d(enc, pso_fill_f32, B);
+            });
+        }
+
+        const size_t step_obs_bytes  = static_cast<size_t>(B) * K * sizeof(half_t);
+        const size_t slice_obs_bytes = static_cast<size_t>(M) * K * sizeof(half_t);
+        const size_t step_mask_bytes = static_cast<size_t>(B) * O;
+        for (int it = 0; it < 2; ++it) {
+            const int cur = it & 1, prv = (it + 1) & 1;
+            const bool cprev = (it > 0);
+            run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+                if (cprev) {
+                    uint32_t oc = B * K;
+                    [enc setBuffer:ref.obs[prv].buf offset:ref.obs[prv].offset_bytes + T * step_obs_bytes atIndex:0];
+                    [enc setBuffer:ref.obs[cur].buf offset:ref.obs[cur].offset_bytes                      atIndex:1];
+                    [enc setBytes:&oc length:sizeof(oc) atIndex:2];
+                    dispatch_1d(enc, pso_copy_f16, oc);
+                    uint32_t dc = B;
+                    [enc setBuffer:ref.dones[prv].buf offset:ref.dones[prv].offset_bytes + T * B * sizeof(float) atIndex:0];
+                    [enc setBuffer:ref.dones[cur].buf offset:ref.dones[cur].offset_bytes                         atIndex:1];
+                    [enc setBytes:&dc length:sizeof(dc) atIndex:2];
+                    dispatch_1d(enc, pso_copy_f32, dc);
+                    uint32_t mc = B * O;
+                    [enc setBuffer:ref.masks[prv].buf offset:ref.masks[prv].offset_bytes + T * step_mask_bytes atIndex:0];
+                    [enc setBuffer:ref.masks[cur].buf offset:ref.masks[cur].offset_bytes                       atIndex:1];
+                    [enc setBytes:&mc length:sizeof(mc) atIndex:2];
+                    dispatch_1d(enc, pso_copy_u8, mc);
+                }
+                for (uint32_t t = 0; t < T; ++t) {
+                    const size_t f_off = static_cast<size_t>(t) * B * sizeof(float);
+                    const size_t m_off = static_cast<size_t>(t) * step_mask_bytes;
+                    for (uint32_t sl_i = 0; sl_i < 2u; ++sl_i) {
+                        const PufferNet& pn = (sl_i == 0u) ? lrn : opp;
+                        const size_t e_off  = static_cast<size_t>(sl_i) * M;
+                        pn.encode_rollout_mlp_fused_sample(
+                            enc,
+                            ref.obs[cur].buf,     ref.obs[cur].offset_bytes     + t * step_obs_bytes + sl_i * slice_obs_bytes,
+                            ref.rngs.buf,         ref.rngs.offset_bytes         + e_off * sizeof(Pcg32),
+                            ref.actions[cur].buf, ref.actions[cur].offset_bytes + f_off + e_off * sizeof(uint32_t),
+                            ref.lp[cur].buf,      ref.lp[cur].offset_bytes      + f_off + e_off * sizeof(float),
+                            ref.val[cur].buf,     ref.val[cur].offset_bytes     + f_off + e_off * sizeof(float),
+                            ref.masks[cur].buf,   ref.masks[cur].offset_bytes   + m_off + e_off * O,
+                            true, true, false);
+                    }
+                    [enc setBuffer:ref.states.buf       offset:ref.states.offset_bytes                               atIndex:0];
+                    [enc setBuffer:ref.actions[cur].buf offset:ref.actions[cur].offset_bytes + f_off                 atIndex:1];
+                    [enc setBuffer:ref.obs[cur].buf     offset:ref.obs[cur].offset_bytes + (t + 1u) * step_obs_bytes atIndex:2];
+                    [enc setBuffer:ref.rew[cur].buf     offset:ref.rew[cur].offset_bytes + f_off                     atIndex:3];
+                    [enc setBuffer:ref.dones[cur].buf   offset:ref.dones[cur].offset_bytes + (t + 1u) * B * sizeof(float) atIndex:4];
+                    [enc setBuffer:ref.stats.buf        offset:ref.stats.offset_bytes                                atIndex:5];
+                    [enc setBytes:&ep_step length:sizeof(ep_step) atIndex:6];
+                    [enc setBuffer:ref.masks[cur].buf   offset:ref.masks[cur].offset_bytes + (t + 1u) * step_mask_bytes atIndex:7];
+                    dispatch_1d(enc, plug.pso_step, M);
+                }
+                lrn.encode_rollout_mlp_fused_boot(
+                    enc, ref.obs[cur].buf, ref.obs[cur].offset_bytes + T * step_obs_bytes,
+                    ref.boot[cur].buf, ref.boot[cur].offset_bytes, true);
+            });
+
+            run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+                encode_jit_megakernel_rollout(
+                    enc, pso_mega, JitMegaKind::MlpSelfPlayH64,
+                    lrn, &opp,
+                    jit.states,
+                    jit.obs[cur], jit.obs[prv], T * step_obs_bytes,
+                    jit.actions[cur], jit.lp[cur], jit.val[cur], jit.rew[cur],
+                    jit.dones[cur], jit.dones[prv], T * B * sizeof(float),
+                    jit.masks[cur], jit.masks[prv], T * step_mask_bytes,
+                    jit.boot[cur], jit.rngs, jit.stats,
+                    jit.h_dummy, jit.h_dummy, static_cast<size_t>(B) * H * sizeof(half_t),
+                    ep_step, B, T, cprev, true, true, false);
+            });
+
+            const auto* ar = ref.actions[cur].ptr<int32_t>();
+            const auto* aj = jit.actions[cur].ptr<int32_t>();
+            for (uint32_t i = 0; i < T * B; ++i) {
+                if (ar[i] != aj[i]) ++total_act_diff;
+                max_lp_err  = std::max(max_lp_err,  static_cast<double>(std::fabs(ref.lp[cur].host_ptr[i]  - jit.lp[cur].host_ptr[i])));
+                max_val_err = std::max(max_val_err, static_cast<double>(std::fabs(ref.val[cur].host_ptr[i] - jit.val[cur].host_ptr[i])));
+            }
+            for (uint32_t b = 0; b < M; ++b) {
+                max_boot_err = std::max(max_boot_err, static_cast<double>(std::fabs(ref.boot[cur].host_ptr[b] - jit.boot[cur].host_ptr[b])));
+            }
+            if (std::memcmp(ref.masks[cur].raw_ptr, jit.masks[cur].raw_ptr, static_cast<size_t>(T + 1u) * step_mask_bytes) != 0) {
+                ++total_mask_diff;
+            }
+        }
+        const auto* rr = ref.rngs.ptr<Pcg32>();
+        const auto* rj = jit.rngs.ptr<Pcg32>();
+        for (uint32_t b = 0; b < B; ++b) {
+            if (rr[b].state != rj[b].state || rr[b].inc != rj[b].inc) ++total_rng_diff;
+        }
+        if (std::memcmp(ref.states.raw_ptr, jit.states.raw_ptr, static_cast<size_t>(M) * 2u * plug.env_spec.state_bytes) != 0) {
+            ++total_state_diff;
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Case 3: MinGruSingleH32 (puffer_breakout.metal, B=130 -> 2*64 + 2 tail, T=8, L=4)
+    // ------------------------------------------------------------------------
+    {
+        GpuMetalPlugin plug;
+        if (!plug.load(ctx, "examples/puffer_breakout.metal", true)) {
+            return report("jit_megakernel", false, "failed to load examples/puffer_breakout.metal");
+        }
+        constexpr uint32_t B = 130u, T = 8u, H = 32u, L = 4u;
+        const uint32_t obs_dim = plug.env_spec.obs_dim, K = (obs_dim + 3u) & ~3u;
+        const uint32_t O       = plug.env_spec.act_spec.actor_out_dim;
+
+        PufferNet net;
+        net.init(ctx, obs_dim, H, L, plug.env_spec.act_spec, B, T, B, 202630ULL, true, false, ConvSpec{}, false, 0u, ARCH_MINGRU, false);
+        randomize_net_and_rms(net, 202631ULL, true);
+
+        id<MTLComputePipelineState> pso_mega = compile_jit_rollout_megakernel(
+            ctx, JitMegaKind::MinGruSingleH32, EnvType::PluginGpu, plug.jit_full_src, K, L, O, T, false, false);
+        if (!pso_mega) return report("jit_megakernel", false, "MinGruSingleH32 compile failed");
+
+        struct Side {
+            Arena  ar;
+            Tensor states, rngs, stats, h_state, h_boot;
+            Tensor obs[2], actions[2], lp[2], val[2], rew[2], dones[2], masks[2], boot[2], h0[2];
+        } ref, jit;
+
+        for (Side* s : {&ref, &jit}) {
+            s->ar.reg_bytes(s->states, static_cast<size_t>(B) * plug.env_spec.state_bytes);
+            s->ar.reg_bytes(s->rngs,   static_cast<size_t>(B) * sizeof(Pcg32));
+            s->ar.reg_bytes(s->stats,  sizeof(EpisodeStatsBuf));
+            s->ar.reg(s->h_state, {L, B, H}, sizeof(half_t));
+            s->ar.reg(s->h_boot,  {L, B, H}, sizeof(half_t));
+            for (int k = 0; k < 2; ++k) {
+                s->ar.reg(s->obs[k],     {T + 1u, B, K}, sizeof(half_t));
+                s->ar.reg(s->actions[k], {T, B},         sizeof(int32_t));
+                s->ar.reg(s->lp[k],      {T, B});
+                s->ar.reg(s->val[k],     {T, B});
+                s->ar.reg(s->rew[k],     {T, B});
+                s->ar.reg(s->dones[k],   {T + 1u, B});
+                s->ar.reg(s->masks[k],   {T + 1u, B, 1u}, sizeof(uint8_t));
+                s->ar.reg(s->boot[k],    {B});
+                s->ar.reg(s->h0[k],      {L, B, H}, sizeof(half_t));
+            }
+            s->ar.finalize(ctx.device, "jit_test_mingru", false);
+        }
+
+        Pcg32 hrng;
+        pcg32_seed(&hrng, 99991ULL, 3ULL);
+        auto* hr = ref.h_state.ptr<half_t>();
+        auto* hj = jit.h_state.ptr<half_t>();
+        for (size_t i = 0; i < static_cast<size_t>(L) * B * H; ++i) {
+            hr[i] = static_cast<half_t>((pcg32_uniform(&hrng) * 2.0f - 1.0f) * 0.5f);
+            hj[i] = hr[i];
+        }
+
+        const EnvKernelParams ep_init{B, obs_dim, K, 77777u, 0u, 1u, O, 0.0f, 0u, 0u, 0u, 0u};
+        const EnvKernelParams ep_step{B, obs_dim, K, 0u,     0u, 1u, O, 0.0f, 0u, 0u, 0u, 0u};
+        SampleParams sp_rng{};
+        sp_rng.B = B; sp_rng.H = H; sp_rng.actor_out_dim = O; sp_rng.step_seed_lo = 77777u;
+
+        for (Side* s : {&ref, &jit}) {
+            run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+                [enc setBuffer:s->rngs.buf offset:s->rngs.offset_bytes atIndex:0];
+                [enc setBytes:&sp_rng length:sizeof(sp_rng) atIndex:1];
+                dispatch_1d(enc, pso_rng_init, B);
+
+                [enc setBuffer:s->states.buf offset:s->states.offset_bytes atIndex:0];
+                [enc setBuffer:s->obs[0].buf offset:s->obs[0].offset_bytes atIndex:1];
+                [enc setBytes:&ep_init length:sizeof(ep_init) atIndex:2];
+                dispatch_1d(enc, plug.pso_init, B);
+            });
+            // Leave ~80% of envs with dones[0] = 0 so initial h_state carries across step 0!
+            for (uint32_t b = 0; b < B; ++b) s->dones[0].host_ptr[b] = ((b % 5u) == 0u) ? 1.0f : 0.0f;
+        }
+
+        const size_t step_obs_bytes = static_cast<size_t>(B) * K * sizeof(half_t);
+        const size_t h_layer_stride = static_cast<size_t>(B) * H * sizeof(half_t);
+        for (int it = 0; it < 2; ++it) {
+            const int cur = it & 1, prv = (it + 1) & 1;
+            const bool cprev = (it > 0);
+            run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+                if (cprev) {
+                    uint32_t oc = B * K;
+                    [enc setBuffer:ref.obs[prv].buf offset:ref.obs[prv].offset_bytes + T * step_obs_bytes atIndex:0];
+                    [enc setBuffer:ref.obs[cur].buf offset:ref.obs[cur].offset_bytes                      atIndex:1];
+                    [enc setBytes:&oc length:sizeof(oc) atIndex:2];
+                    dispatch_1d(enc, pso_copy_f16, oc);
+                    uint32_t dc = B;
+                    [enc setBuffer:ref.dones[prv].buf offset:ref.dones[prv].offset_bytes + T * B * sizeof(float) atIndex:0];
+                    [enc setBuffer:ref.dones[cur].buf offset:ref.dones[cur].offset_bytes                         atIndex:1];
+                    [enc setBytes:&dc length:sizeof(dc) atIndex:2];
+                    dispatch_1d(enc, pso_copy_f32, dc);
+                }
+                uint32_t hc = L * B * H;
+                [enc setBuffer:ref.h_state.buf offset:ref.h_state.offset_bytes atIndex:0];
+                [enc setBuffer:ref.h0[cur].buf offset:ref.h0[cur].offset_bytes atIndex:1];
+                [enc setBytes:&hc length:sizeof(hc) atIndex:2];
+                dispatch_1d(enc, pso_copy_f16, hc);
+
+                for (uint32_t t = 0; t < T; ++t) {
+                    const size_t f_off = static_cast<size_t>(t) * B * sizeof(float);
+                    net.encode_rollout_mingru_fused_sample(
+                        enc,
+                        ref.obs[cur].buf,     ref.obs[cur].offset_bytes     + t * step_obs_bytes,
+                        ref.dones[cur].buf,   ref.dones[cur].offset_bytes   + f_off,
+                        ref.h_state.buf,      ref.h_state.offset_bytes,     h_layer_stride,
+                        ref.h_state.buf,      ref.h_state.offset_bytes,
+                        ref.rngs.buf,         ref.rngs.offset_bytes,
+                        ref.actions[cur].buf, ref.actions[cur].offset_bytes + f_off,
+                        ref.lp[cur].buf,      ref.lp[cur].offset_bytes      + f_off,
+                        ref.val[cur].buf,     ref.val[cur].offset_bytes     + f_off,
+                        ref.masks[cur].buf,   ref.masks[cur].offset_bytes   + t * B,
+                        true, false, false);
+                    [enc setBuffer:ref.states.buf       offset:ref.states.offset_bytes                               atIndex:0];
+                    [enc setBuffer:ref.actions[cur].buf offset:ref.actions[cur].offset_bytes + f_off                 atIndex:1];
+                    [enc setBuffer:ref.obs[cur].buf     offset:ref.obs[cur].offset_bytes + (t + 1u) * step_obs_bytes atIndex:2];
+                    [enc setBuffer:ref.rew[cur].buf     offset:ref.rew[cur].offset_bytes + f_off                     atIndex:3];
+                    [enc setBuffer:ref.dones[cur].buf   offset:ref.dones[cur].offset_bytes + (t + 1u) * B * sizeof(float) atIndex:4];
+                    [enc setBuffer:ref.stats.buf        offset:ref.stats.offset_bytes                                atIndex:5];
+                    [enc setBytes:&ep_step length:sizeof(ep_step) atIndex:6];
+                    dispatch_1d(enc, plug.pso_step, B);
+                }
+                net.encode_rollout_mingru_fused_boot(
+                    enc,
+                    ref.obs[cur].buf,   ref.obs[cur].offset_bytes   + T * step_obs_bytes,
+                    ref.dones[cur].buf, ref.dones[cur].offset_bytes + T * B * sizeof(float),
+                    ref.h_state.buf,    ref.h_state.offset_bytes,   h_layer_stride,
+                    ref.h_boot.buf,     ref.h_boot.offset_bytes,
+                    ref.boot[cur].buf,  ref.boot[cur].offset_bytes, true);
+            });
+
+            run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+                encode_jit_megakernel_rollout(
+                    enc, pso_mega, JitMegaKind::MinGruSingleH32,
+                    net, nullptr,
+                    jit.states,
+                    jit.obs[cur], jit.obs[prv], T * step_obs_bytes,
+                    jit.actions[cur], jit.lp[cur], jit.val[cur], jit.rew[cur],
+                    jit.dones[cur], jit.dones[prv], T * B * sizeof(float),
+                    jit.masks[cur], jit.masks[prv], T * B,
+                    jit.boot[cur], jit.rngs, jit.stats,
+                    jit.h_state, jit.h0[cur], h_layer_stride,
+                    ep_step, B, T, cprev, true, false, false);
+            });
+
+            const auto* ar = ref.actions[cur].ptr<int32_t>();
+            const auto* aj = jit.actions[cur].ptr<int32_t>();
+            for (uint32_t i = 0; i < T * B; ++i) {
+                if (ar[i] != aj[i]) ++total_act_diff;
+                max_lp_err  = std::max(max_lp_err,  static_cast<double>(std::fabs(ref.lp[cur].host_ptr[i]  - jit.lp[cur].host_ptr[i])));
+                max_val_err = std::max(max_val_err, static_cast<double>(std::fabs(ref.val[cur].host_ptr[i] - jit.val[cur].host_ptr[i])));
+            }
+            for (uint32_t b = 0; b < B; ++b) {
+                max_boot_err = std::max(max_boot_err, static_cast<double>(std::fabs(ref.boot[cur].host_ptr[b] - jit.boot[cur].host_ptr[b])));
+            }
+            const auto* h0_r = ref.h0[cur].ptr<half_t>();
+            const auto* h0_j = jit.h0[cur].ptr<half_t>();
+            for (size_t i = 0; i < static_cast<size_t>(L) * B * H; ++i) {
+                max_h_err = std::max(max_h_err, std::fabs(static_cast<double>(h0_r[i]) - static_cast<double>(h0_j[i])));
+            }
+        }
+        for (size_t i = 0; i < static_cast<size_t>(L) * B * H; ++i) {
+            max_h_err = std::max(max_h_err, std::fabs(static_cast<double>(hr[i]) - static_cast<double>(hj[i])));
+        }
+        const auto* rr = ref.rngs.ptr<Pcg32>();
+        const auto* rj = jit.rngs.ptr<Pcg32>();
+        for (uint32_t b = 0; b < B; ++b) {
+            if (rr[b].state != rj[b].state || rr[b].inc != rj[b].inc) ++total_rng_diff;
+        }
+        if (std::memcmp(ref.states.raw_ptr, jit.states.raw_ptr, static_cast<size_t>(B) * plug.env_spec.state_bytes) != 0) {
+            ++total_state_diff;
+        }
+    }
+
+    char detail[240];
+    std::snprintf(detail, sizeof(detail),
+                  "3 JIT megakernels x 2 rollouts: act=%zu rng=%zu st=%zu mask=%zu | err val=%.2e lp=%.2e boot=%.2e h=%.2e obs=%.2e",
+                  total_act_diff, total_rng_diff, total_state_diff, total_mask_diff,
+                  max_val_err, max_lp_err, max_boot_err, max_h_err, max_obs_err);
+    const bool ok = (total_act_diff == 0 && total_rng_diff == 0 && total_state_diff == 0 && total_mask_diff == 0 &&
+                     max_val_err < 1e-3 && max_lp_err < 1e-3 && max_boot_err < 1e-3 && max_h_err < 2e-3 && max_obs_err < 1e-3);
+    return report("jit_megakernel", ok, detail);
 }
 
 }  // namespace mp

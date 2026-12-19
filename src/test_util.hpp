@@ -73,5 +73,6 @@ bool test_flash_rollout_spec(const MetalCtx& ctx);
 bool test_pso_binary_archive(const MetalCtx& ctx);
 bool test_native_bf16(const MetalCtx& ctx);
 bool test_live_render_offscreen(const MetalCtx& ctx);
+bool test_jit_megakernel_rollout(const MetalCtx& ctx);
 
 }  // namespace mp

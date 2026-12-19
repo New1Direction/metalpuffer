@@ -874,6 +874,7 @@ kernel void mingru_fast_train_bwd_layer_h32_bf16(
             for (uint sg = 0u; sg < 8u; ++sg) s += sBiasSg[sg * 96u + lid];
             b_acc += s;
         }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
 
         const size_t out_r = to_enc ? gr : tr;
         #pragma unroll
@@ -1122,6 +1123,7 @@ kernel void mingru_flash_bwd_all_h32_bf16(
                 for (uint sg = 0u; sg < 8u; ++sg) s += sBiasSg[sg * 96u + lid];
                 b_acc[l] += s;
             }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
 
             #pragma unroll
             for (uint j = 0u; j < 4u; ++j) {

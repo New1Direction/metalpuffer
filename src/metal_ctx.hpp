@@ -332,6 +332,7 @@ struct EngineConfig {
     InitMode    init_mode          = InitMode::Orthogonal; // --init orthogonal|uniform
     bool        gae_recompute      = false; // --gae-recompute: each minibatch's advantages from its own forward
     bool        fused_rollout      = false; // --fused-rollout: the rollout's policy body as one dispatch
+    bool        fused_env_rollout  = false; // --fused-env-rollout: JIT-fused T-step policy + env_step + bootstrap megakernel
     bool        fused_train_fwd    = false; // --fused-train-fwd: the training forward up to the heads, likewise
     bool        fused_train_bwd    = false; // --fused-train-bwd: each layer's training backward, likewise
     bool        fused_gather       = false; // --fused-gather: the fused forward gathers the minibatch's observations
@@ -1123,6 +1124,7 @@ struct GpuMetalPlugin {
     id<MTLComputePipelineState> pso_init   = nil;
     id<MTLComputePipelineState> pso_step   = nil;
     id<MTLComputePipelineState> pso_render = nil;
+    std::string                 jit_full_src;
     EnvSpec                     env_spec{};
 
     bool load(const MetalCtx& ctx, const std::string& path, bool obs_f16) {
@@ -1286,6 +1288,7 @@ struct GpuMetalPlugin {
             "}\n\n";
 
         std::string full_src = preamble + MetalCtx::strip_common_include(user_src, sdir);
+        jit_full_src = full_src;
 
         MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
         if (@available(macOS 15.0, *)) {

@@ -9,6 +9,7 @@
 #include "cpu_share.hpp"
 #include "cpu_mingru.hpp"
 #include "live_view.hpp"
+#include "jit_megakernel.hpp"
 #include "../envs/squared.h"
 #include "../envs/snake.h"
 #include "../envs/breakout.h"
@@ -658,6 +659,9 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                      use_fp16, false, conv_spec, cfg.use_symlog, c_obs_dim, cfg.arch_type, true, entity_spec);
     }
     PufferNet& net = nets[0];
+    if (cfg.fused_env_rollout && !net.is_mlp() && net.can_fuse_rollout()) {
+        cfg.fused_rollout = true;
+    }
     if (cfg.fused_rollout) {
         for (uint32_t p = 0; p < num_pols; ++p) {
             if (!nets[p].can_fuse_rollout()) {
@@ -1055,6 +1059,30 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         enc = kprof.encoder(cmd, label);
     };
 
+    JitMegaKind jit_mega_kind = JitMegaKind::None;
+    id<MTLComputePipelineState> pso_jit_megakernel = nil;
+    if (cfg.backend == BackendType::GPU && use_fp16 && !cfg.use_bf16 && !prof_on && !has_frontend && !has_cobs &&
+        !multi_pol && act_spec.action_type == ACT_DISCRETE && act_spec.action_branches == 1u && O >= 1u && O <= 8u &&
+        std::getenv("MP_NO_MEGAKERNEL") == nullptr) {
+        if (net.is_mlp() && H == 64u && L >= 1u && L <= 4u) {
+            if (!self_play && K_agents == 1u && obs_dim_pad <= 64u) {
+                jit_mega_kind = JitMegaKind::MlpSingleH64;
+            } else if (self_play && K_agents == 2u && obs_dim_pad <= 40u) {
+                jit_mega_kind = JitMegaKind::MlpSelfPlayH64;
+            }
+        } else if (cfg.fused_env_rollout && !net.is_mlp() && !self_play && K_agents == 1u &&
+                   H == 32u && L >= 1u && L <= 4u && obs_dim_pad <= 128u) {
+            jit_mega_kind = JitMegaKind::MinGruSingleH32;
+        }
+        if (jit_mega_kind != JitMegaKind::None) {
+            pso_jit_megakernel = compile_jit_rollout_megakernel(
+                ctx, jit_mega_kind, espec.type, lenv.gpu_plugin.jit_full_src,
+                obs_dim_pad, L, O, T, has_mask, net.use_symlog
+            );
+            if (!pso_jit_megakernel) jit_mega_kind = JitMegaKind::None;
+        }
+    }
+
     // Pre-allocated MTLSharedEvents for single-cmdbuf CPU ping-pong (zero hot-loop allocs!)
     id<MTLSharedEvent> cpu_ev_gpu = (cfg.backend == BackendType::CPU) ? [ctx.device newSharedEvent] : nil;
     id<MTLSharedEvent> cpu_ev_cpu = (cfg.backend == BackendType::CPU) ? [ctx.device newSharedEvent] : nil;
@@ -1249,6 +1277,30 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         RolloutSlot& sl = slots[slot_idx];
         RolloutSlot& prev_sl = slots[prev_slot_idx];
         const EnvKernelParams ep{B, obs_dim, obs_dim_pad, 0u, 0u, act_stride, O, cur_difficulty, c_obs_dim, c_obs_pad, 0u, 0u};
+
+        // RUNTIME JIT-FUSED T-STEP ROLLOUT MEGAKERNEL:
+        // Collapses copy_from_prev + h0_saved + ALL T steps (Policy + Sampler + Inlined EnvStep) + Bootstrap into ONE
+        // persistent compute dispatch (66 -> 1 dispatch on Breakout T=32, 49 -> 1 on Duel Arena T=16 self-play).
+        if (pso_jit_megakernel != nil) {
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            if (self_play && !opp_cur->has_external_weights()) {
+                opp_cur->encode_sync_weights_to_fp16(enc);
+            }
+            encode_jit_megakernel_rollout(
+                enc, pso_jit_megakernel, jit_mega_kind,
+                net, self_play ? opp_cur : nullptr,
+                env_states,
+                sl.obs, prev_sl.obs, static_cast<size_t>(T) * step_obs_bytes,
+                sl.actions, sl.logprobs, sl.values, sl.rewards,
+                sl.dones, prev_sl.dones, static_cast<size_t>(T) * B * sizeof(float),
+                sl.masks, prev_sl.masks, static_cast<size_t>(T) * step_mask_bytes,
+                sl.last_value, policy_rngs, stats_tensor,
+                h_state, sl.h0_saved, h_layer_stride,
+                ep, B, T, copy_from_prev, !cfg.gae_recompute, has_mask, false
+            );
+            [enc endEncoding];
+            return;
+        }
 
         // ULTRA-FAST SINGLE-ENCODER MLP GPU ROLLOUT:
         // Encodes copy_from_prev + ALL T steps (ObsNorm -> Enc+L*MLP via sgm_64x64_bias_silu_f16 -> Heads+Sample -> EnvStep)

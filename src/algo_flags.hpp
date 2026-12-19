@@ -40,6 +40,7 @@ FlagParse parse_v2_flag(const std::string& a, NeedVal&& need_val, EngineConfig* 
     if (a == "--gae-recompute") { cfg->gae_recompute = true; return FlagParse::Ok; }
     if (a == "--no-adv-norm")   { cfg->adv_norm = false;     return FlagParse::Ok; }
     if (a == "--fused-rollout") { cfg->fused_rollout = true; return FlagParse::Ok; }
+    if (a == "--fused-env-rollout") { cfg->fused_env_rollout = true; return FlagParse::Ok; }
     if (a == "--fused-train-fwd") { cfg->fused_train_fwd = true; return FlagParse::Ok; }
     if (a == "--fused-train-bwd") { cfg->fused_train_bwd = true; return FlagParse::Ok; }
     if (a == "--fused-gather") { cfg->fused_gather = true; return FlagParse::Ok; }
@@ -54,13 +55,14 @@ FlagParse parse_v2_flag(const std::string& a, NeedVal&& need_val, EngineConfig* 
         return FlagParse::Ok;
     }
     if (a == "--m4-maxout") {
-        cfg->fused_rollout   = true;
-        cfg->fused_train_fwd = true;
-        cfg->fused_train_bwd = true;
-        cfg->fused_gather    = true;
-        cfg->fused_scan      = true;
-        cfg->fused_heads     = true;
-        cfg->cpu_mingru      = true;
+        cfg->fused_rollout     = true;
+        cfg->fused_env_rollout = true;
+        cfg->fused_train_fwd   = true;
+        cfg->fused_train_bwd   = true;
+        cfg->fused_gather      = true;
+        cfg->fused_scan        = true;
+        cfg->fused_heads       = true;
+        cfg->cpu_mingru        = true;
         return FlagParse::Ok;
     }
     if (a == "--init") {
