@@ -327,6 +327,11 @@ typedef struct {
     uint32_t pad0;
 } FusedHeadsPpoParams;
 
+typedef struct {
+    uint32_t padded_params;
+    float    inv_n;
+} CpuGradAddParams;
+
 // mingru_fused_train_bwd_h32_f16 (shaders/fused.metal): one MinGRU + highway layer's backward pass. Offsets as in
 // FusedTrainFwdParams.
 typedef struct {

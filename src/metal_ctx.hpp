@@ -335,6 +335,7 @@ struct EngineConfig {
     bool        fused_gather       = false; // --fused-gather: the fused forward gathers the minibatch's observations
     bool        fused_scan         = false; // --fused-scan: 8-simdgroup parallel affine fwd + 4-layer transcendental-free bwd
     bool        fused_heads        = false; // --fused-heads: inline critic fwd + single-pass actor/PPO-loss/head-bwd
+    bool        cpu_mingru         = false; // --cpu-mingru: zero-staleness UMA CPU+SME2 recurrent co-training
     OptKind     opt                = OptKind::AdamW;     // --opt adamw|muon
     MuonScope   muon_scope         = MuonScope::All;     // --muon-scope all|trunk
     float       muon_lr            = 0.015f;             // --muon-lr: PufferLib's default learning rate
@@ -748,7 +749,8 @@ struct MetalCtx {
                                        "mingru_fused_train_fwd_h32_f16", "mingru_fused_train_bwd_h32_f16",
                                        "mingru_fast_train_fwd_h32_f16", "mingru_fast_train_bwd_layer_h32_f16",
                                        "mingru_bwd_reduce_all", "mingru_heads_ppo_loss_bwd_h32_f16",
-                                       "mingru_heads_ppo_finalize", "sgm_32x128_dw_db_f16"};
+                                       "mingru_heads_ppo_finalize", "sgm_32x128_dw_db_f16",
+                                       "cpu_mingru_grad_add"};
 
         const char* env_kernels[] = {
             "copy_f32", "copy_f16",
@@ -1766,6 +1768,9 @@ struct PufferNet {
 
     // --fused-heads: inline critic in fused forward + single-pass actor/PPO-loss/head-backward.
     bool fused_heads = false;
+    mutable uint32_t active_train_mb = 0;  // >0 when UMA CPU+SME2 co-trains [active_train_mb, train_MB)
+    uint32_t cur_train_mb() const { return (active_train_mb > 0u) ? active_train_mb : train_MB; }
+    uint32_t cur_train_n() const  { return train_T * cur_train_mb(); }
     bool can_fuse_heads() const {
         return can_fuse_train_fwd() && !has_critic_obs() && !mp_is_continuous(act_spec.action_type) &&
                actor_out_dim >= 1u && actor_out_dim <= 8u;

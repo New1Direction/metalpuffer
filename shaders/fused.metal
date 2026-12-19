@@ -1860,3 +1860,23 @@ kernel void sgm_32x128_dw_db_f16(
         }
     }
 }
+
+// Adds the CPU+SME2 co-trainer's unscaled gradient and metric sums (scaled by 1 / N_total) into grads_arena and metrics.
+kernel void cpu_mingru_grad_add(
+    device float*              grads   [[buffer(0)]],
+    device const float*        cpu_row [[buffer(1)]],
+    device PpoMetricsBuf*      metrics [[buffer(2)]],
+    constant CpuGradAddParams& p       [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    if (tid < p.padded_params) {
+        grads[tid] += cpu_row[tid] * p.inv_n;
+    } else if (tid == p.padded_params) {
+        const uint m = p.padded_params;
+        metrics->pg_loss   += cpu_row[m + 0u] * p.inv_n;
+        metrics->vf_loss   += cpu_row[m + 1u] * p.inv_n;
+        metrics->ent_loss  += cpu_row[m + 2u] * p.inv_n;
+        metrics->approx_kl += cpu_row[m + 3u] * p.inv_n;
+        metrics->clipfrac  += cpu_row[m + 4u] * p.inv_n;
+    }
+}

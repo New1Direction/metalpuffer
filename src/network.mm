@@ -1940,8 +1940,10 @@ void PufferNet::encode_rollout_critic_ctde(
 // writes but the weights and the done flags is in the activation arena, so one buffer binding covers them.
 void PufferNet::encode_fused_train_fwd(id<MTLComputeCommandEncoder> enc, const Tensor& mb_dones, bool do_critic) const {
     const auto halves = [](const Tensor& t) { return static_cast<uint32_t>(t.offset_bytes / sizeof(uint16_t)); };
+    const uint32_t cur_MB  = cur_train_mb();
+    const uint32_t h0_base = halves(t_h0_all);
     FusedTrainFwdParams fp{};
-    fp.MB         = train_MB;
+    fp.MB         = cur_MB;
     fp.T          = train_T;
     fp.K          = enc_in_pad;
     fp.num_layers = num_layers;
@@ -1958,7 +1960,7 @@ void PufferNet::encode_fused_train_fwd(id<MTLComputeCommandEncoder> enc, const T
         fp.b_blk_off[l] = static_cast<uint32_t>(layers[l].b_blk.offset_bytes >> 2u);
         fp.proj_off[l]  = halves(t_blk_proj[l]);
         fp.mg_off[l]    = halves(t_mg_out[l]);
-        fp.h0_off[l]    = halves(t_h0[l]);
+        fp.h0_off[l]    = h0_base + l * cur_MB * hidden_size;
     }
     const ObsSource& src    = fused_obs_source;
     const bool       gather = src.obs != nil;
@@ -1974,7 +1976,7 @@ void PufferNet::encode_fused_train_fwd(id<MTLComputeCommandEncoder> enc, const T
     [enc setBuffer:(gather ? src.obs : t_obs.buf)  offset:(gather ? src.obs_offset : 0)  atIndex:5];
     [enc setBuffer:(gather ? src.perm : t_obs.buf) offset:(gather ? src.perm_offset : 0) atIndex:6];
     [enc setBuffer:t_values.buf          offset:t_values.offset_bytes atIndex:7];
-    dispatch_groups(enc, pso_mingru_fused_fwd, (train_MB + seqs_per_group - 1u) / seqs_per_group, 256u);
+    dispatch_groups(enc, pso_mingru_fused_fwd, (cur_MB + seqs_per_group - 1u) / seqs_per_group, 256u);
     ++fused_dispatches;
 }
 
@@ -1987,11 +1989,13 @@ void PufferNet::encode_fused_train_bwd(id<MTLComputeCommandEncoder> enc, uint32_
     constexpr uint32_t kRowsPerTile = 64u;
     const auto halves = [](const Tensor& t) { return static_cast<uint32_t>(t.offset_bytes / sizeof(uint16_t)); };
     const uint32_t H             = hidden_size;
+    const uint32_t cur_MB        = cur_train_mb();
+    const uint32_t cur_N         = cur_train_n();
     const uint32_t seqs_per_tile = kRowsPerTile / train_T;
-    const uint32_t tiles         = (train_MB + seqs_per_tile - 1u) / seqs_per_tile;
+    const uint32_t tiles         = (cur_MB + seqs_per_tile - 1u) / seqs_per_tile;
     const uint32_t groups        = std::min(kMaxPartials, tiles);
     FusedTrainBwdParams fp{};
-    fp.MB              = train_MB;
+    fp.MB              = cur_MB;
     fp.T               = train_T;
     fp.tiles_per_group = (tiles + groups - 1u) / groups;
     fp.to_encoder      = (layer == 0u) ? 1u : 0u;
@@ -2003,11 +2007,11 @@ void PufferNet::encode_fused_train_bwd(id<MTLComputeCommandEncoder> enc, uint32_
     fp.x_off           = halves(t_layer_in[layer]);
     fp.mg_off          = halves(t_mg_out[layer]);
     fp.proj_off        = halves(t_blk_proj[layer]);
-    fp.h0_off          = halves(t_h0[layer]);
+    fp.h0_off          = halves(t_h0_all) + layer * cur_MB * H;
     fp.enc_u_off       = halves(t_enc_u);
     fp.out_off         = halves(out);
     fp.d_proj_off      = halves(t_d_blk_proj);
-    const size_t h0_layer_bytes = static_cast<size_t>(train_MB) * H * sizeof(float);
+    const size_t h0_layer_bytes = static_cast<size_t>(cur_MB) * H * sizeof(float);
     [enc setBuffer:t_obs.buf             offset:0                             atIndex:0];
     [enc setBuffer:weights_f16_arena.buf offset:0                             atIndex:1];
     [enc setBuffer:weights_arena.buf     offset:0                             atIndex:2];
@@ -2020,7 +2024,7 @@ void PufferNet::encode_fused_train_bwd(id<MTLComputeCommandEncoder> enc, uint32_
 
     const Tensor& dW = d_layers[layer].W_blk;
     const Tensor& db = d_layers[layer].b_blk;
-    SgmDwParams sp{3u * H, H, train_N, 3u * H, groups, 1u, scale, 0u};
+    SgmDwParams sp{3u * H, H, cur_N, 3u * H, groups, 1u, scale, 0u};
     [enc setBuffer:t_dw_partials.buf    offset:t_dw_partials.offset_bytes    atIndex:0];
     [enc setBuffer:t_db_sk_partials.buf offset:t_db_sk_partials.offset_bytes atIndex:1];
     [enc setBuffer:dW.buf               offset:dW.offset_bytes               atIndex:2];
@@ -2033,8 +2037,10 @@ void PufferNet::encode_fused_train_bwd(id<MTLComputeCommandEncoder> enc, uint32_
 void PufferNet::encode_fast_train_fwd(id<MTLComputeCommandEncoder> enc, const Tensor& mb_dones, bool store_gates,
                                       bool do_critic, bool tile_top_x) const {
     const auto halves = [](const Tensor& t) { return static_cast<uint32_t>(t.offset_bytes / sizeof(uint16_t)); };
+    const uint32_t cur_MB  = cur_train_mb();
+    const uint32_t h0_base = halves(t_h0_all);
     FusedTrainFwdParams fp{};
-    fp.MB          = train_MB;
+    fp.MB          = cur_MB;
     fp.T           = train_T;
     fp.K           = enc_in_pad;
     fp.num_layers  = num_layers;
@@ -2053,7 +2059,7 @@ void PufferNet::encode_fast_train_fwd(id<MTLComputeCommandEncoder> enc, const Te
         fp.b_blk_off[l] = static_cast<uint32_t>(layers[l].b_blk.offset_bytes >> 2u);
         fp.proj_off[l]  = halves(t_blk_proj[l]);
         fp.mg_off[l]    = halves(t_mg_out[l]);
-        fp.h0_off[l]    = halves(t_h0[l]);
+        fp.h0_off[l]    = h0_base + l * cur_MB * hidden_size;
     }
     const ObsSource& src    = fused_obs_source;
     const bool       gather = src.obs != nil;
@@ -2068,7 +2074,7 @@ void PufferNet::encode_fast_train_fwd(id<MTLComputeCommandEncoder> enc, const Te
     [enc setBuffer:(gather ? src.obs : t_obs.buf)  offset:(gather ? src.obs_offset : 0)  atIndex:5];
     [enc setBuffer:(gather ? src.perm : t_obs.buf) offset:(gather ? src.perm_offset : 0) atIndex:6];
     [enc setBuffer:t_values.buf          offset:t_values.offset_bytes atIndex:7];
-    dispatch_groups(enc, pso_mingru_fast_fwd, (train_MB + seqs_per_group - 1u) / seqs_per_group, 256u);
+    dispatch_groups(enc, pso_mingru_fast_fwd, (cur_MB + seqs_per_group - 1u) / seqs_per_group, 256u);
     ++fused_dispatches;
 }
 
@@ -2078,10 +2084,12 @@ void PufferNet::encode_fast_train_bwd_all(id<MTLComputeCommandEncoder> enc, cons
     constexpr uint32_t kRowsPerTile = 64u;
     const auto halves = [](const Tensor& t) { return static_cast<uint32_t>(t.offset_bytes / sizeof(uint16_t)); };
     const uint32_t H             = hidden_size;
+    const uint32_t cur_MB        = cur_train_mb();
+    const uint32_t h0_base       = halves(t_h0_all);
     const uint32_t seqs_per_tile = kRowsPerTile / train_T;
-    const uint32_t tiles         = (train_MB + seqs_per_tile - 1u) / seqs_per_tile;
+    const uint32_t tiles         = (cur_MB + seqs_per_tile - 1u) / seqs_per_tile;
     const uint32_t groups        = std::min(kMaxPartials, tiles);
-    const size_t   h0_layer_bytes = static_cast<size_t>(train_MB) * H * sizeof(float);
+    const size_t   h0_layer_bytes = static_cast<size_t>(cur_MB) * H * sizeof(float);
     const size_t   dw_layer_bytes = static_cast<size_t>(groups) * 3072u * sizeof(float);
     const size_t   db_layer_bytes = static_cast<size_t>(groups) * 96u * sizeof(float);
 
@@ -2091,7 +2099,7 @@ void PufferNet::encode_fast_train_bwd_all(id<MTLComputeCommandEncoder> enc, cons
         const uint32_t l = static_cast<uint32_t>(li);
         const Tensor& out_t = (l > 0u) ? *prev_t : t_d_enc_u;
         FusedTrainBwdFastParams fp{};
-        fp.MB              = train_MB;
+        fp.MB              = cur_MB;
         fp.T               = train_T;
         fp.groups          = groups;
         fp.tiles_per_group = (tiles + groups - 1u) / groups;
@@ -2103,7 +2111,7 @@ void PufferNet::encode_fast_train_bwd_all(id<MTLComputeCommandEncoder> enc, cons
         fp.x_off           = halves(t_layer_in[l]);
         fp.mg_off          = halves(t_mg_out[l]);
         fp.proj_off        = halves(t_blk_proj[l]);
-        fp.h0_off          = halves(t_h0[l]);
+        fp.h0_off          = h0_base + l * cur_MB * H;
         fp.enc_u_off       = halves(t_enc_u);
         fp.out_off         = halves(out_t);
         [enc setBuffer:t_obs.buf             offset:0                                                 atIndex:0];
@@ -2144,13 +2152,14 @@ void PufferNet::encode_fused_heads_ppo_loss_bwd(
     constexpr uint32_t kMaxPartials = 128u;
     constexpr uint32_t kRowsPerTile = 64u;
     const auto halves = [](const Tensor& t) { return static_cast<uint32_t>(t.offset_bytes / sizeof(uint16_t)); };
+    const uint32_t cur_MB        = cur_train_mb();
     const uint32_t seqs_per_tile = kRowsPerTile / train_T;
-    const uint32_t tiles         = (train_MB + seqs_per_tile - 1u) / seqs_per_tile;
+    const uint32_t tiles         = (cur_MB + seqs_per_tile - 1u) / seqs_per_tile;
     const uint32_t groups        = std::min(kMaxPartials, tiles);
     const bool     fast_scan     = fused_scan && can_fuse_fast_scan();
 
     FusedHeadsPpoParams fp{};
-    fp.MB              = train_MB;
+    fp.MB              = cur_MB;
     fp.T               = train_T;
     fp.groups          = groups;
     fp.tiles_per_group = (tiles + groups - 1u) / groups;
@@ -2204,7 +2213,7 @@ void PufferNet::encode_train_forward_in_enc(
     const Tensor& mb_dones,
     bool skip_heads
 ) const {
-    const uint32_t N = train_N;
+    const uint32_t N = cur_train_n();
     const uint32_t H = hidden_size;
     const uint32_t O = actor_out_dim;
     const uint32_t gw_scan = use_fp16 ? (H >> 1u) : H;
@@ -2736,15 +2745,16 @@ void PufferNet::encode_train_backward_in_enc(
     const Tensor& mb_dones,
     bool skip_heads
 ) const {
-    const uint32_t N = train_N;
+    const uint32_t cur_MB = cur_train_mb();
+    const uint32_t N = cur_train_n();
     const uint32_t H = hidden_size;
     const uint32_t O = actor_out_dim;
     const uint32_t L = num_layers;
     const uint32_t gw_scan = use_fp16 ? (H >> 1u) : H;
-    const float db_scale = use_fp16 ? (1.0f / static_cast<float>(N)) : 1.0f;
+    const float db_scale = use_fp16 ? (1.0f / static_cast<float>(train_N)) : 1.0f;
 
     id<MTLBuffer> w_buf = active_weights_buf();
-    const size_t h0_layer_bytes = static_cast<size_t>(train_MB) * H * sizeof(float);
+    const size_t h0_layer_bytes = static_cast<size_t>(cur_MB) * H * sizeof(float);
 
     if (!skip_heads) {
         prof_begin_or_split(kprof, enc, cmd, "bwd_heads");

@@ -1,5 +1,6 @@
 // Checks of the fused kernels (shaders/fused.metal) against the kernels they replace.
 #include "algo_opts.hpp"
+#include "cpu_mingru.hpp"
 #include "test_util.hpp"
 
 #include <cmath>
@@ -835,6 +836,303 @@ bool test_fused_heads_loss(const MetalCtx& ctx) {
                   "T 8..64: val err %.2e, metrics %.2e, grad rel %.2e (%s); head tensors %s",
                   worst_val, worst_met, worst_grad, worst_name.c_str(), bypassed ? "bypassed" : "TOUCHED");
     return report("fused_heads_loss", ran && bypassed && worst_val < 2e-3 && worst_met < 1e-3 && worst_grad < 3e-3, detail);
+}
+
+// --cpu-mingru: UMA CPU+SME2 (cblas_sgemm) + ARM64 NEON recurrent forward/GAE/PPO-loss/backward + cpu_mingru_grad_add,
+// checked both 100% CPU vs 100% GPU and 50/50 GPU+CPU split vs 100% GPU across T = 8..64 (permuted gather + GAE recompute).
+bool test_cpu_mingru_parity(const MetalCtx& ctx) {
+    constexpr uint32_t B_total = 53u;
+    double worst_cpu_grad = 0.0, worst_cpu_met = 0.0;
+    double worst_split_grad = 0.0, worst_split_met = 0.0;
+    std::string worst_name;
+
+    id<MTLComputePipelineState> pso_g_scal       = ctx.pso("gather_minibatch_scalars");
+    id<MTLComputePipelineState> pso_g_h0         = ctx.pso("gather_minibatch_h0_f16");
+    id<MTLComputePipelineState> pso_gae_mb       = ctx.pso("gae_minibatch");
+    id<MTLComputePipelineState> pso_cpu_grad_add = ctx.pso("cpu_mingru_grad_add");
+
+    CpuMinGru cpu_pool(3u, 8u);
+
+    for (const uint32_t T : {8u, 16u, 32u, 64u}) {
+        constexpr uint32_t MB = kTrainFwdSeqs;
+        constexpr uint32_t L  = kBwdLayers;
+        constexpr uint32_t H  = TrainFwdCase::H;
+        constexpr uint32_t O  = TrainFwdCase::O;
+        const uint32_t N_mb = T * MB;
+
+        TrainFwdCase c_gpu(ctx, T, MB, L);
+        TrainFwdCase c_spl(ctx, T, MB, L);
+        const uint32_t K = c_gpu.K;
+
+        Pcg32 rng;
+        pcg32_seed(&rng, 20261230ULL + T, 71ULL);
+        for (uint32_t a = 0; a < O; ++a) c_gpu.net.b_actor.host_ptr[a] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.3f;
+        c_gpu.net.b_critic.host_ptr[0] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.3f;
+        c_gpu.net.sync_weights_to_fp16(ctx);
+        std::memcpy(c_spl.net.b_actor.host_ptr, c_gpu.net.b_actor.host_ptr, O * sizeof(float));
+        c_spl.net.b_critic.host_ptr[0] = c_gpu.net.b_critic.host_ptr[0];
+        c_spl.net.sync_weights_to_fp16(ctx);
+
+        const uint32_t padded_params = c_gpu.net.padded_param_count();
+        Arena sl;
+        Tensor obs_src, h0_src, act_src, lp_src, val_src, rew_src, done_src, adv_src, ret_src, perm_t;
+        Tensor mb_act, mb_lp, mb_val, mb_dones, mb_adv, mb_ret, mb_masks;
+        Tensor cpu_part, met_gpu, met_spl;
+        sl.reg(obs_src,  {(T + 1u) * B_total, K}, sizeof(half_t));
+        sl.reg(h0_src,   {L * B_total, H},        sizeof(half_t));
+        sl.reg(act_src,  {T * B_total});
+        sl.reg(lp_src,   {T * B_total});
+        sl.reg(val_src,  {T * B_total});
+        sl.reg(rew_src,  {T * B_total});
+        sl.reg(done_src, {(T + 1u) * B_total});
+        sl.reg(adv_src,  {T * B_total});
+        sl.reg(ret_src,  {T * B_total});
+        sl.reg(perm_t,   {B_total}, sizeof(uint32_t));
+        sl.reg(mb_act,   {N_mb});
+        sl.reg(mb_lp,    {N_mb});
+        sl.reg(mb_val,   {N_mb});
+        sl.reg(mb_dones, {N_mb});
+        sl.reg(mb_adv,   {N_mb});
+        sl.reg(mb_ret,   {N_mb});
+        sl.reg_bytes(mb_masks, static_cast<size_t>(N_mb) * O);
+        sl.reg(cpu_part, {padded_params + 8u});
+        sl.reg_bytes(met_gpu, sizeof(PpoMetricsBuf));
+        sl.reg_bytes(met_spl, sizeof(PpoMetricsBuf));
+        sl.finalize(ctx.device, "cpu_mingru_parity");
+
+        half_t* obs_p = obs_src.ptr<half_t>();
+        half_t* h0_p  = h0_src.ptr<half_t>();
+        for (size_t i = 0; i < static_cast<size_t>(T + 1u) * B_total * K; ++i) {
+            const uint32_t col = static_cast<uint32_t>(i % K);
+            obs_p[i] = (col < TrainFwdCase::obs) ? static_cast<half_t>(pcg32_uniform(&rng) * 2.0f - 1.0f)
+                                                 : static_cast<half_t>(0.0f);
+        }
+        for (size_t i = 0; i < static_cast<size_t>(L) * B_total * H; ++i) {
+            h0_p[i] = static_cast<half_t>((pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.5f);
+        }
+        int32_t* acts_p = reinterpret_cast<int32_t*>(act_src.host_ptr);
+        for (uint32_t i = 0; i < T * B_total; ++i) {
+            acts_p[i]           = static_cast<int32_t>(pcg32_bounded(&rng, O));
+            lp_src.host_ptr[i]  = -1.2f - 0.3f * pcg32_uniform(&rng);
+            val_src.host_ptr[i] = pcg32_uniform(&rng) * 2.0f - 1.0f;
+            rew_src.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 4.0f;  // exercises --clamp-rewards
+            adv_src.host_ptr[i] = 0.0f;
+            ret_src.host_ptr[i] = 0.0f;
+        }
+        for (uint32_t i = 0; i < (T + 1u) * B_total; ++i) {
+            done_src.host_ptr[i] = (pcg32_uniform(&rng) < 0.12f) ? 1.0f : 0.0f;
+        }
+        uint32_t* perm_p = perm_t.u32_ptr();
+        for (uint32_t b = 0; b < B_total; ++b) perm_p[b] = (b * 29u + 7u) % B_total;
+        std::memset(mb_masks.raw_ptr, 1, static_cast<size_t>(N_mb) * O);
+        met_gpu.ptr<PpoMetricsBuf>()->adv_mean    = 0.0f;
+        met_gpu.ptr<PpoMetricsBuf>()->adv_inv_std = 1.0f;
+        met_spl.ptr<PpoMetricsBuf>()->adv_mean    = 0.0f;
+        met_spl.ptr<PpoMetricsBuf>()->adv_inv_std = 1.0f;
+
+        PpoLossParams pp{};
+        pp.N               = N_mb;
+        pp.actor_out_dim   = O;
+        pp.actor_out_pad   = c_gpu.net.actor_out_pad;
+        pp.normalize_adv   = 0u;
+        pp.action_type     = ACT_DISCRETE;
+        pp.action_branches = 1u;
+        pp.use_action_mask = 0u;
+        pp.use_symlog      = 0u;
+        pp.clip_coef       = 0.2f;
+        pp.vf_clip_coef    = 0.25f;
+        pp.vf_coef         = 0.5f;
+        pp.ent_coef        = 0.01f;
+        pp.grad_scale      = 1.0f;
+        pp.branch_sizes[0] = O;
+
+        constexpr uint32_t mb_off = 5u;  // non-zero permutation offset (5 + 37 <= 53)
+        constexpr float gamma = 0.99f, gae_lambda = 0.95f;
+
+        auto run_gpu_slice = [&](PufferNet& pnet, uint32_t mb_slice, Tensor& met_out) {
+            pnet.fused_scan     = true;
+            pnet.fused_heads    = true;
+            pnet.active_train_mb = (mb_slice < MB) ? mb_slice : 0u;
+            const uint32_t n_slice = T * mb_slice;
+            const GatherParams gp{T, B_total, mb_slice, TrainFwdCase::obs, K, H, L, mb_off, 1u, 0u, O, 1u};
+            const GaeMbParams gmp{T, B_total, mb_slice, mb_off, 0u, 1u, gamma, gae_lambda};
+            const size_t mb_perm_off = perm_t.offset_bytes + static_cast<size_t>(mb_off) * sizeof(uint32_t);
+            @autoreleasepool {
+                id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                [enc setBuffer:act_src.buf  offset:act_src.offset_bytes  atIndex:0];
+                [enc setBuffer:lp_src.buf   offset:lp_src.offset_bytes   atIndex:1];
+                [enc setBuffer:val_src.buf  offset:val_src.offset_bytes  atIndex:2];
+                [enc setBuffer:done_src.buf offset:done_src.offset_bytes atIndex:3];
+                [enc setBuffer:adv_src.buf  offset:adv_src.offset_bytes  atIndex:4];
+                [enc setBuffer:ret_src.buf  offset:ret_src.offset_bytes  atIndex:5];
+                [enc setBuffer:perm_t.buf   offset:perm_t.offset_bytes   atIndex:6];
+                [enc setBuffer:mb_act.buf   offset:mb_act.offset_bytes   atIndex:7];
+                [enc setBuffer:mb_lp.buf    offset:mb_lp.offset_bytes    atIndex:8];
+                [enc setBuffer:mb_val.buf   offset:mb_val.offset_bytes   atIndex:9];
+                [enc setBuffer:mb_dones.buf offset:mb_dones.offset_bytes atIndex:10];
+                [enc setBuffer:mb_adv.buf   offset:mb_adv.offset_bytes   atIndex:11];
+                [enc setBuffer:mb_ret.buf   offset:mb_ret.offset_bytes   atIndex:12];
+                [enc setBytes:&gp length:sizeof(gp) atIndex:13];
+                dispatch_1d(enc, pso_g_scal, n_slice);
+
+                [enc setBuffer:h0_src.buf          offset:h0_src.offset_bytes          atIndex:0];
+                [enc setBuffer:perm_t.buf          offset:perm_t.offset_bytes          atIndex:1];
+                [enc setBuffer:pnet.t_h0_all.buf   offset:pnet.t_h0_all.offset_bytes   atIndex:2];
+                [enc setBytes:&gp length:sizeof(gp) atIndex:3];
+                dispatch_1d(enc, pso_g_h0, L * mb_slice * (H >> 2u));
+
+                pnet.fused_obs_source = {obs_src.buf, obs_src.offset_bytes, perm_t.buf, mb_perm_off, B_total};
+                pnet.encode_train_forward_in_enc(enc, cmd, mb_dones, true);
+                pnet.fused_obs_source = {};
+
+                [enc setBuffer:rew_src.buf       offset:rew_src.offset_bytes       atIndex:0];
+                [enc setBuffer:done_src.buf      offset:done_src.offset_bytes      atIndex:1];
+                [enc setBuffer:perm_t.buf        offset:perm_t.offset_bytes        atIndex:2];
+                [enc setBuffer:pnet.t_values.buf offset:pnet.t_values.offset_bytes atIndex:3];
+                [enc setBuffer:mb_adv.buf        offset:mb_adv.offset_bytes        atIndex:4];
+                [enc setBuffer:mb_ret.buf        offset:mb_ret.offset_bytes        atIndex:5];
+                [enc setBytes:&gmp length:sizeof(gmp) atIndex:6];
+                dispatch_1d(enc, pso_gae_mb, mb_slice);
+
+                pnet.encode_fused_heads_ppo_loss_bwd(enc, mb_act, mb_lp, mb_val, mb_adv, mb_ret, mb_masks,
+                                                     met_out.buf, met_out.offset_bytes, pp, false);
+                pnet.encode_train_backward_in_enc(enc, cmd, mb_dones, true);
+                [enc endEncoding];
+                [cmd commit];
+                [cmd waitUntilCompleted];
+            }
+            pnet.active_train_mb = 0u;
+        };
+
+        auto make_cpu_job = [&](const PufferNet& pnet, uint32_t s_begin, uint32_t s_end) {
+            CpuMinGruJob j{};
+            j.obs           = static_cast<const uint16_t*>(obs_src.raw_ptr);
+            j.h0_saved      = static_cast<const uint16_t*>(h0_src.raw_ptr);
+            j.actions       = act_src.raw_ptr;
+            j.old_logprobs  = lp_src.host_ptr;
+            j.old_values    = val_src.host_ptr;
+            j.rewards       = rew_src.host_ptr;
+            j.dones         = done_src.host_ptr;
+            j.advantages    = adv_src.host_ptr;
+            j.returns       = ret_src.host_ptr;
+            j.masks         = nullptr;
+            j.perm          = perm_t.u32_ptr();
+            j.weights       = static_cast<const float*>([pnet.weights_arena.buf contents]);
+            j.T             = T;
+            j.B_total       = B_total;
+            j.MB_total      = MB;
+            j.mb_offset     = mb_off;
+            j.seq_begin     = s_begin;
+            j.seq_end       = s_end;
+            j.contiguous    = 0u;
+            j.obs_dim       = TrainFwdCase::obs;
+            j.obs_dim_pad   = K;
+            j.use_obs_rms   = 0u;
+            j.num_layers    = L;
+            j.gae_recompute = 1u;
+            j.clamp_rewards = 1u;
+            j.gamma         = gamma;
+            j.gae_lambda    = gae_lambda;
+            j.padded_params = padded_params;
+            j.w_enc_off     = static_cast<uint32_t>(pnet.W_enc.offset_bytes     >> 2u);
+            j.b_enc_off     = static_cast<uint32_t>(pnet.b_enc.offset_bytes     >> 2u);
+            for (uint32_t l = 0; l < L; ++l) {
+                j.w_blk_off[l] = static_cast<uint32_t>(pnet.layers[l].W_blk.offset_bytes >> 2u);
+                j.b_blk_off[l] = static_cast<uint32_t>(pnet.layers[l].b_blk.offset_bytes >> 2u);
+            }
+            j.w_act_off = static_cast<uint32_t>(pnet.W_actor.offset_bytes  >> 2u);
+            j.b_act_off = static_cast<uint32_t>(pnet.b_actor.offset_bytes  >> 2u);
+            j.w_crt_off = static_cast<uint32_t>(pnet.W_critic.offset_bytes >> 2u);
+            j.b_crt_off = static_cast<uint32_t>(pnet.b_critic.offset_bytes >> 2u);
+            j.pp        = pp;
+            j.partial   = cpu_part.host_ptr;
+            return j;
+        };
+
+        // 1. 100% GPU reference
+        run_gpu_slice(c_gpu.net, MB, met_gpu);
+
+        // 2. 100% CPU+SME2 check on [0, MB)
+        cpu_pool.run(make_cpu_job(c_gpu.net, 0u, MB));
+        const float inv_n = 1.0f / static_cast<float>(N_mb);
+        const PpoMetricsBuf* mg = met_gpu.ptr<PpoMetricsBuf>();
+        for (uint32_t m = 0; m < 5u; ++m) {
+            const float gpu_m = (&mg->pg_loss)[m];
+            const float cpu_m = cpu_part.host_ptr[padded_params + m] * inv_n;
+            worst_cpu_met = std::max(worst_cpu_met, std::fabs(static_cast<double>(gpu_m) - cpu_m));
+        }
+
+        auto grad_spans = [](const PufferNet& n, uint32_t K_cols) {
+            std::vector<TrainFwdCase::FloatSpan> out;
+            out.push_back({"W_enc",    n.dW_enc.host_ptr,    static_cast<size_t>(H) * K_cols});
+            out.push_back({"b_enc",    n.db_enc.host_ptr,    H});
+            for (uint32_t l = 0; l < L; ++l) {
+                out.push_back({"W_blk" + std::to_string(l), n.d_layers[l].W_blk.host_ptr, static_cast<size_t>(3u * H) * H});
+                out.push_back({"b_blk" + std::to_string(l), n.d_layers[l].b_blk.host_ptr, 3u * H});
+            }
+            out.push_back({"W_actor",  n.dW_actor.host_ptr,  static_cast<size_t>(O) * H});
+            out.push_back({"b_actor",  n.db_actor.host_ptr,  O});
+            out.push_back({"W_critic", n.dW_critic.host_ptr, H});
+            out.push_back({"b_critic", n.db_critic.host_ptr, 1u});
+            return out;
+        };
+        const auto g_ref = grad_spans(c_gpu.net, K);
+        const float* grads_base = static_cast<const float*>([c_gpu.net.grads_arena.buf contents]);
+        for (const auto& sp : g_ref) {
+            const size_t off = static_cast<size_t>(sp.data - grads_base);
+            double max_err = 0.0, max_mag = 0.0;
+            for (size_t i = 0; i < sp.count; ++i) {
+                const double a = sp.data[i];
+                const double b = static_cast<double>(cpu_part.host_ptr[off + i]) * inv_n;
+                max_err = std::max(max_err, std::fabs(a - b));
+                max_mag = std::max(max_mag, std::fabs(a));
+            }
+            worst_cpu_grad = std::max(worst_cpu_grad, max_err / std::max(1e-4, max_mag));
+        }
+
+        // 3. Split GPU [0, mb_gpu) + CPU [mb_gpu, MB) + cpu_mingru_grad_add
+        const uint32_t spt    = std::max(1u, 64u / T);
+        const uint32_t mb_gpu = std::max(spt, ((MB / 2u) / spt) * spt);
+        run_gpu_slice(c_spl.net, mb_gpu, met_spl);
+        cpu_pool.run(make_cpu_job(c_spl.net, mb_gpu, MB));
+        run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+            const CpuGradAddParams cgp{padded_params, inv_n};
+            [enc setBuffer:c_spl.net.grads_arena.buf offset:0                    atIndex:0];
+            [enc setBuffer:cpu_part.buf              offset:cpu_part.offset_bytes atIndex:1];
+            [enc setBuffer:met_spl.buf               offset:met_spl.offset_bytes  atIndex:2];
+            [enc setBytes:&cgp length:sizeof(cgp) atIndex:3];
+            dispatch_1d(enc, pso_cpu_grad_add, padded_params + 1u, 256u);
+        });
+
+        const PpoMetricsBuf* ms = met_spl.ptr<PpoMetricsBuf>();
+        for (uint32_t m = 0; m < 5u; ++m) {
+            worst_split_met = std::max(worst_split_met,
+                                       std::fabs(static_cast<double>((&mg->pg_loss)[m]) - (&ms->pg_loss)[m]));
+        }
+        const auto g_spl = grad_spans(c_spl.net, K);
+        for (size_t s = 0; s < g_ref.size(); ++s) {
+            double max_err = 0.0, max_mag = 0.0;
+            for (size_t i = 0; i < g_ref[s].count; ++i) {
+                const double a = g_ref[s].data[i], b = g_spl[s].data[i];
+                max_err = std::max(max_err, std::fabs(a - b));
+                max_mag = std::max(max_mag, std::fabs(a));
+            }
+            const double rel = max_err / std::max(1e-4, max_mag);
+            if (rel > worst_split_grad) {
+                worst_split_grad = rel;
+                worst_name       = g_ref[s].name;
+            }
+        }
+    }
+
+    char detail[240];
+    std::snprintf(detail, sizeof(detail),
+                  "T 8..64: 100%% CPU grad %.2e met %.2e | GPU+CPU split grad %.2e (%s) met %.2e",
+                  worst_cpu_grad, worst_cpu_met, worst_split_grad, worst_name.c_str(), worst_split_met);
+    return report("cpu_mingru_parity",
+                  worst_cpu_grad < 3e-3 && worst_cpu_met < 1e-3 && worst_split_grad < 3e-3 && worst_split_met < 1e-3,
+                  detail);
 }
 
 }  // namespace mp

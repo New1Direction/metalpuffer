@@ -1,0 +1,977 @@
+#include "cpu_mingru.hpp"
+
+#define ACCELERATE_NEW_LAPACK 1
+#include <Accelerate/Accelerate.h>
+#include <arm_neon.h>
+#include <mach/mach_time.h>
+#include <pthread.h>
+#include <pthread/qos.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace mp {
+namespace {
+
+constexpr uint32_t kMaxLayers   = 8u;
+constexpr uint32_t kH           = 32u;
+constexpr uint32_t kH3          = 96u;
+constexpr uint32_t kMetrics     = 5u;
+constexpr uint32_t kLanes       = 4u;
+constexpr float    kLn2         = 0.69314718056f;
+constexpr float    kIllegal     = -1e30f;
+
+constexpr float    kInitialShare  = 0.36f;
+constexpr float    kMinShare      = 0.02f;
+constexpr float    kMaxShare      = 0.75f;
+constexpr double   kRateSmoothing = 0.25;
+constexpr double   kInitialLead   = 90e-6;
+constexpr double   kMinLead       = 30e-6;
+constexpr double   kMaxLead       = 450e-6;
+constexpr double   kLeadUp        = 30e-6;
+constexpr double   kLeadDown      = 2.0e-6;
+constexpr double   kIdleTolerance = 25e-6;
+constexpr double   kLateLead      = 80e-6;
+constexpr double   kGain          = 0.28;
+constexpr float    kMaxStep       = 0.035f;
+constexpr double   kStopTimeout   = 5.0;
+
+double host_now() {
+    static const double scale = [] {
+        mach_timebase_info_data_t tb;
+        mach_timebase_info(&tb);
+        return static_cast<double>(tb.numer) / static_cast<double>(tb.denom) * 1e-9;
+    }();
+    return static_cast<double>(mach_absolute_time()) * scale;
+}
+
+void smooth(double& avg, double x) { avg = (avg == 0.0) ? x : avg + kRateSmoothing * (x - avg); }
+
+inline float round_to_half(float x) { return static_cast<float>(static_cast<_Float16>(x)); }
+inline float symlog(float x) { return std::copysign(std::log1p(std::fabs(x)), x); }
+
+inline void gemm(bool ta, bool tb, uint32_t M, uint32_t N, uint32_t K, const float* A, uint32_t lda, const float* B,
+                 uint32_t ldb, float beta, float* C, uint32_t ldc) {
+    cblas_sgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans, tb ? CblasTrans : CblasNoTrans, static_cast<int>(M),
+                static_cast<int>(N), static_cast<int>(K), 1.0f, A, static_cast<int>(lda), B, static_cast<int>(ldb),
+                beta, C, static_cast<int>(ldc));
+}
+
+inline float32x4_t exp4(float32x4_t x) {
+    x = vminq_f32(vmaxq_f32(x, vdupq_n_f32(-87.0f)), vdupq_n_f32(88.0f));
+    const float32x4_t t = vmulq_n_f32(x, 1.44269504088896341f);
+    const float32x4_t n = vrndnq_f32(t);
+    const float32x4_t f = vsubq_f32(t, n);
+    float32x4_t p = vdupq_n_f32(1.5403530393381606e-4f);
+    p = vfmaq_f32(vdupq_n_f32(1.3333558146428443e-3f), p, f);
+    p = vfmaq_f32(vdupq_n_f32(9.618129107628477e-3f), p, f);
+    p = vfmaq_f32(vdupq_n_f32(5.550410866482158e-2f), p, f);
+    p = vfmaq_f32(vdupq_n_f32(2.402265069591007e-1f), p, f);
+    p = vfmaq_f32(vdupq_n_f32(6.931471805599453e-1f), p, f);
+    p = vfmaq_f32(vdupq_n_f32(1.0f), p, f);
+    return vreinterpretq_f32_s32(vaddq_s32(vreinterpretq_s32_f32(p), vshlq_n_s32(vcvtq_s32_f32(n), 23)));
+}
+
+inline float32x4_t exp4_act(float32x4_t x) {
+    x = vminq_f32(vmaxq_f32(x, vdupq_n_f32(-87.0f)), vdupq_n_f32(88.0f));
+    const float32x4_t t = vmulq_n_f32(x, 1.44269504088896341f);
+    const float32x4_t n = vrndnq_f32(t);
+    const float32x4_t f = vsubq_f32(t, n);
+    float32x4_t p = vdupq_n_f32(9.5701019081e-03f);
+    p = vfmaq_f32(vdupq_n_f32(5.5917860319e-02f), p, f);
+    p = vfmaq_f32(vdupq_n_f32(2.4024744828e-01f), p, f);
+    p = vfmaq_f32(vdupq_n_f32(6.9312181474e-01f), p, f);
+    p = vfmaq_f32(vdupq_n_f32(9.9999926145e-01f), p, f);
+    return vreinterpretq_f32_s32(vaddq_s32(vreinterpretq_s32_f32(p), vshlq_n_s32(vcvtq_s32_f32(n), 23)));
+}
+
+template <int Steps>
+inline float32x4_t recip4(float32x4_t x) {
+    float32x4_t r = vrecpeq_f32(x);
+    for (int i = 0; i < Steps; ++i) r = vmulq_f32(r, vrecpsq_f32(x, r));
+    return r;
+}
+
+inline float32x4_t sigmoid4(float32x4_t x) {
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    return recip4<2>(vaddq_f32(one, exp4_act(vnegq_f32(x))));
+}
+
+inline float32x4_t tanh4(float32x4_t x) {
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float32x4_t ax  = vabsq_f32(x);
+    const float32x4_t e   = exp4_act(vmulq_n_f32(ax, -2.0f));
+    const float32x4_t mag = vmulq_f32(vsubq_f32(one, e), recip4<2>(vaddq_f32(one, e)));
+    return vbslq_f32(vdupq_n_u32(0x80000000u), x, mag);
+}
+
+inline float32x4_t log4(float32x4_t x) {
+    const float32x4_t one  = vdupq_n_f32(1.0f);
+    const int32x4_t   bits = vreinterpretq_s32_f32(x);
+    int32x4_t   e = vsubq_s32(vshrq_n_s32(bits, 23), vdupq_n_s32(127));
+    float32x4_t m = vreinterpretq_f32_s32(vorrq_s32(vandq_s32(bits, vdupq_n_s32(0x007fffff)), vdupq_n_s32(0x3f800000)));
+    const uint32x4_t big = vcgeq_f32(m, vdupq_n_f32(1.41421356f));
+    m = vbslq_f32(big, vmulq_n_f32(m, 0.5f), m);
+    e = vsubq_s32(e, vreinterpretq_s32_u32(big));
+    const float32x4_t s  = vmulq_f32(vsubq_f32(m, one), recip4<2>(vaddq_f32(m, one)));
+    const float32x4_t s2 = vmulq_f32(s, s);
+    float32x4_t p = vdupq_n_f32(1.0f / 9.0f);
+    p = vfmaq_f32(vdupq_n_f32(1.0f / 7.0f), p, s2);
+    p = vfmaq_f32(vdupq_n_f32(1.0f / 5.0f), p, s2);
+    p = vfmaq_f32(vdupq_n_f32(1.0f / 3.0f), p, s2);
+    p = vfmaq_f32(one, p, s2);
+    return vfmaq_f32(vmulq_f32(vaddq_f32(s, s), p), vcvtq_f32_s32(e), vdupq_n_f32(kLn2));
+}
+
+inline float32x4_t round_half4(float32x4_t x) {
+    return vcvt_f32_f16(vcvt_f16_f32(x));
+}
+
+inline float32x4_t grad_half4(float32x4_t x) {
+    return round_half4(vminnmq_f32(vmaxnmq_f32(x, vdupq_n_f32(-1024.0f)), vdupq_n_f32(1024.0f)));
+}
+
+inline uint32x4_t lanes_below(uint32_t r, uint32_t n) {
+    const uint32x4_t lane = {0u, 1u, 2u, 3u};
+    return vcltq_u32(vaddq_u32(vdupq_n_u32(r), lane), vdupq_n_u32(n));
+}
+
+inline uint32x4_t legal4(const uint8_t* m) {
+    uint32_t bits;
+    std::memcpy(&bits, m, sizeof(bits));
+    const uint32x4_t w = vmovl_u16(vget_low_u16(vmovl_u8(vcreate_u8(bits))));
+    return vtstq_u32(w, w);
+}
+
+inline float sum_first(const float* x, uint32_t n) {
+    float32x4_t acc = vdupq_n_f32(0.0f);
+    uint32_t i = 0;
+    for (; i + 4u <= n; i += 4u) acc = vaddq_f32(acc, vld1q_f32(x + i));
+    float t = vaddvq_f32(acc);
+    for (; i < n; ++i) t += x[i];
+    return t;
+}
+
+struct Consts {
+    uint32_t K = 0, L = 0, O = 0, O1 = 0;
+    std::vector<float> We;
+    std::vector<float> Wb[kMaxLayers];
+    std::vector<float> Wh;
+    std::vector<float> be;
+    std::vector<float> bb[kMaxLayers];
+    std::vector<float> bh;
+
+    void load(const CpuMinGruJob& j) {
+        K  = j.obs_dim_pad;
+        L  = j.num_layers;
+        O  = j.pp.actor_out_dim;
+        O1 = O + 1u;
+        const float* w = j.weights;
+
+        auto load_f16_rounded = [](std::vector<float>& dst, const float* src, size_t n) {
+            dst.resize(n);
+            size_t i = 0;
+            for (; i + 4u <= n; i += 4u) vst1q_f32(dst.data() + i, round_half4(vld1q_f32(src + i)));
+            for (; i < n; ++i) dst[i] = round_to_half(src[i]);
+        };
+
+        load_f16_rounded(We, w + j.w_enc_off, static_cast<size_t>(kH) * K);
+        be.assign(w + j.b_enc_off, w + j.b_enc_off + kH);
+
+        for (uint32_t l = 0; l < L; ++l) {
+            load_f16_rounded(Wb[l], w + j.w_blk_off[l], static_cast<size_t>(kH3) * kH);
+            bb[l].assign(w + j.b_blk_off[l], w + j.b_blk_off[l] + kH3);
+        }
+
+        Wh.resize(static_cast<size_t>(O1) * kH);
+        for (uint32_t i = 0; i < O * kH; i += 4u) vst1q_f32(Wh.data() + i, round_half4(vld1q_f32(w + j.w_act_off + i)));
+        for (uint32_t c = 0; c < kH; c += 4u) {
+            vst1q_f32(Wh.data() + static_cast<size_t>(O) * kH + c, round_half4(vld1q_f32(w + j.w_crt_off + c)));
+        }
+
+        bh.resize(O1);
+        for (uint32_t a = 0; a < O; ++a) bh[a] = w[j.b_act_off + a];
+        bh[O] = w[j.b_crt_off];
+    }
+};
+
+struct Workspace {
+    std::vector<float>   X;                        // [R, K]
+    std::vector<float>   EncU, EncDSiLU;           // [R, 32]
+    std::vector<float>   LayerIn[kMaxLayers + 1];  // [R, 32]
+    std::vector<float>   Gates[kMaxLayers];        // [R, 96] post-activation (z, ht, g)
+    std::vector<float>   MgOut[kMaxLayers];        // [R, 32]
+    std::vector<float>   H0[kMaxLayers];           // [S, 32]
+    std::vector<float>   dGates;                   // [R, 96]
+    std::vector<float>   dCur, dSkip;              // [R, 32]
+    std::vector<float>   HT, dHT;                  // [O1, R4]
+    std::vector<float>   dones, rew, next_nonterm; // [R]
+    std::vector<float>   adv, old_lp, old_v, ret;  // [R4]
+    std::vector<int32_t> act;                      // [branches, R4]
+    std::vector<uint8_t> legal;                    // [O, R4]
+
+    std::vector<float>   dWe;
+    std::vector<float>   dWb[kMaxLayers];
+    std::vector<float>   dWh;
+    std::vector<float>   dbe;
+    std::vector<float>   dbb[kMaxLayers];
+    std::vector<float>   dbh;
+    std::vector<float>   met;
+
+    void reset(const Consts& k, uint32_t T, uint32_t max_seqs, uint32_t branches) {
+        const size_t R  = static_cast<size_t>(T) * max_seqs;
+        const size_t R4 = (R + kLanes - 1u) & ~static_cast<size_t>(kLanes - 1u);
+        X.resize(R * k.K);
+        EncU.resize(R * kH);
+        EncDSiLU.resize(R * kH);
+        for (uint32_t l = 0; l <= k.L; ++l) LayerIn[l].resize(R * kH);
+        for (uint32_t l = 0; l < k.L; ++l) {
+            Gates[l].resize(R * kH3);
+            MgOut[l].resize(R * kH);
+            H0[l].resize(static_cast<size_t>(max_seqs) * kH);
+        }
+        dGates.resize(R * kH3);
+        dCur.resize(R * kH);
+        dSkip.resize(R * kH);
+        HT.resize(k.O1 * R4);
+        dHT.resize(k.O1 * R4);
+        dones.resize(R);
+        rew.resize(R);
+        next_nonterm.resize(R);
+        adv.resize(R4);
+        old_lp.resize(R4);
+        old_v.resize(R4);
+        ret.resize(R4);
+        act.resize(branches * R4);
+        legal.resize(k.O * R4);
+
+        dWe.assign(static_cast<size_t>(kH) * k.K, 0.0f);
+        for (uint32_t l = 0; l < k.L; ++l) {
+            dWb[l].assign(static_cast<size_t>(kH3) * kH, 0.0f);
+            dbb[l].assign(kH3, 0.0f);
+        }
+        dWh.assign(static_cast<size_t>(k.O1) * kH, 0.0f);
+        dbe.assign(kH, 0.0f);
+        dbh.assign(k.O1, 0.0f);
+        met.assign(kMetrics, 0.0f);
+    }
+};
+
+void gather_sequences(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32_t s0, uint32_t S) {
+    const uint32_t T        = j.T;
+    const uint32_t K        = k.K;
+    const uint32_t O        = k.O;
+    const uint32_t K_br     = j.pp.action_branches;
+    const uint32_t R        = T * S;
+    const uint32_t R4       = (R + kLanes - 1u) & ~(kLanes - 1u);
+    const bool     use_rms  = j.use_obs_rms != 0u;
+    const bool     masked   = j.pp.use_action_mask != 0u;
+    const bool     sl       = j.pp.use_symlog != 0u;
+    const bool     recomp   = j.gae_recompute != 0u;
+    const bool     clamp_r  = j.clamp_rewards != 0u;
+
+    uint32_t env_ids[64];
+    for (uint32_t s = 0; s < S; ++s) {
+        const uint32_t seq = s0 + s;
+        env_ids[s] = (j.contiguous != 0u) ? seq : j.perm[j.mb_offset + seq];
+    }
+
+    for (uint32_t l = 0; l < k.L; ++l) {
+        for (uint32_t s = 0; s < S; ++s) {
+            const float16_t* src_h = reinterpret_cast<const float16_t*>(
+                j.h0_saved + (static_cast<size_t>(l) * j.B_total + env_ids[s]) * kH);
+            float* dst_h = ts.H0[l].data() + static_cast<size_t>(s) * kH;
+            for (uint32_t c = 0; c < kH; c += 4u) vst1q_f32(dst_h + c, vcvt_f32_f16(vld1_f16(src_h + c)));
+        }
+    }
+
+    for (uint32_t t = 0; t < T; ++t) {
+        for (uint32_t s = 0; s < S; ++s) {
+            const uint32_t r     = t * S + s;
+            const uint32_t src_b = env_ids[s];
+            const size_t   src   = static_cast<size_t>(t) * j.B_total + src_b;
+
+            const float16_t* o = reinterpret_cast<const float16_t*>(j.obs + src * K);
+            float* x = ts.X.data() + static_cast<size_t>(r) * K;
+            uint32_t c = 0;
+            for (; c + 8u <= K; c += 8u) {
+                const float16x8_t h8 = vld1q_f16(o + c);
+                vst1q_f32(x + c,      vcvt_f32_f16(vget_low_f16(h8)));
+                vst1q_f32(x + c + 4u, vcvt_f32_f16(vget_high_f16(h8)));
+            }
+            for (; c + 4u <= K; c += 4u) vst1q_f32(x + c, vcvt_f32_f16(vld1_f16(o + c)));
+            for (; c < K; ++c) x[c] = static_cast<float>(o[c]);
+            if (use_rms) {
+                for (uint32_t d = 0; d < K; ++d) {
+                    x[d] = (d < j.obs_dim) ? std::clamp((x[d] - j.rms_mean[d]) * j.rms_inv_std[d], -10.0f, 10.0f) : 0.0f;
+                }
+            }
+
+            ts.dones[r]   = j.dones[src];
+            ts.old_lp[r]  = j.old_logprobs[src];
+            ts.old_v[r]   = sl ? symlog(j.old_values[src]) : j.old_values[src];
+            if (recomp) {
+                const float rw = j.rewards[src];
+                ts.rew[r]          = clamp_r ? std::clamp(rw, -1.0f, 1.0f) : rw;
+                ts.next_nonterm[r] = 1.0f - j.dones[src + j.B_total];
+            } else {
+                ts.adv[r] = j.advantages[src];
+                ts.ret[r] = sl ? symlog(j.returns[src]) : j.returns[src];
+            }
+
+            const int32_t* act = static_cast<const int32_t*>(j.actions) + src * K_br;
+            for (uint32_t br = 0; br < K_br; ++br) ts.act[static_cast<size_t>(br) * R4 + r] = act[br];
+            if (masked) {
+                const uint8_t* m = j.masks + src * O;
+                for (uint32_t a = 0; a < O; ++a) ts.legal[static_cast<size_t>(a) * R4 + r] = m[a];
+            }
+        }
+    }
+
+    for (uint32_t r = R; r < R4; ++r) {
+        ts.adv[r] = ts.old_lp[r] = ts.old_v[r] = ts.ret[r] = 0.0f;
+        for (uint32_t br = 0; br < K_br; ++br) ts.act[static_cast<size_t>(br) * R4 + r] = 0;
+        if (masked) {
+            for (uint32_t a = 0; a < O; ++a) ts.legal[static_cast<size_t>(a) * R4 + r] = 1u;
+        }
+    }
+}
+
+void bias_silu_h32(const float* __restrict u_raw, float* __restrict out_x, float* __restrict out_d,
+                   const float* __restrict bias, uint32_t rows) {
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    float32x4_t b[8];
+    for (uint32_t q = 0; q < 8u; ++q) b[q] = vld1q_f32(bias + q * 4u);
+    for (uint32_t r = 0; r < rows; ++r) {
+        const size_t off = static_cast<size_t>(r) * kH;
+        for (uint32_t q = 0; q < 8u; ++q) {
+            const float32x4_t raw   = vld1q_f32(u_raw + off + q * 4u);
+            const float32x4_t u_fwd = vaddq_f32(raw, b[q]);
+            const float32x4_t s_fwd = recip4<2>(vaddq_f32(one, exp4_act(vnegq_f32(u_fwd))));
+            vst1q_f32(out_x + off + q * 4u, round_half4(vmulq_f32(u_fwd, s_fwd)));
+            const float32x4_t u_bwd = vaddq_f32(round_half4(raw), b[q]);
+            const float32x4_t e_bwd = exp4_act(vnegq_f32(u_bwd));
+            const float32x4_t s_bwd = recip4<2>(vaddq_f32(one, e_bwd));
+            vst1q_f32(out_d + off + q * 4u, vmulq_f32(s_bwd, vfmaq_f32(one, u_bwd, vmulq_f32(e_bwd, s_bwd))));
+        }
+    }
+}
+
+// Linear-streaming recurrent MinGRU + highway forward scan across T steps for S sequences (<= 64); keeps all S
+// recurrent states (<= 8 KB) hot on L1 stack so r = t*S + s streams monotonically through L1/L2 cache.
+void mingru_fwd_scan_h32(float* __restrict gates, const float* __restrict x_in, const float* __restrict h0,
+                         const float* __restrict dones, const float* __restrict b_blk, float* __restrict mg_out,
+                         float* __restrict x_out, uint32_t T, uint32_t S) {
+    const float32x4_t one  = vdupq_n_f32(1.0f);
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    float32x4_t bz[8], bh[8], bg[8];
+    for (uint32_t q = 0; q < 8u; ++q) {
+        bz[q] = vld1q_f32(b_blk + q * 4u);
+        bh[q] = vld1q_f32(b_blk + kH + q * 4u);
+        bg[q] = vld1q_f32(b_blk + 2u * kH + q * 4u);
+    }
+
+    alignas(16) float h_buf[64u * kH];
+    std::memcpy(h_buf, h0, static_cast<size_t>(S) * kH * sizeof(float));
+
+    for (uint32_t t = 0; t < T; ++t) {
+        for (uint32_t s = 0; s < S; ++s) {
+            const uint32_t r   = t * S + s;
+            const size_t   r32 = static_cast<size_t>(r) * kH;
+            const size_t   r96 = static_cast<size_t>(r) * kH3;
+            float*         hs  = h_buf + static_cast<size_t>(s) * kH;
+            const bool     rst = (dones[r] != 0.0f);
+            for (uint32_t q = 0; q < 8u; ++q) {
+                const uint32_t    c      = q * 4u;
+                const float32x4_t h_prev = rst ? zero : vld1q_f32(hs + c);
+                const float32x4_t pz     = round_half4(vld1q_f32(gates + r96 + c));
+                const float32x4_t ph     = round_half4(vld1q_f32(gates + r96 + kH + c));
+                const float32x4_t pg     = round_half4(vld1q_f32(gates + r96 + 2u * kH + c));
+
+                const float32x4_t z  = sigmoid4(vaddq_f32(pz, bz[q]));
+                const float32x4_t ht = tanh4(vaddq_f32(ph, bh[q]));
+                const float32x4_t g  = sigmoid4(vaddq_f32(pg, bg[q]));
+
+                const float32x4_t h_new = vfmaq_f32(vmulq_f32(vsubq_f32(one, z), h_prev), z, ht);
+                vst1q_f32(hs + c, h_new);
+                const float32x4_t x_old = vld1q_f32(x_in + r32 + c);
+                const float32x4_t x_new = round_half4(vfmaq_f32(vmulq_f32(vsubq_f32(one, g), x_old), g, h_new));
+
+                vst1q_f32(gates + r96 + c, round_half4(z));
+                vst1q_f32(gates + r96 + kH + c, round_half4(ht));
+                vst1q_f32(gates + r96 + 2u * kH + c, round_half4(g));
+                vst1q_f32(mg_out + r32 + c, round_half4(h_new));
+                vst1q_f32(x_out + r32 + c, x_new);
+            }
+        }
+    }
+}
+
+// Transcendental-free linear-streaming MinGRU + highway backward scan; keeps dh_carry[S][32] (<= 8 KB) in L1 stack.
+void mingru_bwd_scan_h32(const float* __restrict dy_in, const float* __restrict x_in, const float* __restrict mg_out,
+                         const float* __restrict gates, const float* __restrict h0, const float* __restrict dones,
+                         float* __restrict d_gates, float* __restrict d_skip, float* __restrict dbb, uint32_t T,
+                         uint32_t S) {
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    float32x4_t bz_acc[8], bh_acc[8], bg_acc[8];
+    for (uint32_t q = 0; q < 8u; ++q) {
+        bz_acc[q] = vld1q_f32(dbb + q * 4u);
+        bh_acc[q] = vld1q_f32(dbb + kH + q * 4u);
+        bg_acc[q] = vld1q_f32(dbb + 2u * kH + q * 4u);
+    }
+
+    alignas(16) float dh_buf[64u * kH] = {};
+
+    for (int ti = static_cast<int>(T) - 1; ti >= 0; --ti) {
+        const uint32_t t = static_cast<uint32_t>(ti);
+        for (uint32_t s = 0; s < S; ++s) {
+            const uint32_t    r    = t * S + s;
+            const size_t      r32  = static_cast<size_t>(r) * kH;
+            const size_t      r96  = static_cast<size_t>(r) * kH3;
+            const float32x4_t keep = vdupq_n_f32((dones[r] != 0.0f) ? 0.0f : 1.0f);
+            const float*      hp   = (t == 0u) ? (h0 + static_cast<size_t>(s) * kH)
+                                               : (mg_out + static_cast<size_t>(r - S) * kH);
+            float*            dhc  = dh_buf + static_cast<size_t>(s) * kH;
+
+            for (uint32_t q = 0; q < 8u; ++q) {
+                const uint32_t    c    = q * 4u;
+                const float32x4_t dy   = round_half4(vld1q_f32(dy_in + r32 + c));
+                const float32x4_t x_t  = vld1q_f32(x_in + r32 + c);
+                const float32x4_t fx_t = vld1q_f32(mg_out + r32 + c);
+                const float32x4_t h_in = vmulq_f32(vld1q_f32(hp + c), keep);
+                const float32x4_t z    = vld1q_f32(gates + r96 + c);
+                const float32x4_t ht   = vld1q_f32(gates + r96 + kH + c);
+                const float32x4_t g    = vld1q_f32(gates + r96 + 2u * kH + c);
+
+                const float32x4_t om_g = vsubq_f32(one, g);
+                const float32x4_t om_z = vsubq_f32(one, z);
+                vst1q_f32(d_skip + r32 + c, round_half4(vmulq_f32(dy, om_g)));
+
+                const float32x4_t dh  = vfmaq_f32(vld1q_f32(dhc + c), dy, g);
+                const float32x4_t dgl = vmulq_f32(vmulq_f32(dy, vsubq_f32(fx_t, x_t)), vmulq_f32(g, om_g));
+                const float32x4_t dzl = vmulq_f32(vmulq_f32(dh, vsubq_f32(ht, h_in)), vmulq_f32(z, om_z));
+                const float32x4_t dhr = vmulq_f32(vmulq_f32(dh, z), vfmsq_f32(one, ht, ht));
+                vst1q_f32(dhc + c, vmulq_f32(dh, vmulq_f32(om_z, keep)));
+
+                bz_acc[q] = vaddq_f32(bz_acc[q], dzl);
+                bh_acc[q] = vaddq_f32(bh_acc[q], dhr);
+                bg_acc[q] = vaddq_f32(bg_acc[q], dgl);
+
+                vst1q_f32(d_gates + r96 + c, round_half4(dzl));
+                vst1q_f32(d_gates + r96 + kH + c, round_half4(dhr));
+                vst1q_f32(d_gates + r96 + 2u * kH + c, round_half4(dgl));
+            }
+        }
+    }
+
+    for (uint32_t q = 0; q < 8u; ++q) {
+        vst1q_f32(dbb + q * 4u, bz_acc[q]);
+        vst1q_f32(dbb + kH + q * 4u, bh_acc[q]);
+        vst1q_f32(dbb + 2u * kH + q * 4u, bg_acc[q]);
+    }
+}
+
+void mul_colsum_h32(float* __restrict g, const float* __restrict d, float* __restrict acc, uint32_t rows) {
+    float32x4_t sum[8];
+    for (uint32_t q = 0; q < 8u; ++q) sum[q] = vld1q_f32(acc + q * 4u);
+    for (uint32_t r = 0; r < rows; ++r) {
+        float*       gr = g + static_cast<size_t>(r) * kH;
+        const float* dr = d + static_cast<size_t>(r) * kH;
+        for (uint32_t q = 0; q < 8u; ++q) {
+            const float32x4_t v = round_half4(vmulq_f32(vld1q_f32(gr + q * 4u), vld1q_f32(dr + q * 4u)));
+            vst1q_f32(gr + q * 4u, v);
+            sum[q] = vaddq_f32(sum[q], v);
+        }
+    }
+    for (uint32_t q = 0; q < 8u; ++q) vst1q_f32(acc + q * 4u, sum[q]);
+}
+
+void add_head_bias(const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
+    for (uint32_t a = 0; a < k.O1; ++a) {
+        float* h = ts.HT.data() + static_cast<size_t>(a) * R4;
+        const float32x4_t b = vdupq_n_f32(k.bh[a]);
+        uint32_t r = 0;
+        for (; r + 4u <= R; r += 4u) vst1q_f32(h + r, vaddq_f32(vld1q_f32(h + r), b));
+        for (; r < R; ++r) h[r] += k.bh[a];
+        for (; r < R4; ++r) h[r] = 0.0f;
+    }
+}
+
+void compute_gae_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32_t T, uint32_t S, uint32_t R4) {
+    const float* val = ts.HT.data() + static_cast<size_t>(k.O) * R4;
+    const bool   sl  = j.pp.use_symlog != 0u;
+    for (uint32_t s = 0; s < S; ++s) {
+        const uint32_t last = (T - 1u) * S + s;
+        ts.adv[last] = 0.0f;
+        ts.ret[last] = sl ? symlog(val[last]) : val[last];
+        float gae = 0.0f;
+        for (int ti = static_cast<int>(T) - 2; ti >= 0; --ti) {
+            const uint32_t r  = static_cast<uint32_t>(ti) * S + s;
+            const float    nt = ts.next_nonterm[r];
+            const float    vc = val[r];
+            const float    vn = val[r + S];
+            const float    delta = ts.rew[r] + j.gamma * vn * nt - vc;
+            gae = delta + j.gamma * j.gae_lambda * nt * gae;
+            ts.adv[r] = gae;
+            const float ret_raw = gae + vc;
+            ts.ret[r] = sl ? symlog(ret_raw) : ret_raw;
+        }
+    }
+}
+
+void value_loss(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
+    const float       vc_raw = (j.pp.vf_clip_coef > 0.0f) ? j.pp.vf_clip_coef : j.pp.clip_coef;
+    const float32x4_t zero   = vdupq_n_f32(0.0f), half_v = vdupq_n_f32(0.5f);
+    const float32x4_t clip   = vdupq_n_f32(vc_raw), nclip = vdupq_n_f32(-vc_raw);
+    const float32x4_t vf_g   = vdupq_n_f32(j.pp.vf_coef * j.pp.grad_scale);
+    const float* val  = ts.HT.data() + static_cast<size_t>(k.O) * R4;
+    float*       dval = ts.dHT.data() + static_cast<size_t>(k.O) * R4;
+    float32x4_t  sum  = zero;
+    for (uint32_t r = 0; r < R4; r += kLanes) {
+        const uint32x4_t  valid  = lanes_below(r, R);
+        const float32x4_t v      = vld1q_f32(val + r);
+        const float32x4_t old_v  = vld1q_f32(ts.old_v.data() + r);
+        const float32x4_t ret    = vld1q_f32(ts.ret.data() + r);
+        const float32x4_t v_diff = vsubq_f32(v, ret);
+        const float32x4_t vl_u   = vmulq_f32(v_diff, v_diff);
+        const float32x4_t step   = vsubq_f32(v, old_v);
+        const uint32x4_t  v_clip = vcgtq_f32(vabsq_f32(step), clip);
+        const float32x4_t vc_d   = vsubq_f32(vaddq_f32(old_v, vminq_f32(vmaxq_f32(step, nclip), clip)), ret);
+        const float32x4_t vl_c   = vmulq_f32(vc_d, vc_d);
+        const uint32x4_t  use_c  = vandq_u32(v_clip, vcgtq_f32(vl_c, vl_u));
+        sum = vaddq_f32(sum, vbslq_f32(valid, vmulq_f32(half_v, vbslq_f32(use_c, vl_c, vl_u)), zero));
+        vst1q_f32(dval + r, vbslq_f32(vbicq_u32(valid, use_c), grad_half4(vmulq_f32(vf_g, v_diff)), zero));
+    }
+    ts.met[1] += vaddvq_f32(sum);
+}
+
+void loss_discrete(const CpuMinGruJob& j, Workspace& ts, uint32_t R, uint32_t R4) {
+    constexpr uint32_t kMaxHead = 16u;
+    const uint32_t     K_br     = j.pp.action_branches;
+    const bool         masked   = j.pp.use_action_mask != 0u;
+    const float32x4_t  zero = vdupq_n_f32(0.0f), one = vdupq_n_f32(1.0f), illegal = vdupq_n_f32(kIllegal);
+    const float32x4_t  ent_c  = vdupq_n_f32(j.pp.ent_coef), clip = vdupq_n_f32(j.pp.clip_coef);
+    const float32x4_t  gscale = vdupq_n_f32(j.pp.grad_scale);
+    const float32x4_t  lo = vdupq_n_f32(1.0f - j.pp.clip_coef), hi = vdupq_n_f32(1.0f + j.pp.clip_coef);
+    const uint32x4_t   all = vdupq_n_u32(~0u);
+    float32x4_t pg_sum = zero, ent_sum = zero, kl_sum = zero, clip_sum = zero;
+    float32x4_t lp[kMaxHead], pr[kMaxHead], ent_b[MAX_ACT_BRANCHES];
+    uint32x4_t  ok[kMaxHead];
+    int32x4_t   chosen[MAX_ACT_BRANCHES];
+    for (uint32_t r = 0; r < R4; r += kLanes) {
+        const uint32x4_t valid = lanes_below(r, R);
+        float32x4_t new_lp = zero, ent = zero;
+        uint32_t off = 0;
+        for (uint32_t br = 0; br < K_br; ++br) {
+            const uint32_t bs = j.pp.branch_sizes[br];
+            const float*   lg = ts.HT.data() + static_cast<size_t>(off) * R4 + r;
+            uint32x4_t any = vdupq_n_u32(0u);
+            for (uint32_t a = 0; a < bs; ++a) {
+                ok[off + a] = masked ? legal4(ts.legal.data() + static_cast<size_t>(off + a) * R4 + r) : all;
+                any = vorrq_u32(any, ok[off + a]);
+            }
+            float32x4_t max_l = vdupq_n_f32(-1e30f);
+            for (uint32_t a = 0; a < bs; ++a) {
+                ok[off + a] = vornq_u32(ok[off + a], any);
+                max_l = vbslq_f32(ok[off + a], vmaxq_f32(max_l, vld1q_f32(lg + static_cast<size_t>(a) * R4)), max_l);
+            }
+            float32x4_t sum_e = zero;
+            for (uint32_t a = 0; a < bs; ++a) {
+                pr[off + a] = vbslq_f32(ok[off + a], exp4(vsubq_f32(vld1q_f32(lg + static_cast<size_t>(a) * R4), max_l)), zero);
+                sum_e = vaddq_f32(sum_e, pr[off + a]);
+            }
+            const float32x4_t lse = vaddq_f32(max_l, log4(sum_e));
+            const float32x4_t inv = recip4<2>(sum_e);
+            chosen[br] = vld1q_s32(ts.act.data() + static_cast<size_t>(br) * R4 + r);
+            float32x4_t eb = zero;
+            for (uint32_t a = 0; a < bs; ++a) {
+                const float32x4_t l = vsubq_f32(vld1q_f32(lg + static_cast<size_t>(a) * R4), lse);
+                pr[off + a] = vmulq_f32(pr[off + a], inv);
+                lp[off + a] = vbslq_f32(ok[off + a], l, illegal);
+                eb = vfmsq_f32(eb, pr[off + a], vbslq_f32(ok[off + a], l, zero));
+                new_lp = vaddq_f32(new_lp, vbslq_f32(vceqq_s32(chosen[br], vdupq_n_s32(static_cast<int32_t>(a))),
+                                                     lp[off + a], zero));
+            }
+            ent_b[br] = eb;
+            ent = vaddq_f32(ent, eb);
+            off += bs;
+        }
+        const float32x4_t adv       = vld1q_f32(ts.adv.data() + r);
+        const float32x4_t log_ratio = vsubq_f32(new_lp, vld1q_f32(ts.old_lp.data() + r));
+        const float32x4_t ratio     = exp4(vminq_f32(vmaxq_f32(log_ratio, vdupq_n_f32(-20.0f)), vdupq_n_f32(20.0f)));
+        const float32x4_t pg1       = vmulq_f32(vnegq_f32(adv), ratio);
+        const uint32x4_t  pg_clip   = vcgtq_f32(vabsq_f32(vsubq_f32(ratio, one)), clip);
+        const float32x4_t pg2       = vmulq_f32(vnegq_f32(adv), vminq_f32(vmaxq_f32(ratio, lo), hi));
+        const uint32x4_t  use_clip  = vandq_u32(pg_clip, vcgtq_f32(pg2, pg1));
+        pg_sum   = vaddq_f32(pg_sum, vbslq_f32(valid, vbslq_f32(use_clip, pg2, pg1), zero));
+        ent_sum  = vaddq_f32(ent_sum, vbslq_f32(valid, ent, zero));
+        kl_sum   = vaddq_f32(kl_sum, vbslq_f32(valid, vsubq_f32(vsubq_f32(ratio, one), log_ratio), zero));
+        clip_sum = vaddq_f32(clip_sum, vbslq_f32(vandq_u32(valid, pg_clip), one, zero));
+        const float32x4_t g_logp = vbslq_f32(vbicq_u32(valid, use_clip), pg1, zero);
+        off = 0;
+        for (uint32_t br = 0; br < K_br; ++br) {
+            const uint32_t bs = j.pp.branch_sizes[br];
+            float*         dl = ts.dHT.data() + static_cast<size_t>(off) * R4 + r;
+            for (uint32_t a = 0; a < bs; ++a) {
+                const float32x4_t p   = pr[off + a];
+                const float32x4_t ind = vbslq_f32(vceqq_s32(chosen[br], vdupq_n_s32(static_cast<int32_t>(a))), one, zero);
+                const float32x4_t g   = vfmaq_f32(vmulq_f32(g_logp, vsubq_f32(ind, p)), vmulq_f32(ent_c, p),
+                                                  vaddq_f32(lp[off + a], ent_b[br]));
+                vst1q_f32(dl + static_cast<size_t>(a) * R4,
+                          vbslq_f32(vandq_u32(valid, ok[off + a]), grad_half4(vmulq_f32(g, gscale)), zero));
+            }
+            off += bs;
+        }
+    }
+    ts.met[0] += vaddvq_f32(pg_sum);
+    ts.met[2] += vaddvq_f32(ent_sum);
+    ts.met[3] += vaddvq_f32(kl_sum);
+    ts.met[4] += vaddvq_f32(clip_sum);
+}
+
+void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32_t s0, uint32_t S) {
+    const uint32_t T  = j.T;
+    const uint32_t K  = k.K;
+    const uint32_t L  = k.L;
+    const uint32_t O1 = k.O1;
+    const uint32_t R  = T * S;
+    const uint32_t R4 = (R + kLanes - 1u) & ~(kLanes - 1u);
+
+    gather_sequences(j, k, ts, s0, S);
+
+    // 1. Encoder + MinGRU + Heads Forward (SME2 cblas_sgemm + 8-NEON-register scans)
+    gemm(false, true, R, kH, K, ts.X.data(), K, k.We.data(), K, 0.0f, ts.EncU.data(), kH);
+    bias_silu_h32(ts.EncU.data(), ts.LayerIn[0].data(), ts.EncDSiLU.data(), k.be.data(), R);
+    for (uint32_t l = 0; l < L; ++l) {
+        gemm(false, true, R, kH3, kH, ts.LayerIn[l].data(), kH, k.Wb[l].data(), kH, 0.0f, ts.Gates[l].data(), kH3);
+        mingru_fwd_scan_h32(ts.Gates[l].data(), ts.LayerIn[l].data(), ts.H0[l].data(), ts.dones.data(), k.bb[l].data(),
+                            ts.MgOut[l].data(), ts.LayerIn[l + 1u].data(), T, S);
+    }
+    gemm(false, true, O1, R, kH, k.Wh.data(), kH, ts.LayerIn[L].data(), kH, 0.0f, ts.HT.data(), R4);
+    add_head_bias(k, ts, R, R4);
+
+    // 2. Inline per-sequence GAE (--gae-recompute) + 4-wide NEON PPO policy & value loss
+    if (j.gae_recompute != 0u) compute_gae_chunk(j, k, ts, T, S, R4);
+    value_loss(j, k, ts, R, R4);
+    loss_discrete(j, ts, R, R4);
+
+    // 3. Heads + Transcendental-Free MinGRU + Encoder Backward
+    gemm(false, false, O1, kH, R, ts.dHT.data(), R4, ts.LayerIn[L].data(), kH, 1.0f, ts.dWh.data(), kH);
+    for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(ts.dHT.data() + static_cast<size_t>(a) * R4, R);
+    gemm(true, false, R, kH, O1, ts.dHT.data(), R4, k.Wh.data(), kH, 0.0f, ts.dCur.data(), kH);
+
+    for (int li = static_cast<int>(L) - 1; li >= 0; --li) {
+        const uint32_t l = static_cast<uint32_t>(li);
+        mingru_bwd_scan_h32(ts.dCur.data(), ts.LayerIn[l].data(), ts.MgOut[l].data(), ts.Gates[l].data(),
+                            ts.H0[l].data(), ts.dones.data(), ts.dGates.data(), ts.dSkip.data(), ts.dbb[l].data(), T, S);
+        gemm(true, false, kH3, kH, R, ts.dGates.data(), kH3, ts.LayerIn[l].data(), kH, 1.0f, ts.dWb[l].data(), kH);
+        gemm(false, false, R, kH, kH3, ts.dGates.data(), kH3, k.Wb[l].data(), kH, 1.0f, ts.dSkip.data(), kH);
+        std::swap(ts.dCur, ts.dSkip);
+    }
+
+    mul_colsum_h32(ts.dCur.data(), ts.EncDSiLU.data(), ts.dbe.data(), R);
+    gemm(true, false, kH, K, R, ts.dCur.data(), kH, ts.X.data(), K, 1.0f, ts.dWe.data(), K);
+}
+
+}  // namespace
+
+struct CpuMinGru::Impl {
+    uint32_t                 max_seq_chunk = 16u;
+    std::vector<std::thread> workers;
+    std::vector<Workspace>   states;
+    std::mutex               mu;
+    std::condition_variable  cv_start, cv_done;
+    uint64_t                 generation = 0;
+    uint32_t                 running    = 0;
+    bool                     stopping   = false;
+    const CpuMinGruJob*      job        = nullptr;
+    Consts                   consts;
+    uint32_t                 num_chunks = 0;
+    uint32_t                 seq_chunk  = 0;
+    std::atomic<uint32_t>    next_chunk{0};
+
+    void work(Workspace& ts) {
+        const CpuMinGruJob& j = *job;
+        ts.reset(consts, j.T, seq_chunk, j.pp.action_branches);
+        for (;;) {
+            const uint32_t c = next_chunk.fetch_add(1u, std::memory_order_relaxed);
+            if (c >= num_chunks) break;
+            const uint32_t s0 = j.seq_begin + c * seq_chunk;
+            process_seq_chunk(j, consts, ts, s0, std::min(seq_chunk, j.seq_end - s0));
+        }
+    }
+
+    void worker_loop(uint32_t idx) {
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        uint64_t seen = 0;
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lk(mu);
+                cv_start.wait(lk, [&] { return stopping || generation != seen; });
+                if (stopping) return;
+                seen = generation;
+            }
+            work(states[idx]);
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                if (--running == 0u) cv_done.notify_one();
+            }
+        }
+    }
+};
+
+CpuMinGru::CpuMinGru(uint32_t workers, uint32_t max_seq_chunk) : impl_(new Impl) {
+    impl_->max_seq_chunk = std::clamp(max_seq_chunk, 1u, 64u);
+    impl_->states.resize(workers + 1u);
+    for (uint32_t i = 0; i < workers; ++i) impl_->workers.emplace_back([this, i] { impl_->worker_loop(i + 1u); });
+}
+
+CpuMinGru::~CpuMinGru() {
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        impl_->stopping = true;
+    }
+    impl_->cv_start.notify_all();
+    for (auto& t : impl_->workers) t.join();
+}
+
+uint32_t CpuMinGru::threads() const { return static_cast<uint32_t>(impl_->workers.size()) + 1u; }
+
+void CpuMinGru::run(const CpuMinGruJob& job) {
+    Impl& m = *impl_;
+    float* out = job.partial;
+    std::memset(out, 0, (static_cast<size_t>(job.padded_params) + 8u) * sizeof(float));
+    if (job.seq_end <= job.seq_begin) return;
+
+    m.consts.load(job);
+    m.job = &job;
+    const uint32_t seqs = job.seq_end - job.seq_begin;
+    const uint32_t per  = (seqs + threads() * 3u - 1u) / (threads() * 3u);
+    m.seq_chunk  = std::clamp((per + 3u) & ~3u, std::min(4u, seqs), std::min(m.max_seq_chunk, seqs));
+    m.num_chunks = (seqs + m.seq_chunk - 1u) / m.seq_chunk;
+    m.next_chunk.store(0u, std::memory_order_relaxed);
+
+    const uint32_t helpers = std::min(static_cast<uint32_t>(m.workers.size()), m.num_chunks - 1u);
+    if (helpers > 0u) {
+        {
+            std::lock_guard<std::mutex> lk(m.mu);
+            m.running = static_cast<uint32_t>(m.workers.size());
+            ++m.generation;
+        }
+        m.cv_start.notify_all();
+    }
+    m.work(m.states[0]);
+    if (helpers > 0u) {
+        std::unique_lock<std::mutex> lk(m.mu);
+        m.cv_done.wait(lk, [&] { return m.running == 0u; });
+    }
+
+    auto add_vec = [](float* dst, const float* src, size_t n) {
+        size_t i = 0;
+        for (; i + 4u <= n; i += 4u) vst1q_f32(dst + i, vaddq_f32(vld1q_f32(dst + i), vld1q_f32(src + i)));
+        for (; i < n; ++i) dst[i] += src[i];
+    };
+    const Consts&  k    = m.consts;
+    const uint32_t used = helpers > 0u ? static_cast<uint32_t>(m.states.size()) : 1u;
+    for (uint32_t t = 0; t < used; ++t) {
+        const Workspace& ts = m.states[t];
+        add_vec(out + job.w_enc_off, ts.dWe.data(), ts.dWe.size());
+        add_vec(out + job.b_enc_off, ts.dbe.data(), kH);
+        for (uint32_t l = 0; l < k.L; ++l) {
+            add_vec(out + job.w_blk_off[l], ts.dWb[l].data(), ts.dWb[l].size());
+            add_vec(out + job.b_blk_off[l], ts.dbb[l].data(), kH3);
+        }
+        add_vec(out + job.w_act_off, ts.dWh.data(), static_cast<size_t>(k.O) * kH);
+        add_vec(out + job.b_act_off, ts.dbh.data(), k.O);
+        add_vec(out + job.w_crt_off, ts.dWh.data() + static_cast<size_t>(k.O) * kH, kH);
+        out[job.b_crt_off] += ts.dbh[k.O];
+        for (uint32_t q = 0; q < kMetrics; ++q) out[job.padded_params + q] += ts.met[q];
+    }
+}
+
+CpuMinGruShare::CpuMinGruShare(id<MTLDevice> device, uint32_t row_floats, uint32_t workers, float fixed_share)
+    : cpu_(workers), auto_(fixed_share < 0.0f), debug_(std::getenv("MP_CPU_SHARE_DEBUG") != nullptr) {
+    share_.store(auto_ ? kInitialShare : std::min(fixed_share, kMaxShare));
+    lead_target_ = kInitialLead;
+    ready_       = [device newSharedEvent];
+    row_buf_     = [device newBufferWithLength:static_cast<NSUInteger>(row_floats) * sizeof(float)
+                                       options:MTLResourceStorageModeShared];
+    thread_      = std::thread([this] { loop(); });
+}
+
+CpuMinGruShare::~CpuMinGruShare() {
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        stopping_.store(true);
+    }
+    cv_.notify_all();
+    thread_.join();
+    if (debug_ && stats_.jobs > 0u) {
+        const double n = static_cast<double>(stats_.jobs);
+        std::fprintf(stderr,
+                     "[cpu-mingru] %llu jobs: share %.3f | CPU %.3f ms, GPU %.3f ms/job | delay %.1f us, lead %.1f us | "
+                     "GPU waited in %llu jobs (%.1f us avg, %llu late handover) | lead target %.0f us\n",
+                     static_cast<unsigned long long>(stats_.jobs), stats_.share / n, stats_.cpu_s / n * 1e3,
+                     stats_.gpu_s / n * 1e3, stats_.delay_s / n * 1e6, stats_.lead_s / n * 1e6,
+                     static_cast<unsigned long long>(stats_.late), stats_.idle_s / n * 1e6,
+                     static_cast<unsigned long long>(stats_.late_handover), lead_target_ * 1e6);
+    }
+}
+
+uint32_t CpuMinGruShare::gpu_sequences(uint32_t mb_total, uint32_t seqs_per_tile) const {
+    const uint32_t tile = std::max(1u, seqs_per_tile);
+    const float    p    = share();
+    if (p <= 0.0f || mb_total <= tile) return mb_total;
+    uint32_t gpu = (static_cast<uint32_t>(static_cast<float>(mb_total) * (1.0f - p)) / tile) * tile;
+    if (gpu == 0u) gpu = tile;
+    return (gpu >= mb_total) ? mb_total : gpu;
+}
+
+uint64_t CpuMinGruShare::submit(const CpuMinGruJob& job) {
+    std::lock_guard<std::mutex> lk(mu_);
+    Job& j = jobs_.emplace_back();
+    j.job  = job;
+    j.v    = ++next_v_;
+    cv_.notify_all();
+    return j.v;
+}
+
+CpuMinGruShare::Job* CpuMinGruShare::find_locked(uint64_t v) {
+    if (jobs_.empty() || v < jobs_.front().v || v > jobs_.back().v) return nullptr;
+    return &jobs_[static_cast<size_t>(v - jobs_.front().v)];
+}
+
+void CpuMinGruShare::set_gpu_part(uint64_t v, id<MTLCommandBuffer> cb, uint32_t mb_gpu) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (Job* j = find_locked(v)) {
+        j->gpu_part = cb;
+        j->mb_gpu   = mb_gpu;
+    }
+}
+
+void CpuMinGruShare::commit_after(uint64_t v, id<MTLCommandBuffer> cb) {
+    std::lock_guard<std::mutex> lk(mu_);
+    Job* j = find_locked(v);
+    if (j == nullptr) {
+        [cb commit];
+        return;
+    }
+    j->after = cb;
+    if (j->done) {
+        j->handed_late = true;
+        commit_locked(*j);
+    }
+}
+
+void CpuMinGruShare::wait_committed(uint64_t v) {
+    std::unique_lock<std::mutex> lk(mu_);
+    cv_.wait(lk, [&] {
+        const Job* j = find_locked(v);
+        return j == nullptr || j->committed;
+    });
+}
+
+void CpuMinGruShare::commit_locked(Job& j) {
+    [j.after commit];
+    j.committed = true;
+    j.t_commit  = host_now();
+    cv_.notify_all();
+}
+
+void CpuMinGruShare::loop() {
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    for (;;) {
+        Job* j = nullptr;
+        {
+            std::unique_lock<std::mutex> lk(mu_);
+            cv_.wait(lk, [&] { return stopping_ || find_locked(next_run_) != nullptr; });
+            j = find_locked(next_run_);
+            if (j == nullptr) return;
+        }
+        run(*j);
+        ++next_run_;
+    }
+}
+
+void CpuMinGruShare::run(Job& j) {
+    const double t_wait = host_now();
+    while (ready_.signaledValue < j.v) {
+        if (stopping_.load(std::memory_order_relaxed) && host_now() - t_wait > kStopTimeout) {
+            std::fprintf(stderr, "[metalpuffer] ERROR: CPU MinGRU share job %llu never became ready\n",
+                         static_cast<unsigned long long>(j.v));
+            return;
+        }
+    }
+    const double t_ready = host_now();
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        learn_locked();
+    }
+    cpu_.run(j.job);
+    const double t_done = host_now();
+    std::lock_guard<std::mutex> lk(mu_);
+    j.t_ready = t_ready;
+    j.t_done  = t_done;
+    j.done    = true;
+    if (j.after != nil && !j.committed) commit_locked(j);
+    cv_.notify_all();
+}
+
+void CpuMinGruShare::learn_locked() {
+    while (!jobs_.empty()) {
+        const Job& f = jobs_.front();
+        if (!f.done || !f.committed || f.v >= next_run_) break;
+        const bool timed = f.gpu_part != nil;
+        if (timed && (f.gpu_part.status < MTLCommandBufferStatusCompleted ||
+                      f.after.status < MTLCommandBufferStatusCompleted)) {
+            break;
+        }
+        if (timed) learn_from(f);
+        jobs_.pop_front();
+    }
+}
+
+void CpuMinGruShare::learn_from(const Job& j) {
+    const double seq_cpu = static_cast<double>(j.job.seq_end - j.job.seq_begin);
+    const double seq_gpu = static_cast<double>(j.mb_gpu);
+    const double seq_mb  = static_cast<double>(j.job.seq_end);
+    const double g0 = j.gpu_part.GPUStartTime, g1 = j.gpu_part.GPUEndTime, a0 = j.after.GPUStartTime;
+    if (!(g1 > g0) || seq_cpu <= 0.0 || seq_gpu <= 0.0) return;
+    const double idle  = std::max(0.0, a0 - g1);
+    const double lead  = g1 - j.t_commit;
+    const double delay = j.t_ready - g0;
+    const bool   cpu_wait = j.handed_late || (idle > kIdleTolerance && lead < kLateLead);
+    if (debug_) {
+        ++stats_.jobs;
+        stats_.share   += seq_cpu / seq_mb;
+        stats_.cpu_s   += j.t_done - j.t_ready;
+        stats_.gpu_s   += g1 - g0;
+        stats_.lead_s  += lead;
+        stats_.delay_s += delay;
+        if (cpu_wait) {
+            ++stats_.late;
+            stats_.idle_s += idle;
+            if (j.handed_late) ++stats_.late_handover;
+        }
+    }
+    if (!auto_) return;
+    smooth(rate_cpu_, seq_cpu / std::max(j.t_done - j.t_ready, 1e-6));
+    smooth(rate_gpu_, seq_gpu / (g1 - g0));
+    lead_target_ = cpu_wait ? std::min(lead_target_ + kLeadUp, kMaxLead)
+                            : std::max(lead_target_ - kLeadDown, kMinLead);
+    const double s_per_seq = 1.0 / rate_gpu_ + 1.0 / rate_cpu_;
+    const float  step      = static_cast<float>(kGain * (lead - lead_target_) / (s_per_seq * seq_mb));
+    const float  cur       = share_.load(std::memory_order_relaxed);
+    share_.store(std::clamp(cur + std::clamp(step, -kMaxStep, kMaxStep), kMinShare, kMaxShare),
+                 std::memory_order_relaxed);
+}
+
+}  // namespace mp
