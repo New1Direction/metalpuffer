@@ -19,10 +19,20 @@ Metrics:
 - **time_to(T):** primary, from launch to the modification time of the first checkpoint whose curve score reaches
   T. A run where no checkpoint reaches T is censored at exit. The secondary time subtracts startup_s. A checkpoint
   without a score (non-finite logits, amendment 1) reaches nothing.
+- **engine_time_to(T):** the engine clock at that checkpoint's step (amendment 11). A run where no checkpoint
+  reaches T is censored at its clock's last log point.
 - **train_return_end:** the training episode return the engine logged last (TRAIN_RETURN_KEY). Descriptive, and
   not in the plan: it shows whether a run without evaluations, such as Track A's, learned at all.
 - **peak_memory_bytes:** the physical footprint where it was measured (macOS, amendment 1), otherwise the resident
   set. CUDA device memory comes from the GPU samplers.
+
+Lost file times (amendment 11): a copy can truncate checkpoint file times to whole seconds, which says nothing
+within a run of 1 to 3 s. A session declares this in TIMES_LOST_FILE, and its runs load with times_lost set. Then:
+- **time_to(T)** is a bound, not a measurement. Lower: the engine clock at the checkpoint, since the clock cannot
+  start before launch. Upper: that, plus all of the run's time outside its clock.
+- **startup_s** is not measurable.
+- **offset_window:** the whole seconds that survived allow a window of offsets from launch to the clock's zero. It
+  checks the reconstruction (times_consistent) and enters no time.
 """
 
 from __future__ import annotations
@@ -39,6 +49,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runner import logs, upstream  # noqa: E402
 
 STEADY_FROM = 0.1  # the steady-state window starts at this fraction of the budget
+TIMES_LOST_FILE = "times_lost.json"  # in a session directory: a copy truncated its checkpoint file times (amendment 11)
+LOWER, UPPER = "lower", "upper"  # amendment 11's two bounds on a time from launch whose file time was lost
 
 
 def steady_rate(log_points: Sequence[tuple[int, float]], budget_steps: int) -> float | None:
@@ -99,6 +111,7 @@ class Run:
     config_args: tuple[str, ...] = ()  # the job's engine arguments beyond the track's own
     resolved: dict = field(default_factory=dict)  # PufferLib: the configuration its run log says it resolved
     native: Native | None = None  # amendment 5's native evaluation, when the run has one
+    times_lost: bool = False  # amendment 11: the checkpoints' file times kept only their whole second
 
     @property
     def completed(self) -> bool:
@@ -135,36 +148,95 @@ class Run:
         return self.budget_steps / self.wall_s if self.completed else None
 
     def engine_time_at(self, steps: int) -> float | None:
-        """The engine clock at a step count, interpolated between log points."""
-        xs = [p[0] for p in self.log_points]
+        """The engine clock at a step count, interpolated between log points. Zero steps at zero seconds is a point
+        of every clock, so a step count before the first log point is timed at a steady rate from the clock's zero
+        (amendment 11). None without a log, and past its last point."""
+        points = self.log_points
+        if points and points[0][0] > 0:
+            points = ((0, 0.0), *points)
+        xs = [p[0] for p in points]
         i = bisect.bisect_left(xs, steps)
         if i < len(xs) and xs[i] == steps:
-            return self.log_points[i][1]
+            return points[i][1]
         if i == 0 or i == len(xs):
             return None
-        (s0, t0), (s1, t1) = self.log_points[i - 1], self.log_points[i]
+        (s0, t0), (s1, t1) = points[i - 1], points[i]
         return t0 + (t1 - t0) * (steps - s0) / (s1 - s0)
 
     @property
+    def has_engine_times(self) -> bool:
+        """Whether the run's log times every one of its checkpoints."""
+        return all(self.engine_time_at(c.steps) is not None for c in self.checkpoints)
+
+    def _engine_time(self, ck: Checkpoint) -> float:
+        engine_t = self.engine_time_at(ck.steps)
+        if engine_t is None:
+            raise ValueError(f"{self.job_id}: no engine clock at the checkpoint of {ck.steps} steps")
+        return engine_t
+
+    @property
     def startup_s(self) -> float | None:
-        if not self.checkpoints:
+        if not self.checkpoints or self.times_lost:
             return None
         first = self.checkpoints[0]
         engine_t = self.engine_time_at(first.steps)
         return first.mtime - engine_t - self.launch_wall if engine_t is not None else None
 
+    @property
+    def offset_upper_s(self) -> float | None:
+        """The most the engine clock's zero can trail the launch: all of the run's time outside its clock."""
+        return self.exit_wall - self.launch_wall - self.training_s if self.training_s is not None else None
+
+    def checkpoint_time(self, ck: Checkpoint, bound: str = LOWER) -> float:
+        """Seconds from launch to the checkpoint's write: its file time, or the named bound when the file times
+        were lost (amendment 11)."""
+        if not self.times_lost:
+            return ck.mtime - self.launch_wall
+        return self._engine_time(ck) + (self.offset_upper_s if bound == UPPER else 0.0)
+
     def first_reaching(self, threshold: float) -> Checkpoint | None:
         return next((c for c in self.checkpoints if c.score is not None and c.score >= threshold), None)
 
-    def time_to(self, threshold: float, secondary: bool = False) -> tuple[float, int]:
-        """(time, event): event 1 when a checkpoint reached the threshold, 0 when censored at exit."""
+    def time_to(self, threshold: float, secondary: bool = False, bound: str = LOWER) -> tuple[float, int]:
+        """(time, event): event 1 when a checkpoint reached the threshold, 0 when censored at exit. `bound` matters
+        only to a run whose file times were lost."""
         hit = self.first_reaching(threshold)
-        t, event = (hit.mtime - self.launch_wall, 1) if hit else (self.exit_wall - self.launch_wall, 0)
+        t, event = (self.checkpoint_time(hit, bound), 1) if hit else (self.exit_wall - self.launch_wall, 0)
         if secondary:
             if self.startup_s is None:
                 raise ValueError(f"{self.job_id}: no startup time to subtract")
             t -= self.startup_s
         return t, event
+
+    def engine_time_to(self, threshold: float) -> tuple[float, int]:
+        """(engine clock, event): the clock at the first checkpoint that reached the threshold, or censored at the
+        clock's last log point (at zero for a run without a log)."""
+        hit = self.first_reaching(threshold)
+        return (self._engine_time(hit), 1) if hit else (self.training_s or 0.0, 0)
+
+    @property
+    def offset_window(self) -> tuple[float, float] | None:
+        """For a run whose file times were lost: the offsets from launch to the engine clock's zero that put every
+        checkpoint inside the whole second its file time kept, as [lo, hi). None when the times were measured."""
+        if not self.times_lost or not self.checkpoints:
+            return None
+        written = [(c.mtime - self.launch_wall, self._engine_time(c)) for c in self.checkpoints]
+        return max(second - t for second, t in written), min(second + 1.0 - t for second, t in written)
+
+    @property
+    def times_consistent(self) -> bool:
+        """Whether some offset the bounds allow (0 to offset_upper_s) fits every surviving whole second."""
+        window = self.offset_window
+        if window is None:
+            return True
+        lo, hi = window
+        return lo < hi and hi > 0.0 and lo <= self.offset_upper_s
+
+    @property
+    def second_changes(self) -> tuple[int, ...]:
+        """The steps of each checkpoint whose file time is in a later second than the checkpoint before it."""
+        cks = self.checkpoints
+        return tuple(b.steps for a, b in zip(cks, cks[1:]) if int(b.mtime) > int(a.mtime))
 
     def steps_to(self, threshold: float) -> int | None:
         hit = self.first_reaching(threshold)
@@ -229,7 +301,7 @@ def _native(run_dir: Path) -> Native | None:
                   int(divergence["diverged"]), divergence["median_step"])
 
 
-def load_run(run_dir: Path, budget_steps: int) -> Run:
+def load_run(run_dir: Path, budget_steps: int, times_lost: bool = False) -> Run:
     info = json.loads((run_dir / "job.json").read_text())
     job, rec = info["job"], info["record"]
     if job["engine"] == "metalpuffer":
@@ -244,7 +316,7 @@ def load_run(run_dir: Path, budget_steps: int) -> Run:
                sys_cpu_s=float(rec["sys_cpu_s"]), max_rss_bytes=int(rec["max_rss_bytes"]),
                peak_footprint_bytes=rec.get("peak_footprint_bytes"), log_points=points, engine_metrics=metrics,
                checkpoints=checkpoints, final_score=final_score, config_args=tuple(job.get("config_args", ())),
-               resolved=resolved, native=_native(run_dir))
+               resolved=resolved, native=_native(run_dir), times_lost=times_lost)
 
 
 @dataclass(frozen=True)
@@ -253,13 +325,31 @@ class Session:
     interrupted: list[str]  # attempts set aside by the runner; reported, not analysed
 
 
+def _checked_times(run: Run, session_dir: Path) -> Run:
+    """run, once its checkpoint times agree with what its session says of them (amendment 11)."""
+    if run.times_lost:
+        kept = [c.steps for c in run.checkpoints if c.mtime != int(c.mtime)]
+        if kept:
+            raise SystemExit(f"{session_dir}: {TIMES_LOST_FILE} says the checkpoint file times were truncated, but "
+                             f"{run.job_id} has {len(kept)} with a sub-second part")
+        return run
+    early = [c.steps for c in run.checkpoints if c.mtime < run.launch_wall]
+    if early:
+        raise SystemExit(f"{session_dir}: {run.job_id} has {len(early)} checkpoints timed before its launch. If a "
+                         f"copy truncated the file times, say so in {session_dir / TIMES_LOST_FILE} "
+                         "(BENCHMARK_PLAN.md amendment 11)")
+    return run
+
+
 def load_session(session_dir: Path, budget_for: Callable[[int], int]) -> Session:
-    """Every finished run in a session directory. budget_for maps a run's batch to its step budget."""
+    """Every finished run in a session directory. budget_for maps a run's batch to its step budget. A session with
+    TIMES_LOST_FILE loads its runs with times_lost set."""
+    times_lost = (session_dir / TIMES_LOST_FILE).exists()
     loaded, interrupted = [], []
     for run_dir in sorted(p for p in session_dir.iterdir() if p.is_dir()):
         if ".interrupted-" in run_dir.name:
             interrupted.append(run_dir.name)
         elif (run_dir / "job.json").exists():
             batch = json.loads((run_dir / "job.json").read_text())["job"]["batch"]
-            loaded.append(load_run(run_dir, budget_for(int(batch))))
+            loaded.append(_checked_times(load_run(run_dir, budget_for(int(batch)), times_lost), session_dir))
     return Session(tuple(loaded), interrupted)

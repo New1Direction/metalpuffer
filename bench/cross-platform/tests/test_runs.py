@@ -21,11 +21,11 @@ BUDGET = 20 * BATCH  # 20 rollouts
 
 
 def write_job(run_dir: Path, engine: str, kind: str, seed: int, wall_s: float = 30.0, returncode: int = 0,
-              killed: str | None = None, footprint: int | None = 3 << 30) -> None:
+              killed: str | None = None, footprint: int | None = 3 << 30, launch: float = LAUNCH) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     job = {"job_id": run_dir.name, "kind": kind, "engine": engine, "seed": seed, "config_args": [], "batch": BATCH,
            "checkpoints": kind != "track_a", "wall_limit_s": 3600.0, "policy": {}}
-    record = {"launch_wall": LAUNCH, "exit_wall": LAUNCH + wall_s, "wall_s": wall_s, "returncode": returncode,
+    record = {"launch_wall": launch, "exit_wall": launch + wall_s, "wall_s": wall_s, "returncode": returncode,
               "user_cpu_s": 12.0, "sys_cpu_s": 3.0, "max_rss_bytes": 1 << 26, "peak_footprint_bytes": footprint,
               "timed_out": killed == "wall limit", "killed_reason": killed}
     (run_dir / "job.json").write_text(json.dumps({"job": job, "record": record}))
@@ -200,6 +200,190 @@ class PufferRunTest(unittest.TestCase):
             log.write_text(PUFFER_LOG + "env/episode_return = 0,1.5,2.5,3.5,4.5,5.5\n")
             run = runs.load_run(run_dir, budget_steps=BUDGET)
         self.assertEqual(run.train_return_end, 5.5)
+
+
+# A PufferLib run as short as the RTX 5090's (plan amendment 11). It launches at 1000.3 and exits 1.2 s later. Its clock
+# runs 0.03 s per rollout and starts 0.5 s after launch, so 0.6 s of the run are outside the clock. Its log has two
+# distinct points, at 18 and 20 rollouts. Checkpoints every 4 rollouts are written at 1000.92, 1001.04, 1001.16,
+# 1001.28 and 1001.40, and a copy has truncated those times to whole seconds.
+SHORT_LAUNCH = 1000.3
+SHORT_WALL = 1.2
+SHORT_OFFSET = 0.5
+PER_ROLLOUT = 0.03
+SHORT_SCORES = [5.0, 25.0, 60.0, 55.0, 120.0]
+
+
+def write_short_puffer_run(run_dir: Path, scores: list[float] = SHORT_SCORES, truncate: bool = True,
+                           seconds: list[float] | None = None) -> None:
+    """The run above. `seconds` replaces the checkpoints' file times; without truncate they keep their fractions."""
+    write_job(run_dir, "pufferlib", "defaults", 101, wall_s=SHORT_WALL, footprint=None, launch=SHORT_LAUNCH)
+    log = run_dir / "logs" / "breakout" / f"{run_dir.name}.ini"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    steps = [18 * BATCH] + [20 * BATCH] * 3
+    uptime = [18 * PER_ROLLOUT] + [20 * PER_ROLLOUT] * 3
+    log.write_text("[metrics]\nagent_steps = " + ",".join(map(str, steps)) + "\nuptime = "
+                   + ",".join(f"{u:.4f}" for u in uptime) + "\n")
+    cks = []
+    for k, score in enumerate(scores, start=1):
+        written = SHORT_LAUNCH + SHORT_OFFSET + 4 * k * PER_ROLLOUT
+        mtime = seconds[k - 1] if seconds is not None else float(int(written)) if truncate else written
+        cks.append({"file": f"{4 * k * BATCH:016d}.bin", "steps": 4 * k * BATCH, "mtime": mtime,
+                    "final": k == len(scores), "bytes": 10, "sha256": "0" * 64, "curve": {"score_mean": score}})
+    final_eval = {"file": cks[-1]["file"], "steps": cks[-1]["steps"], "result": {"score_mean": 40.0}}
+    (run_dir / "evals.json").write_text(json.dumps({"checkpoints": cks, "final_eval": final_eval}))
+
+
+class EngineClockTest(unittest.TestCase):
+    """Plan amendment 11: the engine clock at a checkpoint, and the time to a threshold on it."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name) / "defaults-s101"
+
+    def test_a_checkpoint_before_the_first_log_point_is_timed_at_a_steady_rate_from_the_clock_s_zero(self) -> None:
+        write_short_puffer_run(self.dir)
+        run = runs.load_run(self.dir, budget_steps=BUDGET)
+        # the log starts at 18 rollouts (0.54 s); 4 rollouts are 4/18 of the way there from zero steps at zero seconds
+        self.assertAlmostEqual(run.engine_time_at(4 * BATCH), 4 * PER_ROLLOUT)
+        self.assertAlmostEqual(run.engine_time_at(19 * BATCH), 19 * PER_ROLLOUT)  # between two log points, as before
+        self.assertEqual(run.engine_time_at(0), 0.0)
+
+    def test_a_log_that_has_a_point_at_zero_steps_keeps_it(self) -> None:
+        write_job(self.dir, "pufferlib", "track_a", 101, wall_s=12.0, footprint=None)
+        log = self.dir / "logs" / "breakout" / "defaults-s101.ini"
+        log.parent.mkdir(parents=True)
+        log.write_text(PUFFER_LOG)  # its first point is 0 steps at 1.5 s
+        self.assertEqual(runs.load_run(self.dir, budget_steps=BUDGET).engine_time_at(0), 1.5)
+
+    def test_the_engine_clock_time_to_a_threshold_is_the_clock_at_the_first_checkpoint_reaching_it(self) -> None:
+        write_short_puffer_run(self.dir)
+        t, event = runs.load_run(self.dir, budget_steps=BUDGET).engine_time_to(50.0)
+        self.assertEqual(event, 1)
+        self.assertAlmostEqual(t, 12 * PER_ROLLOUT)  # the third checkpoint, at 12 rollouts
+
+    def test_metalpuffer_s_engine_clock_time_reads_its_own_log(self) -> None:
+        write_job(self.dir, "metalpuffer", "defaults", 101)
+        write_metal_log(self.dir)
+        write_evals(self.dir, [5.0, 25.0, 60.0, 55.0, 120.0])
+        t, event = runs.load_run(self.dir, budget_steps=BUDGET).engine_time_to(50.0)
+        self.assertEqual((t, event), (6.0, 1))  # 12 rollouts at 0.5 s each; from launch it is 8 s, with 2 s of startup
+
+    def test_a_threshold_never_reached_is_censored_at_the_engine_clock_s_last_point(self) -> None:
+        write_short_puffer_run(self.dir)
+        t, event = runs.load_run(self.dir, budget_steps=BUDGET).engine_time_to(200.0)
+        self.assertEqual(event, 0)
+        self.assertAlmostEqual(t, 20 * PER_ROLLOUT)
+
+    def test_a_run_without_a_log_is_censored_at_zero_on_the_engine_clock(self) -> None:
+        write_job(self.dir, "metalpuffer", "tuned", 105, wall_s=3600.0, returncode=-9, killed="wall limit")
+        write_evals(self.dir, [5.0, 8.0])
+        self.assertEqual(runs.load_run(self.dir, budget_steps=BUDGET).engine_time_to(50.0), (0.0, 0))
+
+
+class LostTimesTest(unittest.TestCase):
+    """Plan amendment 11: a run whose checkpoint file times kept only their whole second."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name) / "defaults-s101"
+
+    def lost(self, **kwargs: object) -> runs.Run:
+        write_short_puffer_run(self.dir, **kwargs)
+        return runs.load_run(self.dir, budget_steps=BUDGET, times_lost=True)
+
+    def test_launch_to_threshold_is_two_bounds(self) -> None:
+        run = self.lost()
+        lower, event = run.time_to(50.0)
+        upper, _ = run.time_to(50.0, bound=runs.UPPER)
+        self.assertEqual(event, 1)
+        self.assertAlmostEqual(lower, 12 * PER_ROLLOUT)  # the engine clock: it cannot start before launch
+        self.assertAlmostEqual(upper, 12 * PER_ROLLOUT + 0.6)  # plus all of the run's time outside its clock
+        self.assertLess(lower, SHORT_OFFSET + 12 * PER_ROLLOUT)  # the true time, 0.86 s, lies between them
+        self.assertGreater(upper, SHORT_OFFSET + 12 * PER_ROLLOUT)
+
+    def test_a_threshold_never_reached_is_censored_at_exit_under_both_bounds(self) -> None:
+        run = self.lost()
+        for bound in (runs.LOWER, runs.UPPER):
+            t, event = run.time_to(200.0, bound=bound)
+            self.assertEqual(event, 0)
+            self.assertAlmostEqual(t, SHORT_WALL)
+
+    def test_the_cold_start_is_not_measurable(self) -> None:
+        run = self.lost()
+        self.assertIsNone(run.startup_s)
+        with self.assertRaises(ValueError):
+            run.time_to(50.0, secondary=True)
+
+    def test_measured_times_ignore_the_bound(self) -> None:
+        write_short_puffer_run(self.dir, truncate=False)
+        run = runs.load_run(self.dir, budget_steps=BUDGET)
+        self.assertEqual(run.time_to(50.0), run.time_to(50.0, bound=runs.UPPER))
+        self.assertAlmostEqual(run.time_to(50.0)[0], SHORT_OFFSET + 12 * PER_ROLLOUT)
+        self.assertAlmostEqual(run.startup_s, SHORT_OFFSET)
+
+    def test_the_whole_seconds_give_the_window_of_offsets_that_fit_every_checkpoint(self) -> None:
+        run = self.lost()
+        lo, hi = run.offset_window
+        # the first checkpoint is in second 1000 and the second in 1001: the clock's zero is between 0.46 and 0.58 s
+        # after launch, one checkpoint interval (0.12 s) apart, and the true offset is 0.5 s
+        self.assertAlmostEqual(lo, 1001.0 - SHORT_LAUNCH - 8 * PER_ROLLOUT)
+        self.assertAlmostEqual(hi, 1001.0 - SHORT_LAUNCH - 4 * PER_ROLLOUT)
+        self.assertTrue(lo <= SHORT_OFFSET < hi)
+        self.assertTrue(run.times_consistent)
+        self.assertEqual(run.second_changes, (8 * BATCH,))  # the first checkpoint of second 1001
+
+    def test_whole_seconds_that_no_single_offset_fits_are_inconsistent(self) -> None:
+        run = self.lost(seconds=[1001.0, 1000.0, 1001.0, 1001.0, 1001.0])  # the second checkpoint before the first
+        lo, hi = run.offset_window
+        self.assertGreaterEqual(lo, hi)
+        self.assertFalse(run.times_consistent)
+
+    def test_a_window_outside_what_the_bounds_allow_is_inconsistent(self) -> None:
+        run = self.lost(seconds=[1005.0] * 5)  # an offset of more than 4 s in a run of 1.2 s
+        self.assertFalse(run.times_consistent)
+
+    def test_a_run_with_measured_times_has_no_window(self) -> None:
+        write_short_puffer_run(self.dir, truncate=False)
+        run = runs.load_run(self.dir, budget_steps=BUDGET)
+        self.assertIsNone(run.offset_window)
+        self.assertTrue(run.times_consistent)
+
+
+class LostSessionTest(unittest.TestCase):
+    """Plan amendment 11: a session says in times_lost.json that a copy truncated its checkpoint times."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.session = Path(self.tmp.name)
+
+    def declare(self) -> None:
+        (self.session / runs.TIMES_LOST_FILE).write_text(json.dumps({"amendment": 11, "reason": "copied by rsync"}))
+
+    def load(self) -> runs.Session:
+        return runs.load_session(self.session, budget_for=lambda batch: BUDGET)
+
+    def test_a_declared_session_loads_its_runs_as_lost(self) -> None:
+        write_short_puffer_run(self.session / "defaults-s101")
+        self.declare()
+        self.assertEqual([r.times_lost for r in self.load().runs], [True])
+
+    def test_an_undeclared_session_loads_measured_times(self) -> None:
+        write_short_puffer_run(self.session / "defaults-s101", truncate=False)
+        self.assertEqual([r.times_lost for r in self.load().runs], [False])
+
+    def test_a_declared_session_whose_times_have_a_sub_second_part_is_refused(self) -> None:
+        write_short_puffer_run(self.session / "defaults-s101", truncate=False)
+        self.declare()
+        with self.assertRaisesRegex(SystemExit, "sub-second"):
+            self.load()
+
+    def test_an_undeclared_checkpoint_timed_before_its_launch_is_refused_with_the_way_out(self) -> None:
+        write_short_puffer_run(self.session / "defaults-s101")  # truncated: the first checkpoint is at 1000.0
+        with self.assertRaisesRegex(SystemExit, "before its launch.*times_lost.json"):
+            self.load()
 
 
 class LoadSessionTest(unittest.TestCase):

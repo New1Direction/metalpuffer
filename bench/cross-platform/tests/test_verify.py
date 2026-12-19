@@ -1,5 +1,5 @@
-"""Tests for verify.py on synthetic sessions: checksums, the planned jobs and their commands, launch order, the CUDA
-session's provenance, and re-evaluation with a stand-in evaluator.
+"""Tests for verify.py on synthetic sessions: checksums, file times, the planned jobs and their commands, launch
+order, the CUDA session's provenance, and re-evaluation with a stand-in evaluator.
 
 Run from the repository root: python3 bench/cross-platform/tests/test_verify.py
 """
@@ -7,6 +7,7 @@ Run from the repository root: python3 bench/cross-platform/tests/test_verify.py
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -18,8 +19,11 @@ sys.path.insert(0, str(XP))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import verify  # noqa: E402
+from analysis import runs  # noqa: E402
 from runner import jobs, search, session, upstream  # noqa: E402
 from test_evaluate import STAND_IN, executable, touch  # noqa: E402
+from test_runs import write_job as write_run_job  # noqa: E402
+from test_runs import write_short_puffer_run  # noqa: E402
 
 TRACKS, SPACE = jobs.load_tracks(), search.load_space()
 
@@ -49,6 +53,106 @@ class SumsTest(unittest.TestCase):
     def test_a_session_without_sums_fails(self) -> None:
         (self.root / "SHA256SUMS").unlink()
         self.assertEqual(verify.check_sums(self.root), ["SHA256SUMS: missing (the archive stage writes it)"])
+
+    def test_the_seals_notes_are_reported_before_the_groups_notes(self) -> None:
+        result = {"sums_notes": ["session.json: differs from the seal only by the archive stage's record"],
+                  "groups": {"confirmatory": {"notes": ["launch order differs from the plan from x on"]}}}
+
+        self.assertEqual(verify.report_notes(result),
+                         ["session.json: differs from the seal only by the archive stage's record",
+                          "launch order differs from the plan from x on"])
+
+
+class TimesTest(unittest.TestCase):
+    """Plan amendment 11: a session's file times are checked against its seal's MTIMES, as its bytes are against
+    SHA256SUMS."""
+
+    WRITTEN_NS = 1_766_012_345_678_901_234
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.session = Path(self.tmp.name) / "confirmatory-x"
+        self.run = self.session / "defaults-s101"
+        self.run.mkdir(parents=True)
+        (self.session / "session.json").write_text(json.dumps({"engine": "metalpuffer", "phase": "confirmatory"}))
+        for k in (1, 2):
+            path = self.run / f"ck.{k * 65_536:012d}"
+            path.write_bytes(b"\0" * 16)
+            os.utime(path, ns=(self.WRITTEN_NS + k, self.WRITTEN_NS + k))
+        session.write_sums(self.session)
+
+    def test_a_session_whose_file_times_match_its_seal_has_no_time_problem(self) -> None:
+        report = verify.verify_session(self.session)
+        self.assertEqual((report["sums"], report["times"], report["sums_notes"]), ([], [], []))
+
+    def test_file_times_a_copy_truncated_fail_the_session(self) -> None:
+        for path in self.run.iterdir():
+            whole = path.stat().st_mtime_ns // 1_000_000_000 * 1_000_000_000
+            os.utime(path, ns=(whole, whole))
+        report = verify.verify_session(self.session)
+        line = ("2 of 2 file times lost their sub-second part: a copy truncated them "
+                "(first: defaults-s101/ck.000000065536, defaults-s101/ck.000000131072)")
+        self.assertEqual((report["sums"], report["times"]), ([], [line]))
+        self.assertIn(line, report["problems"])
+
+    def test_a_seal_from_before_the_amendment_is_a_note_not_a_problem(self) -> None:
+        (self.session / "MTIMES").unlink()
+        listed = (self.session / "SHA256SUMS").read_text().splitlines()
+        (self.session / "SHA256SUMS").write_text("\n".join(x for x in listed if not x.endswith("  MTIMES")) + "\n")
+        report = verify.verify_session(self.session)
+        self.assertEqual((report["sums"], report["times"]), ([], []))
+        self.assertEqual(verify.report_notes(report)[0], "MTIMES: none, so file times cannot be checked (sealed before "
+                                                         "BENCHMARK_PLAN.md amendment 11)")
+
+
+class LostTimesTest(unittest.TestCase):
+    """Plan amendment 11: where a group of runs says a copy truncated its checkpoint file times, the whole seconds that
+    survived must fit each run's reconstruction. The runs are test_runs.py's short PufferLib run."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.session = Path(self.tmp.name) / "cuda-x"
+        self.group = self.session / "confirmatory"
+        self.group.mkdir(parents=True)
+        (self.session / "session.json").write_text(json.dumps({"engine": "pufferlib", "stages": {}}))
+        tuned = {"engine": "pufferlib", "args": [], "total_agents": 4096, "horizon": 32, "hidden_size": 32,
+                 "num_layers": 4}
+        (self.session / "tuned_pufferlib.json").write_text(json.dumps(tuned))
+
+    def declare(self) -> None:
+        (self.group / runs.TIMES_LOST_FILE).write_text(json.dumps({"amendment": 11, "reason": "copied by rsync"}))
+
+    def test_whole_seconds_that_fit_every_run_s_reconstruction_pass(self) -> None:
+        write_short_puffer_run(self.group / "defaults-s101")
+        write_run_job(self.group / "track_a-s101", "pufferlib", "track_a", 101, footprint=None)  # keeps no checkpoints
+        self.declare()
+        report = verify.verify_session(self.session)
+        self.assertEqual(report["lost_times"], {"confirmatory": {"runs": 1, "inconsistent": []}})
+        self.assertEqual([p for p in report["problems"] if "amendment 11" in p], [])
+
+    def test_whole_seconds_that_no_offset_fits_are_a_problem_that_names_the_run(self) -> None:
+        write_short_puffer_run(self.group / "defaults-s101")
+        write_short_puffer_run(self.group / "defaults-s102", seconds=[1001.0, 1000.0, 1001.0, 1001.0, 1001.0])
+        self.declare()
+        report = verify.verify_session(self.session)
+        self.assertEqual(report["lost_times"], {"confirmatory": {"runs": 2, "inconsistent": ["defaults-s102"]}})
+        self.assertIn("defaults-s102: no offset from launch to its engine clock fits the whole seconds of its "
+                      "checkpoint file times (amendment 11)", report["problems"])
+        self.assertFalse(any(p.startswith("defaults-s101: no offset") for p in report["problems"]))
+
+    def test_a_group_that_declares_no_loss_is_not_checked(self) -> None:
+        write_short_puffer_run(self.group / "defaults-s101", truncate=False)
+        report = verify.verify_session(self.session)
+        self.assertEqual(report["lost_times"], {})
+        self.assertEqual(verify.lost_times_lines(report), [])
+
+    def test_each_checked_group_is_one_line_of_the_printed_result(self) -> None:
+        result = {"lost_times": {"confirmatory": {"runs": 60, "inconsistent": ["tuned-s104"]}}}
+        self.assertEqual(verify.lost_times_lines(result),
+                         ["lost times (confirmatory): the whole seconds of the checkpoint file times fit the "
+                          "reconstruction in 59 of 60 runs (amendment 11)"])
 
 
 def write_group(group: Path, planned: list[jobs.Job], binary: str) -> None:

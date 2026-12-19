@@ -5,6 +5,10 @@
 
 A SESSION is a Metal session (runs/metal/<name>) or a CUDA session copied to the Mac (runs/cuda/<name>). The checks:
 - sums: every file matches the session's SHA256SUMS; none is missing and none is unlisted.
+- times (amendment 11): every file's modification time matches the seal's MTIMES, to a microsecond: a copy can
+  change the times and leave the bytes alone. A seal written before the amendment has no MTIMES, which is a note.
+  Where a group of runs says in times_lost.json that a copy truncated its checkpoint file times, the whole seconds
+  that survived must fit every run's reconstruction (analysis/runs.py).
 - plan: the session ran exactly the jobs the committed configuration plans, and each ran the command that
   configuration produces. Launch order is compared with the plan; a difference is a note, because a resumed session
   reruns an interrupted job later.
@@ -44,8 +48,9 @@ XP = Path(__file__).resolve().parent
 REPO = XP.parent.parent
 sys.path.insert(0, str(XP))
 
+from analysis.runs import TIMES_LOST_FILE, load_session  # noqa: E402
 from runner import envinfo, evaluate, jobs, native_eval, search, select_tuned, upstream  # noqa: E402
-from runner.sums import check_sums  # noqa: E402
+from runner.sums import check_sums, check_times, seal_notes  # noqa: E402
 from runner.session import utc_now  # noqa: E402
 
 TIMING_KEYS = ("wall_s",)  # the only evaluator fields allowed to differ between two evaluations
@@ -60,6 +65,9 @@ MACHINE_PROBES = ("nvidia_smi_csv", "uname", "os_release", "nvcc", "gcc")
 PARITY_SOURCES = ("bench/cross-platform/parity", "bench/cross-platform/cuda", "bench/cross-platform/reference",
                   "bench/cross-platform/Makefile")
 NAMED_FILES = 5  # how many differing files a problem names
+# Amendment 11: a run whose checkpoint file times were lost, and whose surviving whole seconds contradict its log
+LOST_TIMES_PROBLEM = ("no offset from launch to its engine clock fits the whole seconds of its checkpoint file times "
+                      "(amendment 11)")
 
 
 def _with_run_placeholder(cmd: list[str], job_id: str) -> list[str]:
@@ -280,6 +288,15 @@ def check_native(group: Path, engine: str) -> dict:
     return out
 
 
+def check_lost_times(group: Path, tracks: dict) -> dict:
+    """Amendment 11, for a group of runs that says a copy truncated its checkpoint file times (TIMES_LOST_FILE): how
+    many runs have checkpoints, and which of them no offset from launch to the engine clock fits, given the whole
+    second each checkpoint's file time kept (analysis/runs.py, times_consistent)."""
+    loaded = load_session(group, budget_for=lambda batch: jobs.budget_steps(tracks, batch))
+    timed = [run for run in loaded.runs if run.checkpoints]
+    return {"runs": len(timed), "inconsistent": [run.job_id for run in timed if not run.times_consistent]}
+
+
 def _evaluate_here(run_dir: Path, job: dict, rec: dict, protocol: dict, evaluator: Path) -> dict:
     """One checkpoint evaluated on this machine. A MetalPuffer checkpoint is converted first, and the conversion
     removed afterwards, so the session's files are left as they were."""
@@ -367,7 +384,8 @@ def verify_session(session_dir: Path, n: int = 0, seed: int = 0, amended: Path |
     state = json.loads((session_dir / "session.json").read_text())
     engine = state.get("engine", "metalpuffer")
     tracks = _config(session_dir, "tracks.json")
-    report: dict = {"engine": engine, "sums": check_sums(session_dir), "groups": {}, "provenance": []}
+    report: dict = {"engine": engine, "sums": check_sums(session_dir), "sums_notes": seal_notes(session_dir),
+                    "times": check_times(session_dir), "groups": {}, "lost_times": {}, "provenance": []}
     for name, (group, phase) in session_groups(session_dir, engine, state).items():
         result = check_runs(group, _planned(session_dir, engine, phase, tracks), tracks, BINARIES[engine])
         if phase == "confirmatory":
@@ -375,6 +393,8 @@ def verify_session(session_dir: Path, n: int = 0, seed: int = 0, amended: Path |
         if n:
             result["reevaluated"] = reevaluate(group, n, seed)
         report["groups"][name] = result
+        if (group / TIMES_LOST_FILE).exists():
+            report["lost_times"][name] = check_lost_times(group, tracks)
     if engine == "pufferlib":
         report["provenance"] = check_cuda_provenance(session_dir)
         if amended is not None:
@@ -382,14 +402,28 @@ def verify_session(session_dir: Path, n: int = 0, seed: int = 0, amended: Path |
             report["amendment_8"] = {"session": str(amended), "problems": found, "comparable": not found}
         if n and (session_dir / "tuning").is_dir() and (session_dir / "tuned_pufferlib.json").exists():
             report["selection"] = check_selection(session_dir)
-    problems = [*report["sums"], *_counted_provenance(report),
+    problems = [*report["sums"], *report["times"], *_counted_provenance(report),
                 *(p for g in report["groups"].values() for p in g["problems"]),
-                *(p for g in report["groups"].values() for p in g.get("native", {}).get("problems", []))]
+                *(p for g in report["groups"].values() for p in g.get("native", {}).get("problems", [])),
+                *(f"{job_id}: {LOST_TIMES_PROBLEM}" for lost in report["lost_times"].values()
+                  for job_id in lost["inconsistent"])]
     if engine == "metalpuffer":  # evaluated on this machine, so a re-evaluation must match exactly
         problems += [f"{r['run']}/{r['file']}: evaluates differently here ({', '.join(r['differs'])})"
                      for g in report["groups"].values() for r in g.get("reevaluated", []) if not r["same"]]
     report["problems"] = problems
     return report
+
+
+def report_notes(result: dict) -> list[str]:
+    """What the reader of a session's result should know besides its problems: the seal's notes, then each group's."""
+    return [*result.get("sums_notes", []), *(n for g in result["groups"].values() for n in g["notes"])]
+
+
+def lost_times_lines(result: dict) -> list[str]:
+    """One line for each group of runs whose lost checkpoint file times were checked (amendment 11)."""
+    return [f"lost times ({name}): the whole seconds of the checkpoint file times fit the reconstruction in "
+            f"{lost['runs'] - len(lost['inconsistent'])} of {lost['runs']} runs (amendment 11)"
+            for name, lost in result["lost_times"].items()]
 
 
 def main() -> int:
@@ -407,10 +441,10 @@ def main() -> int:
     for session_dir in args.sessions:
         result = verify_session(session_dir, args.reevaluate, args.seed, args.amended_parity)
         report["sessions"][str(session_dir)] = result
-        notes = [n for g in result["groups"].values() for n in g["notes"]]
+        notes = report_notes(result)
         count = len(result["problems"])
         print(f"{session_dir}: {'ok' if not count else f'{count} problems'}")
-        for line in [*result["problems"], *(f"note: {n}" for n in notes)]:
+        for line in [*result["problems"], *(f"note: {n}" for n in notes), *lost_times_lines(result)]:
             print(f"  {line}")
         if "amendment_8" in result:
             a = result["amendment_8"]

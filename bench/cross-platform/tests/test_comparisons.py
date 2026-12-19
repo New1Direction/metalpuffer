@@ -248,6 +248,133 @@ class NativeTest(unittest.TestCase):
         self.assertIn("PufferLib", arms["tuned"]["reason"])
 
 
+def lost(kind: str, seed: int, *, clock: float = 1.0, wall: float = 5.0, second: float | None = 2.0) -> Run:
+    """A PufferLib run whose file times were lost (plan amendment 11). Its one checkpoint, at the budget, scores 100
+    when `second` is given, and its file time is that whole second after launch. Its engine clock reads `clock`
+    seconds there, so `wall - clock` seconds of the run are outside its clock."""
+    r = run("pufferlib", kind, seed, sps=1_000_000 / clock, wall=wall, crossing=second)
+    return dataclasses.replace(r, times_lost=True)
+
+
+CLOCKS = [2.0, 4.0, 8.0]  # engine clocks at the budget that divide it exactly
+
+
+class EngineClockTest(unittest.TestCase):
+    """Plan amendment 11: time to a threshold on the engine's clock, for both engines."""
+
+    def test_an_arm_is_summarized_on_the_engine_clock(self) -> None:
+        # each run's only checkpoint is at the budget, which its clock reaches after budget / rate seconds
+        arm = [run("metalpuffer", "defaults", s, sps=1e6 / clock, crossing=30.0) for s, clock in enumerate(CLOCKS)]
+        got = comparisons.summarize_threshold(arm, 50.0, basis=comparisons.ENGINE)
+        self.assertEqual((got["time"], got["reached"], got["n"]), ("engine", 3, 3))
+        self.assertEqual(got["km_median"], stats.km_median(CLOCKS, [1, 1, 1]))
+
+    def test_the_rmst_horizon_on_the_engine_clock_is_the_shorter_of_the_two_longest_clocks(self) -> None:
+        a = [run("metalpuffer", "defaults", s, sps=1e6 / 8.0, crossing=30.0, wall=55.0) for s in range(5)]
+        b = [run("pufferlib", "defaults", s, sps=1e6 / 2.0, crossing=5.0, wall=20.0) for s in range(5)]
+        got = comparisons.compare_threshold(a, b, 50.0, n_boot=N_BOOT, basis=comparisons.ENGINE)
+        self.assertEqual(got["rmst"]["tau"], 2.0)  # b's clock ends at 2 s; from launch to exit it would be 20 s
+        self.assertAlmostEqual(got["rmst"]["a"], 2.0)  # nobody in a reaches it within 2 s of its clock
+        self.assertAlmostEqual(got["rmst"]["b"], 2.0)
+        self.assertEqual(got["a"]["time"], "engine")
+
+    def test_every_arm_with_checkpoints_is_described_on_the_engine_clock(self) -> None:
+        arm = [run("metalpuffer", "defaults", s, sps=1e6 / clock, crossing=30.0) for s, clock in enumerate(CLOCKS)]
+        arm.append(dataclasses.replace(run("metalpuffer", "defaults", 9, crossing=12.0), log_points=()))
+        got = comparisons.describe_engine(arm, n_boot=N_BOOT)["defaults"]
+        thresholds = got["engine_time"]["thresholds"]
+        self.assertEqual(got["engine_time"]["missing"], 1)  # a checkpoint and no log: no clock to read it on
+        self.assertEqual([t["threshold"] for t in thresholds],
+                         list(comparisons.PRIMARY_THRESHOLDS + comparisons.SECONDARY_THRESHOLDS))
+        self.assertEqual(thresholds[0]["km_median"], stats.km_median(CLOCKS, [1, 1, 1]))
+        self.assertIsNone(got["reconstructed"])  # these times were measured
+
+    def test_an_arm_without_checkpoints_has_no_engine_clock_time(self) -> None:
+        bare = dataclasses.replace(run("metalpuffer", "track_a", 1), checkpoints=())
+        self.assertIsNone(comparisons.describe_engine([bare], n_boot=N_BOOT)["track_a"]["engine_time"])
+
+
+class LostTimesTest(unittest.TestCase):
+    """Plan amendment 11: PufferLib's launch-to-threshold times are two bounds, and the comparison is run with each."""
+
+    def cuda(self) -> list[Run]:
+        """Each arm's clocks read 1 s at the threshold; the runs last 5 to 7 s, so their upper bounds are 5 to 7 s.
+        (A checkpoint at the end of its run has its upper bound at the run's exit.)"""
+        return [lost(kind, s, wall=5.0 + 0.5 * s) for kind in ("defaults", "tuned") for s in range(5)] + \
+               [run("pufferlib", "track_a", s, sps=2e6) for s in range(5)]
+
+    def metal(self, crossing: float) -> list[Run]:
+        return [run("metalpuffer", kind, s, sps=1e6 / 8.0, crossing=crossing + 0.01 * s) for kind in ("defaults", "tuned")
+                for s in range(5)] + [run("metalpuffer", "track_a", s, sps=1e6) for s in range(5)]
+
+    def test_a_lost_arm_is_described_with_both_bounds_and_its_whole_second_check(self) -> None:
+        arm = [lost("defaults", s) for s in range(4)] + [lost("defaults", 9, second=9.0)]
+        got = comparisons.describe_engine(arm, n_boot=N_BOOT)["defaults"]
+        self.assertEqual(got["thresholds"][0]["km_median"]["median"], 1.0)  # the lower bound: the engine clock
+        rebuilt = got["reconstructed"]
+        self.assertEqual(rebuilt["upper"][0]["km_median"]["median"], 5.0)  # plus the 4 s outside the clock
+        self.assertEqual((rebuilt["upper"][0]["time"], rebuilt["runs"]), ("upper", 5))
+        # file second 2 with the clock at 1 s puts the clock's zero 1 to 2 s after launch, within the 0 to 4 s allowed;
+        # file second 9 would put it 8 s after launch, in a run of 5 s
+        self.assertEqual(rebuilt["inconsistent"], ["defaults-s9"])
+        self.assertEqual(rebuilt["per_run"][0]["window_s"], [1.0, 2.0])
+        self.assertAlmostEqual(rebuilt["offset_upper_s"]["median"], 4.0)
+        self.assertIsNone(got["secondary_time"]["thresholds"] or None)  # no cold start to subtract
+        self.assertEqual(got["secondary_time"]["missing"], 5)
+
+    def test_with_lost_times_the_family_s_tests_are_on_the_engine_clock(self) -> None:
+        got = comparisons.cross_engine(self.metal(30.0), self.cuda(), n_boot=N_BOOT)
+        self.assertEqual(got["time_basis"], "engine")
+        first = got["time_to_threshold"]["defaults"][20.0]
+        self.assertEqual((first["a"]["time"], first["b"]["time"]), ("engine", "engine"))
+        self.assertEqual(first["a"]["km_median"]["median"], 8.0)  # MetalPuffer's clock, not its 30 s from launch
+        families = [t["family"] for t in got["tests"]]
+        self.assertEqual(families.count("time_to_threshold"), 6)
+        self.assertEqual(got["secondary_ladder"]["pufferlib"]["tuned"][0]["time"], "engine")
+
+    def test_launch_to_threshold_is_compared_with_each_bound_outside_the_families(self) -> None:
+        got = comparisons.cross_engine(self.metal(30.0), self.cuda(), n_boot=N_BOOT)["launch_to_threshold"]
+        lower, upper = got["lower"]["defaults"][20.0], got["upper"]["defaults"][20.0]
+        self.assertEqual((lower["b"]["km_median"]["median"], upper["b"]["km_median"]["median"]), (1.0, 6.0))
+        self.assertEqual(lower["a"]["km_median"], upper["a"]["km_median"])  # MetalPuffer's times are measured
+        self.assertEqual(len(got["tests"]["lower"]), 6)
+        self.assertTrue(all(t["p_holm"] is not None for t in got["tests"]["upper"]))
+        self.assertIn("sensitivity", got["label"])
+        self.assertEqual(got["check"], {"status": "same", "changed": []})  # 30 s against 1 s or 5 to 7 s
+
+    def test_measured_times_keep_the_plan_s_launch_basis(self) -> None:
+        got = comparisons.cross_engine(both_engines("metalpuffer", 1.0), both_engines("pufferlib", 2.0), n_boot=N_BOOT)
+        self.assertEqual(got["time_basis"], "primary")
+        self.assertNotIn("launch_to_threshold", got)
+        self.assertEqual(got["time_to_threshold"]["defaults"][20.0]["a"]["time"], "primary")
+
+    def test_a_conclusion_that_differs_between_the_bounds_is_named(self) -> None:
+        # MetalPuffer gets there 3 s after launch: behind PufferLib's lower bound (1 s), ahead of its upper (5 to 7 s)
+        got = comparisons.cross_engine(self.metal(3.0), self.cuda(), n_boot=N_BOOT)["launch_to_threshold"]["check"]
+        self.assertEqual(got["status"], "changed")
+        named = {(c["arm"], c["threshold"], c["conclusion"]) for c in got["changed"]}
+        self.assertIn(("defaults", 20.0, "smaller_rmst"), named)
+        self.assertIn(("tuned", 100.0, "smaller_km_median"), named)
+        one = next(c for c in got["changed"] if (c["arm"], c["threshold"], c["conclusion"]) ==
+                   ("defaults", 20.0, "smaller_rmst"))
+        self.assertEqual((one["lower"], one["upper"]), ("pufferlib", "metalpuffer"))
+
+    def test_a_threshold_first_reached_at_a_run_s_last_checkpoint_changes_the_rmst_conclusion(self) -> None:
+        # The upper bound of a checkpoint written at the end of its run is the run's exit. When every PufferLib run
+        # reaches the threshold only there, its upper-bound RMST is the horizon itself, as MetalPuffer's is: a tie.
+        cuda = [lost(kind, s, wall=5.0) for kind in ("defaults", "tuned") for s in range(5)] + \
+               [run("pufferlib", "track_a", s, sps=2e6) for s in range(5)]
+        got = comparisons.cross_engine(self.metal(30.0), cuda, n_boot=N_BOOT)["launch_to_threshold"]["check"]
+        one = next(c for c in got["changed"] if (c["arm"], c["threshold"], c["conclusion"]) ==
+                   ("defaults", 20.0, "smaller_rmst"))
+        self.assertEqual((one["lower"], one["upper"]), ("pufferlib", "tie"))
+
+    def test_the_secondary_ladder_s_medians_are_part_of_the_check(self) -> None:
+        got = comparisons.cross_engine(self.metal(3.0), self.cuda(), n_boot=N_BOOT)["launch_to_threshold"]["check"]
+        # neither engine's checkpoints (score 100) reach 200, so there is no median to order under either bound
+        self.assertFalse(any(c["threshold"] == 200.0 for c in got["changed"]))
+
+
 class PendingTest(unittest.TestCase):
     def test_a_comparison_with_an_engine_that_has_no_runs_is_pending(self) -> None:
         metal = [run("metalpuffer", "track_a", s) for s in range(4)]

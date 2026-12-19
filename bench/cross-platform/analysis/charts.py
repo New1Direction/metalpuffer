@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from analysis import stats, svg  # noqa: E402
 from analysis.comparisons import PRIMARY_THRESHOLDS  # noqa: E402
-from analysis.runs import Run  # noqa: E402
+from analysis.runs import Checkpoint, Run  # noqa: E402
 from runner import jobs  # noqa: E402
 
 CHARTS = ("sps", "return_vs_time", "return_vs_steps", "time_to_target", "model_size", "energy", "speed_vs_quality")
@@ -30,6 +30,10 @@ MARGIN = 24
 PENDING = "pending: not measured yet"
 TIME_GRID = 240  # points on the wall-clock axis of the learning curves
 MINUTES_FROM_S = 300  # time axes switch from seconds to minutes past this
+LAUNCH_CLOCK, ENGINE_CLOCK = "launch", "engine"  # what a time chart's seconds count (see clock_of)
+CLOCK_AXIS = {LAUNCH_CLOCK: "since launch", ENGINE_CLOCK: "on the engine's clock"}
+ENGINE_CLOCK_NOTE = ("Time: each engine's own clock at the checkpoint's step, which leaves start-up out (calculated; "
+                     "BENCHMARK_PLAN.md amendment 11).")
 STRIP_LEFT = 210  # where the strip plots' axis starts, right of the row names
 NO_RUNS = "no runs in this arm"
 Groups = dict[str, dict[str, list[Run]]]  # engine -> arm -> runs
@@ -94,38 +98,65 @@ def curve_by_steps(runs: Sequence[Run]) -> list[CurvePoint]:
     return [CurvePoint(steps, len(v), *mean_interval(v)) for steps, v in sorted(scores.items())]
 
 
-def score_at(run: Run, t: float) -> float | None:
-    """The score of the newest checkpoint written by t seconds after launch: None before the first one, and None
-    when that checkpoint has no score. After exit the run keeps its last policy."""
+def clock_of(groups: Groups) -> str:
+    """The clock of the time charts: each engine's own when any run's checkpoint file times were lost
+    (BENCHMARK_PLAN.md amendment 11), otherwise the time since launch."""
+    lost = any(r.times_lost for by_arm in groups.values() for runs in by_arm.values() for r in runs)
+    return ENGINE_CLOCK if lost else LAUNCH_CLOCK
+
+
+def _on_clock(runs: Sequence[Run], clock: str) -> list[Run]:
+    """The runs the clock can time: on the engine clock, those whose log times every checkpoint."""
+    return [r for r in runs if clock == LAUNCH_CLOCK or r.has_engine_times]
+
+
+def _written(run: Run, c: Checkpoint, clock: str) -> float:
+    return run.engine_time_at(c.steps) if clock == ENGINE_CLOCK else c.mtime - run.launch_wall
+
+
+def _ended(run: Run, clock: str) -> float:
+    if clock == ENGINE_CLOCK:
+        return run.training_s or 0.0
+    last = run.checkpoints[-1].mtime if run.checkpoints else run.exit_wall
+    return max(run.exit_wall, last) - run.launch_wall
+
+
+def score_at(run: Run, t: float, clock: str = LAUNCH_CLOCK) -> float | None:
+    """The score of the newest checkpoint written by t seconds on the clock (since launch unless it is the
+    engine's): None before the first one, and None when that checkpoint has no score. After exit the run keeps its
+    last policy."""
     newest = None
     for c in run.checkpoints:
-        if c.mtime - run.launch_wall > t:
+        if _written(run, c, clock) > t:
             break
         newest = c
     return newest.score if newest else None
 
 
-def curve_by_time(runs: Sequence[Run], points: int = TIME_GRID) -> list[CurvePoint]:
-    """Mean score against seconds since launch, from when every run has written a checkpoint until the last exit."""
-    scored = [r for r in runs if any(c.score is not None for c in r.checkpoints)]
+def curve_by_time(runs: Sequence[Run], points: int = TIME_GRID, clock: str = LAUNCH_CLOCK) -> list[CurvePoint]:
+    """Mean score against seconds on the clock, from when every run has written a checkpoint until the last run
+    ends."""
+    scored = [r for r in _on_clock(runs, clock) if any(c.score is not None for c in r.checkpoints)]
     if not scored:
         return []
-    start = max(r.checkpoints[0].mtime - r.launch_wall for r in scored)
-    end = max(max(r.exit_wall, r.checkpoints[-1].mtime) - r.launch_wall for r in scored)
+    start = max(_written(r, r.checkpoints[0], clock) for r in scored)
+    end = max(_ended(r, clock) for r in scored)
     grid = [start + (end - start) * i / (points - 1) for i in range(points)] if end > start else [start]
     out = []
     for t in grid:
-        values = [v for r in scored if (v := score_at(r, t)) is not None]
+        values = [v for r in scored if (v := score_at(r, t, clock)) is not None]
         if values:
             out.append(CurvePoint(t, len(values), *mean_interval(values)))
     return out
 
 
-def reach_curve(runs: Sequence[Run], threshold: float) -> list[ReachPoint]:
+def reach_curve(runs: Sequence[Run], threshold: float, clock: str = LAUNCH_CLOCK) -> list[ReachPoint]:
     """Share of runs that reached the threshold by each time: one minus the Kaplan-Meier estimate, with its
-    pointwise 95% log(-log) band. Runs that never reach it are censored at exit (BENCHMARK_PLAN.md section 5)."""
-    data = [r.time_to(threshold) for r in runs]
-    rows = stats.kaplan_meier_band([t for t, _ in data], [e for _, e in data]) if runs else []
+    pointwise 95% log(-log) band. Runs that never reach it are censored at exit (BENCHMARK_PLAN.md section 5), or on
+    the engine clock where that clock ends (amendment 11)."""
+    timed = _on_clock(runs, clock)
+    data = [r.engine_time_to(threshold) if clock == ENGINE_CLOCK else r.time_to(threshold) for r in timed]
+    rows = stats.kaplan_meier_band([t for t, _ in data], [e for _, e in data]) if timed else []
     return [ReachPoint(0.0, 0.0, None, None)] + [
         ReachPoint(t, 1.0 - s, None if hi is None else 1.0 - hi, None if lo is None else 1.0 - lo)
         for t, s, lo, hi in rows]
@@ -146,7 +177,10 @@ def engine_keys(groups: Groups, key: str) -> list[tuple[str, str, str]]:
 
 def _arms_with_runs(groups: Groups, need_checkpoints: bool = False) -> list[tuple[str, str]]:
     def present(arm: str) -> bool:
-        return any(r.checkpoints or not need_checkpoints for e in ENGINES for r in groups.get(e.key, {}).get(arm, []))
+        # Track A disables periodic saves. PufferLib still writes one final policy, which supports a
+        # final-score point but gives no trajectory. Keep single-checkpoint learning runs in Track C.
+        minimum = (2 if arm == "track_a" else 1) if need_checkpoints else 0
+        return any(len(r.checkpoints) >= minimum for e in ENGINES for r in groups.get(e.key, {}).get(arm, []))
     return [a for a in ARMS if present(a[0])] or [a for a in ARMS if a[0] != "track_a"]
 
 
@@ -221,11 +255,12 @@ def _curve_marks(points: Sequence[CurvePoint], x: svg.Scale, y: svg.Scale, css: 
 def return_chart(groups: Groups, axis: str) -> Chart:
     """Mean evaluation score against agent steps (axis "steps") or seconds since launch (axis "time")."""
     arms = _arms_with_runs(groups, need_checkpoints=True)
-    curves = {(e.key, arm): (curve_by_steps(runs) if axis == "steps" else curve_by_time(runs))
+    clock = clock_of(groups)
+    curves = {(e.key, arm): (curve_by_steps(runs) if axis == "steps" else curve_by_time(runs, clock=clock))
               for e in ENGINES for arm, _ in arms if (runs := groups.get(e.key, {}).get(arm, []))}
     xs = [p.x for c in curves.values() for p in c] or [1.0]
     scale_x, unit = (1e6, "million agent steps") if axis == "steps" else time_unit(max(xs))
-    unit = unit if axis == "steps" else f"{unit} since launch"
+    unit = unit if axis == "steps" else f"{unit} {CLOCK_AXIS[clock]}"
     his = [p.hi for c in curves.values() for p in c] or [1.0]
     y_ticks = svg.nice_ticks(0, max(max(his), 1.0))
     panels = _panels(len(arms), 120, 240)
@@ -246,7 +281,11 @@ def return_chart(groups: Groups, axis: str) -> Chart:
     caption = [f"Line: mean evaluation score over the runs at {where}; band: its 95% t interval (calculated).",
                "Scores: 256 episodes per checkpoint, eval seed 900001, the reference env on the CPU (measured). "
                "The CSV gives n at every point."]
-    title = "Evaluation return against " + ("environment steps" if axis == "steps" else "wall-clock time")
+    on_engine_clock = axis != "steps" and clock == ENGINE_CLOCK
+    if on_engine_clock:
+        caption.append(ENGINE_CLOCK_NOTE)
+    title = "Evaluation return against " + ("environment steps" if axis == "steps" else
+                                            "engine-clock time" if on_engine_clock else "wall-clock time")
     doc = svg.document(WIDTH, panels[0].bottom + 50 + 16 * len(caption), title,
                        "Mean score of the checkpoints, with 95% bands", f"Learning curves by arm, x axis: {unit}.",
                        [*body, *_caption(panels[0].bottom + 52, caption)])
@@ -272,7 +311,9 @@ def _reach_marks(points: Sequence[ReachPoint], end: float, x: svg.Scale, y: svg.
 
 def reach_chart(groups: Groups, thresholds: Sequence[float] = PRIMARY_THRESHOLDS) -> Chart:
     arms = _arms_with_runs(groups, need_checkpoints=True)
-    ends = {(e.key, arm): max((r.exit_wall - r.launch_wall for r in runs), default=0.0)
+    clock = clock_of(groups)
+    ends = {(e.key, arm): max((r.exit_wall - r.launch_wall if clock == LAUNCH_CLOCK else r.training_s or 0.0
+                               for r in runs), default=0.0)
             for e in ENGINES for arm, _ in arms if (runs := groups.get(e.key, {}).get(arm, []))}
     unit_s, unit = time_unit(max(ends.values(), default=1.0))
     x_ticks = svg.nice_ticks(0, max(max(ends.values(), default=1.0) / unit_s, 1e-9))
@@ -285,19 +326,23 @@ def reach_chart(groups: Groups, thresholds: Sequence[float] = PRIMARY_THRESHOLDS
             y = svg.Scale(0.0, 1.0, box.bottom, box.y)
             body += [svg.text(box.x, box.y - 24, f"{arm_name}, score ≥ {threshold:g}", "label"),
                      *svg.y_axis(box, y, y_ticks, "share of runs", fmt=lambda v: f"{v:.0%}"),
-                     *svg.x_axis(box, x, x_ticks, f"{unit} since launch")]
+                     *svg.x_axis(box, x, x_ticks, f"{unit} {CLOCK_AXIS[clock]}")]
             for e in ENGINES:
                 runs = groups.get(e.key, {}).get(arm, [])
                 if runs:
-                    curve = reach_curve(runs, threshold)
+                    curve = reach_curve(runs, threshold, clock)
                     body += _reach_marks(curve, ends[(e.key, arm)], x, y, e.css, unit_s)
                     rows += [(e.key, arm, threshold, p.t, p.share, p.lo, p.hi) for p in curve]
     bottom = top + len(arms) * (panel_h + 92) - 92
     caption = ["Line: share of runs whose checkpoints had reached the score by that time: 1 minus the Kaplan-Meier "
-               "estimate (calculated).", "Band: pointwise 95% log(-log) Greenwood interval. Time: process launch to "
-               "the checkpoint's file time (measured); a run that never got there is censored at exit."]
+               "estimate (calculated)."]
+    caption += (["Band: pointwise 95% log(-log) Greenwood interval. Time: process launch to the checkpoint's file "
+                 "time (measured); a run that never got there is censored at exit."] if clock == LAUNCH_CLOCK else
+                ["Band: pointwise 95% log(-log) Greenwood interval. A run that never got there is censored where its "
+                 "clock ends.", ENGINE_CLOCK_NOTE])
     doc = svg.document(WIDTH, bottom + 50 + 16 * len(caption), "Time to target return",
-                       "Share of runs reaching each score threshold, by time since launch",
+                       "Share of runs reaching each score threshold, by time "
+                       + ("since launch" if clock == LAUNCH_CLOCK else "on the engine's clock"),
                        "Kaplan-Meier curves of time to each primary threshold, by arm and engine.",
                        [*body, *_caption(bottom + 52, caption)])
     return Chart("time_to_target", doc, ("engine", "arm", "threshold", "seconds", "share", "lo", "hi"), tuple(rows))

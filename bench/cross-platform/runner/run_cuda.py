@@ -18,7 +18,8 @@ The stages run in this order:
   native        plan amendment 5: plays each defaults and tuned run's final checkpoint in breakout.cu on this GPU
                 (runner/native_eval.py, with the parity harness the parity stage built)
   sizes         exploratory (plan amendment 4): Track A at hidden sizes 32 to 256, three seeds each
-  archive       SHA256SUMS over the session, a tarball of its records, and the commands to copy it to the Mac
+  archive       SHA256SUMS and MTIMES over the session (every file's checksum and modification time), a tarball of
+                its records, and the commands to copy it to the Mac with its file times intact (plan amendment 11)
 
 Before the first pending run of tuning, confirmatory and sizes, the stage runs one short canary of each kind of job it
 will run, with that kind's own arguments (plan amendment 9). PufferLib must end it by itself with exit 0 and leave the
@@ -78,7 +79,8 @@ CANARY_CLOCK = ("agent_steps", "uptime")  # the run log's [metrics] keys the ana
 def run_pufferlib_job(job: jobs.Job, tracks: dict, session_dir: Path, checkout: Path, gpu_fields: list[str],
                       nvidia_smi: str = "nvidia-smi") -> dict:
     """One PufferLib run: overrides checked first, the GPU sampled throughout, the resolved configuration checked
-    after. A run that resolved anything other than what it was asked stops the session."""
+    after, and every checkpoint's file time recorded. A run that resolved anything other than what it was asked
+    stops the session."""
     run_dir = (session_dir / job.job_id).resolve()  # PufferLib runs in its checkout, so every path is absolute
     cmd = jobs.command(tracks, job, BINARY, run_dir)
     jobs.check_pufferlib_overrides(cmd, checkout / "config")
@@ -93,7 +95,9 @@ def run_pufferlib_job(job: jobs.Job, tracks: dict, session_dir: Path, checkout: 
     mismatches = upstream.resolved_mismatches(cmd, log.read_text()) if log.exists() else None
     out = {"job": asdict(job), "command": cmd, "record": asdict(record),
            "resolved_config": {"log": str(log.relative_to(run_dir)) if log.exists() else None,
-                               "mismatches": mismatches}}
+                               "mismatches": mismatches},
+           # amendment 11: each checkpoint's file time, read on the machine that ran it, before any copy
+           evaluate.TIMES_KEY: evaluate.checkpoint_times(run_dir, ENGINE, job.job_id)}
     (run_dir / "job.json").write_text(json.dumps(out, indent=1))
     if mismatches:
         raise SystemExit(f"{job.job_id} resolved a different configuration than it was asked to run: {mismatches}")
@@ -431,6 +435,16 @@ def stage_sizes(session_dir: Path, args: argparse.Namespace, state: dict) -> dic
     return {"order": [j.job_id for j in job_list], "canaries": canaries}
 
 
+def copy_commands(session_dir: Path, records: Path) -> list[str]:
+    """The commands, run on the Mac, that copy a sealed session there: its records, then the session through tar.
+    tar's pax format carries each file's modification time to the nanosecond. The Mac's rsync carries whole seconds,
+    which lost a session its checkpoint times (plan amendment 11); verify.py checks the times against the seal."""
+    gib = sum(p.stat().st_size for p in session_dir.rglob("*.bin")) / (1 << 30)
+    return [f"scp <gpu-host>:{records} .",
+            f'ssh <gpu-host> "tar --format=pax -C {session_dir.parent} -cf - {session_dir.name}" | tar -xpf -'
+            f"   # checkpoints, about {gib:.1f} GiB; keeps sub-second file times, which the Mac's rsync does not"]
+
+
 def stage_archive(session_dir: Path, args: argparse.Namespace, state: dict) -> dict:
     write_sums(session_dir)
     records = session_dir.parent / f"{session_dir.name}-records.tar.gz"
@@ -442,9 +456,7 @@ def stage_archive(session_dir: Path, args: argparse.Namespace, state: dict) -> d
     with tarfile.open(records, "w:gz") as tar:
         tar.add(session_dir, arcname=session_dir.name, filter=keep)
     print("Copy to the Mac (bench/cross-platform/runs/cuda/), then run verify.py there:\n"
-          f"  scp <gpu-host>:{records} .\n"
-          f"  rsync -a --partial <gpu-host>:{session_dir}/ {session_dir.name}/   # checkpoints, about "
-          f"{sum(p.stat().st_size for p in session_dir.rglob('*.bin')) / (1 << 30):.1f} GiB")
+          + "\n".join(f"  {line}" for line in copy_commands(session_dir, records)))
     return {"records": records.name, "sha256": envinfo.sha256_file(records)}
 
 

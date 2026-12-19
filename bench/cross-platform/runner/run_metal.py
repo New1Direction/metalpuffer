@@ -13,10 +13,11 @@ Before any run it checks the conditions the plan requires and refuses to start o
 - the binary and the evaluator built.
 
 It keeps the machine awake with caffeinate for as long as it runs. Raw data goes to bench/cross-platform/runs/ (not
-committed). Each run directory holds job.json (the job, its exact command and the outside measurements), the engine's
-log and checkpoints. --resume skips runs that finished; in the tuning phase it evaluates any finished trial that was
-not evaluated yet. A run that was interrupted is moved aside, rerun with the same seed, and both attempts are kept.
-Each resume is recorded in session.json, with the code and binaries it ran.
+committed). Each run directory holds job.json (the job, its exact command, the outside measurements and each
+checkpoint's file time, read when the run ended), the engine's log and checkpoints. --resume skips runs that
+finished; in the tuning phase it evaluates any finished trial that was not evaluated yet. A run that was interrupted
+is moved aside, rerun with the same seed, and both attempts are kept. Each resume is recorded in session.json, with
+the code and binaries it ran.
 """
 
 from __future__ import annotations
@@ -99,7 +100,9 @@ def run_job(job: jobs.Job, tracks: dict, session_dir: Path) -> dict:
     record = procs.run(cmd, REPO, run_dir / "stdout.log", job.wall_limit_s, guard=guard)
     rec = asdict(record)
     rec["cwd"] = "."  # the repository root; kept relative so nothing records a home directory
-    out = {"job": asdict(job), "command": cmd, "record": rec, "shaders": shader_source(run_dir / "stdout.log")}
+    out = {"job": asdict(job), "command": cmd, "record": rec, "shaders": shader_source(run_dir / "stdout.log"),
+           # amendment 11: each checkpoint's file time, read on the machine that ran it, before any copy
+           evaluate.TIMES_KEY: evaluate.checkpoint_times(run_dir, "metalpuffer", job.job_id)}
     (run_dir / "job.json").write_text(json.dumps(out, indent=1))
     return out
 

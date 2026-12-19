@@ -19,6 +19,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from dataclasses import replace
@@ -27,7 +28,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from runner import envinfo, jobs, run_cuda, search, upstream  # noqa: E402
+from runner import envinfo, evaluate, jobs, run_cuda, search, sums, upstream  # noqa: E402
 from test_evaluate import touch, write_job  # noqa: E402
 from test_gpusampler import FAKE_SMI  # noqa: E402
 from test_native_eval_runner import STAND_IN  # noqa: E402
@@ -169,6 +170,15 @@ class RunJobTest(unittest.TestCase):
         self.assertTrue((run_dir / "gpu.csv").read_text().count("\n") >= 3)
         self.assertTrue((run_dir / "gpu_apps.csv").exists())
 
+    def test_every_checkpoint_s_file_time_is_recorded_when_the_run_ends(self) -> None:
+        out = self.run_job(self.job)
+        run_dir = self.session / "defaults-s101"
+        files = sorted((run_dir / "checkpoints" / "breakout" / "defaults-s101").iterdir())
+        written = {f"checkpoints/breakout/defaults-s101/{p.name}": p.stat().st_mtime_ns for p in files}
+        self.assertEqual(len(written), 3)
+        self.assertEqual(out[evaluate.TIMES_KEY], written)  # plan amendment 11: read here, before any copy
+        self.assertEqual(json.loads((run_dir / "job.json").read_text())["checkpoint_times"], written)
+
     def test_a_run_that_resolved_a_different_configuration_stops_the_session(self) -> None:
         os.environ["FAKE_PUFFER_DRIFT"] = "train.total_timesteps=1"
         with self.assertRaisesRegex(SystemExit, "train.total_timesteps"):
@@ -269,6 +279,50 @@ class StartSessionTest(unittest.TestCase):
                 self.assertEqual(state["configs"][name], envinfo.sha256_file(committed))
             self.assertEqual((state["engine"], state["pin"], state["stages"]), ("pufferlib", upstream.pin(), {}))
             self.assertEqual(state["argv"], ["--stages", "doctor"])
+
+
+class ArchiveStageTest(unittest.TestCase):
+    """Plan amendment 11: the archive stage seals every file's modification time with its checksum, and the copy it
+    prints keeps those times. The Mac's rsync, which it printed before, truncated them to whole seconds."""
+
+    CHECKPOINT_BYTES = 128 << 20  # an eighth of a GiB, so that the printed size is not zero
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.session = Path(self.tmp.name) / "cuda" / "cuda-x"
+        run = self.session / "confirmatory" / "defaults-s101"
+        write_job(run, "pufferlib", "defaults-s101")
+        checkpoint = run / "checkpoints" / "breakout" / "defaults-s101" / f"{2_097_152:016d}.bin"
+        checkpoint.parent.mkdir(parents=True)
+        with checkpoint.open("wb") as f:
+            f.truncate(self.CHECKPOINT_BYTES)  # sparse: the size without the bytes
+        os.utime(checkpoint, ns=(1_766_012_345_678_901_234, 1_766_012_345_678_901_234))
+
+    def stage(self) -> tuple[dict, list[str]]:
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            result = run_cuda.stage_archive(self.session, argparse.Namespace(), {"stages": {}})
+        return result, printed.getvalue().splitlines()
+
+    def test_the_printed_copy_goes_through_tar_which_keeps_sub_second_file_times(self) -> None:
+        _, printed = self.stage()
+        parent = self.session.parent
+        self.assertEqual(printed, [
+            "Copy to the Mac (bench/cross-platform/runs/cuda/), then run verify.py there:",
+            f"  scp <gpu-host>:{parent / 'cuda-x-records.tar.gz'} .",
+            f'  ssh <gpu-host> "tar --format=pax -C {parent} -cf - cuda-x" | tar -xpf -   # checkpoints, about 0.1 GiB'
+            "; keeps sub-second file times, which the Mac's rsync does not"])
+
+    def test_the_seal_and_the_records_carry_every_file_s_time(self) -> None:
+        result, _ = self.stage()
+        self.assertEqual((sums.check_sums(self.session), sums.check_times(self.session)), ([], []))
+        checkpoint = f"confirmatory/defaults-s101/checkpoints/breakout/defaults-s101/{2_097_152:016d}.bin"
+        self.assertEqual(sums.read_times(self.session)[checkpoint], 1_766_012_345_678_901_234)
+        with tarfile.open(self.session.parent / result["records"]) as tar:
+            names = tar.getnames()
+        self.assertTrue({"cuda-x/MTIMES", "cuda-x/SHA256SUMS"} <= set(names), names)
+        self.assertFalse(any(name.endswith(".bin") for name in names), names)  # the checkpoints travel separately
 
 
 class NativeStageTest(unittest.TestCase):

@@ -70,6 +70,15 @@ class RunMetalTest(unittest.TestCase):
         self.assertTrue(all(0 < t < self.out["record"]["wall_s"] + 1 for t in times))
         self.assertEqual(times, sorted(times))
 
+    def test_every_checkpoint_s_file_time_is_recorded_when_the_run_ends_and_the_evaluation_uses_it(self) -> None:
+        recorded = json.loads((self.run_dir / "job.json").read_text())[evaluate.TIMES_KEY]
+        files = [p for p in self.run_dir.iterdir() if p.name == "ck" or evaluate.MP_PERIODIC.match(p.name)]
+        self.assertEqual(recorded, {p.name: p.stat().st_mtime_ns for p in files})  # plan amendment 11
+        self.assertEqual(recorded, self.out[evaluate.TIMES_KEY])
+        self.assertEqual(self.evals["time_source"], "recorded")
+        self.assertEqual([c["mtime"] for c in self.evals["checkpoints"]],
+                         [recorded[c["file"]] / 1e9 for c in self.evals["checkpoints"]])
+
     def test_every_checkpoint_is_evaluated_and_the_final_one_twice(self) -> None:
         self.assertTrue(all("curve" in c for c in self.evals["checkpoints"]))
         curve = self.evals["checkpoints"][0]["curve"]

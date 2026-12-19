@@ -1,0 +1,4 @@
+bench/cross-platform/runs/metal/confirmatory-20261216: ok
+  note: MTIMES: none, so file times cannot be checked (sealed before BENCHMARK_PLAN.md amendment 11)
+bench/cross-platform/runs/metal/sizes-20261216T172208Z: ok
+  note: MTIMES: none, so file times cannot be checked (sealed before BENCHMARK_PLAN.md amendment 11)

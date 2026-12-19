@@ -72,8 +72,9 @@ must be bit-identical, including an exhaustive run over every agent cell, target
 the field it breaks.
 
 **CUDA.** `cuda/breakout_parity_cuda.cu` runs the same battery against `breakout.cu` itself, compiled by nvcc for the
-GPU. Until it has run on an NVIDIA GPU, CUDA parity is pending. `run_cuda.sh` runs it before any training, and the
-session stops if it fails.
+GPU. `run_cuda.sh` runs it before training. The RTX 5090 session passed amendment 8’s gate with fusion
+disabled for bitwise comparison and no discrete differences in the training build. The original fusion-on
+bitwise criterion failed. [Section 4](RESULTS.md#4-numerical-parity-results) records both outcomes.
 
 To test the CUDA harness without a GPU, it is built against a host emulation of the CUDA runtime
 (`cuda/emu/`, `tests/test_cuda_emu.py`). That tests the tooling, and says nothing about any GPU.
@@ -100,7 +101,8 @@ What parity shows and what it does not:
 - Matched runs show that the port computes what the pinned CUDA source computes, given the same floating-point
   results.
 - Natural runs show how far the M4's arithmetic moves trajectories.
-- Neither says what an RTX 5090 computes. CUDA's `sinf` is a third implementation.
+- CUDA uses a third implementation of `sinf`. The separate RTX 5090 battery measures its effect with the other
+  arithmetic differences.
 
 ## 2. Training runs
 
@@ -160,6 +162,15 @@ Time to threshold uses neither engine's clock. It is a checkpoint file's modific
 time, so both sides are timed with the same host clock. The secondary time (plan §5) subtracts the run's cold start,
 so it runs from the zero of the engine's clock. It is described for each primary threshold and never tested.
 
+That is the plan as written. The CUDA session's checkpoint files lost the sub-second part of their times in the copy
+to the Mac, and its runs last 1 to 3 s, so plan amendment 11 changes this for the comparison:
+- **Primary:** the engine clock at the first checkpoint that reaches the threshold, for both engines. A checkpoint
+  before a run's first log point is timed at a steady rate from the clock's zero.
+- **Launch to threshold:** measured for MetalPuffer. For PufferLib it is two calculated bounds: the engine-clock time,
+  and that time plus all of the run's time outside its engine clock. Comparisons are run with each bound, and a figure
+  quoted alone is from the lower bound, the one that favours PufferLib.
+- **Check:** the whole second of each file time survived, and the reconstruction must agree with it.
+
 ### Sessions
 
 A session is one directory per run, plus `session.json`, which holds:
@@ -170,6 +181,21 @@ A session is one directory per run, plus `session.json`, which holds:
 At the end, the runner seals the session with SHA256SUMS. Evaluating the session later extends the seal, but only
 after it checks every file the seal already lists. An interrupted run is set aside and rerun with the same seed, and
 both attempts are kept.
+
+The CUDA runner seals inside its archive stage and records that stage in `session.json` afterwards, so a finished
+CUDA session's `session.json` is one record ahead of its seal. The check accepts exactly that: removing the archive
+stage's record from `session.json` must give back the sealed bytes, and `verify.py` prints a note when it does. Any
+other difference is reported as a changed file.
+
+File times are kept apart from the files, since a copy can change them (plan amendment 11):
+- When a run ends, its runner records every checkpoint's modification time in the run's `job.json`, on the machine
+  that ran it. The evaluator uses the recorded times, and says in `evals.json` whether a run's times were recorded
+  or read from its files.
+- The seal has a second file, MTIMES, with every file's modification time. `verify.py` compares the files with it
+  after a copy. Resealing keeps the recorded times and adds only new files.
+- The sessions of 2026-12-16 and 2026-12-17 were recorded before this. The Metal session's files never left the Mac.
+  The CUDA session's checkpoint times were truncated to whole seconds by the copy; it says so in `times_lost.json`,
+  and the analysis reconstructs its times as the amendment sets out.
 
 ## 3. Evaluation
 
@@ -265,14 +291,17 @@ recorded in `session.json`, and every stage can resume:
 | tuning | runs Track B. Trials are evaluated on that machine's CPU, with the same evaluator source (plan, amendment 2) |
 | select | picks the tuned configuration |
 | confirmatory | runs every run in the planned order, under `nvidia-smi` sampling |
-| archive | writes SHA256SUMS, the records tarball, and the copy commands |
+| native | plays the final defaults and tuned policies in the CUDA environment and CPU reference |
+| sizes | runs three seeds at each of four exploratory model sizes |
+| archive | writes the file times and checksums, the records tarball and the copy commands |
 
 PufferLib reads its configuration from `config/` and ignores unknown keys without a word. So before each run, the
 runner checks every override against the vendored `default.ini` and `breakout.ini`. After the run, it compares the
 configuration PufferLib wrote into its run log with what was asked for, and a mismatch stops the session.
 
 `nvidia-smi` samples the board every 100 ms and the processes on the GPU every second. The runner launches a run
-only after the first board sample has arrived, so the run's whole window is covered.
+only after the first board sample has arrived. It can stop the sampler before the first reading after exit.
+The analysis requires both endpoints to be covered and reports missing energy when either falls outside the samples.
 
 ## 6. Energy
 
@@ -285,7 +314,14 @@ Each platform's power is measured in its own scope, and energy is never compared
 | Nature | estimated from Apple's energy model. Its manual says these figures must not be compared across devices, so they are labelled estimated | measured by the board's sensors |
 | Sampling | each sample is the average over its own interval (about 250 ms) | 100 ms samples, integrated over time |
 
-The energy over a run's window is the sum of each sample's power times its overlap with the window.
+On Metal, energy is the sum of each sample’s average power times its overlap with the run. On CUDA the
+analysis integrates by the trapezoid rule, interpolating the power at each endpoint between adjacent readings.
+
+`analysis/report_details.py` also integrates from launch to the first successful checkpoint for each primary
+threshold. For reconstructed launch times it computes a separate integral for each bound. A missed target or
+an endpoint outside sensor coverage yields no energy estimate. The report states how many runs contributed.
+The same script summarizes host peak RSS and the peak process allocation in the one-second GPU application
+samples. An absent or ambiguous process reading leaves that allocation and the sum missing.
 
 powermetrics stamps each sample only to the whole second. Its sample boundaries are therefore the cumulative printed
 intervals, plus an offset:
@@ -331,6 +367,8 @@ The tests also cover the cases the brief names:
 
 `verify.py` checks a session without trusting the machine that ran it:
 - **Sums:** every file matches SHA256SUMS, and none is missing or unlisted.
+- **Times:** every file's modification time matches MTIMES, when the seal has one. For a session that declares lost
+  checkpoint times, every run's whole-second file times must fit its reconstruction (plan amendment 11).
 - **Plan:** the session ran exactly the jobs, and the exact commands, that the committed configuration produces.
 - **Provenance (CUDA):** the pinned commit, every vendored file, the parity gate passed in exact matched mode, and
   every run's resolved configuration.

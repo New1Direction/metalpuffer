@@ -1,7 +1,7 @@
 """What both platform runners share: session bookkeeping, resuming, Track B trials and checksums.
 
 A session directory holds session.json (written when the session starts; each resume is appended to it), one
-directory per run and, at the end, SHA256SUMS over every file in it.
+directory per run and, at the end, SHA256SUMS and MTIMES over every file in it (runner/sums.py).
 """
 
 from __future__ import annotations

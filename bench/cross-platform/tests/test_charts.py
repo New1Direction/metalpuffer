@@ -84,6 +84,56 @@ class ReachTest(unittest.TestCase):
         self.assertEqual(charts.time_unit(4_000), (60.0, "minutes"))
 
 
+class EngineClockTest(unittest.TestCase):
+    """Plan amendment 11: with lost file times, the time charts are on each engine's own clock. make_run's clock
+    reads 1 s at 1M steps and train_s at 10M."""
+
+    def test_a_run_holds_its_newest_checkpoint_from_the_engine_clock_at_its_step(self) -> None:
+        r = make_run("a", [(1_000_000, 50, 5.0), (5_500_000, 60, 8.0)])  # written 50 and 60 s after launch
+        got = [charts.score_at(r, t, charts.ENGINE_CLOCK) for t in (0.9, 1.0, 5.4, 5.5, 1_000)]
+        self.assertEqual(got, [None, 5.0, 5.0, 8.0, 8.0])
+
+    def test_the_time_curve_on_the_engine_clock_ends_at_the_longest_clock(self) -> None:
+        a = make_run("a", [(1_000_000, 50, 10.0), (5_500_000, 60, 20.0)], train_s=10.0)
+        b = make_run("b", [(1_000_000, 70, 30.0)], train_s=8.0)
+        points = charts.curve_by_time([a, b], points=10, clock=charts.ENGINE_CLOCK)
+        self.assertEqual((points[0].x, points[-1].x), (1.0, 10.0))
+        self.assertEqual(points[0].mean, 20.0)  # a: 10, b: 30
+        self.assertEqual(points[-1].mean, 25.0)  # a: 20, b: 30 (held after its clock ends)
+
+    def test_the_share_reaching_a_threshold_is_timed_on_the_engine_clock(self) -> None:
+        group = [make_run("early", [(1_000_000, 50, 60.0)]), make_run("late", [(5_500_000, 60, 60.0)]),
+                 make_run("never", [(1_000_000, 50, 10.0)], train_s=8.0)]
+        curve = charts.reach_curve(group, 50.0, charts.ENGINE_CLOCK)
+        self.assertEqual([p.t for p in curve], [0.0, 1.0, 5.5])  # "never" is censored where its clock ends, 8 s
+        self.assertAlmostEqual(curve[1].share, 1 / 3)
+
+    def lost_groups(self) -> dict[str, dict[str, list[Run]]]:
+        cuda = [dataclasses.replace(make_run(f"defaults-{s}", [(1_000_000, 0, 30.0), (5_500_000, 0, 60.0)],
+                                             engine="pufferlib", seed=s, exit_after=3.0, train_s=2.0 + s % 2),
+                                    times_lost=True) for s in range(101, 106)]
+        return {"metalpuffer": metal_only()["metalpuffer"], "pufferlib": {"defaults": cuda}}
+
+    def test_measured_times_keep_the_launch_clock(self) -> None:
+        self.assertEqual(charts.clock_of(metal_only()), charts.LAUNCH_CLOCK)
+        self.assertIn("seconds since launch", texts(charts.reach_chart(metal_only()).svg))
+
+    def test_lost_file_times_put_the_time_charts_on_the_engine_clock(self) -> None:
+        groups = self.lost_groups()
+        self.assertEqual(charts.clock_of(groups), charts.ENGINE_CLOCK)
+        reach, curve = charts.reach_chart(groups), charts.return_chart(groups, "time")
+        for chart in (reach, curve):
+            shown = texts(chart.svg)
+            self.assertIn("seconds on the engine's clock", shown)
+            self.assertNotIn("seconds since launch", shown)
+            self.assertTrue(any("amendment 11" in t for t in shown), shown)
+        seconds = [row[3] for row in reach.rows if row[0] == "pufferlib"]
+        # PufferLib's clock at 5.5M steps: between 1 s at 1M steps and the 2 or 3 s it reads at 10M
+        self.assertEqual(max(seconds), 1.0 + 4.5 / 9.0 * 2.0)
+        metal = [row[3] for row in reach.rows if row[0] == "metalpuffer" and row[1] == "defaults"]
+        self.assertLessEqual(max(metal), 12.0)  # its clock, which ends by 11 s; from launch it would be 20 s or more
+
+
 def metal_only() -> dict[str, dict[str, list[Run]]]:
     group: dict[str, list[Run]] = {}
     for kind, base in (("track_a", 5.0), ("defaults", 60.0), ("tuned", 120.0)):
@@ -127,6 +177,18 @@ class FigureTest(unittest.TestCase):
         words = texts(chart.svg)
         self.assertIn("no runs in this arm", words)  # Track A and tuned: MetalPuffer ran, but not these arms
         self.assertIn(charts.PENDING, words)  # PufferLib: nothing ran
+
+    def test_final_only_track_a_is_a_score_but_not_a_learning_curve(self) -> None:
+        groups = metal_only()
+        groups["metalpuffer"]["track_a"] = [make_run("metal", [], kind="track_a")]
+        cuda = make_run("cuda", [], kind="track_a", engine="pufferlib", final=780.0)
+        groups["pufferlib"]["track_a"] = [
+            dataclasses.replace(cuda, checkpoints=(Checkpoint(10_000_000, LAUNCH, True, 750.0),), times_lost=True)]
+        for chart in (charts.return_chart(groups, "steps"), charts.return_chart(groups, "time"),
+                      charts.reach_chart(groups)):
+            self.assertEqual({row[1] for row in chart.rows}, {"defaults", "tuned"})
+            self.assertNotIn("Track A: matched", " ".join(texts(chart.svg)))
+        self.assertIn("Track A: matched", texts(charts.speed_quality_chart(groups).svg))
 
     def test_learning_curves_are_clipped_to_their_panels(self) -> None:
         chart = charts.return_chart(metal_only(), "steps")

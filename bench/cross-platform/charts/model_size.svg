@@ -53,15 +53,20 @@ svg { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
 <text x="24" y="50" class="sub" text-anchor="start">Steady-state agent steps per second as the policy grows</text>
 <line x1="24" y1="70" x2="42" y2="70" class="line s1"/>
 <text x="48" y="74" class="label" text-anchor="start">MetalPuffer · M4</text>
-<text x="177.52" y="74" class="label" text-anchor="start">PufferLib · RTX 5090: pending: not measured yet</text>
+<line x1="177.52" y1="70" x2="195.52" y2="70" class="line s2"/>
+<text x="201.52" y="74" class="label" text-anchor="start">PufferLib · RTX 5090</text>
 <line x1="70" y1="420" x2="836" y2="420" class="grid"/>
 <text x="64" y="424" class="tick" text-anchor="end">0</text>
-<line x1="70" y1="320" x2="836" y2="320" class="grid"/>
-<text x="64" y="324" class="tick" text-anchor="end">2</text>
-<line x1="70" y1="220" x2="836" y2="220" class="grid"/>
-<text x="64" y="224" class="tick" text-anchor="end">4</text>
+<line x1="70" y1="360" x2="836" y2="360" class="grid"/>
+<text x="64" y="364" class="tick" text-anchor="end">20</text>
+<line x1="70" y1="300" x2="836" y2="300" class="grid"/>
+<text x="64" y="304" class="tick" text-anchor="end">40</text>
+<line x1="70" y1="240" x2="836" y2="240" class="grid"/>
+<text x="64" y="244" class="tick" text-anchor="end">60</text>
+<line x1="70" y1="180" x2="836" y2="180" class="grid"/>
+<text x="64" y="184" class="tick" text-anchor="end">80</text>
 <line x1="70" y1="120" x2="836" y2="120" class="grid"/>
-<text x="64" y="124" class="tick" text-anchor="end">6</text>
+<text x="64" y="124" class="tick" text-anchor="end">100</text>
 <text x="70" y="110" class="note" text-anchor="start">million agent steps per second</text>
 <line x1="70" y1="420" x2="836" y2="420" class="axis"/>
 <text x="163.64" y="435" class="tick" text-anchor="middle">32</text>
@@ -69,18 +74,31 @@ svg { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
 <text x="549.45" y="435" class="tick" text-anchor="middle">128</text>
 <text x="742.36" y="435" class="tick" text-anchor="middle">256</text>
 <text x="453" y="453" class="note" text-anchor="middle">MinGRU hidden size (log scale), 4 layers, Track A otherwise</text>
-<g><title>MetalPuffer · M4, hidden 32, seed 301: 5.575 M steps/s</title><circle cx="163.64" cy="141.25" r="4.5" class="dot faint s1"/></g>
-<g><title>MetalPuffer · M4, hidden 32, seed 302: 5.569 M steps/s</title><circle cx="163.64" cy="141.53" r="4.5" class="dot faint s1"/></g>
-<g><title>MetalPuffer · M4, hidden 32, seed 303: 5.595 M steps/s</title><circle cx="163.64" cy="140.23" r="4.5" class="dot faint s1"/></g>
-<g><title>MetalPuffer · M4, hidden 64, seed 301: 2.952 M steps/s</title><circle cx="356.55" cy="272.39" r="4.5" class="dot faint s1"/></g>
-<g><title>MetalPuffer · M4, hidden 64, seed 302: 2.941 M steps/s</title><circle cx="356.55" cy="272.96" r="4.5" class="dot faint s1"/></g>
-<g><title>MetalPuffer · M4, hidden 64, seed 303: 2.958 M steps/s</title><circle cx="356.55" cy="272.1" r="4.5" class="dot faint s1"/></g>
-<g><title>MetalPuffer · M4, hidden 128, seed 301: 1.032 M steps/s</title><circle cx="549.45" cy="368.41" r="4.5" class="dot faint s1"/></g>
-<g><title>MetalPuffer · M4, hidden 128, seed 302: 1.048 M steps/s</title><circle cx="549.45" cy="367.6" r="4.5" class="dot faint s1"/></g>
-<g><title>MetalPuffer · M4, hidden 128, seed 303: 1.022 M steps/s</title><circle cx="549.45" cy="368.89" r="4.5" class="dot faint s1"/></g>
-<g><title>MetalPuffer · M4, hidden 256, seed 301: 0.305 M steps/s</title><circle cx="742.36" cy="404.73" r="4.5" class="dot faint s1"/></g>
-<g><title>MetalPuffer · M4, hidden 256, seed 302: 0.311 M steps/s</title><circle cx="742.36" cy="404.43" r="4.5" class="dot faint s1"/></g>
-<g><title>MetalPuffer · M4, hidden 256, seed 303: 0.302 M steps/s</title><circle cx="742.36" cy="404.9" r="4.5" class="dot faint s1"/></g>
-<path d="M163.64 141.25 L356.55 272.39 L549.45 368.41 L742.36 404.73" class="line s1"/>
+<g><title>MetalPuffer · M4, hidden 32, seed 301: 5.575 M steps/s</title><circle cx="163.64" cy="403.28" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, hidden 32, seed 302: 5.569 M steps/s</title><circle cx="163.64" cy="403.29" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, hidden 32, seed 303: 5.595 M steps/s</title><circle cx="163.64" cy="403.21" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, hidden 64, seed 301: 2.952 M steps/s</title><circle cx="356.55" cy="411.14" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, hidden 64, seed 302: 2.941 M steps/s</title><circle cx="356.55" cy="411.18" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, hidden 64, seed 303: 2.958 M steps/s</title><circle cx="356.55" cy="411.13" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, hidden 128, seed 301: 1.032 M steps/s</title><circle cx="549.45" cy="416.9" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, hidden 128, seed 302: 1.048 M steps/s</title><circle cx="549.45" cy="416.86" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, hidden 128, seed 303: 1.022 M steps/s</title><circle cx="549.45" cy="416.93" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, hidden 256, seed 301: 0.305 M steps/s</title><circle cx="742.36" cy="419.08" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, hidden 256, seed 302: 0.311 M steps/s</title><circle cx="742.36" cy="419.07" r="4.5" class="dot faint s1"/></g>
+<g><title>MetalPuffer · M4, hidden 256, seed 303: 0.302 M steps/s</title><circle cx="742.36" cy="419.09" r="4.5" class="dot faint s1"/></g>
+<path d="M163.64 403.28 L356.55 411.14 L549.45 416.9 L742.36 419.08" class="line s1"/>
+<g><title>PufferLib · RTX 5090, hidden 32, seed 301: 77.603 M steps/s</title><circle cx="163.64" cy="187.19" r="4.5" class="dot faint s2"/></g>
+<g><title>PufferLib · RTX 5090, hidden 32, seed 302: 77.709 M steps/s</title><circle cx="163.64" cy="186.87" r="4.5" class="dot faint s2"/></g>
+<g><title>PufferLib · RTX 5090, hidden 32, seed 303: 77.722 M steps/s</title><circle cx="163.64" cy="186.84" r="4.5" class="dot faint s2"/></g>
+<g><title>PufferLib · RTX 5090, hidden 64, seed 301: 54.177 M steps/s</title><circle cx="356.55" cy="257.47" r="4.5" class="dot faint s2"/></g>
+<g><title>PufferLib · RTX 5090, hidden 64, seed 302: 54.167 M steps/s</title><circle cx="356.55" cy="257.5" r="4.5" class="dot faint s2"/></g>
+<g><title>PufferLib · RTX 5090, hidden 64, seed 303: 54.241 M steps/s</title><circle cx="356.55" cy="257.28" r="4.5" class="dot faint s2"/></g>
+<g><title>PufferLib · RTX 5090, hidden 128, seed 301: 27.781 M steps/s</title><circle cx="549.45" cy="336.66" r="4.5" class="dot faint s2"/></g>
+<g><title>PufferLib · RTX 5090, hidden 128, seed 302: 27.807 M steps/s</title><circle cx="549.45" cy="336.58" r="4.5" class="dot faint s2"/></g>
+<g><title>PufferLib · RTX 5090, hidden 128, seed 303: 27.773 M steps/s</title><circle cx="549.45" cy="336.68" r="4.5" class="dot faint s2"/></g>
+<g><title>PufferLib · RTX 5090, hidden 256, seed 301: 11.731 M steps/s</title><circle cx="742.36" cy="384.81" r="4.5" class="dot faint s2"/></g>
+<g><title>PufferLib · RTX 5090, hidden 256, seed 302: 11.751 M steps/s</title><circle cx="742.36" cy="384.75" r="4.5" class="dot faint s2"/></g>
+<g><title>PufferLib · RTX 5090, hidden 256, seed 303: 11.724 M steps/s</title><circle cx="742.36" cy="384.83" r="4.5" class="dot faint s2"/></g>
+<path d="M163.64 186.87 L356.55 257.47 L549.45 336.66 L742.36 384.81" class="line s2"/>
 <text x="24" y="472" class="note" text-anchor="start">Dots: runs (measured); line: the median at each size (calculated). Exploratory: BENCHMARK_PLAN.md amendment 4.</text>
 </svg>

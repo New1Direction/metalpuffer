@@ -344,5 +344,143 @@ class CompareTest(unittest.TestCase):
             compare.analyse(self.metal, None, n_boot=200)
 
 
+def lose_times(session: Path) -> None:
+    """Plan amendment 11: a copy truncated every checkpoint file time in the session to its whole second, and the
+    session says so."""
+    for path in session.glob("*/evals.json"):
+        evals = json.loads(path.read_text())
+        for ck in evals["checkpoints"]:
+            ck["mtime"] = float(int(ck["mtime"]))
+        path.write_text(json.dumps(evals))
+    (session / "times_lost.json").write_text(json.dumps({"amendment": 11, "reason": "copied by rsync"}))
+
+
+def table_rows(summary: str) -> list[str]:
+    return [line for line in summary.splitlines()
+            if line.startswith("| ") and not line.startswith("| Metric") and not line.startswith("| ---")]
+
+
+def fill_cuda_reaching_early(session: Path) -> None:
+    """fill()'s CUDA runs at 36M steps/s, with scores that reach every primary threshold before the last checkpoint.
+    (A threshold first reached at a run's last checkpoint has its upper bound at the run's exit, the RMST horizon.)"""
+    for seed in range(101, 105):
+        cuda_run(session, "track_a", seed, 40e6 * (1 + seed / 1000))
+        for kind in ("defaults", "tuned"):
+            cuda_run(session, kind, seed, 36e6, [5.0, 25.0 + seed % 3, 110.0, 120.0 + seed])
+            native_json(session / f"{kind}-s{seed}", 0.5 if seed % 2 else -0.5)
+
+
+class LostTimesTest(unittest.TestCase):
+    """Plan amendment 11. The CUDA runs train at 36M steps/s, so their clocks read 0.757 s at the second checkpoint
+    (score 25), 1.136 s at the third (110) and 1.515 s at the end; each run lasts 4.515 s, so 3 s of it are outside
+    its clock."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.slow, self.close, self.cuda = root / "slow", root / "close", root / "cuda"
+        fill(self.slow, metal_run, 2e6)  # MetalPuffer far behind PufferLib under either bound
+        fill_cuda_reaching_early(self.cuda)
+        lose_times(self.cuda)
+
+    def test_time_to_threshold_is_compared_on_the_engine_clock(self) -> None:
+        got = compare.analyse(self.slow, self.cuda, n_boot=200)
+        self.assertEqual(got["comparison"]["time_basis"], "engine")
+        rows = table_rows(compare.summary_markdown(got))
+        for row in rows:
+            self.assertRegex(row, r"\| (measured|calculated|estimated) \|$", row)  # nothing is pending
+        label = "reached 20, Kaplan-Meier median time on the engine's clock at the checkpoint's step"
+        clock = [r for r in rows if label in r]
+        self.assertEqual(len(clock), 4, clock)  # two arms of each engine
+        self.assertIn(f"| PufferLib (RTX 5090), defaults: {label} | 4/4, median 0.757 s | calculated |", rows)
+        tested = [r for r in rows if r.startswith("| defaults T=20: RMST") and "engine clock" in r]
+        self.assertEqual(len(tested), 1, tested)
+        self.assertIn("Holm p", tested[0])
+
+    def test_pufferlib_s_launch_to_threshold_is_two_bounds_marked_as_reconstructed(self) -> None:
+        got = compare.analyse(self.slow, self.cuda, n_boot=200)
+        rows = table_rows(compare.summary_markdown(got))
+        self.assertIn("| PufferLib (RTX 5090), defaults: reached 20, Kaplan-Meier median time from launch, reconstructed "
+                      "(amendment 11) | 4/4, median between 0.757 s and 3.76 s | calculated |", rows)
+        measured = [r for r in rows if r.startswith("| MetalPuffer (M4), defaults: reached 20, Kaplan-Meier median time |")]
+        self.assertEqual(len(measured), 1, measured)  # MetalPuffer's row is as it was
+        bounds = [r for r in rows if r.startswith("| defaults T=20: RMST") and "launch to threshold" in r]
+        self.assertEqual(len(bounds), 2, bounds)
+        self.assertIn("lower bound, which favours PufferLib", bounds[0])
+        self.assertIn("upper bound", bounds[1])
+        self.assertTrue(all("unadjusted" in r and "Holm" not in r for r in bounds), bounds)
+
+    def test_the_cold_start_of_a_lost_arm_is_not_measurable(self) -> None:
+        got = compare.analyse(self.slow, self.cuda, n_boot=200)
+        rows = [r for r in table_rows(compare.summary_markdown(got))
+                if r.startswith("| PufferLib (RTX 5090), defaults: cold start")]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIn("not measurable", rows[0])
+        self.assertIsNone(got["pufferlib"]["per_run_timing"]["defaults-s101"]["startup_s"])
+
+    def test_the_whole_seconds_that_survived_are_checked_against_the_reconstruction(self) -> None:
+        got = compare.analyse(self.slow, self.cuda, n_boot=200)
+        rows = table_rows(compare.summary_markdown(got))
+        self.assertIn("| PufferLib (RTX 5090), defaults: runs whose whole-second file times fit the reconstruction "
+                      "(amendment 11) | 4/4 | calculated |", rows)
+        # the file second changes between the second and third checkpoints, 0.379 s of clock apart
+        width = [r for r in rows if r.startswith("| PufferLib (RTX 5090), defaults: width of the offset window")]
+        self.assertEqual(len(width), 1, width)
+        self.assertIn("median 0.379 s", width[0])
+
+    def test_whole_seconds_that_do_not_fit_are_named(self) -> None:
+        path = self.cuda / "defaults-s101" / "evals.json"
+        evals = json.loads(path.read_text())
+        for ck in evals["checkpoints"]:
+            ck["mtime"] = 1009.0  # nine seconds after the launch of a run that lasted 4.5 s
+        path.write_text(json.dumps(evals))
+        got = compare.analyse(self.slow, self.cuda, n_boot=200)
+        self.assertIn("| PufferLib (RTX 5090), defaults: runs whose whole-second file times fit the reconstruction "
+                      "(amendment 11) | 3/4 (not defaults-s101) | calculated |",
+                      table_rows(compare.summary_markdown(got)))
+
+    def test_the_decision_rule_passes_when_no_conclusion_differs_between_the_bounds(self) -> None:
+        got = compare.analyse(self.slow, self.cuda, n_boot=200)
+        self.assertEqual(compare.rule_changes(got), [])
+        self.assertIn("| Amendment 11's decision rule: conclusions that differ between the two bounds | none of the 30 "
+                      "checked | calculated |", table_rows(compare.summary_markdown(got)))
+
+    def run_main(self, metal: Path) -> tuple[int, Path]:
+        out = Path(self.tmp.name) / "out"
+        code = compare.main(["--metal", str(metal), "--cuda", str(self.cuda), "--out", str(out), "--n-boot", "200"])
+        return code, out
+
+    def test_the_script_succeeds_when_the_rule_passes(self) -> None:
+        code, out = self.run_main(self.slow)
+        self.assertEqual(code, 0)
+        self.assertTrue((out / "summary.md").exists())
+
+    def test_a_conclusion_that_differs_between_the_bounds_stops_the_script(self) -> None:
+        # At 18M steps/s MetalPuffer reaches 20 at 3.51 s from launch: after PufferLib's lower bound (0.757 s) and
+        # before its upper (3.76 s).
+        fill(self.close, metal_run, 20e6)
+        code, out = self.run_main(self.close)
+        self.assertEqual(code, compare.RULE_EXIT)
+        got = json.loads((out / "analysis.json").read_text())  # kept, to show what changed
+        changes = compare.rule_changes(got)
+        self.assertTrue(any(c.startswith("defaults T=20: smaller_km_median is pufferlib at the lower bound and "
+                                         "metalpuffer at the upper") for c in changes), changes)
+        summary = (out / "summary.md").read_text()
+        self.assertIn("Not to be reported", summary.splitlines()[2])
+        self.assertIn("defaults T=20: smaller_km_median", summary)
+
+    def test_measured_times_are_reported_as_before(self) -> None:
+        fill(self.close, metal_run, 20e6)
+        measured = Path(self.tmp.name) / "measured"
+        fill(measured, cuda_run, 40e6)
+        got = compare.analyse(self.close, measured, n_boot=200)
+        self.assertEqual(got["comparison"]["time_basis"], "primary")
+        self.assertEqual(compare.rule_changes(got), [])
+        summary = compare.summary_markdown(got)
+        self.assertNotIn("amendment 11", summary.lower())
+        self.assertNotIn("Not to be reported", summary)
+
+
 if __name__ == "__main__":
     unittest.main()

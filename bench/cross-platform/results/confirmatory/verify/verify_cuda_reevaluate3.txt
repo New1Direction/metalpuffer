@@ -1,0 +1,4 @@
+bench/cross-platform/runs/cuda/cuda-20261217T212322Z: ok
+  note: MTIMES: none, so file times cannot be checked (sealed before BENCHMARK_PLAN.md amendment 11)
+  lost times (confirmatory): the whole seconds of the checkpoint file times fit the reconstruction in 100 of 100 runs (amendment 11)
+  selection: trial 13 on the GPU machine, trial 13 here
