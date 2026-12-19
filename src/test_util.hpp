@@ -76,5 +76,6 @@ bool test_live_render_offscreen(const MetalCtx& ctx);
 bool test_jit_megakernel_rollout(const MetalCtx& ctx);
 bool test_hl_gauss_critic(const MetalCtx& ctx);
 bool test_flash_reduce_norm(const MetalCtx& ctx);
+bool test_flash_mingru_fwd_gae(const MetalCtx& ctx);
 
 }  // namespace mp

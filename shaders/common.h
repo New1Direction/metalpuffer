@@ -333,6 +333,11 @@ typedef struct {
     uint32_t w_crt_off;        // element offset (W_critic.offset_bytes >> 2)
     uint32_t b_crt_off;        // element offset (b_critic.offset_bytes >> 2)
     uint32_t hl_gauss;         // 1 = 32-bin Fisher-normalized HL-Gauss distributional critic on [-16, +16]
+    uint32_t do_gae;           // 1 = fuse inline SRAM GAE (--gae-recompute) at the end of critic forward
+    uint32_t gae_contiguous;   // 1 = src_b is mb, 0 = src_b is perm[mb]
+    uint32_t clamp_rewards;    // 1 = clamp(reward, -1, 1)
+    float    gamma;
+    float    gae_lambda;
 } FusedTrainFwdParams;
 
 // mingru_heads_ppo_loss_bwd_h32_f16 + mingru_heads_ppo_finalize (shaders/fused.metal): fuses Actor head forward,

@@ -3028,4 +3028,192 @@ bool test_flash_reduce_norm(const MetalCtx& ctx) {
     return report("flash_reduce_norm", max_g_err == 0.0 && norm_rel_err < 1e-6 && max_w_err < 1e-7 && max_met_err < 1e-6, detail);
 }
 
+bool test_flash_mingru_fwd_gae(const MetalCtx& ctx) {
+    double max_adv_err = 0.0, max_ret_err = 0.0, max_val_err = 0.0;
+    const ActionSpec as = ActionSpec::discrete(4u);
+
+    for (uint32_t T : {8u, 16u, 32u, 64u}) {
+        for (bool use_hl : {false, true}) {
+            for (bool contig : {false, true}) {
+                const uint32_t MB      = 21u;  // exercises partial tail tile for T in {8, 16, 32}
+                const uint32_t B_total = contig ? MB : 37u;
+                const uint32_t obs_dim = 124u, K = 128u, H = 32u, L = 4u;
+                const bool     clamp_r = (T == 16u || T == 64u);
+
+                PufferNet net;
+                net.init(ctx, obs_dim, H, L, as, B_total, T, MB, 202690ULL + T + (use_hl ? 100u : 0u),
+                         true, false, ConvSpec{}, false, 0u, ARCH_MINGRU, false, EntitySpec{}, use_hl);
+                Pcg32 rng;
+                pcg32_seed(&rng, 202691ULL + T * 7u + (contig ? 3u : 0u), 29ULL);
+                auto* wf32 = static_cast<float*>(net.weights_arena.buf.contents);
+                for (uint32_t i = 0; i < net.padded_param_count(); ++i) {
+                    wf32[i] = (pcg32_uniform(&rng) - 0.5f) * 0.45f;
+                }
+                net.sync_weights_to_fp16(ctx);
+
+                Arena  ar;
+                Tensor obs_roll, rew_roll, dn_roll, mb_dones, perm_t;
+                Tensor adv_ref, ret_ref, val_ref, adv_fuz, ret_fuz;
+                ar.reg(obs_roll, {T * B_total * K}, sizeof(half_t));
+                ar.reg(rew_roll, {T * B_total});
+                ar.reg(dn_roll,  {(T + 1u) * B_total});
+                ar.reg(mb_dones, {T * MB});
+                ar.reg(perm_t,   {B_total}, sizeof(uint32_t));
+                ar.reg(adv_ref,  {T * MB});
+                ar.reg(ret_ref,  {T * MB});
+                ar.reg(val_ref,  {T * MB});
+                ar.reg(adv_fuz,  {T * MB});
+                ar.reg(ret_fuz,  {T * MB});
+                ar.finalize(ctx.device, "test_fwd_gae", false);
+
+                auto* ob16 = obs_roll.ptr<half_t>();
+                for (uint32_t i = 0; i < T * B_total * K; ++i) {
+                    ob16[i] = static_cast<half_t>((pcg32_uniform(&rng) - 0.5f) * 2.0f);
+                }
+                for (uint32_t i = 0; i < T * B_total; ++i) {
+                    rew_roll.host_ptr[i] = (pcg32_uniform(&rng) - 0.5f) * 5.0f;  // exceeds [-1, 1] for clamp check
+                }
+                for (uint32_t i = 0; i < (T + 1u) * B_total; ++i) {
+                    dn_roll.host_ptr[i] = (pcg32_uniform(&rng) < 0.15f) ? 1.0f : 0.0f;
+                }
+                auto* perm = perm_t.ptr<uint32_t>();
+                for (uint32_t i = 0; i < B_total; ++i) perm[i] = (i * 11u + 5u) % B_total;
+                const uint32_t mb_off = contig ? 0u : 7u;
+
+                auto* t_obs16 = net.t_obs.ptr<half_t>();
+                for (uint32_t t = 0; t < T; ++t) {
+                    for (uint32_t mb = 0; mb < MB; ++mb) {
+                        const uint32_t src_b = contig ? mb : perm[mb_off + mb];
+                        mb_dones.host_ptr[t * MB + mb] = dn_roll.host_ptr[t * B_total + src_b];
+                        if (contig) {
+                            std::memcpy(t_obs16 + static_cast<size_t>(t * MB + mb) * K,
+                                        ob16 + static_cast<size_t>(t * B_total + src_b) * K,
+                                        K * sizeof(half_t));
+                        }
+                    }
+                }
+                auto* h0_16 = net.t_h0_all.ptr<half_t>();
+                for (uint32_t i = 0; i < L * MB * H; ++i) {
+                    h0_16[i] = static_cast<half_t>((pcg32_uniform(&rng) - 0.5f) * 0.6f);
+                }
+
+                // 1. Reference: separate encode_fast_train_fwd + gae_minibatch
+                if (!contig) {
+                    net.fused_obs_source = {obs_roll.buf, obs_roll.offset_bytes,
+                                            perm_t.buf, perm_t.offset_bytes + mb_off * sizeof(uint32_t), B_total};
+                }
+                const GaeMbParams gmp{T, B_total, MB, mb_off, contig ? 1u : 0u, clamp_r ? 1u : 0u, 0.99f, 0.95f};
+                run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+                    net.encode_fast_train_fwd(enc, mb_dones, true, true, true);
+                    [enc setBuffer:rew_roll.buf     offset:rew_roll.offset_bytes     atIndex:0];
+                    [enc setBuffer:dn_roll.buf      offset:dn_roll.offset_bytes      atIndex:1];
+                    [enc setBuffer:perm_t.buf       offset:perm_t.offset_bytes       atIndex:2];
+                    [enc setBuffer:net.t_values.buf offset:net.t_values.offset_bytes atIndex:3];
+                    [enc setBuffer:adv_ref.buf      offset:adv_ref.offset_bytes      atIndex:4];
+                    [enc setBuffer:ret_ref.buf      offset:ret_ref.offset_bytes      atIndex:5];
+                    [enc setBytes:&gmp length:sizeof(gmp) atIndex:6];
+                    dispatch_1d(enc, ctx.pso("gae_minibatch"), MB);
+                });
+                net.fused_obs_source = {};
+                std::memcpy(val_ref.host_ptr, net.t_values.host_ptr, static_cast<size_t>(T) * MB * sizeof(float));
+
+                // 2. Fused: inline SRAM GAE inside mingru_fast_train_fwd_h32_f16
+                for (uint32_t i = 0; i < T * MB; ++i) {
+                    adv_fuz.host_ptr[i] = ret_fuz.host_ptr[i] = net.t_values.host_ptr[i] = -777.0f;
+                }
+                if (!contig) {
+                    net.fused_obs_source = {obs_roll.buf, obs_roll.offset_bytes,
+                                            perm_t.buf, perm_t.offset_bytes + mb_off * sizeof(uint32_t), B_total};
+                }
+                net.fused_gae_source = {
+                    rew_roll.buf, rew_roll.offset_bytes,
+                    adv_fuz.buf,  adv_fuz.offset_bytes,
+                    ret_fuz.buf,  ret_fuz.offset_bytes,
+                    perm_t.buf,   perm_t.offset_bytes + mb_off * sizeof(uint32_t),
+                    B_total,      contig, clamp_r, 0.99f, 0.95f
+                };
+                run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+                    net.encode_fast_train_fwd(enc, mb_dones, true, true, true);
+                });
+                net.fused_obs_source = {};
+                net.fused_gae_source = {};
+
+                for (uint32_t i = 0; i < T * MB; ++i) {
+                    max_val_err = std::max(max_val_err, static_cast<double>(std::fabs(val_ref.host_ptr[i] - net.t_values.host_ptr[i])));
+                    max_adv_err = std::max(max_adv_err, static_cast<double>(std::fabs(adv_ref.host_ptr[i] - adv_fuz.host_ptr[i])));
+                    max_ret_err = std::max(max_ret_err, static_cast<double>(std::fabs(ret_ref.host_ptr[i] - ret_fuz.host_ptr[i])));
+                }
+            }
+        }
+    }
+
+    // 3. Fused cpu_mingru_grad_add_and_norm vs cpu_mingru_grad_add + grad_norm_sq_p1
+    constexpr uint32_t P = 16768u;
+    Arena  gar;
+    Tensor g_ref, g_fuz, cpu_row, m_ref, m_fuz, n_ref, n_fuz;
+    gar.reg(g_ref,   {P});
+    gar.reg(g_fuz,   {P});
+    gar.reg(cpu_row, {P + 8u});
+    gar.reg_bytes(m_ref, sizeof(PpoMetricsBuf));
+    gar.reg_bytes(m_fuz, sizeof(PpoMetricsBuf));
+    gar.reg(n_ref,   {128u});
+    gar.reg(n_fuz,   {128u});
+    gar.finalize(ctx.device, "test_cpu_add_norm", false);
+
+    Pcg32 grng;
+    pcg32_seed(&grng, 202699ULL, 31ULL);
+    for (uint32_t i = 0; i < P; ++i) {
+        const float v = (pcg32_uniform(&grng) - 0.5f) * 2.0f;
+        g_ref.host_ptr[i] = g_fuz.host_ptr[i] = v;
+    }
+    for (uint32_t i = 0; i < P + 8u; ++i) cpu_row.host_ptr[i] = (pcg32_uniform(&grng) - 0.5f) * 60.0f;
+    std::memset(m_ref.raw_ptr, 0, sizeof(PpoMetricsBuf));
+    std::memset(m_fuz.raw_ptr, 0, sizeof(PpoMetricsBuf));
+    m_ref.ptr<PpoMetricsBuf>()->pg_loss = m_fuz.ptr<PpoMetricsBuf>()->pg_loss = 0.25f;
+
+    const CpuGradAddParams cgp{P, 1.0f / 32768.0f};
+    const AdamWParams ap{P, 128u, 1e-3f, 0.9f, 0.999f, 1e-5f, 0.0f, 1.0f, 1.0f, 1.0f};
+    run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+        [enc setBuffer:g_ref.buf   offset:g_ref.offset_bytes   atIndex:0];
+        [enc setBuffer:cpu_row.buf offset:cpu_row.offset_bytes atIndex:1];
+        [enc setBuffer:m_ref.buf   offset:m_ref.offset_bytes   atIndex:2];
+        [enc setBytes:&cgp length:sizeof(cgp) atIndex:3];
+        dispatch_1d(enc, ctx.pso("cpu_mingru_grad_add"), P + 1u, 256u);
+
+        [enc setBuffer:g_ref.buf offset:g_ref.offset_bytes atIndex:0];
+        [enc setBuffer:n_ref.buf offset:n_ref.offset_bytes atIndex:1];
+        [enc setBytes:&ap length:sizeof(ap) atIndex:2];
+        dispatch_groups(enc, ctx.pso("grad_norm_sq_p1"), 128u, 256u);
+
+        [enc setBuffer:g_fuz.buf   offset:g_fuz.offset_bytes   atIndex:0];
+        [enc setBuffer:cpu_row.buf offset:cpu_row.offset_bytes atIndex:1];
+        [enc setBuffer:m_fuz.buf   offset:m_fuz.offset_bytes   atIndex:2];
+        [enc setBuffer:n_fuz.buf   offset:n_fuz.offset_bytes   atIndex:3];
+        [enc setBytes:&cgp length:sizeof(cgp) atIndex:4];
+        dispatch_groups(enc, ctx.pso("cpu_mingru_grad_add_and_norm"), 128u, 256u);
+    });
+
+    double max_cg_err = 0.0, max_cm_err = 0.0, nr_sq = 0.0, nf_sq = 0.0;
+    for (uint32_t i = 0; i < P; ++i) {
+        max_cg_err = std::max(max_cg_err, static_cast<double>(std::fabs(g_ref.host_ptr[i] - g_fuz.host_ptr[i])));
+    }
+    for (uint32_t i = 0; i < 128u; ++i) {
+        nr_sq += n_ref.host_ptr[i];
+        nf_sq += n_fuz.host_ptr[i];
+    }
+    const double norm_rel = std::fabs(std::sqrt(nr_sq) - std::sqrt(nf_sq)) / std::max(1e-6, std::sqrt(nr_sq));
+    for (uint32_t k = 0; k < 5u; ++k) {
+        max_cm_err = std::max(max_cm_err,
+                              static_cast<double>(std::fabs((&m_ref.ptr<PpoMetricsBuf>()->pg_loss)[k] -
+                                                            (&m_fuz.ptr<PpoMetricsBuf>()->pg_loss)[k])));
+    }
+
+    char detail[180];
+    std::snprintf(detail, sizeof(detail), "T=8..64 (scalar+HL): val=%.2e adv=%.2e ret=%.2e | cpu_add+norm: g=%.2e norm_rel=%.2e met=%.2e",
+                  max_val_err, max_adv_err, max_ret_err, max_cg_err, norm_rel, max_cm_err);
+    const bool ok = max_val_err == 0.0 && max_adv_err < 5e-6 && max_ret_err < 5e-6 &&
+                    max_cg_err == 0.0 && norm_rel < 1e-6 && max_cm_err == 0.0;
+    return report("flash_mingru_fwd_gae", ok, detail);
+}
+
 }  // namespace mp

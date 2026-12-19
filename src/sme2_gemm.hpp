@@ -111,6 +111,40 @@ inline void pack_rows_u16(const uint16_t* __restrict src, uint32_t rows, uint32_
     }
 }
 
+// Fused inline 4-row NEON transpose-packer: packs 4 consecutive rows [r0..r0+3, 2*P] (r0 % 4 == 0, P % 4 == 0)
+// directly from hot L1D output lines into SME2 [r0 >> 4, P, 16] packed layout via 128-bit coalesced stores,
+// eliminating full-buffer pack_rows_u16 re-read passes between NEON scans and SME2 outer products.
+inline void pack4_stage_u32(const uint32_t* __restrict stage4, uint32_t r0, uint32_t P, uint16_t* __restrict dst_pack) {
+    uint32_t*      blk = reinterpret_cast<uint32_t*>(dst_pack) + static_cast<size_t>(r0 >> 4u) * P * 16u;
+    const uint32_t q4  = r0 & 12u;
+    for (uint32_t p0 = 0; p0 < P; p0 += 4u) {
+        const uint32x4_t v0 = vld1q_u32(stage4 + 0u * P + p0);
+        const uint32x4_t v1 = vld1q_u32(stage4 + 1u * P + p0);
+        const uint32x4_t v2 = vld1q_u32(stage4 + 2u * P + p0);
+        const uint32x4_t v3 = vld1q_u32(stage4 + 3u * P + p0);
+
+        const uint64x2_t t0 = vreinterpretq_u64_u32(vtrn1q_u32(v0, v1));
+        const uint64x2_t t1 = vreinterpretq_u64_u32(vtrn2q_u32(v0, v1));
+        const uint64x2_t t2 = vreinterpretq_u64_u32(vtrn1q_u32(v2, v3));
+        const uint64x2_t t3 = vreinterpretq_u64_u32(vtrn2q_u32(v2, v3));
+
+        vst1q_u32(blk + static_cast<size_t>(p0 + 0u) * 16u + q4, vreinterpretq_u32_u64(vtrn1q_u64(t0, t2)));
+        vst1q_u32(blk + static_cast<size_t>(p0 + 1u) * 16u + q4, vreinterpretq_u32_u64(vtrn1q_u64(t1, t3)));
+        vst1q_u32(blk + static_cast<size_t>(p0 + 2u) * 16u + q4, vreinterpretq_u32_u64(vtrn2q_u64(t0, t2)));
+        vst1q_u32(blk + static_cast<size_t>(p0 + 3u) * 16u + q4, vreinterpretq_u32_u64(vtrn2q_u64(t1, t3)));
+    }
+}
+
+inline void zero_pack_tail_u32(uint32_t rows, uint32_t P, uint16_t* __restrict dst_pack) {
+    const uint32_t rem = rows & 15u;
+    if (rem == 0u) return;
+    uint32_t* blk = reinterpret_cast<uint32_t*>(dst_pack) + static_cast<size_t>(rows >> 4u) * P * 16u;
+    for (uint32_t p = 0; p < P; ++p) {
+        uint32_t* col_out = blk + static_cast<size_t>(p) * 16u;
+        for (uint32_t i = rem; i < 16u; ++i) col_out[i] = 0u;
+    }
+}
+
 // Packs row-major W [k_rows, n_cols] (k_rows even, n_cols multiple of 16) as B = W^T [n_cols, k_rows] for dX = dY @ W.
 inline void pack_transposed_u16(const uint16_t* __restrict src, uint32_t k_rows, uint32_t n_cols, uint16_t* __restrict dst) {
     const uint32_t P = k_rows >> 1u;

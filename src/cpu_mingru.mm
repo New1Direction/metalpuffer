@@ -410,6 +410,10 @@ void gather_sequences(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uin
                         store_act4_u16(x16 + c, xf, k.bf16);
                     }
                 }
+                if (((R & 3u) == 0u) && ((K & 7u) == 0u) && ((r & 3u) == 3u)) {
+                    sme2::pack4_stage_u32(reinterpret_cast<const uint32_t*>(ts.X16.data() + static_cast<size_t>(r - 3u) * K),
+                                          r - 3u, K >> 1u, ts.Apack.data());
+                }
             } else {
                 const float16_t* o = reinterpret_cast<const float16_t*>(o_u16);
                 float* x = ts.X.data() + static_cast<size_t>(r) * K;
@@ -459,11 +463,17 @@ void gather_sequences(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uin
             for (uint32_t a = 0; a < O; ++a) ts.legal[static_cast<size_t>(a) * R4 + r] = 1u;
         }
     }
+    if (k.use_sme2) {
+        if (((R & 3u) == 0u) && ((K & 7u) == 0u)) sme2::zero_pack_tail_u32(R, K >> 1u, ts.Apack.data());
+        else                                      sme2::pack_rows_u16(ts.X16.data(), R, K, ts.Apack.data());
+    }
 }
 
 void bias_silu_h32(const float* __restrict u_raw, float* __restrict out_x, uint16_t* __restrict out_x16,
-                   float* __restrict out_d, const float* __restrict bias, uint32_t rows, bool bf16) {
+                   uint16_t* __restrict out_x_pack, float* __restrict out_d, const float* __restrict bias,
+                   uint32_t rows, bool bf16) {
     const float32x4_t one = vdupq_n_f32(1.0f);
+    const bool inline_pack = (out_x16 != nullptr) && (out_x_pack != nullptr) && ((rows & 3u) == 0u);
     float32x4_t b[8];
     for (uint32_t q = 0; q < 8u; ++q) b[q] = vld1q_f32(bias + q * 4u);
     for (uint32_t r = 0; r < rows; ++r) {
@@ -480,6 +490,14 @@ void bias_silu_h32(const float* __restrict u_raw, float* __restrict out_x, uint1
             const float32x4_t s_bwd = recip4<2>(vaddq_f32(one, e_bwd));
             vst1q_f32(out_d + off + q * 4u, vmulq_f32(s_bwd, vfmaq_f32(one, u_bwd, vmulq_f32(e_bwd, s_bwd))));
         }
+        if (inline_pack && ((r & 3u) == 3u)) {
+            sme2::pack4_stage_u32(reinterpret_cast<const uint32_t*>(out_x16 + static_cast<size_t>(r - 3u) * kH),
+                                  r - 3u, kH >> 1u, out_x_pack);
+        }
+    }
+    if (out_x16 != nullptr && out_x_pack != nullptr) {
+        if (inline_pack) sme2::zero_pack_tail_u32(rows, kH >> 1u, out_x_pack);
+        else             sme2::pack_rows_u16(out_x16, rows, kH, out_x_pack);
     }
 }
 
@@ -487,9 +505,12 @@ void bias_silu_h32(const float* __restrict u_raw, float* __restrict out_x, uint1
 // recurrent states (<= 8 KB) hot on L1 stack so r = t*S + s streams monotonically through L1/L2 cache.
 void mingru_fwd_scan_h32(float* __restrict gates, const float* __restrict x_in, const float* __restrict h0,
                          const float* __restrict dones, const float* __restrict b_blk, float* __restrict mg_out,
-                         float* __restrict x_out, uint16_t* __restrict x_out16, uint32_t T, uint32_t S, bool bf16) {
+                         float* __restrict x_out, uint16_t* __restrict x_out16, uint16_t* __restrict x_out_pack,
+                         uint32_t T, uint32_t S, bool bf16) {
     const float32x4_t one  = vdupq_n_f32(1.0f);
     const float32x4_t zero = vdupq_n_f32(0.0f);
+    const uint32_t    R    = T * S;
+    const bool inline_pack = (x_out16 != nullptr) && (x_out_pack != nullptr) && ((R & 3u) == 0u);
     float32x4_t bz[8], bh[8], bg[8];
     for (uint32_t q = 0; q < 8u; ++q) {
         bz[q] = vld1q_f32(b_blk + q * 4u);
@@ -531,16 +552,26 @@ void mingru_fwd_scan_h32(float* __restrict gates, const float* __restrict x_in, 
                 vst1q_f32(x_out + r32 + c, x_new);
                 if (x_out16 != nullptr) store_act4_u16(x_out16 + r32 + c, x_raw, bf16);
             }
+            if (inline_pack && ((r & 3u) == 3u)) {
+                sme2::pack4_stage_u32(reinterpret_cast<const uint32_t*>(x_out16 + static_cast<size_t>(r - 3u) * kH),
+                                      r - 3u, kH >> 1u, x_out_pack);
+            }
         }
+    }
+    if (x_out16 != nullptr && x_out_pack != nullptr) {
+        if (inline_pack) sme2::zero_pack_tail_u32(R, kH >> 1u, x_out_pack);
+        else             sme2::pack_rows_u16(x_out16, R, kH, x_out_pack);
     }
 }
 
 // Transcendental-free linear-streaming MinGRU + highway backward scan; keeps dh_carry[S][32] (<= 8 KB) in L1 stack.
 void mingru_bwd_scan_h32(const float* __restrict dy_in, const float* __restrict x_in, const float* __restrict mg_out,
                          const float* __restrict gates, const float* __restrict h0, const float* __restrict dones,
-                         float* __restrict d_gates, uint16_t* __restrict d_gates16, float* __restrict d_skip,
-                         float* __restrict dbb, uint32_t T, uint32_t S, bool bf16) {
+                         float* __restrict d_gates, uint16_t* __restrict d_gates16, uint16_t* __restrict d_gates_pack,
+                         float* __restrict d_skip, float* __restrict dbb, uint32_t T, uint32_t S, bool bf16) {
     const float32x4_t one = vdupq_n_f32(1.0f);
+    const uint32_t    R   = T * S;
+    const bool inline_pack = (d_gates16 != nullptr) && (d_gates_pack != nullptr) && ((R & 3u) == 0u);
     float32x4_t bz_acc[8], bh_acc[8], bg_acc[8];
     for (uint32_t q = 0; q < 8u; ++q) {
         bz_acc[q] = vld1q_f32(dbb + q * 4u);
@@ -552,7 +583,8 @@ void mingru_bwd_scan_h32(const float* __restrict dy_in, const float* __restrict 
 
     for (int ti = static_cast<int>(T) - 1; ti >= 0; --ti) {
         const uint32_t t = static_cast<uint32_t>(ti);
-        for (uint32_t s = 0; s < S; ++s) {
+        for (int si = static_cast<int>(S) - 1; si >= 0; --si) {
+            const uint32_t    s    = static_cast<uint32_t>(si);
             const uint32_t    r    = t * S + s;
             const size_t      r32  = static_cast<size_t>(r) * kH;
             const size_t      r96  = static_cast<size_t>(r) * kH3;
@@ -595,7 +627,15 @@ void mingru_bwd_scan_h32(const float* __restrict dy_in, const float* __restrict 
                     vst1q_f32(d_gates + r96 + 2u * kH + c, round_act4(dgl, bf16));
                 }
             }
+            if (inline_pack && ((r & 3u) == 0u)) {
+                sme2::pack4_stage_u32(reinterpret_cast<const uint32_t*>(d_gates16 + static_cast<size_t>(r) * kH3),
+                                      r, kH3 >> 1u, d_gates_pack);
+            }
         }
+    }
+    if (d_gates16 != nullptr && d_gates_pack != nullptr) {
+        if (inline_pack) sme2::zero_pack_tail_u32(R, kH3 >> 1u, d_gates_pack);
+        else             sme2::pack_rows_u16(d_gates16, R, kH3, d_gates_pack);
     }
 
     for (uint32_t q = 0; q < 8u; ++q) {
@@ -835,6 +875,99 @@ void loss_discrete(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32
     ts.met[4] += vaddvq_f32(clip_sum);
 }
 
+// Fused inline NEON heads forward + bias (HT[O1, R4] = Wh[O1, 32] @ x_top[R, 32]^T + bh[O1]) for O1 <= 9.
+// Eliminates cblas_sgemm dispatch overhead + add_head_bias second pass on small head matrices.
+void heads_fwd_bias_h32_neon(const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
+    const uint32_t O1    = k.O1;
+    const float*   x_top = ts.LayerIn[k.L].data();
+    const float*   Wh    = k.Wh.data();
+    float*         HT    = ts.HT.data();
+
+    uint32_t r0 = 0;
+    for (; r0 + 4u <= R; r0 += 4u) {
+        float32x4_t x0[8], x1[8], x2[8], x3[8];
+        for (uint32_t q = 0; q < 8u; ++q) {
+            x0[q] = vld1q_f32(x_top + static_cast<size_t>(r0 + 0u) * kH + q * 4u);
+            x1[q] = vld1q_f32(x_top + static_cast<size_t>(r0 + 1u) * kH + q * 4u);
+            x2[q] = vld1q_f32(x_top + static_cast<size_t>(r0 + 2u) * kH + q * 4u);
+            x3[q] = vld1q_f32(x_top + static_cast<size_t>(r0 + 3u) * kH + q * 4u);
+        }
+        for (uint32_t a = 0; a < O1; ++a) {
+            const float* wa = Wh + static_cast<size_t>(a) * kH;
+            float32x4_t acc0 = vdupq_n_f32(0.0f);
+            float32x4_t acc1 = vdupq_n_f32(0.0f);
+            float32x4_t acc2 = vdupq_n_f32(0.0f);
+            float32x4_t acc3 = vdupq_n_f32(0.0f);
+            for (uint32_t q = 0; q < 8u; ++q) {
+                const float32x4_t wq = vld1q_f32(wa + q * 4u);
+                acc0 = vfmaq_f32(acc0, x0[q], wq);
+                acc1 = vfmaq_f32(acc1, x1[q], wq);
+                acc2 = vfmaq_f32(acc2, x2[q], wq);
+                acc3 = vfmaq_f32(acc3, x3[q], wq);
+            }
+            const float32x4_t p01  = vpaddq_f32(acc0, acc1);
+            const float32x4_t p23  = vpaddq_f32(acc2, acc3);
+            const float32x4_t dots = vpaddq_f32(p01, p23);
+            vst1q_f32(HT + static_cast<size_t>(a) * R4 + r0, vaddq_f32(dots, vdupq_n_f32(k.bh[a])));
+        }
+    }
+    for (uint32_t a = 0; a < O1; ++a) {
+        const float* wa = Wh + static_cast<size_t>(a) * kH;
+        float*       ha = HT + static_cast<size_t>(a) * R4;
+        for (uint32_t r = r0; r < R; ++r) {
+            const float* xr = x_top + static_cast<size_t>(r) * kH;
+            float32x4_t acc = vdupq_n_f32(0.0f);
+            for (uint32_t q = 0; q < 8u; ++q) acc = vfmaq_f32(acc, vld1q_f32(xr + q * 4u), vld1q_f32(wa + q * 4u));
+            ha[r] = vaddvq_f32(acc) + k.bh[a];
+        }
+        for (uint32_t r = R; r < R4; ++r) ha[r] = 0.0f;
+    }
+}
+
+// Fused register-resident NEON heads backward (dWh += dHT @ x_top, dbh += sum(dHT), dCur = dHT^T @ Wh) for O1 <= 9.
+// Processes 8 channels (2 NEON vectors) per L1D slice so dwh[O1][2] stays 100% in V-registers with zero spills.
+void heads_bwd_all_h32_neon(const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
+    const uint32_t O1    = k.O1;
+    const float*   x_top = ts.LayerIn[k.L].data();
+    const float*   dHT   = ts.dHT.data();
+    const float*   Wh    = k.Wh.data();
+    float*         dWh   = ts.dWh.data();
+    float*         dCur  = ts.dCur.data();
+
+    double db_acc[9] = {};
+    for (uint32_t q0 = 0; q0 < 8u; q0 += 2u) {
+        const uint32_t c0 = q0 * 4u;
+        float32x4_t dwh0[9], dwh1[9], w0[9], w1[9];
+        for (uint32_t a = 0; a < O1; ++a) {
+            dwh0[a] = vld1q_f32(dWh + static_cast<size_t>(a) * kH + c0 + 0u);
+            dwh1[a] = vld1q_f32(dWh + static_cast<size_t>(a) * kH + c0 + 4u);
+            w0[a]   = vld1q_f32(Wh  + static_cast<size_t>(a) * kH + c0 + 0u);
+            w1[a]   = vld1q_f32(Wh  + static_cast<size_t>(a) * kH + c0 + 4u);
+        }
+        for (uint32_t r = 0; r < R; ++r) {
+            const float32x4_t x0 = vld1q_f32(x_top + static_cast<size_t>(r) * kH + c0 + 0u);
+            const float32x4_t x1 = vld1q_f32(x_top + static_cast<size_t>(r) * kH + c0 + 4u);
+            float32x4_t dc0 = vdupq_n_f32(0.0f);
+            float32x4_t dc1 = vdupq_n_f32(0.0f);
+            for (uint32_t a = 0; a < O1; ++a) {
+                const float dl = dHT[static_cast<size_t>(a) * R4 + r];
+                if (q0 == 0u) db_acc[a] += static_cast<double>(dl);
+                dwh0[a] = vfmaq_n_f32(dwh0[a], x0, dl);
+                dwh1[a] = vfmaq_n_f32(dwh1[a], x1, dl);
+                dc0     = vfmaq_n_f32(dc0, w0[a], dl);
+                dc1     = vfmaq_n_f32(dc1, w1[a], dl);
+            }
+            vst1q_f32(dCur + static_cast<size_t>(r) * kH + c0 + 0u, dc0);
+            vst1q_f32(dCur + static_cast<size_t>(r) * kH + c0 + 4u, dc1);
+        }
+        for (uint32_t a = 0; a < O1; ++a) {
+            vst1q_f32(dWh + static_cast<size_t>(a) * kH + c0 + 0u, dwh0[a]);
+            vst1q_f32(dWh + static_cast<size_t>(a) * kH + c0 + 4u, dwh1[a]);
+        }
+    }
+    for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += static_cast<float>(db_acc[a]);
+}
+
 void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32_t s0, uint32_t S) {
     const uint32_t T  = j.T;
     const uint32_t K  = k.K;
@@ -845,7 +978,7 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
 
     gather_sequences(j, k, ts, s0, S);
 
-    // 1. Encoder + MinGRU + Heads Forward (Native Apple M4 SME2 FP16/BF16 FMOPA/BFMOPA + 8-NEON-register scans)
+    // 1. Encoder + MinGRU + Heads Forward (Native Apple M4 SME2 FP16/BF16 FMOPA/BFMOPA + fused NEON scan-pack)
     auto sme_nt = [&](uint32_t M, uint32_t N, uint32_t Kd, const uint16_t* Ap, const uint16_t* Bp, bool acc, float* C) {
         if (k.bf16) sme2::gemm_nt_packed_bf16(M, N, Kd, Ap, Bp, acc, C);
         else        sme2::gemm_nt_packed_f16(M, N, Kd, Ap, Bp, acc, C);
@@ -856,28 +989,32 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
     };
 
     if (k.use_sme2) {
-        sme2::pack_rows_u16(ts.X16.data(), R, K, ts.Apack.data());
         sme_nt(R, kH, K, ts.Apack.data(), k.We_pack.data(), false, ts.EncU.data());
         bias_silu_h32(ts.EncU.data(), ts.LayerIn[0].data(), (L > 0u) ? ts.LayerIn16[0].data() : nullptr,
-                      ts.EncDSiLU.data(), k.be.data(), R, k.bf16);
+                      (L > 0u) ? ts.Apack.data() : nullptr, ts.EncDSiLU.data(), k.be.data(), R, k.bf16);
         for (uint32_t l = 0; l < L; ++l) {
-            sme2::pack_rows_u16(ts.LayerIn16[l].data(), R, kH, ts.Apack.data());
             sme_nt(R, kH3, kH, ts.Apack.data(), k.Wb_pack[l].data(), false, ts.Gates[l].data());
-            uint16_t* next_x16 = (l + 1u < L) ? ts.LayerIn16[l + 1u].data() : nullptr;
+            uint16_t* next_x16   = (l + 1u < L) ? ts.LayerIn16[l + 1u].data() : nullptr;
+            uint16_t* next_xpack = (l + 1u < L) ? ts.Apack.data()             : nullptr;
             mingru_fwd_scan_h32(ts.Gates[l].data(), ts.LayerIn[l].data(), ts.H0[l].data(), ts.dones.data(),
-                                k.bb[l].data(), ts.MgOut[l].data(), ts.LayerIn[l + 1u].data(), next_x16, T, S, k.bf16);
+                                k.bb[l].data(), ts.MgOut[l].data(), ts.LayerIn[l + 1u].data(),
+                                next_x16, next_xpack, T, S, k.bf16);
         }
     } else {
         gemm(false, true, R, kH, K, ts.X.data(), K, k.We.data(), K, 0.0f, ts.EncU.data(), kH);
-        bias_silu_h32(ts.EncU.data(), ts.LayerIn[0].data(), nullptr, ts.EncDSiLU.data(), k.be.data(), R, k.bf16);
+        bias_silu_h32(ts.EncU.data(), ts.LayerIn[0].data(), nullptr, nullptr, ts.EncDSiLU.data(), k.be.data(), R, k.bf16);
         for (uint32_t l = 0; l < L; ++l) {
             gemm(false, true, R, kH3, kH, ts.LayerIn[l].data(), kH, k.Wb[l].data(), kH, 0.0f, ts.Gates[l].data(), kH3);
             mingru_fwd_scan_h32(ts.Gates[l].data(), ts.LayerIn[l].data(), ts.H0[l].data(), ts.dones.data(),
-                                k.bb[l].data(), ts.MgOut[l].data(), ts.LayerIn[l + 1u].data(), nullptr, T, S, k.bf16);
+                                k.bb[l].data(), ts.MgOut[l].data(), ts.LayerIn[l + 1u].data(), nullptr, nullptr, T, S, k.bf16);
         }
     }
-    gemm(false, true, O1, R, kH, k.Wh.data(), kH, ts.LayerIn[L].data(), kH, 0.0f, ts.HT.data(), R4);
-    add_head_bias(k, ts, R, R4);
+    if (O1 <= 9u) {
+        heads_fwd_bias_h32_neon(k, ts, R, R4);
+    } else {
+        gemm(false, true, O1, R, kH, k.Wh.data(), kH, ts.LayerIn[L].data(), kH, 0.0f, ts.HT.data(), R4);
+        add_head_bias(k, ts, R, R4);
+    }
 
     // 2. Inline per-sequence GAE (--gae-recompute) + 4-wide NEON PPO policy & value loss
     if (k.hl_gauss && j.gae_recompute != 0u) compute_hl_gauss_values(k, ts, R, R4);
@@ -887,18 +1024,21 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
     loss_discrete(j, k, ts, R, R4);
 
     // 3. Heads + Transcendental-Free MinGRU + Encoder Backward
-    gemm(false, false, O1, kH, R, ts.dHT.data(), R4, ts.LayerIn[L].data(), kH, 1.0f, ts.dWh.data(), kH);
-    for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(ts.dHT.data() + static_cast<size_t>(a) * R4, R);
-    gemm(true, false, R, kH, O1, ts.dHT.data(), R4, k.Wh.data(), kH, 0.0f, ts.dCur.data(), kH);
+    if (O1 <= 9u) {
+        heads_bwd_all_h32_neon(k, ts, R, R4);
+    } else {
+        gemm(false, false, O1, kH, R, ts.dHT.data(), R4, ts.LayerIn[L].data(), kH, 1.0f, ts.dWh.data(), kH);
+        for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(ts.dHT.data() + static_cast<size_t>(a) * R4, R);
+        gemm(true, false, R, kH, O1, ts.dHT.data(), R4, k.Wh.data(), kH, 0.0f, ts.dCur.data(), kH);
+    }
 
     if (k.use_sme2) {
         for (int li = static_cast<int>(L) - 1; li >= 0; --li) {
             const uint32_t l = static_cast<uint32_t>(li);
             mingru_bwd_scan_h32(ts.dCur.data(), ts.LayerIn[l].data(), ts.MgOut[l].data(), ts.Gates[l].data(),
-                                ts.H0[l].data(), ts.dones.data(), nullptr, ts.dGates16.data(), ts.dSkip.data(),
-                                ts.dbb[l].data(), T, S, k.bf16);
+                                ts.H0[l].data(), ts.dones.data(), nullptr, ts.dGates16.data(), ts.Apack.data(),
+                                ts.dSkip.data(), ts.dbb[l].data(), T, S, k.bf16);
             sme_tn_acc(R, kH3, kH, ts.dGates16.data(), ts.LayerIn16[l].data(), ts.dWb[l].data());
-            sme2::pack_rows_u16(ts.dGates16.data(), R, kH3, ts.Apack.data());
             sme_nt(R, kH, kH3, ts.Apack.data(), k.Wbt_pack[l].data(), true, ts.dSkip.data());
             std::swap(ts.dCur, ts.dSkip);
         }
@@ -908,7 +1048,7 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
         for (int li = static_cast<int>(L) - 1; li >= 0; --li) {
             const uint32_t l = static_cast<uint32_t>(li);
             mingru_bwd_scan_h32(ts.dCur.data(), ts.LayerIn[l].data(), ts.MgOut[l].data(), ts.Gates[l].data(),
-                                ts.H0[l].data(), ts.dones.data(), ts.dGates.data(), nullptr, ts.dSkip.data(),
+                                ts.H0[l].data(), ts.dones.data(), ts.dGates.data(), nullptr, nullptr, ts.dSkip.data(),
                                 ts.dbb[l].data(), T, S, k.bf16);
             gemm(true, false, kH3, kH, R, ts.dGates.data(), kH3, ts.LayerIn[l].data(), kH, 1.0f, ts.dWb[l].data(), kH);
             gemm(false, false, R, kH, kH3, ts.dGates.data(), kH3, k.Wb[l].data(), kH, 1.0f, ts.dSkip.data(), kH);

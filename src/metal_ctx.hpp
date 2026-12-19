@@ -845,7 +845,7 @@ struct MetalCtx {
                                        "mingru_bwd_reduce_all", "mingru_heads_ppo_loss_bwd_h32_f16",
                                        "mingru_heads_ppo_finalize", "mingru_heads_ppo_loss_bwd_hl_h32_f16",
                                        "mingru_heads_ppo_finalize_hl", "sgm_32x128_dw_db_f16",
-                                       "cpu_mingru_grad_add"};
+                                       "cpu_mingru_grad_add", "cpu_mingru_grad_add_and_norm"};
         const char* bf16_kernels[] = {"cast_f32_to_bf16", "adamw_fused_clip_step_bf16",
                                       "mingru_fused_rollout_sample_h32_bf16", "mingru_fast_train_fwd_h32_bf16",
                                       "mingru_fast_train_bwd_layer_h32_bf16", "mingru_flash_bwd_all_h32_bf16",
@@ -1897,6 +1897,23 @@ struct PufferNet {
         uint32_t      envs        = 0;
     };
     ObsSource fused_obs_source;
+
+    struct GaeSource {
+        id<MTLBuffer> rewards        = nil;
+        size_t        rewards_offset = 0;
+        id<MTLBuffer> adv            = nil;
+        size_t        adv_offset     = 0;
+        id<MTLBuffer> ret            = nil;
+        size_t        ret_offset     = 0;
+        id<MTLBuffer> perm           = nil;
+        size_t        perm_offset    = 0;
+        uint32_t      src_envs       = 0;
+        bool          contiguous     = false;
+        bool          clamp_rewards  = false;
+        float         gamma          = 0.99f;
+        float         gae_lambda     = 0.95f;
+    };
+    GaeSource fused_gae_source;
 
     // --fused-train-bwd: each MinGRU + highway layer's backward pass as one dispatch (shaders/fused.metal).
     bool fused_train_bwd = false;

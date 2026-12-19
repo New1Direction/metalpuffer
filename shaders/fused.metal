@@ -1004,6 +1004,9 @@ kernel void mingru_fast_train_fwd_h32_f16(
     device const half*            obs_src     [[buffer(5)]],
     device const uint*            perm        [[buffer(6)]],
     device float*                 values      [[buffer(7)]],
+    device const float*           rewards     [[buffer(8)]],
+    device float*                 adv_out     [[buffer(9)]],
+    device float*                 ret_out     [[buffer(10)]],
     uint tgid [[threadgroup_position_in_grid]],
     uint sgid [[simdgroup_index_in_threadgroup]],
     uint lid  [[thread_index_in_threadgroup]],
@@ -1224,9 +1227,9 @@ kernel void mingru_fast_train_fwd_h32_f16(
     if (fp.do_critic != 0u) {
         device const half*  W_crt = weights_f16 + fp.w_crt_off;
         device const float* b_crt = weights_f32 + fp.b_crt_off;
+        float v_out = 0.0f;
         if (fp.hl_gauss != 0u) {
-            const float v_hl = fz_hl_gauss_eval_sX(sX, W_crt, b_crt, sgid, fr_c);
-            if (live && fr_c == 0u) values[gr] = v_hl;
+            v_out = fz_hl_gauss_eval_sX(sX, W_crt, b_crt, sgid, fr_c);
         } else {
             float v = 0.0f;
             #pragma unroll
@@ -1236,7 +1239,37 @@ kernel void mingru_fast_train_fwd_h32_f16(
             }
             v += simd_shuffle_xor(v, 1u);
             v += simd_shuffle_xor(v, 8u);
-            if (live && fr_c == 0u) values[gr] = v + b_crt[0];
+            v_out = v + b_crt[0];
+        }
+        if (fr_c == 0u) {
+            if (live) values[gr] = v_out;
+            if (fp.do_gae != 0u) ((threadgroup float*)sW)[row] = v_out;
+        }
+        if (fp.do_gae != 0u) {
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (lid < spt) {
+                const uint mb = b0 + lid;
+                if (mb < MB) {
+                    threadgroup const float* sVal = (threadgroup const float*)sW + lid * T;
+                    const uint src_b = (fp.gae_contiguous != 0u) ? mb : perm[mb];
+                    const uint last  = (T - 1u) * MB + mb;
+                    adv_out[last] = 0.0f;
+                    ret_out[last] = sVal[T - 1u];
+                    float gae = 0.0f;
+                    for (int ti = (int)T - 2; ti >= 0; --ti) {
+                        const uint  ut           = (uint)ti;
+                        const uint  idx          = ut * MB + mb;
+                        const uint  src          = ut * fp.src_envs + src_b;
+                        const float rw           = (fp.clamp_rewards != 0u) ? clamp(rewards[src], -1.0f, 1.0f) : rewards[src];
+                        const float next_nonterm = 1.0f - dones[idx + MB];
+                        const float val          = sVal[ut];
+                        const float delta        = rw + fp.gamma * sVal[ut + 1u] * next_nonterm - val;
+                        gae          = delta + fp.gamma * fp.gae_lambda * next_nonterm * gae;
+                        adv_out[idx] = gae;
+                        ret_out[idx] = gae + val;
+                    }
+                }
+            }
         }
     }
 }
@@ -2682,5 +2715,45 @@ kernel void cpu_mingru_grad_add(
         metrics->ent_loss  += cpu_row[m + 2u] * p.inv_n;
         metrics->approx_kl += cpu_row[m + 3u] * p.inv_n;
         metrics->clipfrac  += cpu_row[m + 4u] * p.inv_n;
+    }
+}
+
+// Fuses cpu_mingru_grad_add + grad_norm_sq_p1 into ONE single pass over grads_arena (128 TGs x 256 threads).
+kernel void cpu_mingru_grad_add_and_norm(
+    device float*              grads        [[buffer(0)]],
+    device const float*        cpu_row      [[buffer(1)]],
+    device PpoMetricsBuf*      metrics      [[buffer(2)]],
+    device float*              partial_norm [[buffer(3)]],
+    constant CpuGradAddParams& p            [[buffer(4)]],
+    uint gid        [[threadgroup_position_in_grid]],
+    uint sgid       [[simdgroup_index_in_threadgroup]],
+    uint lid        [[thread_position_in_threadgroup]],
+    uint lane       [[thread_index_in_simdgroup]],
+    uint num_groups [[threadgroups_per_grid]],
+    uint tg_size    [[threads_per_threadgroup]]
+) {
+    threadgroup float s_sg[8];
+    float sq_acc = 0.0f;
+    const uint stride = num_groups * tg_size;
+    for (uint i = gid * tg_size + lid; i < p.padded_params; i += stride) {
+        const float g = grads[i] + cpu_row[i] * p.inv_n;
+        grads[i] = g;
+        sq_acc  += g * g;
+    }
+    if (gid == 0u && lid == 0u) {
+        const uint m = p.padded_params;
+        metrics->pg_loss   += cpu_row[m + 0u] * p.inv_n;
+        metrics->vf_loss   += cpu_row[m + 1u] * p.inv_n;
+        metrics->ent_loss  += cpu_row[m + 2u] * p.inv_n;
+        metrics->approx_kl += cpu_row[m + 3u] * p.inv_n;
+        metrics->clipfrac  += cpu_row[m + 4u] * p.inv_n;
+    }
+    const float sg_sq = simd_sum(sq_acc);
+    if (lane == 0u) s_sg[sgid] = sg_sq;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sgid == 0u) {
+        const float v   = (lane < (tg_size >> 5u)) ? s_sg[lane] : 0.0f;
+        const float tot = simd_sum(v);
+        if (lane == 0u) partial_norm[gid] = tot;
     }
 }

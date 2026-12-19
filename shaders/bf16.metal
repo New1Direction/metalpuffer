@@ -445,6 +445,9 @@ kernel void mingru_fast_train_fwd_h32_bf16(
     device const half*          obs_src      [[buffer(5)]],
     device const uint32_t*      perm         [[buffer(6)]],
     device float*               values       [[buffer(7)]],
+    device const float*         rewards      [[buffer(8)]],
+    device float*               adv_out      [[buffer(9)]],
+    device float*               ret_out      [[buffer(10)]],
     uint tgid [[threadgroup_position_in_grid]],
     uint sgid [[simdgroup_index_in_threadgroup]],
     uint lid  [[thread_index_in_threadgroup]],
@@ -670,7 +673,37 @@ kernel void mingru_fast_train_fwd_h32_bf16(
         }
         v += simd_shuffle_xor(v, 1u);
         v += simd_shuffle_xor(v, 8u);
-        if (live && fr_c == 0u) values[gr] = v + b_crt[0];
+        const float v_out = v + b_crt[0];
+        if (fr_c == 0u) {
+            if (live) values[gr] = v_out;
+            if (fp.do_gae != 0u) ((threadgroup float*)sW)[row] = v_out;
+        }
+        if (fp.do_gae != 0u) {
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (lid < spt) {
+                const uint mb = b0 + lid;
+                if (mb < MB) {
+                    threadgroup const float* sVal = (threadgroup const float*)sW + lid * T;
+                    const uint src_b = (fp.gae_contiguous != 0u) ? mb : perm[mb];
+                    const uint last  = (T - 1u) * MB + mb;
+                    adv_out[last] = 0.0f;
+                    ret_out[last] = sVal[T - 1u];
+                    float gae = 0.0f;
+                    for (int ti = (int)T - 2; ti >= 0; --ti) {
+                        const uint  ut           = (uint)ti;
+                        const uint  idx          = ut * MB + mb;
+                        const uint  src          = ut * fp.src_envs + src_b;
+                        const float rw           = (fp.clamp_rewards != 0u) ? clamp(rewards[src], -1.0f, 1.0f) : rewards[src];
+                        const float next_nonterm = 1.0f - dones[idx + MB];
+                        const float val          = sVal[ut];
+                        const float delta        = rw + fp.gamma * sVal[ut + 1u] * next_nonterm - val;
+                        gae          = delta + fp.gamma * fp.gae_lambda * next_nonterm * gae;
+                        adv_out[idx] = gae;
+                        ret_out[idx] = gae + val;
+                    }
+                }
+            }
+        }
     }
 }
 

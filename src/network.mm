@@ -2165,18 +2165,31 @@ void PufferNet::encode_fast_train_fwd(id<MTLComputeCommandEncoder> enc, const Te
         fp.h0_off[l]    = h0_base + l * cur_MB * hidden_size;
     }
     const ObsSource& src    = fused_obs_source;
+    const GaeSource& gsrc   = fused_gae_source;
     const bool       gather = src.obs != nil;
-    fp.gather   = gather ? 1u : 0u;
-    fp.src_envs = src.envs;
+    const bool       do_gae = (gsrc.rewards != nil) && do_critic;
+    fp.gather         = gather ? 1u : 0u;
+    fp.src_envs       = gather ? src.envs : (do_gae ? gsrc.src_envs : 0u);
+    fp.do_gae         = do_gae ? 1u : 0u;
+    fp.gae_contiguous = gsrc.contiguous ? 1u : 0u;
+    fp.clamp_rewards  = gsrc.clamp_rewards ? 1u : 0u;
+    fp.gamma          = gsrc.gamma;
+    fp.gae_lambda     = gsrc.gae_lambda;
+    const bool need_perm    = gather || (do_gae && !gsrc.contiguous);
+    id<MTLBuffer> perm_buf  = gather ? src.perm        : (need_perm ? gsrc.perm        : t_obs.buf);
+    const size_t  perm_off  = gather ? src.perm_offset : (need_perm ? gsrc.perm_offset : 0);
     const uint32_t seqs_per_group = 64u / train_T;
     [enc setBuffer:t_obs.buf             offset:0                     atIndex:0];
     [enc setBuffer:weights_f16_arena.buf offset:0                     atIndex:1];
     [enc setBuffer:weights_arena.buf     offset:0                     atIndex:2];
     [enc setBuffer:mb_dones.buf          offset:mb_dones.offset_bytes atIndex:3];
     [enc setBytes:&fp length:sizeof(fp) atIndex:4];
-    [enc setBuffer:(gather ? src.obs : t_obs.buf)  offset:(gather ? src.obs_offset : 0)  atIndex:5];
-    [enc setBuffer:(gather ? src.perm : t_obs.buf) offset:(gather ? src.perm_offset : 0) atIndex:6];
+    [enc setBuffer:(gather ? src.obs : t_obs.buf) offset:(gather ? src.obs_offset : 0) atIndex:5];
+    [enc setBuffer:perm_buf              offset:perm_off              atIndex:6];
     [enc setBuffer:t_values.buf          offset:t_values.offset_bytes atIndex:7];
+    [enc setBuffer:(do_gae ? gsrc.rewards : t_values.buf) offset:(do_gae ? gsrc.rewards_offset : t_values.offset_bytes) atIndex:8];
+    [enc setBuffer:(do_gae ? gsrc.adv     : t_values.buf) offset:(do_gae ? gsrc.adv_offset     : t_values.offset_bytes) atIndex:9];
+    [enc setBuffer:(do_gae ? gsrc.ret     : t_values.buf) offset:(do_gae ? gsrc.ret_offset     : t_values.offset_bytes) atIndex:10];
     dispatch_groups(enc, pso_mingru_fast_fwd, (cur_MB + seqs_per_group - 1u) / seqs_per_group, 256u);
     ++fused_dispatches;
 }
