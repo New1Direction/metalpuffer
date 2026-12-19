@@ -1258,6 +1258,83 @@ bool test_flash_rollout_spec(const MetalCtx& ctx) {
             boot_err = std::max(boot_err, std::fabs(static_cast<double>(boot_g.host_ptr[b]) - boot_s.host_ptr[b]));
             if (std::memcmp(&rg[b], &rs_p[b], sizeof(Pcg32)) != 0) ++diff_rng;
         }
+
+        // Also check joint dual-policy self-play rollout (Learner + external-weights Opponent in 1 dispatch)
+        PufferNet opp_src, opp_ext;
+        opp_src.init(ctx, obs_dim, H, L, ActionSpec::discrete(O), B, 0u, 0u, 3032ULL, true, false, ConvSpec{}, false,
+                     0u, ARCH_MLP, false);
+        opp_ext.init(ctx, obs_dim, H, L, ActionSpec::discrete(O), B, 0u, 0u, 3033ULL, true, false, ConvSpec{}, false,
+                     0u, ARCH_MLP, false);
+        for (uint32_t a = 0; a < O; ++a) opp_src.b_actor.host_ptr[a] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.5f;
+        opp_src.sync_weights_to_fp16(ctx);
+        opp_ext.bind_external_weights(opp_src.weights_f16_arena.buf, 0u, opp_src.weights_arena.buf, 0u,
+                                      opp_src.obs_rms_arena.buf, opp_src.rms_mean.offset_bytes,
+                                      opp_src.rms_inv_std.offset_bytes, false);
+
+        RolloutSpec ds{};
+        ds.obs_dim_pad     = net_spc.obs_dim_pad;
+        ds.num_layers      = L;
+        ds.actor_out_dim   = O;
+        ds.use_action_mask = masked;
+        ds.disc_1br_8      = true;
+        net_spc.pso_mlp_dual_h64_spec = rollout_mlp_dual_h64_specialized(ctx, ds);
+
+        Arena dio;
+        Tensor d_obs, d_mask, dr_ref, dr_dual, da_ref, da_dual, dl_ref, dl_dual, dv_ref, dv_dual;
+        dio.reg(d_obs,   {2u * B, net_gen.obs_dim_pad}, sizeof(half_t));
+        dio.reg_bytes(d_mask,  static_cast<size_t>(2u * B) * (masked ? O : 1u));
+        dio.reg_bytes(dr_ref,  static_cast<size_t>(2u * B) * sizeof(Pcg32));
+        dio.reg_bytes(dr_dual, static_cast<size_t>(2u * B) * sizeof(Pcg32));
+        dio.reg(da_ref,  {2u * B});
+        dio.reg(da_dual, {2u * B});
+        dio.reg(dl_ref,  {2u * B});
+        dio.reg(dl_dual, {2u * B});
+        dio.reg(dv_ref,  {2u * B});
+        dio.reg(dv_dual, {2u * B});
+        dio.finalize(ctx.device, "flash_dual_rollout_spec");
+
+        half_t* dop = d_obs.ptr<half_t>();
+        for (size_t i = 0; i < static_cast<size_t>(2u * B) * net_gen.obs_dim_pad; ++i) {
+            dop[i] = static_cast<half_t>(pcg32_uniform(&rng) * 2.0f - 1.0f);
+        }
+        uint8_t* dmp = static_cast<uint8_t*>(d_mask.raw_ptr);
+        for (size_t i = 0; i < static_cast<size_t>(2u * B) * (masked ? O : 1u); ++i) {
+            dmp[i] = (!masked || pcg32_uniform(&rng) > 0.35f) ? 1u : 0u;
+        }
+        Pcg32* dr0 = dr_ref.ptr<Pcg32>();
+        Pcg32* dr1 = dr_dual.ptr<Pcg32>();
+        for (uint32_t b = 0; b < 2u * B; ++b) {
+            pcg32_seed(&dr0[b], 9000ULL + b, 5ULL * b + 1ULL);
+            dr1[b] = dr0[b];
+        }
+
+        const size_t half_obs_b  = static_cast<size_t>(B) * net_gen.obs_dim_pad * sizeof(half_t);
+        const size_t half_mask_b = static_cast<size_t>(B) * (masked ? O : 1u);
+        run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+            net_spc.encode_rollout_mlp_fused_sample(
+                enc, d_obs.buf, d_obs.offset_bytes, dr_ref.buf, dr_ref.offset_bytes,
+                da_ref.buf, da_ref.offset_bytes, dl_ref.buf, dl_ref.offset_bytes,
+                dv_ref.buf, dv_ref.offset_bytes, d_mask.buf, d_mask.offset_bytes,
+                false, masked, false);
+            opp_ext.encode_rollout_mlp_fused_sample(
+                enc, d_obs.buf, d_obs.offset_bytes + half_obs_b,
+                dr_ref.buf, dr_ref.offset_bytes + static_cast<size_t>(B) * sizeof(Pcg32),
+                da_ref.buf, da_ref.offset_bytes + static_cast<size_t>(B) * sizeof(uint32_t),
+                dl_ref.buf, dl_ref.offset_bytes + static_cast<size_t>(B) * sizeof(float),
+                dv_ref.buf, dv_ref.offset_bytes + static_cast<size_t>(B) * sizeof(float),
+                d_mask.buf, d_mask.offset_bytes + half_mask_b,
+                false, masked, false);
+            net_spc.encode_rollout_mlp_dual_sample(
+                enc, opp_ext, d_obs.buf, d_obs.offset_bytes, dr_dual.buf, dr_dual.offset_bytes,
+                da_dual.buf, da_dual.offset_bytes, dl_dual.buf, dl_dual.offset_bytes,
+                dv_dual.buf, dv_dual.offset_bytes, d_mask.buf, d_mask.offset_bytes, masked);
+        });
+        for (uint32_t b = 0; b < 2u * B; ++b) {
+            if (std::memcmp(&da_ref.host_ptr[b], &da_dual.host_ptr[b], sizeof(float)) != 0) ++diff_act;
+            if (std::memcmp(&dl_ref.host_ptr[b], &dl_dual.host_ptr[b], sizeof(float)) != 0) ++diff_lp;
+            if (std::memcmp(&dv_ref.host_ptr[b], &dv_dual.host_ptr[b], sizeof(float)) != 0) ++diff_val;
+            if (std::memcmp(&dr0[b], &dr1[b], sizeof(Pcg32)) != 0) ++diff_rng;
+        }
     }
     char detail[180];
     std::snprintf(detail, sizeof(detail), "differ (unmasked+masked): act %zu, lp %zu, val %zu, rng %zu, boot err %.2e",

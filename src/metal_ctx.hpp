@@ -905,7 +905,7 @@ struct MetalCtx {
             "policy_rng_init",
             "heads_sample_rollout_f16", "critic_boot_rollout_f16",
             "heads_sample_rollout_f32", "critic_boot_rollout_f32",
-            "sgm_mlp_fused_rollout_h64_f16", "sgm_mlp_fused_rollout_h128_f16",
+            "sgm_mlp_fused_rollout_h64_f16", "sgm_mlp_dual_rollout_h64_f16", "sgm_mlp_fused_rollout_h128_f16",
             "gae_compute",
             "gae_compute_clamped",
             "gae_minibatch",
@@ -1790,6 +1790,8 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_mlp_fused_h64      = nil;
     id<MTLComputePipelineState> pso_mlp_fused_h64_spec = nil;
     id<MTLComputePipelineState> pso_mlp_fused_h64_boot = nil;
+    id<MTLComputePipelineState> pso_mlp_dual_h64       = nil;
+    id<MTLComputePipelineState> pso_mlp_dual_h64_spec  = nil;
     id<MTLComputePipelineState> pso_mlp_fused_h128     = nil;
     id<MTLComputePipelineState> pso_mingru_fused_h32    = nil;
     id<MTLComputePipelineState> pso_mingru_fused_sample = nil;
@@ -1969,6 +1971,18 @@ struct PufferNet {
         bool apply_obs_rms = false,
         bool use_action_mask = false,
         bool deterministic = false
+    ) const;
+
+    void encode_rollout_mlp_dual_sample(
+        id<MTLComputeCommandEncoder> enc,
+        const PufferNet& opp,
+        id<MTLBuffer> obs_buf,  size_t obs_offset,
+        id<MTLBuffer> rng_buf,  size_t rng_offset,
+        id<MTLBuffer> act_buf,  size_t act_offset,
+        id<MTLBuffer> lp_buf,   size_t lp_offset,
+        id<MTLBuffer> val_buf,  size_t val_offset,
+        id<MTLBuffer> mask_buf, size_t mask_offset,
+        bool use_action_mask = false
     ) const;
 
     void encode_rollout_mlp_fused_boot(

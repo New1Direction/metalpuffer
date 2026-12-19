@@ -994,11 +994,13 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         rspec.skip_value      = has_cobs;
         rspec.disc_1br_8      = (act_spec.action_type == ACT_DISCRETE && act_spec.action_branches == 1u && O <= 8u);
         id<MTLComputePipelineState> pso_roll = rollout_mlp_h64_specialized(ctx, rspec);
+        id<MTLComputePipelineState> pso_dual = self_play ? rollout_mlp_dual_h64_specialized(ctx, rspec) : nil;
         rspec.boot_only       = true;
         id<MTLComputePipelineState> pso_boot = rollout_mlp_h64_specialized(ctx, rspec);
         for (uint32_t p = 0; p < num_pols; ++p) {
             nets[p].pso_mlp_fused_h64_spec = pso_roll;
             nets[p].pso_mlp_fused_h64_boot = pso_boot;
+            nets[p].pso_mlp_dual_h64_spec  = pso_dual;
         }
         if (self_play) {
             for (uint32_t k = 0; k < (sp_pipelined ? 2u : 1u); ++k) {
@@ -1335,7 +1337,11 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             // self-play) are dispatched concurrently, with buffer barriers wherever one dispatch reads another's output.
             bool all_fused = net.can_fused_mlp_rollout() && (!self_play || opp_cur->can_fused_mlp_rollout());
             for (uint32_t p = 1; p < num_pols; ++p) all_fused = all_fused && nets[p].can_fused_mlp_rollout();
-            const bool concurrent = !prof_on && all_fused;
+            const uint32_t nslices  = self_play ? 2u : (multi_pol ? num_pols : 1u);
+            const bool     dual_sp  = !prof_on && self_play && all_fused &&
+                                      (net.hidden_size == 64u) && (opp_cur->hidden_size == 64u) &&
+                                      (net.use_symlog == opp_cur->use_symlog);
+            const bool     concurrent = !prof_on && all_fused && (nslices > 1u) && !dual_sp;
             id<MTLComputeCommandEncoder> enc = prof_on ? nil
                 : (concurrent ? [cmd computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]
                               : [cmd computeCommandEncoder]);
@@ -1367,7 +1373,6 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 }
             }
 
-            const uint32_t nslices = self_play ? 2u : (multi_pol ? num_pols : 1u);
             for (uint32_t t = 0; t < T; ++t) {
                 barrier();  // obs(t): from the copies above (t = 0) or the previous env step
                 const size_t tb_f32_off      = static_cast<size_t>(t) * B * sizeof(float);
@@ -1375,7 +1380,18 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 const size_t tb_mask_off     = static_cast<size_t>(t) * step_mask_bytes;
                 const size_t next_tb_f32_off = static_cast<size_t>(t + 1u) * B * sizeof(float);
 
-                for (uint32_t sl_i = 0; sl_i < nslices; ++sl_i) {
+                if (dual_sp) {
+                    net.encode_rollout_mlp_dual_sample(
+                        enc, *opp_cur,
+                        sl.obs.buf,      sl.obs.offset_bytes      + t * step_obs_bytes,
+                        policy_rngs.buf, policy_rngs.offset_bytes,
+                        sl.actions.buf,  sl.actions.offset_bytes  + tb_act_off,
+                        sl.logprobs.buf, sl.logprobs.offset_bytes + tb_f32_off,
+                        sl.values.buf,   sl.values.offset_bytes   + tb_f32_off,
+                        sl.masks.buf,    sl.masks.offset_bytes    + tb_mask_off,
+                        has_mask
+                    );
+                } else for (uint32_t sl_i = 0; sl_i < nslices; ++sl_i) {
                     const PufferNet& pnet = (self_play && sl_i == 1u) ? *opp_cur : nets[sl_i];
                     const uint32_t rows = (nslices > 1u) ? rollout_batch : B;
                     const size_t elem_off = static_cast<size_t>(sl_i) * rollout_batch;

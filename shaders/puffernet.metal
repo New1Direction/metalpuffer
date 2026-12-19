@@ -3811,25 +3811,26 @@ constant uint ROLL_O_FC     [[function_constant(ROLL_FC_O)]];
 constant uint ROLL_FLAGS_FC [[function_constant(ROLL_FC_FLAGS)]];
 constant bool ROLL_SPECIALIZED = is_function_constant_defined(ROLL_K_OBS_FC);
 
-kernel void sgm_mlp_fused_rollout_h64_f16(
-    device const half*           obs          [[buffer(0)]],
-    device const half*           weights_f16  [[buffer(1)]],
-    device const float*          weights_f32  [[buffer(2)]],
-    device const float*          rms_mean     [[buffer(3)]],
-    device const float*          rms_inv_std  [[buffer(4)]],
-    device Pcg32*                rngs         [[buffer(5)]],
-    device void*                 actions      [[buffer(6)]],
-    device float*                logprobs     [[buffer(7)]],
-    device float*                values       [[buffer(8)]],
-    device const uint8_t*        action_masks [[buffer(9)]],
-    constant FusedRolloutParams& fp           [[buffer(10)]],
-    constant SampleParams&       sp           [[buffer(11)]],
-    uint tgid [[threadgroup_position_in_grid]],
-    uint sgid [[simdgroup_index_in_threadgroup]],
-    uint lid  [[thread_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]
+static inline void sgm_mlp_rollout_h64_core(
+    device const half*           obs,
+    device const half*           weights_f16,
+    device const float*          weights_f32,
+    device const float*          rms_mean,
+    device const float*          rms_inv_std,
+    device Pcg32*                rngs,
+    device void*                 actions,
+    device float*                logprobs,
+    device float*                values,
+    device const uint8_t*        action_masks,
+    constant FusedRolloutParams& fp,
+    constant SampleParams&       sp,
+    uint                         tgid,
+    uint                         sgid,
+    uint                         lid,
+    uint                         lane,
+    threadgroup float4*          sBuf4
 ) {
-    uint B = fp.B;
+    uint B  = fp.B;
     uint m0 = tgid * 64u;
     if (m0 >= B) return;
 
@@ -3853,17 +3854,15 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
 
     uint sg_m = sgid >> 1; // 0..3 -> 16 envs each
     uint sg_n = sgid & 1u; // 0..1 -> 32 cols each
-    // This thread's place in an 8x8 accumulator fragment: row fr_r, columns fr_c and fr_c + 1.
     const uint fq   = lane >> 2;
     const uint fr_r = (fq & 4u) + ((lane >> 1) & 3u);
     const uint fr_c = ((fq & 2u) << 1) + ((lane & 1u) << 1);
 
-    // 13,312 B (13.0 KB -> 2 TGs/core on Apple M4):
-    //   sX  = [64, 68] half  (8704 B, bytes 0..8703)   [Encoder aliases sA[64, 36] half (4608 B) here]
-    //   sW  = [64, 36] half  (4608 B, bytes 8704..13311)
-    threadgroup float4 sBuf4[832];
-    threadgroup half*  sX  = (threadgroup half*)sBuf4;
-    threadgroup half*  sW  = (threadgroup half*)(sBuf4 + 544);
+    // 13,312 B (13.0 KB -> 2 TGs/core on Apple M4, bank-conflict-free stride 68 & 36 for 1-cycle SRAM crossbar transpose):
+    //   sX = [64, 68] half (8,704 B, bytes 0..8703)   [Fallback encoder aliases sA[64, 36] half (4,608 B) here]
+    //   sW = [64, 36] half (4,608 B, bytes 8704..13311)
+    threadgroup half* sX = (threadgroup half*)sBuf4;
+    threadgroup half* sW = (threadgroup half*)(sBuf4 + 544);
 
     // 1. Encoder: sX[64, 64] = SiLU(obs[m0..m0+63, :] @ W_enc^T + b_enc)
     {
@@ -3873,24 +3872,43 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
                 acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
 
         device const half* W_enc = weights_f16 + fp.w_enc_off;
+        const bool direct_obs = !use_rms && (m0 + 64u <= B) && ((K & 7u) == 0u);
         for (uint k0 = 0u; k0 < K; k0 += 32u) {
-            for (uint idx = lid; idx < 512u; idx += 256u) {
-                uint r  = idx >> 3;
-                uint c4 = idx & 7u;
-                uint gc = k0 + c4 * 4u;
-                *(threadgroup half4*)(sX + r * 36u + c4 * 4u) =
-                    load_obs4_maybe_rms(obs, rms_mean, rms_inv_std, m0 + r, gc, B, fp.obs_dim, K, use_rms ? 1u : 0u);
-                *(threadgroup half4*)(sW + r * 36u + c4 * 4u) =
-                    (gc < K) ? *(device const half4*)(W_enc + (size_t)r * K + gc) : half4(0.0h);
+            const uint k_end   = min(32u, K - k0);
+            const uint k_vec4  = (k_end + 3u) >> 2;  // compile-time constant when ROLL_SPECIALIZED (4 for K=16 -> 256 loads, not 512!)
+            const uint n_loads = 64u * k_vec4;
+            if (direct_obs) {
+                for (uint idx = lid; idx < n_loads; idx += 256u) {
+                    const uint r  = idx / k_vec4;
+                    const uint c4 = idx % k_vec4;
+                    *(threadgroup half4*)(sW + r * 36u + c4 * 4u) =
+                        *(device const half4*)(W_enc + (size_t)r * K + k0 + c4 * 4u);
+                }
+            } else {
+                for (uint idx = lid; idx < 512u; idx += 256u) {
+                    const uint r  = idx >> 3;
+                    const uint c4 = idx & 7u;
+                    const uint gc = k0 + c4 * 4u;
+                    *(threadgroup half4*)(sX + r * 36u + c4 * 4u) =
+                        load_obs4_maybe_rms(obs, rms_mean, rms_inv_std, m0 + r, gc, B, fp.obs_dim, K, use_rms ? 1u : 0u);
+                    *(threadgroup half4*)(sW + r * 36u + c4 * 4u) =
+                        (gc < K) ? *(device const half4*)(W_enc + (size_t)r * K + gc) : half4(0.0h);
+                }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
 
-            uint k_end = min(32u, K - k0);
             #pragma unroll
             for (uint kk = 0u; kk < k_end; kk += 8u) {
                 simdgroup_half8x8 af[2], bf[4];
-                for (uint i = 0u; i < 2u; ++i) simdgroup_load(af[i], sX + (sg_m * 16u + i * 8u) * 36u + kk, 36u);
-                for (uint j = 0u; j < 4u; ++j) simdgroup_load(bf[j], sW + (sg_n * 32u + j * 8u) * 36u + kk, 36u, 0, true);
+                if (direct_obs) {
+                    for (uint i = 0u; i < 2u; ++i)
+                        simdgroup_load(af[i], obs + (size_t)(m0 + sg_m * 16u + i * 8u) * K + k0 + kk, K);
+                } else {
+                    for (uint i = 0u; i < 2u; ++i)
+                        simdgroup_load(af[i], sX + (sg_m * 16u + i * 8u) * 36u + kk, 36u);
+                }
+                for (uint j = 0u; j < 4u; ++j)
+                    simdgroup_load(bf[j], sW + (sg_n * 32u + j * 8u) * 36u + kk, 36u, 0, true);
                 for (uint i = 0u; i < 2u; ++i)
                     for (uint j = 0u; j < 4u; ++j)
                         simdgroup_multiply_accumulate(acc[i][j], af[i], bf[j], acc[i][j]);
@@ -3899,7 +3917,6 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
         }
 
         device const float* b_enc = weights_f32 + fp.b_enc_off;
-        // The k-loop's last barrier means every read of sX is done: write SiLU(acc + bias) in place.
         for (uint j = 0u; j < 4u; ++j) {
             const uint   c  = sg_n * 32u + j * 8u + fr_c;
             const float2 bv = float2(b_enc[c], b_enc[c + 1u]);
@@ -3911,7 +3928,7 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    // 2. Stacked MLP Layers (L = 0..8): sX stays pinned in SRAM!
+    // 2. Stacked MLP Layers (L = 0..8): sX stays pinned in SRAM with stride-36 1-cycle crossbar transpose on sW!
     for (uint l = 0u; l < L; ++l) {
         simdgroup_float8x8 acc[2][4];
         for (uint i = 0u; i < 2u; ++i)
@@ -3921,8 +3938,8 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
         device const half* W_blk = weights_f16 + fp.w_blk_off[l];
         for (uint k0 = 0u; k0 < 64u; k0 += 32u) {
             for (uint idx = lid; idx < 512u; idx += 256u) {
-                uint r  = idx >> 3;
-                uint c4 = idx & 7u;
+                const uint r  = idx >> 3;
+                const uint c4 = idx & 7u;
                 *(threadgroup half4*)(sW + r * 36u + c4 * 4u) =
                     *(device const half4*)(W_blk + (size_t)r * 64u + k0 + c4 * 4u);
             }
@@ -3941,7 +3958,6 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
         }
 
         device const float* b_blk = weights_f32 + fp.b_blk_off[l];
-        // The k-loop's last barrier means every read of sX is done: write SiLU(acc + bias) in place.
         for (uint j = 0u; j < 4u; ++j) {
             const uint   c  = sg_n * 32u + j * 8u + fr_c;
             const float2 bv = float2(b_blk[c], b_blk[c + 1u]);
@@ -3954,7 +3970,6 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
     }
 
     // 3. Fused Actor + Critic Heads + PCG32 Sample (or Bootstrap) directly out of SRAM sX!
-    // 4 consecutive lanes per env (e = lid >> 2, sub = lid & 3), 16 channels/lane -> 2 shuffle_xors, 0 barriers!
     uint e   = lid >> 2;
     uint sub = lid & 3u;
     uint b   = m0 + e;
@@ -3987,7 +4002,6 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
     device const half* W_act = weights_f16 + fp.w_act_off;
     device const float* b_act = weights_f32 + fp.b_act_off;
     if (disc_fast) {
-        // Zero-stack scalar-register categorical sampler for single-branch discrete O <= 8.
         float lg[8];
         #pragma unroll
         for (uint a = 0u; a < O; ++a) {
@@ -4073,6 +4087,80 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
     if (b < B && sub == 0u) {
         sample_from_head_outputs(head_out, weights_f32 + fp.log_std_off, action_masks,
                                  rngs, actions, logprobs, values, val, b, sp);
+    }
+}
+
+kernel void sgm_mlp_fused_rollout_h64_f16(
+    device const half*           obs          [[buffer(0)]],
+    device const half*           weights_f16  [[buffer(1)]],
+    device const float*          weights_f32  [[buffer(2)]],
+    device const float*          rms_mean     [[buffer(3)]],
+    device const float*          rms_inv_std  [[buffer(4)]],
+    device Pcg32*                rngs         [[buffer(5)]],
+    device void*                 actions      [[buffer(6)]],
+    device float*                logprobs     [[buffer(7)]],
+    device float*                values       [[buffer(8)]],
+    device const uint8_t*        action_masks [[buffer(9)]],
+    constant FusedRolloutParams& fp           [[buffer(10)]],
+    constant SampleParams&       sp           [[buffer(11)]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint sgid [[simdgroup_index_in_threadgroup]],
+    uint lid  [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    threadgroup float4 sBuf4[832];
+    sgm_mlp_rollout_h64_core(obs, weights_f16, weights_f32, rms_mean, rms_inv_std,
+                             rngs, actions, logprobs, values, action_masks,
+                             fp, sp, tgid, sgid, lid, lane, sBuf4);
+}
+
+// Joint Dual-Policy Self-Play MLP Rollout (Learner [0..B_half) + Opponent [B_half..2*B_half) in ONE 13 KB-SRAM dispatch!).
+// Halves rollout kernel launches (32 -> 16), eliminates MTLDispatchTypeConcurrent buffer barriers, and doubles grid waves.
+kernel void sgm_mlp_dual_rollout_h64_f16(
+    device const half*           obs          [[buffer(0)]],
+    device const half*           net_w16      [[buffer(1)]],
+    device const float*          net_w32      [[buffer(2)]],
+    device const float*          net_rms_m    [[buffer(3)]],
+    device const float*          net_rms_i    [[buffer(4)]],
+    device Pcg32*                rngs         [[buffer(5)]],
+    device void*                 actions      [[buffer(6)]],
+    device float*                logprobs     [[buffer(7)]],
+    device float*                values       [[buffer(8)]],
+    device const uint8_t*        action_masks [[buffer(9)]],
+    constant FusedRolloutParams& fp_net       [[buffer(10)]],
+    constant SampleParams&       sp           [[buffer(11)]],
+    device const half*           opp_w16      [[buffer(12)]],
+    device const float*          opp_w32      [[buffer(13)]],
+    device const float*          opp_rms_m    [[buffer(14)]],
+    device const float*          opp_rms_i    [[buffer(15)]],
+    constant FusedRolloutParams& fp_opp       [[buffer(16)]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint sgid [[simdgroup_index_in_threadgroup]],
+    uint lid  [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    threadgroup float4 sBuf4[832];
+    const uint B_half      = fp_net.B;
+    const uint groups_half = (B_half + 63u) / 64u;
+    if (tgid < groups_half) {
+        sgm_mlp_rollout_h64_core(obs, net_w16, net_w32, net_rms_m, net_rms_i,
+                                 rngs, actions, logprobs, values, action_masks,
+                                 fp_net, sp, tgid, sgid, lid, lane, sBuf4);
+    } else {
+        const uint K          = ROLL_SPECIALIZED ? ROLL_K_OBS_FC : fp_opp.obs_dim_pad;
+        const uint O          = ROLL_SPECIALIZED ? ROLL_O_FC     : sp.actor_out_dim;
+        const uint act_stride = max(1u, sp.action_branches);
+        const uint mask_cols  = (sp.use_action_mask != 0u) ? O : 1u;
+        sgm_mlp_rollout_h64_core(
+            obs + (size_t)B_half * K,
+            opp_w16, opp_w32, opp_rms_m, opp_rms_i,
+            rngs + B_half,
+            (device int32_t*)actions + (size_t)B_half * act_stride,
+            logprobs + B_half,
+            values + B_half,
+            action_masks + (size_t)B_half * mask_cols,
+            fp_opp, sp, tgid - groups_half, sgid, lid, lane, sBuf4
+        );
     }
 }
 

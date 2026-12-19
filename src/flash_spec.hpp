@@ -70,4 +70,11 @@ inline id<MTLComputePipelineState> rollout_mlp_h64_specialized(const MetalCtx& c
         {ROLL_FC_FLAGS, rollout_spec_flags(s)}});
 }
 
+inline id<MTLComputePipelineState> rollout_mlp_dual_h64_specialized(const MetalCtx& ctx, const RolloutSpec& s) {
+    if (s.obs_dim_pad == 0u || s.actor_out_dim == 0u) return nil;
+    return ctx.pso_with_uint_constants("sgm_mlp_dual_rollout_h64_f16", {
+        {ROLL_FC_K_OBS, s.obs_dim_pad}, {ROLL_FC_L, s.num_layers}, {ROLL_FC_O, s.actor_out_dim},
+        {ROLL_FC_FLAGS, rollout_spec_flags(s)}});
+}
+
 }  // namespace mp

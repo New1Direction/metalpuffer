@@ -690,6 +690,7 @@ void PufferNet::init(
     pso_heads_sample       = ctx.pso(use_fp16 ? "heads_sample_rollout_f16"    : "heads_sample_rollout_f32");
     pso_critic_boot        = ctx.pso(use_fp16 ? "critic_boot_rollout_f16"     : "critic_boot_rollout_f32");
     pso_mlp_fused_h64      = ctx.pso("sgm_mlp_fused_rollout_h64_f16");
+    pso_mlp_dual_h64       = ctx.pso("sgm_mlp_dual_rollout_h64_f16");
     pso_mlp_fused_h128     = ctx.pso("sgm_mlp_fused_rollout_h128_f16");
     pso_mingru_fused_h32    = ctx.pso("mingru_fused_rollout_h32_f16");
     pso_mingru_fused_sample = ctx.pso("mingru_fused_rollout_sample_h32_f16");
@@ -1674,6 +1675,77 @@ void PufferNet::encode_rollout_mlp_fused_sample(
     } else {
         dispatch_groups(enc, pso_mlp_fused_h128, (rollout_B + 31u) / 32u, 256u);
     }
+}
+
+void PufferNet::encode_rollout_mlp_dual_sample(
+    id<MTLComputeCommandEncoder> enc,
+    const PufferNet& opp,
+    id<MTLBuffer> obs_buf,  size_t obs_offset,
+    id<MTLBuffer> rng_buf,  size_t rng_offset,
+    id<MTLBuffer> act_buf,  size_t act_offset,
+    id<MTLBuffer> lp_buf,   size_t lp_offset,
+    id<MTLBuffer> val_buf,  size_t val_offset,
+    id<MTLBuffer> mask_buf, size_t mask_offset,
+    bool use_action_mask
+) const {
+    auto make_fp = [](const PufferNet& n) {
+        FusedRolloutParams fp{};
+        fp.B           = n.rollout_B;
+        fp.obs_dim     = n.obs_dim;
+        fp.obs_dim_pad = n.obs_dim_pad;
+        fp.num_layers  = n.num_layers;
+        fp.use_obs_rms = n.has_obs_rms ? 1u : 0u;
+        fp.boot_only   = 0u;
+        fp.w_enc_off   = static_cast<uint32_t>(n.W_enc.offset_bytes >> 2u);
+        fp.b_enc_off   = static_cast<uint32_t>(n.b_enc.offset_bytes >> 2u);
+        for (uint32_t l = 0; l < n.num_layers && l < MAX_LAYERS; ++l) {
+            fp.w_blk_off[l] = static_cast<uint32_t>(n.layers[l].W_blk.offset_bytes >> 2u);
+            fp.b_blk_off[l] = static_cast<uint32_t>(n.layers[l].b_blk.offset_bytes >> 2u);
+        }
+        fp.w_act_off   = static_cast<uint32_t>(n.W_actor.offset_bytes  >> 2u);
+        fp.b_act_off   = static_cast<uint32_t>(n.b_actor.offset_bytes  >> 2u);
+        fp.w_crt_off   = static_cast<uint32_t>(n.W_critic.offset_bytes >> 2u);
+        fp.b_crt_off   = static_cast<uint32_t>(n.b_critic.offset_bytes >> 2u);
+        fp.log_std_off = static_cast<uint32_t>(n.log_std.offset_bytes  >> 2u);
+        return fp;
+    };
+    const FusedRolloutParams fp_net = make_fp(*this);
+    const FusedRolloutParams fp_opp = make_fp(opp);
+
+    SampleParams sp{};
+    sp.B               = rollout_B;
+    sp.H               = hidden_size;
+    sp.actor_out_dim   = actor_out_dim;
+    sp.action_type     = act_spec.action_type;
+    sp.action_branches = act_spec.action_branches;
+    sp.deterministic   = 0u;
+    sp.use_action_mask = use_action_mask ? 1u : 0u;
+    sp.use_symlog      = use_symlog ? 1u : 0u;
+    sp.skip_value      = has_critic_obs() ? 1u : 0u;
+    for (uint32_t i = 0; i < MAX_ACT_BRANCHES; ++i) sp.branch_sizes[i] = act_spec.branch_sizes[i];
+
+    [enc setBuffer:obs_buf                                                        offset:obs_offset                                                        atIndex:0];
+    [enc setBuffer:(ext_w_f16_buf     ? ext_w_f16_buf     : weights_f16_arena.buf) offset:(ext_w_f16_buf     ? ext_w_f16_off     : 0u)                     atIndex:1];
+    [enc setBuffer:(ext_w_f32_buf     ? ext_w_f32_buf     : weights_arena.buf)     offset:(ext_w_f32_buf     ? ext_w_f32_off     : 0u)                     atIndex:2];
+    [enc setBuffer:(ext_rms_buf       ? ext_rms_buf       : rms_mean.buf)          offset:(ext_rms_buf       ? ext_rms_mean_off  : rms_mean.offset_bytes)    atIndex:3];
+    [enc setBuffer:(ext_rms_buf       ? ext_rms_buf       : rms_inv_std.buf)       offset:(ext_rms_buf       ? ext_rms_inv_off   : rms_inv_std.offset_bytes) atIndex:4];
+    [enc setBuffer:rng_buf                                                        offset:rng_offset                                                        atIndex:5];
+    [enc setBuffer:act_buf                                                        offset:act_offset                                                        atIndex:6];
+    [enc setBuffer:lp_buf                                                         offset:lp_offset                                                         atIndex:7];
+    [enc setBuffer:val_buf                                                        offset:val_offset                                                        atIndex:8];
+    [enc setBuffer:mask_buf                                                       offset:mask_offset                                                       atIndex:9];
+    [enc setBytes:&fp_net length:sizeof(fp_net) atIndex:10];
+    [enc setBytes:&sp     length:sizeof(sp)     atIndex:11];
+    [enc setBuffer:(opp.ext_w_f16_buf ? opp.ext_w_f16_buf : opp.weights_f16_arena.buf) offset:(opp.ext_w_f16_buf ? opp.ext_w_f16_off : 0u)                         atIndex:12];
+    [enc setBuffer:(opp.ext_w_f32_buf ? opp.ext_w_f32_buf : opp.weights_arena.buf)     offset:(opp.ext_w_f32_buf ? opp.ext_w_f32_off : 0u)                         atIndex:13];
+    [enc setBuffer:(opp.ext_rms_buf   ? opp.ext_rms_buf   : opp.rms_mean.buf)          offset:(opp.ext_rms_buf   ? opp.ext_rms_mean_off : opp.rms_mean.offset_bytes)    atIndex:14];
+    [enc setBuffer:(opp.ext_rms_buf   ? opp.ext_rms_buf   : opp.rms_inv_std.buf)       offset:(opp.ext_rms_buf   ? opp.ext_rms_inv_off  : opp.rms_inv_std.offset_bytes) atIndex:15];
+    [enc setBytes:&fp_opp length:sizeof(fp_opp) atIndex:16];
+
+    const bool spec_ok = (pso_mlp_dual_h64_spec != nil) && (has_obs_rms == opp.has_obs_rms) &&
+                         (num_layers == opp.num_layers) && (use_symlog == opp.use_symlog);
+    id<MTLComputePipelineState> pso = spec_ok ? pso_mlp_dual_h64_spec : pso_mlp_dual_h64;
+    dispatch_groups(enc, pso, 2u * ((rollout_B + 63u) / 64u), 256u);
 }
 
 void PufferNet::encode_rollout_mlp_fused_boot(
