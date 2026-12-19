@@ -869,6 +869,7 @@ struct MetalCtx {
             "obs_rms_update_f16", "obs_rms_update_f32",
             "conv2d_3x3_silu_fwd", "conv2d_3x3_silu_fwd_f16",
             "conv2d_3x3_silu_fwd_tiled", "conv2d_3x3_silu_fwd_tiled_f16",
+            "conv2d_3x3_silu_sgm_f16", "conv2d_3x3_bwd_dx_sgm_f16", "conv2d_3x3_bwd_dw_db_sgm_f16",
             "silu_bwd_inplace", "silu_bwd_inplace_f16",
             "conv2d_3x3_bwd_dx", "conv2d_3x3_bwd_dx_f16",
             "conv2d_3x3_bwd_dx_tiled", "conv2d_3x3_bwd_dx_tiled_f16",
@@ -887,7 +888,7 @@ struct MetalCtx {
             "bias_silu_fwd", "bias_silu_bwd",
             "bias_silu_fwd_f16", "bias_silu_bwd_f16",
             "sgm_64x64_bias_silu_f16",
-            "sgm_64x64_linear_f16", "sgm_64x64_linear_f32out_f16",
+            "sgm_64x64_linear_f16", "sgm_64x64_linear_res_mask_f16", "sgm_64x64_linear_f32out_f16",
             "sgm_64x64_dx_f16", "sgm_splitk_dw_db_f16", "sgm_64x64_dw_db_f16", "sgm_splitk_dw_reduce",
             "heads_train_fwd_f16", "heads_train_dx_f16",
             "entity_unpack_obs", "entity_unpack_obs_f16",
@@ -1745,11 +1746,14 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_obs_rms_f32        = nil;
     id<MTLComputePipelineState> pso_conv_fwd           = nil;
     id<MTLComputePipelineState> pso_conv_fwd_tiled     = nil;
+    id<MTLComputePipelineState> pso_conv_fwd_sgm       = nil;
     id<MTLComputePipelineState> pso_silu_bwd_inplace   = nil;
     id<MTLComputePipelineState> pso_conv_bwd_dx        = nil;
     id<MTLComputePipelineState> pso_conv_bwd_dx_tiled  = nil;
+    id<MTLComputePipelineState> pso_conv_bwd_dx_sgm    = nil;
     id<MTLComputePipelineState> pso_conv_bwd_dw        = nil;
     id<MTLComputePipelineState> pso_conv_bwd_dw_part   = nil;
+    id<MTLComputePipelineState> pso_conv_bwd_dw_sgm    = nil;
     id<MTLComputePipelineState> pso_conv_reduce_part   = nil;
     id<MTLComputePipelineState> pso_conv_bwd_db        = nil;
     id<MTLComputePipelineState> pso_pack_conv_flat     = nil;
@@ -1764,6 +1768,7 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_bias_silu_bwd      = nil;
     id<MTLComputePipelineState> pso_sgm_bias_silu      = nil;
     id<MTLComputePipelineState> pso_sgm_linear         = nil;
+    id<MTLComputePipelineState> pso_sgm_lin_res_mask   = nil;
     id<MTLComputePipelineState> pso_sgm_linear_f32     = nil;
     id<MTLComputePipelineState> pso_sgm_dx             = nil;
     id<MTLComputePipelineState> pso_sgm_dw_db          = nil;

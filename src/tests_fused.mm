@@ -3216,4 +3216,414 @@ bool test_flash_mingru_fwd_gae(const MetalCtx& ctx) {
     return report("flash_mingru_fwd_gae", ok, detail);
 }
 
+bool test_tensor_core_cnn_and_flash_entity(const MetalCtx& ctx) {
+    Pcg32 rng;
+    pcg32_seed(&rng, 202705ULL, 37ULL);
+
+    // ------------------------------------------------------------------------
+    // Part 1: Tensor-core implicit-GEMM 3x3 Conv2D (Fwd+SiLU, Bwd dX, Bwd dW+db)
+    //   Tests odd HxW, stride 1 & 2, non-multiple-of-32 channels, and trailing flat_dim preservation!
+    // ------------------------------------------------------------------------
+    double max_conv_fwd = 0.0, max_conv_pre = 0.0, max_conv_dx = 0.0, max_conv_dw_rel = 0.0, max_conv_db_rel = 0.0;
+    bool   flat_untouched = true;
+
+    struct Cfg { uint32_t N, C_in, H_in, W_in, C_out, stride, flat_pad, split_n; };
+    const Cfg cfgs[2] = {
+        {29u,  5u, 13u, 11u, 36u, 2u, 13u, 5u},
+        {17u, 18u,  9u,  9u, 52u, 1u,  0u, 7u},
+    };
+    for (const Cfg& c : cfgs) {
+        const uint32_t H_out   = (c.H_in + 2u - 3u) / c.stride + 1u;
+        const uint32_t W_out   = (c.W_in + 2u - 3u) / c.stride + 1u;
+        const uint32_t in_str  = ((c.C_in * c.H_in * c.W_in + c.flat_pad) + 3u) & ~3u;
+        const uint32_t out_cnt = c.C_out * H_out * W_out;
+        const uint32_t K       = c.C_in * 9u;
+        const uint32_t w_row   = (K + 3u) & ~3u;
+        const float    gscale  = 1.0f / static_cast<float>(c.N);
+
+        Arena  ar;
+        Tensor x_t, W_t, b_t, pre_ref, out_ref, pre_sgm, out_sgm;
+        Tensor dpre_t, dx_ref, dx_sgm, dw_ref, db_ref, dw_sgm, db_sgm, part_dw, part_db;
+        ar.reg(x_t,     {c.N * in_str},          sizeof(half_t));
+        ar.reg(W_t,     {c.C_out * w_row},       sizeof(half_t));
+        ar.reg(b_t,     {c.C_out});
+        ar.reg(pre_ref, {c.N * out_cnt},         sizeof(half_t));
+        ar.reg(out_ref, {c.N * out_cnt},         sizeof(half_t));
+        ar.reg(pre_sgm, {c.N * out_cnt},         sizeof(half_t));
+        ar.reg(out_sgm, {c.N * out_cnt},         sizeof(half_t));
+        ar.reg(dpre_t,  {c.N * out_cnt},         sizeof(half_t));
+        ar.reg(dx_ref,  {c.N * in_str},          sizeof(half_t));
+        ar.reg(dx_sgm,  {c.N * in_str},          sizeof(half_t));
+        ar.reg(dw_ref,  {c.C_out * w_row});
+        ar.reg(db_ref,  {c.C_out});
+        ar.reg(dw_sgm,  {c.C_out * w_row});
+        ar.reg(db_sgm,  {c.C_out});
+        ar.reg(part_dw, {c.split_n * c.C_out * K});
+        ar.reg(part_db, {c.split_n * c.C_out});
+        ar.finalize(ctx.device, "test_conv_sgm", false);
+
+        for (uint32_t i = 0; i < c.N * in_str; ++i) {
+            x_t.ptr<half_t>()[i] = static_cast<half_t>((pcg32_uniform(&rng) - 0.5f) * 2.0f);
+            const half_t sentinel = static_cast<half_t>(3.25f);
+            dx_ref.ptr<half_t>()[i] = sentinel;
+            dx_sgm.ptr<half_t>()[i] = sentinel;
+        }
+        for (uint32_t oc = 0; oc < c.C_out; ++oc) {
+            b_t.host_ptr[oc] = (pcg32_uniform(&rng) - 0.5f) * 0.6f;
+            for (uint32_t k = 0; k < w_row; ++k) {
+                W_t.ptr<half_t>()[oc * w_row + k] = (k < K)
+                    ? static_cast<half_t>((pcg32_uniform(&rng) - 0.5f) * 0.8f)
+                    : static_cast<half_t>(9.5f);  // non-zero padding poison in K..w_row-1!
+                dw_ref.host_ptr[oc * w_row + k] = 0.0f;
+                dw_sgm.host_ptr[oc * w_row + k] = 0.0f;
+            }
+        }
+        for (uint32_t i = 0; i < c.N * out_cnt; ++i) {
+            dpre_t.ptr<half_t>()[i] = static_cast<half_t>((pcg32_uniform(&rng) - 0.5f) * 1.6f);
+        }
+
+        const ConvParams cp{c.N, c.C_in, c.H_in, c.W_in, c.C_out, H_out, W_out, c.stride, in_str, 1u, gscale, c.split_n};
+        const uint32_t k_tiles  = (K + 31u) / 32u;
+        const uint32_t oc_tiles = (c.C_out + 31u) / 32u;
+
+        run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+            // Reference Fwd, dX, dW, db
+            [enc setBuffer:x_t.buf     offset:x_t.offset_bytes     atIndex:0];
+            [enc setBuffer:W_t.buf     offset:W_t.offset_bytes     atIndex:1];
+            [enc setBuffer:b_t.buf     offset:b_t.offset_bytes     atIndex:2];
+            [enc setBuffer:pre_ref.buf offset:pre_ref.offset_bytes atIndex:3];
+            [enc setBuffer:out_ref.buf offset:out_ref.offset_bytes atIndex:4];
+            [enc setBytes:&cp length:sizeof(cp) atIndex:5];
+            dispatch_1d(enc, ctx.pso("conv2d_3x3_silu_fwd_f16"), c.N * out_cnt);
+
+            [enc setBuffer:dpre_t.buf offset:dpre_t.offset_bytes atIndex:0];
+            [enc setBuffer:W_t.buf    offset:W_t.offset_bytes    atIndex:1];
+            [enc setBuffer:dx_ref.buf offset:dx_ref.offset_bytes atIndex:2];
+            [enc setBytes:&cp length:sizeof(cp) atIndex:3];
+            dispatch_1d(enc, ctx.pso("conv2d_3x3_bwd_dx_f16"), c.N * c.C_in * c.H_in * c.W_in);
+
+            [enc setBuffer:x_t.buf    offset:x_t.offset_bytes    atIndex:0];
+            [enc setBuffer:dpre_t.buf offset:dpre_t.offset_bytes atIndex:1];
+            [enc setBuffer:dw_ref.buf offset:dw_ref.offset_bytes atIndex:2];
+            [enc setBytes:&cp length:sizeof(cp) atIndex:3];
+            dispatch_groups(enc, ctx.pso("conv2d_3x3_bwd_dw_f16"), c.C_out * K, 256u);
+
+            [enc setBuffer:dpre_t.buf offset:dpre_t.offset_bytes atIndex:0];
+            [enc setBuffer:db_ref.buf offset:db_ref.offset_bytes atIndex:1];
+            [enc setBytes:&cp length:sizeof(cp) atIndex:2];
+            dispatch_groups(enc, ctx.pso("conv2d_3x3_bwd_db_f16"), c.C_out, 256u);
+
+            // Tensor-Core SGM Fwd, dX, dW+db
+            [enc setBuffer:x_t.buf     offset:x_t.offset_bytes     atIndex:0];
+            [enc setBuffer:W_t.buf     offset:W_t.offset_bytes     atIndex:1];
+            [enc setBuffer:b_t.buf     offset:b_t.offset_bytes     atIndex:2];
+            [enc setBuffer:pre_sgm.buf offset:pre_sgm.offset_bytes atIndex:3];
+            [enc setBuffer:out_sgm.buf offset:out_sgm.offset_bytes atIndex:4];
+            [enc setBytes:&cp length:sizeof(cp) atIndex:5];
+            dispatch_groups_2d(enc, ctx.pso("conv2d_3x3_silu_sgm_f16"), oc_tiles, (c.N * H_out * W_out + 63u) / 64u, 256u, 1u);
+
+            [enc setBuffer:dpre_t.buf offset:dpre_t.offset_bytes atIndex:0];
+            [enc setBuffer:W_t.buf    offset:W_t.offset_bytes    atIndex:1];
+            [enc setBuffer:dx_sgm.buf offset:dx_sgm.offset_bytes atIndex:2];
+            [enc setBytes:&cp length:sizeof(cp) atIndex:3];
+            dispatch_groups_2d(enc, ctx.pso("conv2d_3x3_bwd_dx_sgm_f16"), (c.C_in + 31u) / 32u,
+                               (c.N * c.H_in * c.W_in + 63u) / 64u, 256u, 1u);
+
+            [enc setBuffer:x_t.buf     offset:x_t.offset_bytes     atIndex:0];
+            [enc setBuffer:dpre_t.buf  offset:dpre_t.offset_bytes  atIndex:1];
+            [enc setBuffer:part_dw.buf offset:part_dw.offset_bytes atIndex:2];
+            [enc setBuffer:part_db.buf offset:part_db.offset_bytes atIndex:3];
+            [enc setBytes:&cp length:sizeof(cp) atIndex:4];
+            dispatch_groups_3d(enc, ctx.pso("conv2d_3x3_bwd_dw_db_sgm_f16"), k_tiles, oc_tiles, c.split_n, 256u);
+
+            [enc setBuffer:part_dw.buf offset:part_dw.offset_bytes atIndex:0];
+            [enc setBuffer:part_db.buf offset:part_db.offset_bytes atIndex:1];
+            [enc setBuffer:dw_sgm.buf  offset:dw_sgm.offset_bytes  atIndex:2];
+            [enc setBuffer:db_sgm.buf  offset:db_sgm.offset_bytes  atIndex:3];
+            [enc setBytes:&cp length:sizeof(cp) atIndex:4];
+            dispatch_1d(enc, ctx.pso("conv2d_reduce_partials"), c.C_out * K + c.C_out);
+        });
+
+        for (uint32_t i = 0; i < c.N * out_cnt; ++i) {
+            const double ro = static_cast<double>(out_ref.ptr<half_t>()[i]);
+            const double so = static_cast<double>(out_sgm.ptr<half_t>()[i]);
+            const double rp = static_cast<double>(pre_ref.ptr<half_t>()[i]);
+            const double sp = static_cast<double>(pre_sgm.ptr<half_t>()[i]);
+            max_conv_fwd = std::max(max_conv_fwd, std::fabs(ro - so) / std::max(1.0, std::fabs(ro)));
+            max_conv_pre = std::max(max_conv_pre, std::fabs(rp - sp) / std::max(1.0, std::fabs(rp)));
+        }
+        const uint32_t chw_in = c.C_in * c.H_in * c.W_in;
+        for (uint32_t n = 0; n < c.N; ++n) {
+            for (uint32_t d = 0; d < in_str; ++d) {
+                const double r = static_cast<double>(dx_ref.ptr<half_t>()[n * in_str + d]);
+                const double s = static_cast<double>(dx_sgm.ptr<half_t>()[n * in_str + d]);
+                if (d < chw_in) max_conv_dx = std::max(max_conv_dx, std::fabs(r - s) / std::max(1.0, std::fabs(r)));
+                else if (r != s) flat_untouched = false;
+            }
+        }
+        double dw_max_abs = 1e-6, dw_err = 0.0, db_max_abs = 1e-6, db_err = 0.0;
+        for (uint32_t oc = 0; oc < c.C_out; ++oc) {
+            db_max_abs = std::max(db_max_abs, static_cast<double>(std::fabs(db_ref.host_ptr[oc])));
+            db_err     = std::max(db_err, static_cast<double>(std::fabs(db_ref.host_ptr[oc] - db_sgm.host_ptr[oc])));
+            for (uint32_t k = 0; k < K; ++k) {
+                const float r = dw_ref.host_ptr[oc * w_row + k];
+                const float s = dw_sgm.host_ptr[oc * w_row + k];
+                dw_max_abs = std::max(dw_max_abs, static_cast<double>(std::fabs(r)));
+                dw_err     = std::max(dw_err, static_cast<double>(std::fabs(r - s)));
+            }
+        }
+        max_conv_dw_rel = std::max(max_conv_dw_rel, dw_err / dw_max_abs);
+        max_conv_db_rel = std::max(max_conv_db_rel, db_err / db_max_abs);
+    }
+
+    // ------------------------------------------------------------------------
+    // Part 2: FlashEntity SRAM Self-Attention (single-tile K<=j_tile AND multi-tile K>j_tile),
+    //         Single-Pass Online-Softmax Cross-Attention, and Fused sgm_64x64_linear_res_mask_f16!
+    // ------------------------------------------------------------------------
+    double max_ent_sa_fwd = 0.0, max_ent_sa_bwd = 0.0, max_ent_mha_fwd = 0.0, max_ent_mha_bwd = 0.0;
+    size_t lin_res_diff = 0;
+
+    for (int mode = 0; mode < 2; ++mode) {
+        // mode 0: K=16, Dm=64, heads=4 (dh=16 -> j_tile=16, single-tile SRAM path)
+        // mode 1: K=28, Dm=64, heads=2 (dh=32 -> j_tile=8,  4-tile SRAM path!)
+        const uint32_t N     = 19u;
+        const uint32_t K     = (mode == 0) ? 16u : 28u;
+        const uint32_t Dm    = 64u;
+        const uint32_t heads = (mode == 0) ? 4u : 2u;
+        const uint32_t dh    = Dm / heads;
+        const uint32_t ego   = 7u, ego_pad = 8u, enc_in_pad = 144u;
+        const uint32_t NK    = N * K;
+
+        Arena  ar;
+        Tensor qkv16, qkv32, b_qkv, mask_t, ctx16, ctx32, dctx16, dctx32, dqkv16, dqkv32;
+        Tensor w_out16, b_out, e0_16, tmp_out16, e1_ref16, e1_fuz16;
+        Tensor ego16, ego32, eh16, eh32, q16, q32, bq, kv16, kv32, bkv, enc16, enc32;
+        Tensor denc16, denc32, dq16, dq32, dkv16, dkv32, deh16, deh32;
+        ar.reg(qkv16,     {NK * 3u * Dm}, sizeof(half_t));
+        ar.reg(qkv32,     {NK * 3u * Dm});
+        ar.reg(b_qkv,     {3u * Dm});
+        ar.reg(mask_t,    {NK},           sizeof(uint8_t));
+        ar.reg(ctx16,     {NK * Dm},      sizeof(half_t));
+        ar.reg(ctx32,     {NK * Dm});
+        ar.reg(dctx16,    {NK * Dm},      sizeof(half_t));
+        ar.reg(dctx32,    {NK * Dm});
+        ar.reg(dqkv16,    {NK * 3u * Dm}, sizeof(half_t));
+        ar.reg(dqkv32,    {NK * 3u * Dm});
+        ar.reg(w_out16,   {Dm * Dm},      sizeof(half_t));
+        ar.reg(b_out,     {Dm});
+        ar.reg(e0_16,     {NK * Dm},      sizeof(half_t));
+        ar.reg(tmp_out16, {NK * Dm},      sizeof(half_t));
+        ar.reg(e1_ref16,  {NK * Dm},      sizeof(half_t));
+        ar.reg(e1_fuz16,  {NK * Dm},      sizeof(half_t));
+        ar.reg(ego16,     {N * ego_pad},  sizeof(half_t));
+        ar.reg(ego32,     {N * ego_pad});
+        ar.reg(eh16,      {NK * Dm},      sizeof(half_t));
+        ar.reg(eh32,      {NK * Dm});
+        ar.reg(q16,       {N * Dm},       sizeof(half_t));
+        ar.reg(q32,       {N * Dm});
+        ar.reg(bq,        {Dm});
+        ar.reg(kv16,      {NK * 2u * Dm}, sizeof(half_t));
+        ar.reg(kv32,      {NK * 2u * Dm});
+        ar.reg(bkv,       {2u * Dm});
+        ar.reg(enc16,     {N * enc_in_pad}, sizeof(half_t));
+        ar.reg(enc32,     {N * enc_in_pad});
+        ar.reg(denc16,    {N * enc_in_pad}, sizeof(half_t));
+        ar.reg(denc32,    {N * enc_in_pad});
+        ar.reg(dq16,      {N * Dm},       sizeof(half_t));
+        ar.reg(dq32,      {N * Dm});
+        ar.reg(dkv16,     {NK * 2u * Dm}, sizeof(half_t));
+        ar.reg(dkv32,     {NK * 2u * Dm});
+        ar.reg(deh16,     {NK * Dm},      sizeof(half_t));
+        ar.reg(deh32,     {NK * Dm});
+        ar.finalize(ctx.device, "test_flash_ent", false);
+
+        auto fill_pair = [&](Tensor& t16, Tensor& t32, uint32_t cnt, float scale) {
+            for (uint32_t i = 0; i < cnt; ++i) {
+                const half_t h = static_cast<half_t>((pcg32_uniform(&rng) - 0.5f) * scale);
+                t16.ptr<half_t>()[i] = h;
+                t32.host_ptr[i]      = static_cast<float>(h);
+            }
+        };
+        fill_pair(qkv16,  qkv32,  NK * 3u * Dm,   1.6f);
+        fill_pair(dctx16, dctx32, NK * Dm,        1.2f);
+        fill_pair(ego16,  ego32,  N * ego_pad,    1.4f);
+        fill_pair(eh16,   eh32,   NK * Dm,        1.4f);
+        fill_pair(q16,    q32,    N * Dm,         1.5f);
+        fill_pair(kv16,   kv32,   NK * 2u * Dm,   1.5f);
+        fill_pair(denc16, denc32, N * enc_in_pad, 1.2f);
+        for (uint32_t i = 0; i < 3u * Dm; ++i) b_qkv.host_ptr[i] = (pcg32_uniform(&rng) - 0.5f) * 0.5f;
+        for (uint32_t i = 0; i < Dm; ++i) {
+            b_out.host_ptr[i] = (pcg32_uniform(&rng) - 0.5f) * 0.5f;
+            bq.host_ptr[i]    = (pcg32_uniform(&rng) - 0.5f) * 0.5f;
+        }
+        for (uint32_t i = 0; i < 2u * Dm; ++i) bkv.host_ptr[i] = (pcg32_uniform(&rng) - 0.5f) * 0.5f;
+        for (uint32_t i = 0; i < Dm * Dm; ++i) w_out16.ptr<half_t>()[i] = static_cast<half_t>((pcg32_uniform(&rng) - 0.5f) * 0.6f);
+        for (uint32_t i = 0; i < NK * Dm; ++i) e0_16.ptr<half_t>()[i] = static_cast<half_t>((pcg32_uniform(&rng) - 0.5f) * 1.2f);
+
+        for (uint32_t n = 0; n < N; ++n) {
+            for (uint32_t e = 0; e < K; ++e) {
+                uint8_t mv = 0u;
+                if (n == 3u || n == 14u) mv = 0u;           // completely empty mask!
+                else if (n == 7u)        mv = 1u;           // 100% full mask!
+                else                     mv = (pcg32_uniform(&rng) < 0.42f) ? 1u : 0u;
+                mask_t.u8_ptr()[n * K + e] = mv;
+            }
+        }
+
+        const EntityParams ep{N, ego, ego_pad, K, 8u, 8u, Dm, heads, dh, 256u, enc_in_pad,
+                              1.0f / std::sqrt(static_cast<float>(dh))};
+        const uint32_t sa_sgs = (K <= 16u) ? 4u : 1u;
+        const SgmLinearParams slp_no_b{NK, Dm, Dm, 0u};
+        const SgmLinearParams slp_res{NK, Dm, Dm, 1u};
+
+        run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+            // Self-Attn Fwd (FP32 ref vs FlashEntity FP16)
+            [enc setBuffer:qkv32.buf  offset:qkv32.offset_bytes  atIndex:0];
+            [enc setBuffer:b_qkv.buf  offset:b_qkv.offset_bytes  atIndex:1];
+            [enc setBuffer:mask_t.buf offset:mask_t.offset_bytes atIndex:2];
+            [enc setBuffer:ctx32.buf  offset:ctx32.offset_bytes  atIndex:3];
+            [enc setBytes:&ep length:sizeof(ep) atIndex:4];
+            dispatch_groups(enc, ctx.pso("entity_self_attn_fwd"), (N * heads + 7u) / 8u, 256u);
+
+            [enc setBuffer:qkv16.buf  offset:qkv16.offset_bytes  atIndex:0];
+            [enc setBuffer:b_qkv.buf  offset:b_qkv.offset_bytes  atIndex:1];
+            [enc setBuffer:mask_t.buf offset:mask_t.offset_bytes atIndex:2];
+            [enc setBuffer:ctx16.buf  offset:ctx16.offset_bytes  atIndex:3];
+            [enc setBytes:&ep length:sizeof(ep) atIndex:4];
+            dispatch_groups(enc, ctx.pso("entity_self_attn_fwd_f16"), (N * heads + 7u) / 8u, 256u);
+
+            // Fused sgm_64x64_linear_res_mask_f16 vs sgm_64x64_linear_f16 + entity_sa_res_add_f16
+            [enc setBuffer:ctx16.buf     offset:ctx16.offset_bytes     atIndex:0];
+            [enc setBuffer:w_out16.buf   offset:w_out16.offset_bytes   atIndex:1];
+            [enc setBuffer:b_out.buf     offset:b_out.offset_bytes     atIndex:2];
+            [enc setBuffer:tmp_out16.buf offset:tmp_out16.offset_bytes atIndex:3];
+            [enc setBytes:&slp_no_b length:sizeof(slp_no_b) atIndex:4];
+            dispatch_groups_2d(enc, ctx.pso("sgm_64x64_linear_f16"), (Dm + 63u) / 64u, (NK + 63u) / 64u, 256u, 1u);
+
+            [enc setBuffer:e0_16.buf     offset:e0_16.offset_bytes     atIndex:0];
+            [enc setBuffer:tmp_out16.buf offset:tmp_out16.offset_bytes atIndex:1];
+            [enc setBuffer:b_out.buf     offset:b_out.offset_bytes     atIndex:2];
+            [enc setBuffer:mask_t.buf    offset:mask_t.offset_bytes    atIndex:3];
+            [enc setBuffer:e1_ref16.buf  offset:e1_ref16.offset_bytes  atIndex:4];
+            [enc setBytes:&ep length:sizeof(ep) atIndex:5];
+            dispatch_1d(enc, ctx.pso("entity_sa_res_add_f16"), NK * (Dm >> 2u));
+
+            [enc setBuffer:ctx16.buf    offset:ctx16.offset_bytes    atIndex:0];
+            [enc setBuffer:w_out16.buf  offset:w_out16.offset_bytes  atIndex:1];
+            [enc setBuffer:b_out.buf    offset:b_out.offset_bytes    atIndex:2];
+            [enc setBuffer:e0_16.buf    offset:e0_16.offset_bytes    atIndex:3];
+            [enc setBuffer:mask_t.buf   offset:mask_t.offset_bytes   atIndex:4];
+            [enc setBuffer:e1_fuz16.buf offset:e1_fuz16.offset_bytes atIndex:5];
+            [enc setBytes:&slp_res length:sizeof(slp_res) atIndex:6];
+            dispatch_groups_2d(enc, ctx.pso("sgm_64x64_linear_res_mask_f16"), (Dm + 63u) / 64u, (NK + 63u) / 64u, 256u, 1u);
+
+            // Self-Attn Bwd (FP32 ref vs FlashEntity FP16)
+            [enc setBuffer:dctx32.buf offset:dctx32.offset_bytes atIndex:0];
+            [enc setBuffer:qkv32.buf  offset:qkv32.offset_bytes  atIndex:1];
+            [enc setBuffer:b_qkv.buf  offset:b_qkv.offset_bytes  atIndex:2];
+            [enc setBuffer:mask_t.buf offset:mask_t.offset_bytes atIndex:3];
+            [enc setBuffer:dqkv32.buf offset:dqkv32.offset_bytes atIndex:4];
+            [enc setBytes:&ep length:sizeof(ep) atIndex:5];
+            dispatch_groups(enc, ctx.pso("entity_self_attn_bwd"), (N * heads + sa_sgs - 1u) / sa_sgs, sa_sgs * 32u);
+
+            [enc setBuffer:dctx16.buf offset:dctx16.offset_bytes atIndex:0];
+            [enc setBuffer:qkv16.buf  offset:qkv16.offset_bytes  atIndex:1];
+            [enc setBuffer:b_qkv.buf  offset:b_qkv.offset_bytes  atIndex:2];
+            [enc setBuffer:mask_t.buf offset:mask_t.offset_bytes atIndex:3];
+            [enc setBuffer:dqkv16.buf offset:dqkv16.offset_bytes atIndex:4];
+            [enc setBytes:&ep length:sizeof(ep) atIndex:5];
+            dispatch_groups(enc, ctx.pso("entity_self_attn_bwd_f16"), (N * heads + sa_sgs - 1u) / sa_sgs, sa_sgs * 32u);
+
+            // Cross-Attn MHA Fwd & Bwd (FP32 ref vs FlashEntity FP16)
+            [enc setBuffer:ego32.buf  offset:ego32.offset_bytes  atIndex:0];
+            [enc setBuffer:eh32.buf   offset:eh32.offset_bytes   atIndex:1];
+            [enc setBuffer:q32.buf    offset:q32.offset_bytes    atIndex:2];
+            [enc setBuffer:bq.buf     offset:bq.offset_bytes     atIndex:3];
+            [enc setBuffer:kv32.buf   offset:kv32.offset_bytes   atIndex:4];
+            [enc setBuffer:bkv.buf    offset:bkv.offset_bytes    atIndex:5];
+            [enc setBuffer:mask_t.buf offset:mask_t.offset_bytes atIndex:6];
+            [enc setBuffer:enc32.buf  offset:enc32.offset_bytes  atIndex:7];
+            [enc setBytes:&ep length:sizeof(ep) atIndex:8];
+            dispatch_1d(enc, ctx.pso("entity_mha_fwd"), N * (Dm >> 2u));
+
+            [enc setBuffer:ego16.buf  offset:ego16.offset_bytes  atIndex:0];
+            [enc setBuffer:eh16.buf   offset:eh16.offset_bytes   atIndex:1];
+            [enc setBuffer:q16.buf    offset:q16.offset_bytes    atIndex:2];
+            [enc setBuffer:bq.buf     offset:bq.offset_bytes     atIndex:3];
+            [enc setBuffer:kv16.buf   offset:kv16.offset_bytes   atIndex:4];
+            [enc setBuffer:bkv.buf    offset:bkv.offset_bytes    atIndex:5];
+            [enc setBuffer:mask_t.buf offset:mask_t.offset_bytes atIndex:6];
+            [enc setBuffer:enc16.buf  offset:enc16.offset_bytes  atIndex:7];
+            [enc setBytes:&ep length:sizeof(ep) atIndex:8];
+            dispatch_1d(enc, ctx.pso("entity_mha_fwd_f16"), N * (Dm >> 2u));
+
+            [enc setBuffer:denc32.buf offset:denc32.offset_bytes atIndex:0];
+            [enc setBuffer:q32.buf    offset:q32.offset_bytes    atIndex:1];
+            [enc setBuffer:bq.buf     offset:bq.offset_bytes     atIndex:2];
+            [enc setBuffer:kv32.buf   offset:kv32.offset_bytes   atIndex:3];
+            [enc setBuffer:bkv.buf    offset:bkv.offset_bytes    atIndex:4];
+            [enc setBuffer:mask_t.buf offset:mask_t.offset_bytes atIndex:5];
+            [enc setBuffer:dq32.buf   offset:dq32.offset_bytes   atIndex:6];
+            [enc setBuffer:dkv32.buf  offset:dkv32.offset_bytes  atIndex:7];
+            [enc setBuffer:deh32.buf  offset:deh32.offset_bytes  atIndex:8];
+            [enc setBytes:&ep length:sizeof(ep) atIndex:9];
+            dispatch_1d(enc, ctx.pso("entity_mha_bwd"), N * (Dm >> 2u));
+
+            [enc setBuffer:denc16.buf offset:denc16.offset_bytes atIndex:0];
+            [enc setBuffer:q16.buf    offset:q16.offset_bytes    atIndex:1];
+            [enc setBuffer:bq.buf     offset:bq.offset_bytes     atIndex:2];
+            [enc setBuffer:kv16.buf   offset:kv16.offset_bytes   atIndex:4 - 1];
+            [enc setBuffer:bkv.buf    offset:bkv.offset_bytes    atIndex:4];
+            [enc setBuffer:mask_t.buf offset:mask_t.offset_bytes atIndex:5];
+            [enc setBuffer:dq16.buf   offset:dq16.offset_bytes   atIndex:6];
+            [enc setBuffer:dkv16.buf  offset:dkv16.offset_bytes  atIndex:7];
+            [enc setBuffer:deh16.buf  offset:deh16.offset_bytes  atIndex:8];
+            [enc setBytes:&ep length:sizeof(ep) atIndex:9];
+            dispatch_1d(enc, ctx.pso("entity_mha_bwd_f16"), N * (Dm >> 2u));
+        });
+
+        const auto* r16 = reinterpret_cast<const uint16_t*>(e1_ref16.raw_ptr);
+        const auto* f16 = reinterpret_cast<const uint16_t*>(e1_fuz16.raw_ptr);
+        for (uint32_t i = 0; i < NK * Dm; ++i) {
+            if (r16[i] != f16[i]) ++lin_res_diff;
+        }
+        for (uint32_t i = 0; i < NK * Dm; ++i) {
+            max_ent_sa_fwd = std::max(max_ent_sa_fwd,
+                                      std::fabs(static_cast<double>(static_cast<half_t>(ctx32.host_ptr[i])) -
+                                                static_cast<double>(ctx16.ptr<half_t>()[i])));
+        }
+        for (uint32_t i = 0; i < NK * 3u * Dm; ++i) {
+            max_ent_sa_bwd = std::max(max_ent_sa_bwd,
+                                      std::fabs(static_cast<double>(static_cast<half_t>(dqkv32.host_ptr[i])) -
+                                                static_cast<double>(dqkv16.ptr<half_t>()[i])));
+        }
+        for (uint32_t i = 0; i < N * enc_in_pad; ++i) {
+            max_ent_mha_fwd = std::max(max_ent_mha_fwd,
+                                       std::fabs(static_cast<double>(static_cast<half_t>(enc32.host_ptr[i])) -
+                                                 static_cast<double>(enc16.ptr<half_t>()[i])));
+        }
+        for (uint32_t i = 0; i < N * Dm; ++i) {
+            max_ent_mha_bwd = std::max(max_ent_mha_bwd,
+                                       std::fabs(static_cast<double>(static_cast<half_t>(dq32.host_ptr[i])) -
+                                                 static_cast<double>(dq16.ptr<half_t>()[i])));
+        }
+        for (uint32_t i = 0; i < NK * 2u * Dm; ++i) {
+            max_ent_mha_bwd = std::max(max_ent_mha_bwd,
+                                       std::fabs(static_cast<double>(static_cast<half_t>(dkv32.host_ptr[i])) -
+                                                 static_cast<double>(dkv16.ptr<half_t>()[i])));
+        }
+    }
+
+    char detail[200];
+    std::snprintf(detail, sizeof(detail),
+                  "cnn: fwd=%.1e pre=%.1e dx=%.1e dw=%.1e db=%.1e | ent: sa=%.1e/%.1e mha=%.1e/%.1e res_diff=%zu",
+                  max_conv_fwd, max_conv_pre, max_conv_dx, max_conv_dw_rel, max_conv_db_rel,
+                  max_ent_sa_fwd, max_ent_sa_bwd, max_ent_mha_fwd, max_ent_mha_bwd, lin_res_diff);
+    const bool ok = flat_untouched && max_conv_fwd < 2e-3 && max_conv_pre < 2e-3 && max_conv_dx < 2e-3 &&
+                    max_conv_dw_rel < 2e-5 && max_conv_db_rel < 2e-5 &&
+                    lin_res_diff == 0u && max_ent_sa_fwd < 2e-3 && max_ent_sa_bwd < 2e-3 &&
+                    max_ent_mha_fwd < 2e-3 && max_ent_mha_bwd < 2e-3;
+    return report("tensor_cnn_flash_ent", ok, detail);
+}
+
 }  // namespace mp

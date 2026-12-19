@@ -186,6 +186,28 @@ static inline void dispatch_sgm_linear(
     dispatch_groups_2d(enc, pso, (N + 63u) / 64u, (M + 63u) / 64u, 256u, 1u);
 }
 
+static inline void dispatch_sgm_linear_res_mask(
+    id<MTLComputeCommandEncoder> enc,
+    id<MTLComputePipelineState> pso,
+    id<MTLBuffer> A_buf,    size_t A_off,
+    id<MTLBuffer> W_buf,    size_t W_off,
+    id<MTLBuffer> b_buf,    size_t b_off,
+    id<MTLBuffer> e0_buf,   size_t e0_off,
+    id<MTLBuffer> mask_buf, size_t mask_off,
+    id<MTLBuffer> C_buf,    size_t C_off,
+    uint32_t M, uint32_t N, uint32_t K
+) {
+    SgmLinearParams sp{M, N, K, 1u};
+    [enc setBuffer:A_buf    offset:A_off    atIndex:0];
+    [enc setBuffer:W_buf    offset:W_off    atIndex:1];
+    [enc setBuffer:b_buf    offset:b_off    atIndex:2];
+    [enc setBuffer:e0_buf   offset:e0_off   atIndex:3];
+    [enc setBuffer:mask_buf offset:mask_off atIndex:4];
+    [enc setBuffer:C_buf    offset:C_off    atIndex:5];
+    [enc setBytes:&sp length:sizeof(sp) atIndex:6];
+    dispatch_groups_2d(enc, pso, (N + 63u) / 64u, (M + 63u) / 64u, 256u, 1u);
+}
+
 static inline void dispatch_sgm_dx(
     id<MTLComputeCommandEncoder> enc,
     id<MTLComputePipelineState> pso,
@@ -471,7 +493,9 @@ void PufferNet::init(
     }
 
     // 2. Register activation arena
-    conv_use_mps = conv.use_mps_gemm(train_N);
+    // In FP16 mode, M4 tensor-core implicit-GEMM Conv2D (conv2d_3x3_*_sgm_f16) runs zero-im2col inside single_enc;
+    // MPS im2col is used only for FP32 training or when explicitly requested via MP_MPS_GEMM=1.
+    conv_use_mps = (!use_fp16 || std::getenv("MP_MPS_GEMM") != nullptr) && conv.use_mps_gemm(train_N);
     mps_train    = false;
     if (std::getenv("MP_MPS_GEMM") != nullptr) {
         // The forward and input-gradient products have one row per minibatch sample, so a larger minibatch would
@@ -647,11 +671,14 @@ void PufferNet::init(
     pso_obs_rms_f32        = ctx.pso("obs_rms_update_f32");
     pso_conv_fwd           = ctx.pso(use_fp16 ? "conv2d_3x3_silu_fwd_f16"       : "conv2d_3x3_silu_fwd");
     pso_conv_fwd_tiled     = ctx.pso(use_fp16 ? "conv2d_3x3_silu_fwd_tiled_f16" : "conv2d_3x3_silu_fwd_tiled");
+    pso_conv_fwd_sgm       = ctx.pso("conv2d_3x3_silu_sgm_f16");
     pso_silu_bwd_inplace   = ctx.pso(use_fp16 ? "silu_bwd_inplace_f16"          : "silu_bwd_inplace");
     pso_conv_bwd_dx        = ctx.pso(use_fp16 ? "conv2d_3x3_bwd_dx_f16"         : "conv2d_3x3_bwd_dx");
     pso_conv_bwd_dx_tiled  = ctx.pso(use_fp16 ? "conv2d_3x3_bwd_dx_tiled_f16"   : "conv2d_3x3_bwd_dx_tiled");
+    pso_conv_bwd_dx_sgm    = ctx.pso("conv2d_3x3_bwd_dx_sgm_f16");
     pso_conv_bwd_dw        = ctx.pso(use_fp16 ? "conv2d_3x3_bwd_dw_f16"         : "conv2d_3x3_bwd_dw");
     pso_conv_bwd_dw_part   = ctx.pso(use_fp16 ? "conv2d_3x3_bwd_dw_part_f16"    : "conv2d_3x3_bwd_dw_part");
+    pso_conv_bwd_dw_sgm    = ctx.pso("conv2d_3x3_bwd_dw_db_sgm_f16");
     pso_conv_reduce_part   = ctx.pso("conv2d_reduce_partials");
     pso_conv_bwd_db        = ctx.pso(use_fp16 ? "conv2d_3x3_bwd_db_f16"         : "conv2d_3x3_bwd_db");
     pso_pack_conv_flat     = ctx.pso(use_fp16 ? "pack_conv_flat_f16"            : "pack_conv_flat");
@@ -666,6 +693,7 @@ void PufferNet::init(
     pso_bias_silu_bwd      = ctx.pso(use_fp16 ? "bias_silu_bwd_f16"           : "bias_silu_bwd");
     pso_sgm_bias_silu      = ctx.pso("sgm_64x64_bias_silu_f16");
     pso_sgm_linear         = ctx.pso("sgm_64x64_linear_f16");
+    pso_sgm_lin_res_mask   = ctx.pso("sgm_64x64_linear_res_mask_f16");
     pso_sgm_linear_f32     = ctx.pso("sgm_64x64_linear_f32out_f16");
     pso_sgm_dx             = ctx.pso("sgm_64x64_dx_f16");
     pso_sgm_dw_db          = ctx.pso("sgm_splitk_dw_db_f16");
@@ -1247,8 +1275,7 @@ const Tensor* PufferNet::encode_rollout_body(
             [enc setBuffer:r_c1_out.buf offset:r_c1_out.offset_bytes      atIndex:3];
             [enc setBuffer:r_c1_out.buf offset:r_c1_out.offset_bytes      atIndex:4];
             [enc setBytes:&cp1 length:sizeof(cp1) atIndex:5];
-            if (conv.c_in * (conv.h_in + 2u) * (conv.w_in + 2u) <= 4096u) dispatch_groups(enc, pso_conv_fwd_tiled, B, 128u);
-            else dispatch_1d(enc, pso_conv_fwd, B * conv.c1_out_elems());
+            dispatch_groups_2d(enc, pso_conv_fwd_sgm, (conv.c1 + 31u) / 32u, (B * conv.h1 * conv.w1 + 63u) / 64u, 256u, 1u);
 
             ConvParams cp2{B, conv.c1, conv.h1, conv.w1, conv.c2, conv.h2, conv.w2, conv.s2, conv.c1_out_elems(), 0u, 1.0f, 0u};
             [enc setBuffer:r_c1_out.buf offset:r_c1_out.offset_bytes      atIndex:0];
@@ -1257,8 +1284,7 @@ const Tensor* PufferNet::encode_rollout_body(
             [enc setBuffer:r_c2_out.buf offset:r_c2_out.offset_bytes      atIndex:3];
             [enc setBuffer:r_c2_out.buf offset:r_c2_out.offset_bytes      atIndex:4];
             [enc setBytes:&cp2 length:sizeof(cp2) atIndex:5];
-            if (conv.c1 * (conv.h1 + 2u) * (conv.w1 + 2u) <= 4096u) dispatch_groups(enc, pso_conv_fwd_tiled, B, 128u);
-            else dispatch_1d(enc, pso_conv_fwd, B * conv.c2_out_elems());
+            dispatch_groups_2d(enc, pso_conv_fwd_sgm, (conv.c2 + 31u) / 32u, (B * conv.h2 * conv.w2 + 63u) / 64u, 256u, 1u);
 
             PackConvParams pcp{B, conv.c2_out_elems(), conv.flat_dim, conv.c_in * conv.h_in * conv.w_in, obs_row_stride, enc_in_pad, 0u, 0u};
             [enc setBuffer:r_c2_out.buf offset:r_c2_out.offset_bytes atIndex:0];
@@ -1302,19 +1328,14 @@ const Tensor* PufferNet::encode_rollout_body(
                 [enc setBytes:&ep length:sizeof(ep) atIndex:4];
                 dispatch_groups(enc, pso_ent_sa_fwd, (B * entity.num_heads + 7u) / 8u, 256u);
 
-                dispatch_sgm_linear(enc, pso_sgm_linear,
-                                    r_sa_ctx.buf, r_sa_ctx.offset_bytes,
-                                    w_buf, active_weight_offset(W_sa_out),
-                                    b_sa_out.buf, b_sa_out.offset_bytes,
-                                    r_sa_out.buf, r_sa_out.offset_bytes,
-                                    BK, Dm, Dm, 0u);
-                [enc setBuffer:r_ent_h.buf    offset:r_ent_h.offset_bytes    atIndex:0];
-                [enc setBuffer:r_sa_out.buf   offset:r_sa_out.offset_bytes   atIndex:1];
-                [enc setBuffer:b_sa_out.buf   offset:b_sa_out.offset_bytes   atIndex:2];
-                [enc setBuffer:r_ent_mask.buf offset:r_ent_mask.offset_bytes atIndex:3];
-                [enc setBuffer:r_ent_h1.buf   offset:r_ent_h1.offset_bytes   atIndex:4];
-                [enc setBytes:&ep length:sizeof(ep) atIndex:5];
-                dispatch_1d(enc, pso_ent_sa_res, BK * (Dm >> 2u));
+                dispatch_sgm_linear_res_mask(enc, pso_sgm_lin_res_mask,
+                                             r_sa_ctx.buf, r_sa_ctx.offset_bytes,
+                                             w_buf, active_weight_offset(W_sa_out),
+                                             b_sa_out.buf, b_sa_out.offset_bytes,
+                                             r_ent_h.buf, r_ent_h.offset_bytes,
+                                             r_ent_mask.buf, r_ent_mask.offset_bytes,
+                                             r_ent_h1.buf, r_ent_h1.offset_bytes,
+                                             BK, Dm, Dm);
             }
             dispatch_sgm_linear(enc, pso_sgm_linear,
                                 r_ego_in.buf, r_ego_in.offset_bytes,
@@ -2338,8 +2359,7 @@ void PufferNet::encode_train_forward_in_enc(
             [enc setBuffer:t_c1_pre.buf offset:t_c1_pre.offset_bytes      atIndex:3];
             [enc setBuffer:t_c1_out.buf offset:t_c1_out.offset_bytes      atIndex:4];
             [enc setBytes:&cp1 length:sizeof(cp1) atIndex:5];
-            if (conv.c_in * (conv.h_in + 2u) * (conv.w_in + 2u) <= 4096u) dispatch_groups(enc, pso_conv_fwd_tiled, N, 128u);
-            else dispatch_1d(enc, pso_conv_fwd, N * conv.c1_out_elems());
+            dispatch_groups_2d(enc, pso_conv_fwd_sgm, (conv.c1 + 31u) / 32u, (N * conv.h1 * conv.w1 + 63u) / 64u, 256u, 1u);
 
             ConvParams cp2{N, conv.c1, conv.h1, conv.w1, conv.c2, conv.h2, conv.w2, conv.s2, conv.c1_out_elems(), 1u, 1.0f, 0u};
             [enc setBuffer:t_c1_out.buf offset:t_c1_out.offset_bytes      atIndex:0];
@@ -2348,8 +2368,7 @@ void PufferNet::encode_train_forward_in_enc(
             [enc setBuffer:t_c2_pre.buf offset:t_c2_pre.offset_bytes      atIndex:3];
             [enc setBuffer:t_c2_out.buf offset:t_c2_out.offset_bytes      atIndex:4];
             [enc setBytes:&cp2 length:sizeof(cp2) atIndex:5];
-            if (conv.c1 * (conv.h1 + 2u) * (conv.w1 + 2u) <= 4096u) dispatch_groups(enc, pso_conv_fwd_tiled, N, 128u);
-            else dispatch_1d(enc, pso_conv_fwd, N * conv.c2_out_elems());
+            dispatch_groups_2d(enc, pso_conv_fwd_sgm, (conv.c2 + 31u) / 32u, (N * conv.h2 * conv.w2 + 63u) / 64u, 256u, 1u);
 
             PackConvParams pcp{N, conv.c2_out_elems(), conv.flat_dim, conv.c_in * conv.h_in * conv.w_in, obs_dim_pad, enc_in_pad, 0u, 0u};
             [enc setBuffer:t_c2_out.buf offset:t_c2_out.offset_bytes atIndex:0];
@@ -2393,19 +2412,14 @@ void PufferNet::encode_train_forward_in_enc(
                 [enc setBytes:&ep length:sizeof(ep) atIndex:4];
                 dispatch_groups(enc, pso_ent_sa_fwd, (N * entity.num_heads + 7u) / 8u, 256u);
 
-                dispatch_sgm_linear(enc, pso_sgm_linear,
-                                    t_sa_ctx.buf, t_sa_ctx.offset_bytes,
-                                    w_buf, active_weight_offset(W_sa_out),
-                                    b_sa_out.buf, b_sa_out.offset_bytes,
-                                    t_sa_out.buf, t_sa_out.offset_bytes,
-                                    NK, Dm, Dm, 0u);
-                [enc setBuffer:t_ent_h.buf    offset:t_ent_h.offset_bytes    atIndex:0];
-                [enc setBuffer:t_sa_out.buf   offset:t_sa_out.offset_bytes   atIndex:1];
-                [enc setBuffer:b_sa_out.buf   offset:b_sa_out.offset_bytes   atIndex:2];
-                [enc setBuffer:t_ent_mask.buf offset:t_ent_mask.offset_bytes atIndex:3];
-                [enc setBuffer:t_ent_h1.buf   offset:t_ent_h1.offset_bytes   atIndex:4];
-                [enc setBytes:&ep length:sizeof(ep) atIndex:5];
-                dispatch_1d(enc, pso_ent_sa_res, NK * (Dm >> 2u));
+                dispatch_sgm_linear_res_mask(enc, pso_sgm_lin_res_mask,
+                                             t_sa_ctx.buf, t_sa_ctx.offset_bytes,
+                                             w_buf, active_weight_offset(W_sa_out),
+                                             b_sa_out.buf, b_sa_out.offset_bytes,
+                                             t_ent_h.buf, t_ent_h.offset_bytes,
+                                             t_ent_mask.buf, t_ent_mask.offset_bytes,
+                                             t_ent_h1.buf, t_ent_h1.offset_bytes,
+                                             NK, Dm, Dm);
             }
             dispatch_sgm_linear(enc, pso_sgm_linear,
                                 t_ego_in.buf, t_ego_in.offset_bytes,
@@ -3218,46 +3232,35 @@ void PufferNet::encode_train_backward_in_enc(
             dispatch_1d(enc, pso_silu_bwd_inplace, c2_tot);
 
             auto encode_conv_dw_db = [&](const Tensor& x_t, const Tensor& d_pre_t, const Tensor& dW_t, const Tensor& db_t, ConvParams cp) {
-                const bool can_tile = (std::min(16u, cp.C_in) * (cp.H_in + 2u) * (cp.W_in + 2u) <= 3072u) &&
-                                      (std::min(8u, cp.C_out) * cp.H_out * cp.W_out <= 1024u);
-                if (can_tile) {
-                    const uint32_t split_n  = std::min(64u, std::max(1u, cp.N / 16u));
-                    const uint32_t ic_tiles = (cp.C_in  + 15u) / 16u;
-                    const uint32_t oc_tiles = (cp.C_out + 7u)  / 8u;
-                    cp.split_n = split_n;
-                    [enc setBuffer:x_t.buf            offset:x_t.offset_bytes            atIndex:0];
-                    [enc setBuffer:d_pre_t.buf        offset:d_pre_t.offset_bytes        atIndex:1];
-                    [enc setBuffer:t_conv_dw_part.buf offset:t_conv_dw_part.offset_bytes atIndex:2];
-                    [enc setBuffer:t_conv_db_part.buf offset:t_conv_db_part.offset_bytes atIndex:3];
-                    [enc setBytes:&cp length:sizeof(cp) atIndex:4];
-                    dispatch_groups_3d(enc, pso_conv_bwd_dw_part, ic_tiles, oc_tiles, split_n, 128u);
+                const uint32_t M_out    = cp.N * cp.H_out * cp.W_out;
+                const uint32_t k_tiles  = (cp.C_in * 9u + 31u) / 32u;
+                const uint32_t oc_tiles = (cp.C_out + 31u) / 32u;
+                const uint32_t base_tgs = std::max(1u, k_tiles * oc_tiles);
+                const uint32_t m_tiles  = std::max(1u, (M_out + 31u) / 32u);
+                const uint32_t want_sn  = std::max(1u, (64u + base_tgs - 1u) / base_tgs);
+                const uint32_t split_n  = std::min({64u, m_tiles, want_sn});
+                cp.split_n = split_n;
+                [enc setBuffer:x_t.buf            offset:x_t.offset_bytes            atIndex:0];
+                [enc setBuffer:d_pre_t.buf        offset:d_pre_t.offset_bytes        atIndex:1];
+                [enc setBuffer:t_conv_dw_part.buf offset:t_conv_dw_part.offset_bytes atIndex:2];
+                [enc setBuffer:t_conv_db_part.buf offset:t_conv_db_part.offset_bytes atIndex:3];
+                [enc setBytes:&cp length:sizeof(cp) atIndex:4];
+                dispatch_groups_3d(enc, pso_conv_bwd_dw_sgm, k_tiles, oc_tiles, split_n, 256u);
 
-                    [enc setBuffer:t_conv_dw_part.buf offset:t_conv_dw_part.offset_bytes atIndex:0];
-                    [enc setBuffer:t_conv_db_part.buf offset:t_conv_db_part.offset_bytes atIndex:1];
-                    [enc setBuffer:dW_t.buf           offset:dW_t.offset_bytes           atIndex:2];
-                    [enc setBuffer:db_t.buf           offset:db_t.offset_bytes           atIndex:3];
-                    [enc setBytes:&cp length:sizeof(cp) atIndex:4];
-                    dispatch_1d(enc, pso_conv_reduce_part, cp.C_out * cp.C_in * 9u + cp.C_out);
-                } else {
-                    [enc setBuffer:x_t.buf     offset:x_t.offset_bytes     atIndex:0];
-                    [enc setBuffer:d_pre_t.buf offset:d_pre_t.offset_bytes atIndex:1];
-                    [enc setBuffer:dW_t.buf    offset:dW_t.offset_bytes    atIndex:2];
-                    [enc setBytes:&cp length:sizeof(cp) atIndex:3];
-                    dispatch_groups(enc, pso_conv_bwd_dw, cp.C_out * cp.C_in * 9u, 256u);
-
-                    [enc setBuffer:d_pre_t.buf offset:d_pre_t.offset_bytes atIndex:0];
-                    [enc setBuffer:db_t.buf    offset:db_t.offset_bytes    atIndex:1];
-                    [enc setBytes:&cp length:sizeof(cp) atIndex:2];
-                    dispatch_groups(enc, pso_conv_bwd_db, cp.C_out, 256u);
-                }
+                [enc setBuffer:t_conv_dw_part.buf offset:t_conv_dw_part.offset_bytes atIndex:0];
+                [enc setBuffer:t_conv_db_part.buf offset:t_conv_db_part.offset_bytes atIndex:1];
+                [enc setBuffer:dW_t.buf           offset:dW_t.offset_bytes           atIndex:2];
+                [enc setBuffer:db_t.buf           offset:db_t.offset_bytes           atIndex:3];
+                [enc setBytes:&cp length:sizeof(cp) atIndex:4];
+                dispatch_1d(enc, pso_conv_reduce_part, cp.C_out * cp.C_in * 9u + cp.C_out);
             };
             auto encode_conv_dx = [&](const Tensor& d_pre_t, const Tensor& W_t, const Tensor& d_x_t, const ConvParams& cp) {
                 [enc setBuffer:d_pre_t.buf offset:d_pre_t.offset_bytes       atIndex:0];
                 [enc setBuffer:w_buf       offset:active_weight_offset(W_t)  atIndex:1];
                 [enc setBuffer:d_x_t.buf   offset:d_x_t.offset_bytes         atIndex:2];
                 [enc setBytes:&cp length:sizeof(cp) atIndex:3];
-                if (cp.C_out * cp.H_out * cp.W_out <= 4096u) dispatch_groups(enc, pso_conv_bwd_dx_tiled, cp.N, 128u);
-                else dispatch_1d(enc, pso_conv_bwd_dx, cp.N * cp.C_in * cp.H_in * cp.W_in);
+                dispatch_groups_2d(enc, pso_conv_bwd_dx_sgm, (cp.C_in + 31u) / 32u,
+                                   (cp.N * cp.H_in * cp.W_in + 63u) / 64u, 256u, 1u);
             };
 
             ConvParams cp2{N, conv.c1, conv.h1, conv.w1, conv.c2, conv.h2, conv.w2, conv.s2, conv.c1_out_elems(), 0u, db_scale, 0u};
