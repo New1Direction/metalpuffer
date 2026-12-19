@@ -1078,16 +1078,16 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
 
     JitMegaKind jit_mega_kind = JitMegaKind::None;
     id<MTLComputePipelineState> pso_jit_megakernel = nil;
-    if (cfg.backend == BackendType::GPU && use_fp16 && !cfg.use_bf16 && !prof_on && !has_frontend && !has_cobs &&
-        !multi_pol && act_spec.action_type == ACT_DISCRETE && act_spec.action_branches == 1u && O >= 1u && O <= 8u &&
-        std::getenv("MP_NO_MEGAKERNEL") == nullptr) {
+    if (cfg.fused_env_rollout && cfg.backend == BackendType::GPU && use_fp16 && !cfg.use_bf16 && !prof_on &&
+        !has_frontend && !has_cobs && !multi_pol && act_spec.action_type == ACT_DISCRETE &&
+        act_spec.action_branches == 1u && O >= 1u && O <= 8u && std::getenv("MP_NO_MEGAKERNEL") == nullptr) {
         if (net.is_mlp() && H == 64u && L >= 1u && L <= 4u) {
             if (!self_play && K_agents == 1u && obs_dim_pad <= 64u) {
                 jit_mega_kind = JitMegaKind::MlpSingleH64;
             } else if (self_play && K_agents == 2u && obs_dim_pad <= 40u) {
                 jit_mega_kind = JitMegaKind::MlpSelfPlayH64;
             }
-        } else if (cfg.fused_env_rollout && !net.is_mlp() && !self_play && K_agents == 1u &&
+        } else if (!net.is_mlp() && !self_play && K_agents == 1u &&
                    H == 32u && L >= 1u && L <= 4u && obs_dim_pad <= 128u) {
             jit_mega_kind = JitMegaKind::MinGruSingleH32;
         }
