@@ -385,6 +385,7 @@ int run_algo_tests(const MetalCtx& ctx) {
         test_flash_rollout_spec(ctx),
         test_pso_binary_archive(ctx),
         test_native_bf16(ctx),
+        test_live_render_offscreen(ctx),
     };
     const size_t total = sizeof(results) / sizeof(results[0]);
     const size_t passed = static_cast<size_t>(std::count(results, results + total, true));

@@ -373,6 +373,7 @@ static void print_usage() {
         "  --deterministic         Greedy argmax / Gaussian mean in --eval mode (default)\n"
         "  --stochastic            Sample stochastically in --eval mode\n"
         "  --web <port>            Launch zero-dependency HTTP/SSE Canvas dashboard\n"
+        "  --render                Open zero-copy 120 Hz Metal GPU grid viewport (up to 4,096 live envs)\n"
         "  --no-tui                Force plain scrolling logs instead of ANSI TUI\n\n"
         "FlashPPO environment variables (eligible single-machine GPU runs)\n"
         "  MP_CPU_SHARE=auto       Balance CPU and GPU work, or set 0 for GPU only\n"
@@ -658,6 +659,8 @@ int main(int argc, char** argv) {
             cfg.eval_deterministic = false;
         } else if (a == "--web") {
             cfg.web_port = static_cast<uint32_t>(std::strtoul(need_val("--web"), nullptr, 10));
+        } else if (a == "--render") {
+            cfg.live_render = true;
         } else if (a == "--no-tui") {
             cfg.no_tui = true;
         } else if (a == "--dist-master") {

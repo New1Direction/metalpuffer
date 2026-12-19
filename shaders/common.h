@@ -344,6 +344,24 @@ typedef struct {
     float    inv_n;
 } CpuGradAddParams;
 
+#define LIVE_ENV_NONE            0u
+#define LIVE_ENV_PUFFER_BREAKOUT 1u
+#define LIVE_ENV_DUEL_ARENA      2u
+#define LIVE_ENV_BREAKOUT        3u
+#define LIVE_ENV_SQUARED         4u
+#define LIVE_ENV_SNAKE           5u
+
+typedef struct {
+    uint32_t env_kind;       // LIVE_ENV_*
+    uint32_t num_instances;  // state structs in buffer (num_envs, or num_envs/2 for 2-agent duel_arena)
+    uint32_t grid_cols;      // e.g. 64, 32, 8, 1
+    uint32_t grid_rows;      // e.g. 64, 32, 8, 1
+    uint32_t base_env;       // starting instance index for sub-grids / hero zoom
+    uint32_t tex_w;
+    uint32_t tex_h;
+    uint32_t frame_idx;
+} LiveRenderParams;
+
 // mingru_fused_train_bwd_h32_f16 (shaders/fused.metal): one MinGRU + highway layer's backward pass. Offsets as in
 // FusedTrainFwdParams.
 typedef struct {

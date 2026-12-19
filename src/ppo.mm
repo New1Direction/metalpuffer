@@ -8,6 +8,7 @@
 #include "flash_spec.hpp"
 #include "cpu_share.hpp"
 #include "cpu_mingru.hpp"
+#include "live_view.hpp"
 #include "../envs/squared.h"
 #include "../envs/snake.h"
 #include "../envs/breakout.h"
@@ -2598,6 +2599,10 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     // 5. Launch Dashboard
     Dashboard dash;
     dash.start(cfg);
+    LiveView live_view;
+    if (cfg.live_render && cfg.backend == BackendType::GPU) {
+        live_view.open(ctx, espec, B);
+    }
 
     RuntimeMetrics m{};
     m.device_name        = ctx.device_name;
@@ -2909,6 +2914,9 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                      (espec.type == EnvType::PluginGpu && espec.has_render && cfg.web_port > 0u) ? &gpu_rgba_buf : nullptr,
                      cur_difficulty, cfg.web_port > 0u, env0);
         dash.update(m, env0, is_last);
+        if (live_view.is_open()) {
+            live_view.tick(ctx, env_states, lenv.pso_env_render, cur_difficulty, m);
+        }
     };
 
     // --save-every: the weights after `iters_done` iterations, saved as <save_path>.<steps>. Every command buffer
@@ -3192,6 +3200,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     cfg.save_best_path.c_str(), best_score, best_save_count);
     }
 
+    live_view.close();
     dash.stop();
 
     if (espec.type == EnvType::PluginCpu && lenv.cpu_plugin.fn_close) {
@@ -3760,6 +3769,11 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     const uint32_t min_replay_eps = rec_replay ? std::min<uint32_t>(cfg.eval_episodes, 8u) : 0u;
     const uint64_t min_demo_trans = rec_demos  ? std::min<uint64_t>(demo_cap, static_cast<uint64_t>(demo_envs) * 256ULL) : 0ULL;
 
+    LiveView eval_live_view;
+    if (cfg.live_render && cfg.backend == BackendType::GPU) {
+        eval_live_view.open(ctx, espec, B);
+    }
+
     while ((ep_rets.size() < cfg.eval_episodes ||
             (rec_replay && replay_eps_done < min_replay_eps) ||
             (rec_demos  && demo_dones.size() < min_demo_trans)) &&
@@ -4029,7 +4043,20 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             }
             last_idx = cur;
         }
+        if (eval_live_view.is_open()) {
+            RuntimeMetrics em{};
+            em.env_name         = espec.name;
+            em.iteration        = static_cast<uint32_t>(ep_rets.size());
+            em.total_iterations = cfg.eval_episodes;
+            if (!ep_rets.empty()) {
+                double s = 0.0;
+                for (double v : ep_rets) s += v;
+                em.ep_return = static_cast<float>(s / static_cast<double>(ep_rets.size()));
+            }
+            eval_live_view.tick(ctx, env_states, lenv.pso_env_render, eval_diff, em);
+        }
     }
+    eval_live_view.close();
 
     if (espec.type == EnvType::PluginCpu && lenv.cpu_plugin.fn_close) {
         lenv.cpu_plugin.fn_close(env_states.raw_ptr, B);

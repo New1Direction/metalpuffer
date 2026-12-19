@@ -383,6 +383,7 @@ struct EngineConfig {
     bool        async_mode         = false;
     bool        no_tui             = false;
     bool        quiet              = false;
+    bool        live_render        = false; // --render: zero-copy 120 Hz AppKit + CAMetalLayer live GPU grid viewport
     uint32_t    web_port           = 0;
     uint64_t    seed               = 42ULL;
     std::string save_path;
@@ -539,8 +540,9 @@ struct MetalCtx {
     id<MTLLibrary>      lib_nn  = nil;
     id<MTLLibrary>      lib_env = nil;
     id<MTLLibrary>      lib_opt   = nil;  // shaders/opt.metal: its own library, so it cannot change lib_nn's kernels
-    id<MTLLibrary>      lib_fused = nil;  // shaders/fused.metal: its own library for the same reason, fast math
-    id<MTLLibrary>      lib_bf16  = nil;  // shaders/bf16.metal: Metal 3.1+ native Apple9 bfloat + simdgroup_bfloat8x8
+    id<MTLLibrary>      lib_fused  = nil;  // shaders/fused.metal: its own library for the same reason, fast math
+    id<MTLLibrary>      lib_bf16   = nil;  // shaders/bf16.metal: Metal 3.1+ native Apple9 bfloat + simdgroup_bfloat8x8
+    id<MTLLibrary>      lib_render = nil;  // shaders/render.metal: zero-copy 120 Hz GPU grid viewport compute kernels
     id<MTLBinaryArchive> bin_archive = nil;
     std::string         device_name;
     std::string         shader_dir;
@@ -653,15 +655,16 @@ struct MetalCtx {
                 if (lib_nn) {
                     lib_env   = lib_nn;
                     lib_opt   = lib_nn;
-                    lib_fused = lib_nn;
-                    lib_bf16  = lib_nn;
+                    lib_fused  = lib_nn;
+                    lib_bf16   = lib_nn;
+                    lib_render = lib_nn;
                     loaded_from_metallib = true;
                     break;
                 }
             }
         }
 
-        std::string common_src, nn_combined, env_combined, opt_combined, fused_combined, bf16_combined;
+        std::string common_src, nn_combined, env_combined, opt_combined, fused_combined, bf16_combined, render_combined;
         if (!shader_dir.empty()) {
             common_src = read_text_file(shader_dir + "/common.h");
             if (!common_src.empty()) {
@@ -672,6 +675,8 @@ struct MetalCtx {
                 fused_combined = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/fused.metal"));
                 const std::string bf16_raw = read_text_file(shader_dir + "/bf16.metal");
                 if (!bf16_raw.empty()) bf16_combined = common_src + "\n" + strip_common_include(bf16_raw);
+                const std::string render_raw = read_text_file(shader_dir + "/render.metal");
+                if (!render_raw.empty()) render_combined = common_src + "\n" + strip_common_include(render_raw);
             }
         }
 
@@ -772,6 +777,23 @@ struct MetalCtx {
             }
         }
 
+        if (!lib_render && !render_combined.empty()) {
+            MTLCompileOptions* opts_render = [[MTLCompileOptions alloc] init];
+            if (@available(macOS 15.0, *)) {
+                opts_render.mathMode = MTLMathModeFast;
+                opts_render.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
+            }
+            err = nil;
+            lib_render = [device newLibraryWithSource:[NSString stringWithUTF8String:render_combined.c_str()]
+                                              options:opts_render
+                                                error:&err];
+            if (!lib_render) {
+                std::fprintf(stderr, "[metalpuffer] FATAL: render Metal shader compile failed:\n%s\n",
+                             err ? [[err localizedDescription] UTF8String] : "(unknown error)");
+                return false;
+            }
+        }
+
         // Persistent MTLBinaryArchive PSO Disk Cache (SHA-256 over GPU + OS + all shader sources).
         const bool use_pso_cache = (std::getenv("MP_NO_PSO_CACHE") == nullptr) && !common_src.empty();
         if (use_pso_cache) {
@@ -790,6 +812,7 @@ struct MetalCtx {
             feed(opt_combined);
             feed(fused_combined);
             feed(bf16_combined);
+            feed(render_combined);
             unsigned char digest[CC_SHA256_DIGEST_LENGTH];
             CC_SHA256_Final(digest, &sha);
             char hex[25];
@@ -823,6 +846,7 @@ struct MetalCtx {
                                       "mingru_fused_rollout_sample_h32_bf16", "mingru_fast_train_fwd_h32_bf16",
                                       "mingru_fast_train_bwd_layer_h32_bf16", "mingru_heads_ppo_loss_bwd_h32_bf16",
                                       "sgm_32x128_dw_db_bf16"};
+        const char* render_kernels[] = {"mp_live_grid_render", "mp_live_blit_rgba"};
 
         const char* env_kernels[] = {
             "copy_f32", "copy_f16",
@@ -948,6 +972,7 @@ struct MetalCtx {
         if (!compile_list(lib_opt, opt_kernels, sizeof(opt_kernels) / sizeof(opt_kernels[0]))) return false;
         if (!compile_list(lib_fused, fused_kernels, sizeof(fused_kernels) / sizeof(fused_kernels[0]))) return false;
         if (lib_bf16 && !compile_list(lib_bf16, bf16_kernels, sizeof(bf16_kernels) / sizeof(bf16_kernels[0]))) return false;
+        if (lib_render && !compile_list(lib_render, render_kernels, sizeof(render_kernels) / sizeof(render_kernels[0]))) return false;
 
         if (use_pso_cache && bin_archive != nil && !pso_cache_hit && !pso_cache_path.empty()) {
             const std::string tmp_path = pso_cache_path + ".tmp." + std::to_string(static_cast<long>(::getpid()));

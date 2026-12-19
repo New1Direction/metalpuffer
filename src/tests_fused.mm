@@ -2,6 +2,7 @@
 #include "algo_opts.hpp"
 #include "cpu_mingru.hpp"
 #include "flash_spec.hpp"
+#include "live_view.hpp"
 #include "muon.hpp"
 #include "test_util.hpp"
 
@@ -1379,6 +1380,159 @@ bool test_native_bf16(const MetalCtx& ctx) {
                   worst_grad, worst_name.c_str(), worst_met, bf16_all_finite ? "finite" : "NONFINITE",
                   f16_overflowed ? "overflowed" : "finite");
     return report("native_bf16", worst_grad < 2.5e-2 && worst_met < 1e-2 && bf16_all_finite && f16_overflowed, detail);
+}
+
+// Headless zero-copy GPU grid renderer check (shaders/render.metal + LiveView::encode_grid_to_texture):
+// Initializes real MTLStorageModePrivate `env_states` on the GPU across all 5 supported environments
+// (`puffer_breakout`, `duel_arena`, `breakout`, `squared`, `snake`), steps them on the GPU, renders both a 64x64
+// mega-grid (4,096 simultaneous envs!) and a 1x1 hero view directly into an offscreen BGRA8Unorm MTLTexture with zero
+// CPU readback of `env_states`, and verifies alpha = 255 and rich multi-color foreground geometry vs background.
+bool test_live_render_offscreen(const MetalCtx& ctx) {
+    if (!ctx.lib_render) return report("live_render_offscreen", false, "lib_render unavailable");
+
+    constexpr uint32_t W = 256u, H_tex = 256u, B = 4096u;
+    MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                  width:W
+                                                                                 height:H_tex
+                                                                              mipmapped:NO];
+    td.usage       = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModeShared;
+    id<MTLTexture> tex = [ctx.device newTextureWithDescriptor:td];
+    if (!tex) return report("live_render_offscreen", false, "failed to allocate offscreen MTLTexture");
+
+    struct CaseSpec {
+        const char*                 label;
+        uint32_t                    kind;
+        uint32_t                    num_envs;
+        uint32_t                    instances;
+        uint32_t                    obs_dim;
+        size_t                      state_bytes;
+        id<MTLComputePipelineState> pso_init;
+        id<MTLComputePipelineState> pso_step;
+    };
+
+    const std::string root = ctx.shader_dir.empty() ? "." : (ctx.shader_dir + "/..");
+    auto find_example = [&](const char* rel) -> std::string {
+        if (!MetalCtx::read_text_file(rel).empty()) return rel;
+        const std::string alt = root + "/" + rel;
+        return !MetalCtx::read_text_file(alt).empty() ? alt : "";
+    };
+
+    GpuMetalPlugin pb_plug, duel_plug;
+    const std::string pb_path   = find_example("examples/puffer_breakout.metal");
+    const std::string duel_path = find_example("examples/gpu_duel_arena.metal");
+    if (pb_path.empty() || !pb_plug.load(ctx, pb_path, true)) {
+        return report("live_render_offscreen", false, "failed to load puffer_breakout.metal");
+    }
+    if (duel_path.empty() || !duel_plug.load(ctx, duel_path, true)) {
+        return report("live_render_offscreen", false, "failed to load gpu_duel_arena.metal");
+    }
+
+    const CaseSpec cases[5] = {
+        {"puffer_breakout", LIVE_ENV_PUFFER_BREAKOUT, B, B,       118u,            80u,                    pb_plug.pso_init,               pb_plug.pso_step},
+        {"duel_arena",      LIVE_ENV_DUEL_ARENA,      B, B >> 1u, 14u,             32u,                    duel_plug.pso_init,             duel_plug.pso_step},
+        {"breakout",        LIVE_ENV_BREAKOUT,        B, B,       BREAKOUT_OBS_DIM, sizeof(BreakoutState), ctx.pso("env_breakout_init_f16"), ctx.pso("env_breakout_step_f16")},
+        {"squared",         LIVE_ENV_SQUARED,         B, B,       SQUARED_OBS_DIM,  sizeof(SquaredState),  ctx.pso("env_squared_init_f16"),  ctx.pso("env_squared_step_f16")},
+        {"snake",           LIVE_ENV_SNAKE,           B, B,       SNAKE_OBS_DIM,    sizeof(SnakeState),    ctx.pso("env_snake_init_f16"),    ctx.pso("env_snake_step_f16")},
+    };
+
+    std::vector<uint8_t> pixels(static_cast<size_t>(W) * H_tex * 4u);
+    size_t min_colors = 999999u;
+    bool all_ok = true;
+
+    for (const auto& cs : cases) {
+        const uint32_t obs_pad = (cs.obs_dim + 3u) & ~3u;
+        // Allocate env_states in MTLResourceStorageModePrivate to prove 100% zero-CPU-readback GPU rendering!
+        id<MTLBuffer> states_priv = [ctx.device newBufferWithLength:static_cast<size_t>(cs.num_envs) * cs.state_bytes
+                                                            options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> obs_priv    = [ctx.device newBufferWithLength:static_cast<size_t>(cs.num_envs) * obs_pad * sizeof(uint16_t)
+                                                            options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> mask_priv   = [ctx.device newBufferWithLength:static_cast<size_t>(cs.num_envs) * 8u
+                                                            options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> rew_priv    = [ctx.device newBufferWithLength:static_cast<size_t>(cs.num_envs) * sizeof(float)
+                                                            options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> done_priv   = [ctx.device newBufferWithLength:static_cast<size_t>(cs.num_envs) * sizeof(float)
+                                                            options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> act_sh      = [ctx.device newBufferWithLength:static_cast<size_t>(cs.num_envs) * sizeof(int32_t)
+                                                            options:MTLResourceStorageModeShared];
+        id<MTLBuffer> stats_sh    = [ctx.device newBufferWithLength:sizeof(EpisodeStatsBuf)
+                                                            options:MTLResourceStorageModeShared];
+        std::memset([stats_sh contents], 0, sizeof(EpisodeStatsBuf));
+        int32_t* ap = static_cast<int32_t*>([act_sh contents]);
+        for (uint32_t i = 0; i < cs.num_envs; ++i) ap[i] = static_cast<int32_t>(i % 3u);
+
+        EnvKernelParams ep{};
+        ep.num_envs      = cs.num_envs;
+        ep.obs_dim       = cs.obs_dim;
+        ep.obs_dim_pad   = obs_pad;
+        ep.seed_lo       = 42u;
+        ep.action_stride = 1u;
+        ep.actor_out_dim = 5u;
+
+        for (const uint32_t grid_side : {64u, 1u}) {
+            std::memset(pixels.data(), 0, pixels.size());
+            [tex replaceRegion:MTLRegionMake2D(0, 0, W, H_tex) mipmapLevel:0 withBytes:pixels.data() bytesPerRow:W * 4u];
+
+            @autoreleasepool {
+                id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                [enc setBuffer:states_priv offset:0 atIndex:0];
+                [enc setBuffer:obs_priv    offset:0 atIndex:1];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:2];
+                [enc setBuffer:mask_priv   offset:0 atIndex:3];
+                dispatch_1d(enc, cs.pso_init, cs.instances, 128u);
+
+                [enc setBuffer:states_priv offset:0 atIndex:0];
+                [enc setBuffer:act_sh      offset:0 atIndex:1];
+                [enc setBuffer:obs_priv    offset:0 atIndex:2];
+                [enc setBuffer:rew_priv    offset:0 atIndex:3];
+                [enc setBuffer:done_priv   offset:0 atIndex:4];
+                [enc setBuffer:stats_sh    offset:0 atIndex:5];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:6];
+                [enc setBuffer:mask_priv   offset:0 atIndex:7];
+                dispatch_1d(enc, cs.pso_step, cs.instances, 128u);
+                [enc endEncoding];
+
+                LiveRenderParams rp{};
+                rp.env_kind      = cs.kind;
+                rp.num_instances = cs.instances;
+                rp.grid_cols     = grid_side;
+                rp.grid_rows     = std::min(grid_side, (cs.instances + grid_side - 1u) / grid_side);
+                rp.base_env      = 0u;
+                rp.tex_w         = W;
+                rp.tex_h         = H_tex;
+                rp.frame_idx     = 1u;
+                LiveView::encode_grid_to_texture(cmd, ctx, states_priv, 0u, rp, tex);
+                [cmd commit];
+                [cmd waitUntilCompleted];
+            }
+
+            [tex getBytes:pixels.data() bytesPerRow:W * 4u fromRegion:MTLRegionMake2D(0, 0, W, H_tex) mipmapLevel:0];
+            bool alpha_ok = true;
+            size_t bright_px = 0;
+            // Quantize RGB into a 4x4x4 = 64-bin color histogram to verify rich foreground + background geometry.
+            uint64_t color_bins = 0ULL;
+            for (size_t p = 0; p < static_cast<size_t>(W) * H_tex; ++p) {
+                const uint8_t b = pixels[p * 4u + 0u];
+                const uint8_t g = pixels[p * 4u + 1u];
+                const uint8_t r = pixels[p * 4u + 2u];
+                const uint8_t a = pixels[p * 4u + 3u];
+                if (a != 255u) alpha_ok = false;
+                if (r > 80u || g > 80u || b > 80u) ++bright_px;
+                const uint32_t bin = ((r >> 6u) << 4u) | ((g >> 6u) << 2u) | (b >> 6u);
+                color_bins |= (1ULL << bin);
+            }
+            const size_t distinct_bins = static_cast<size_t>(__builtin_popcountll(color_bins));
+            min_colors = std::min(min_colors, distinct_bins);
+            if (!alpha_ok || bright_px < 128u || distinct_bins < 3u) all_ok = false;
+        }
+    }
+
+    char detail[200];
+    std::snprintf(detail, sizeof(detail),
+                  "5 GPU envs x {64x64 (4096 envs), 1x1} private->BGRA8: min %zu color bins, alpha=255",
+                  min_colors);
+    return report("live_render_offscreen", all_ok, detail);
 }
 
 }  // namespace mp
