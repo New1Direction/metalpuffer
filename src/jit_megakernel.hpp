@@ -319,7 +319,7 @@ inline bool extract_inline_env_step(const std::string& base_src, const std::stri
 }
 
 inline std::string emit_common_jit_preamble(uint32_t K_obs, uint32_t L, uint32_t O, uint32_t T,
-                                            bool has_mask, bool use_symlog, bool hl_gauss) {
+                                            bool has_mask, bool use_symlog, bool hl_gauss, bool rms_norm) {
     const uint32_t K8        = (K_obs + 7u) & ~7u;
     const uint32_t K_stride  = K8 + 4u;
     const uint32_t mask_cols = has_mask ? O : 1u;
@@ -335,6 +335,7 @@ inline std::string emit_common_jit_preamble(uint32_t K_obs, uint32_t L, uint32_t
         << "#define MP_JIT_HAS_MASK  " << (has_mask ? 1u : 0u) << "u\n"
         << "#define MP_JIT_SYMLOG    " << (use_symlog ? 1u : 0u) << "u\n"
         << "#define MP_JIT_HL_GAUSS  " << (hl_gauss ? 1u : 0u) << "u\n"
+        << "#define MP_JIT_RMS_NORM  " << (rms_norm ? 1u : 0u) << "u\n"
         << "#define MP_JIT_MASK_COLS " << mask_cols << "u\n\n";
 
     oss << R"MSL(
@@ -379,6 +380,13 @@ static inline float mp_jit_symexp(float x) {
 
 static inline ushort mp_jit_lane_of(uint r, uint p) {
     return (ushort)(((r & 4u) << 2) | ((p & 2u) << 2) | ((r & 3u) << 1) | (p & 1u));
+}
+
+static inline float mp_jit_rmsnorm_inv_rms(thread const float2 (&u)[4]) {
+    float ss = dot(u[0], u[0]) + dot(u[1], u[1]) + dot(u[2], u[2]) + dot(u[3], u[3]);
+    ss += simd_shuffle_xor(ss, 1u);
+    ss += simd_shuffle_xor(ss, 8u);
+    return rsqrt(ss * (1.0f / 32.0f) + 1e-5f);
 }
 
 static inline float mp_jit_hl_gauss_eval_sX(
@@ -1359,6 +1367,30 @@ static inline void mp_jit_mingru_step_trunk(
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         device const float* b_blk = weights_f32 + mp.b_blk_off[l];
+#if MP_JIT_RMS_NORM
+        float2 u_rms[4];
+        #pragma unroll
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint   c  = j * 8u + fr_c;
+            const float2 pz = float2(half2(reinterpret_cast<thread float2&>(acc[j].thread_elements())));
+            const float2 ph = float2(half2(reinterpret_cast<thread float2&>(acc[4u + j].thread_elements())));
+            const float2 pg = float2(half2(reinterpret_cast<thread float2&>(acc[8u + j].thread_elements())));
+            const float2 z       = mp_jit_sigmoid2(pz + float2(b_blk[c], b_blk[c + 1u]));
+            const float2 h_tilde = mp_jit_tanh2(ph + float2(b_blk[32u + c], b_blk[33u + c]));
+            const float2 g_q     = float2(half2(mp_jit_sigmoid2(pg + float2(b_blk[64u + c], b_blk[65u + c]))));
+            const float2 h_in    = (!is_done) ? float2(h_carry[l][j]) : float2(0.0f);
+            const half2  h_q     = half2((1.0f - z) * h_in + z * h_tilde);
+            h_carry[l][j]        = h_q;
+            const float2 x_old   = float2(*(threadgroup half2*)(sX + row * 36u + c));
+            u_rms[j]             = g_q * float2(h_q) + (1.0f - g_q) * x_old;
+        }
+        const float inv_rms = mp_jit_rmsnorm_inv_rms(u_rms);
+        #pragma unroll
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint c = j * 8u + fr_c;
+            *(threadgroup half2*)(sX + row * 36u + c) = half2(u_rms[j] * inv_rms);
+        }
+#else
         #pragma unroll
         for (uint j = 0u; j < 4u; ++j) {
             const uint   c  = j * 8u + fr_c;
@@ -1374,6 +1406,7 @@ static inline void mp_jit_mingru_step_trunk(
             const float2 x_old   = float2(*(threadgroup half2*)(sX + row * 36u + c));
             *(threadgroup half2*)(sX + row * 36u + c) = half2(g * h_val + (1.0f - g) * x_old);
         }
+#endif
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 }
@@ -1609,10 +1642,11 @@ inline id<MTLComputePipelineState> compile_jit_rollout_megakernel(
     uint32_t T,
     bool has_mask,
     bool use_symlog,
-    bool hl_gauss = false
+    bool hl_gauss = false,
+    bool rms_norm = false
 ) {
     if (kind == JitMegaKind::None || !ctx.device) return nil;
-    if (hl_gauss && kind != JitMegaKind::MinGruSingleH32) return nil;
+    if ((hl_gauss || rms_norm) && kind != JitMegaKind::MinGruSingleH32) return nil;
 
     std::string base_src;
     std::string step_fn_name;
@@ -1646,7 +1680,7 @@ inline id<MTLComputePipelineState> compile_jit_rollout_megakernel(
 
     const std::string full_jit_src =
         base_src + "\n" + wrapper +
-        jit_detail::emit_common_jit_preamble(K_obs, L, O, T, has_mask, use_symlog, hl_gauss) +
+        jit_detail::emit_common_jit_preamble(K_obs, L, O, T, has_mask, use_symlog, hl_gauss, rms_norm) +
         body;
 
     const std::string os_ver = [[NSProcessInfo processInfo].operatingSystemVersionString UTF8String];

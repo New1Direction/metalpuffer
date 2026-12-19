@@ -21,6 +21,32 @@ static inline ushort fz_lane_of(uint r, uint p) {
     return (ushort)(((r & 4u) << 2) | ((p & 2u) << 2) | ((r & 3u) << 1) | (p & 1u));
 }
 
+// Zero-DRAM register RMSNorm across the 4 lanes (xor 1, xor 8) holding the 32 channels of an H=32 row.
+static inline float fz_rmsnorm_inv_rms(thread const float2 (&u)[4]) {
+    float ss = dot(u[0], u[0]) + dot(u[1], u[1]) + dot(u[2], u[2]) + dot(u[3], u[3]);
+    ss += simd_shuffle_xor(ss, 1u);
+    ss += simd_shuffle_xor(ss, 8u);
+    return rsqrt(ss * (1.0f / 32.0f) + 1e-5f);
+}
+
+static inline void fz_rmsnorm_bwd_inplace(thread float2 (&dy)[4], thread const float2 (&u)[4]) {
+    const float r = fz_rmsnorm_inv_rms(u);
+    float2 u_hat[4];
+    float ds = 0.0f;
+    #pragma unroll
+    for (uint j = 0u; j < 4u; ++j) {
+        u_hat[j] = u[j] * r;
+        ds += dot(dy[j], u_hat[j]);
+    }
+    ds += simd_shuffle_xor(ds, 1u);
+    ds += simd_shuffle_xor(ds, 8u);
+    const float coeff = ds * (1.0f / 32.0f);
+    #pragma unroll
+    for (uint j = 0u; j < 4u; ++j) {
+        dy[j] = r * (dy[j] - u_hat[j] * coeff);
+    }
+}
+
 // Tensor-core 32-bin HL-Gauss distributional critic evaluation on sX[64][36] (H=32 -> 4 simdgroup_half8x8 tiles).
 // Returns sum_k softmax(z)_k * center_k for this thread's accumulator row (sgid * 8 + fr_r) across all 4 fr_c lanes.
 static inline float fz_hl_gauss_eval_sX(
@@ -346,23 +372,51 @@ static inline void mingru_fused_rollout_trunk_h32_f16(
         device const float* b_blk = weights_f32 + fp.b_blk_off[l];
         const size_t h_base = (size_t)l * fp.h_layer_stride + (size_t)b * 32u;
         const bool   last   = (l + 1u == fp.num_layers);
-        for (uint j = 0u; j < 4u; ++j) {
-            const uint   c  = j * 8u + fr_c;
-            const float2 pz = float2(half2(reinterpret_cast<thread float2&>(acc[j].thread_elements())));
-            const float2 ph = float2(half2(reinterpret_cast<thread float2&>(acc[4u + j].thread_elements())));
-            const float2 pg = float2(half2(reinterpret_cast<thread float2&>(acc[8u + j].thread_elements())));
-            const float2 z       = fz_sigmoid2(pz + float2(b_blk[c], b_blk[c + 1u]));
-            const float2 h_tilde = tanh(ph + float2(b_blk[32u + c], b_blk[33u + c]));
-            const float2 g       = fz_sigmoid2(pg + float2(b_blk[64u + c], b_blk[65u + c]));
-            float2 h_in = float2(0.0f);
-            if (b < B && !is_done) h_in = float2(*(device const half2*)(h_prev + h_base + c));
-            const float2 h_val = (1.0f - z) * h_in + z * h_tilde;
-            const float2 x_old = float2(*(threadgroup half2*)(sX + row * 36u + c));
-            const half2  x_new = half2(g * h_val + (1.0f - g) * x_old);
-            *(threadgroup half2*)(sX + row * 36u + c) = x_new;
-            if (b < B) {
-                *(device half2*)(h_new + h_base + c) = half2(h_val);
-                if (last && write_x_out) *(device half2*)(x_out + (size_t)b * 32u + c) = x_new;
+        if (fp.rms_norm != 0u) {
+            float2 u_rms[4];
+            #pragma unroll
+            for (uint j = 0u; j < 4u; ++j) {
+                const uint   c  = j * 8u + fr_c;
+                const float2 pz = float2(half2(reinterpret_cast<thread float2&>(acc[j].thread_elements())));
+                const float2 ph = float2(half2(reinterpret_cast<thread float2&>(acc[4u + j].thread_elements())));
+                const float2 pg = float2(half2(reinterpret_cast<thread float2&>(acc[8u + j].thread_elements())));
+                const float2 z       = fz_sigmoid2(pz + float2(b_blk[c], b_blk[c + 1u]));
+                const float2 h_tilde = tanh(ph + float2(b_blk[32u + c], b_blk[33u + c]));
+                const float2 g_q     = float2(half2(fz_sigmoid2(pg + float2(b_blk[64u + c], b_blk[65u + c]))));
+                float2 h_in = float2(0.0f);
+                if (b < B && !is_done) h_in = float2(*(device const half2*)(h_prev + h_base + c));
+                const half2  h_q   = half2((1.0f - z) * h_in + z * h_tilde);
+                const float2 x_old = float2(*(threadgroup half2*)(sX + row * 36u + c));
+                u_rms[j] = g_q * float2(h_q) + (1.0f - g_q) * x_old;
+                if (b < B) *(device half2*)(h_new + h_base + c) = h_q;
+            }
+            const float inv_rms = fz_rmsnorm_inv_rms(u_rms);
+            #pragma unroll
+            for (uint j = 0u; j < 4u; ++j) {
+                const uint  c     = j * 8u + fr_c;
+                const half2 x_new = half2(u_rms[j] * inv_rms);
+                *(threadgroup half2*)(sX + row * 36u + c) = x_new;
+                if (b < B && last && write_x_out) *(device half2*)(x_out + (size_t)b * 32u + c) = x_new;
+            }
+        } else {
+            for (uint j = 0u; j < 4u; ++j) {
+                const uint   c  = j * 8u + fr_c;
+                const float2 pz = float2(half2(reinterpret_cast<thread float2&>(acc[j].thread_elements())));
+                const float2 ph = float2(half2(reinterpret_cast<thread float2&>(acc[4u + j].thread_elements())));
+                const float2 pg = float2(half2(reinterpret_cast<thread float2&>(acc[8u + j].thread_elements())));
+                const float2 z       = fz_sigmoid2(pz + float2(b_blk[c], b_blk[c + 1u]));
+                const float2 h_tilde = tanh(ph + float2(b_blk[32u + c], b_blk[33u + c]));
+                const float2 g       = fz_sigmoid2(pg + float2(b_blk[64u + c], b_blk[65u + c]));
+                float2 h_in = float2(0.0f);
+                if (b < B && !is_done) h_in = float2(*(device const half2*)(h_prev + h_base + c));
+                const float2 h_val = (1.0f - z) * h_in + z * h_tilde;
+                const float2 x_old = float2(*(threadgroup half2*)(sX + row * 36u + c));
+                const half2  x_new = half2(g * h_val + (1.0f - g) * x_old);
+                *(threadgroup half2*)(sX + row * 36u + c) = x_new;
+                if (b < B) {
+                    *(device half2*)(h_new + h_base + c) = half2(h_val);
+                    if (last && write_x_out) *(device half2*)(x_out + (size_t)b * 32u + c) = x_new;
+                }
             }
         }
     }
@@ -1204,23 +1258,53 @@ kernel void mingru_fast_train_fwd_h32_f16(
         const bool   last  = (l + 1u == fp.num_layers);
         const bool   tile_xo = (!last && tile_internal) || (last && fp.tile_top_x != 0u);
         const size_t xo_r  = tile_xo ? tr : gr;
-        #pragma unroll
-        for (uint j = 0u; j < 4u; ++j) {
-            const uint c = j * 8u + fr_c;
-            float2 h = B[j];
-            if (chunk > 0u) {
-                float2 h_carry = sMap[(seq * cps + 0u) * 16u + j * 4u + col_p].zw;
-                for (uint pc = 1u; pc < chunk; ++pc) {
-                    const float4 m = sMap[(seq * cps + pc) * 16u + j * 4u + col_p];
-                    h_carry = m.xy * h_carry + m.zw;
+        if (fp.rms_norm != 0u) {
+            float2 u_rms[4];
+            #pragma unroll
+            for (uint j = 0u; j < 4u; ++j) {
+                const uint c = j * 8u + fr_c;
+                float2 h = B[j];
+                if (chunk > 0u) {
+                    float2 h_carry = sMap[(seq * cps + 0u) * 16u + j * 4u + col_p].zw;
+                    for (uint pc = 1u; pc < chunk; ++pc) {
+                        const float4 m = sMap[(seq * cps + pc) * 16u + j * 4u + col_p];
+                        h_carry = m.xy * h_carry + m.zw;
+                    }
+                    h = A[j] * h_carry + B[j];
                 }
-                h = A[j] * h_carry + B[j];
+                const half2  h_q   = half2(h);
+                const float2 g_q   = float2(half2(g[j]));
+                const float2 x_old = float2(*(threadgroup half2*)(sX + row * 36u + c));
+                u_rms[j] = g_q * float2(h_q) + (1.0f - g_q) * x_old;
+                if (tile_internal || live) *(device half2*)(mg + ir * 32u + c) = live ? h_q : half2(0.0h);
             }
-            const float2 x_old = float2(*(threadgroup half2*)(sX + row * 36u + c));
-            const half2  x_new = half2(g[j] * h + (1.0f - g[j]) * x_old);
-            *(threadgroup half2*)(sX + row * 36u + c) = x_new;
-            if (tile_internal || live) *(device half2*)(mg + ir * 32u + c) = live ? half2(h) : half2(0.0h);
-            if (tile_xo || live) *(device half2*)(x_out + xo_r * 32u + c) = live ? x_new : half2(0.0h);
+            const float inv_rms = fz_rmsnorm_inv_rms(u_rms);
+            #pragma unroll
+            for (uint j = 0u; j < 4u; ++j) {
+                const uint  c     = j * 8u + fr_c;
+                const half2 x_new = half2(u_rms[j] * inv_rms);
+                *(threadgroup half2*)(sX + row * 36u + c) = x_new;
+                if (tile_xo || live) *(device half2*)(x_out + xo_r * 32u + c) = live ? x_new : half2(0.0h);
+            }
+        } else {
+            #pragma unroll
+            for (uint j = 0u; j < 4u; ++j) {
+                const uint c = j * 8u + fr_c;
+                float2 h = B[j];
+                if (chunk > 0u) {
+                    float2 h_carry = sMap[(seq * cps + 0u) * 16u + j * 4u + col_p].zw;
+                    for (uint pc = 1u; pc < chunk; ++pc) {
+                        const float4 m = sMap[(seq * cps + pc) * 16u + j * 4u + col_p];
+                        h_carry = m.xy * h_carry + m.zw;
+                    }
+                    h = A[j] * h_carry + B[j];
+                }
+                const float2 x_old = float2(*(threadgroup half2*)(sX + row * 36u + c));
+                const half2  x_new = half2(g[j] * h + (1.0f - g[j]) * x_old);
+                *(threadgroup half2*)(sX + row * 36u + c) = x_new;
+                if (tile_internal || live) *(device half2*)(mg + ir * 32u + c) = live ? half2(h) : half2(0.0h);
+                if (tile_xo || live) *(device half2*)(x_out + xo_r * 32u + c) = live ? x_new : half2(0.0h);
+            }
         }
     }
 
@@ -1351,16 +1435,39 @@ kernel void mingru_fast_train_bwd_layer_h32_f16(
         const size_t tr        = tile_base + row;
         const float  keep      = (live && dones[gr] != 0.0f) ? 0.0f : 1.0f;
 
+        float2 dy_loc[4];
+        #pragma unroll
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint c = j * 8u + fr_c;
+            dy_loc[j] = live ? float2(*(device const half2*)(dy_in + (dy_tm ? gr : tr) * 32u + c)) : float2(0.0f);
+        }
+        if (fp.rms_norm != 0u) {
+            float2 u_rms[4];
+            #pragma unroll
+            for (uint j = 0u; j < 4u; ++j) {
+                const uint c = j * 8u + fr_c;
+                if (live) {
+                    const float2 x_t  = float2(*(device const half2*)(x_in + tr * 32u + c));
+                    const float2 fx_t = float2(*(device const half2*)(mg + tr * 32u + c));
+                    const float2 g_t  = float2(*(device const half2*)(proj + tr * 96u + 64u + c));
+                    u_rms[j] = g_t * fx_t + (1.0f - g_t) * x_t;
+                } else {
+                    u_rms[j] = float2(0.0f);
+                }
+            }
+            fz_rmsnorm_bwd_inplace(dy_loc, u_rms);
+        }
+
         float2  dfx[4], dg_l[4], kz[4], kh[4], A[4], B[4];
         ushort2 skip_bits[4];
 
         #pragma unroll
         for (uint j = 0u; j < 4u; ++j) {
             const uint c = j * 8u + fr_c;
-            float2 dy_t = float2(0.0f), x_t = float2(0.0f), fx_t = float2(0.0f), h_prev = float2(0.0f);
+            const float2 dy_t = dy_loc[j];
+            float2 x_t = float2(0.0f), fx_t = float2(0.0f), h_prev = float2(0.0f);
             float2 z = float2(0.0f), h_tilde = float2(0.0f), g = float2(0.0f);
             if (live) {
-                dy_t   = float2(*(device const half2*)(dy_in + (dy_tm ? gr : tr) * 32u + c));
                 x_t    = float2(*(device const half2*)(x_in + tr * 32u + c));
                 fx_t   = float2(*(device const half2*)(mg + tr * 32u + c));
                 h_prev = (t == 0u) ? float2(*(device const half2*)(h0 + (size_t)b * 32u + c))
@@ -1602,6 +1709,23 @@ kernel void mingru_flash_bwd_all_h32_f16(
             device const half* proj  = act + fp.proj_off[l];
             device const half* h0    = act + fp.h0_off[l];
             device const half* W_blk = weights_f16 + fp.w_blk_off[l];
+
+            if (fp.rms_norm != 0u) {
+                float2 u_rms[4];
+                #pragma unroll
+                for (uint j = 0u; j < 4u; ++j) {
+                    const uint c = j * 8u + fr_c;
+                    if (live) {
+                        const float2 x_t  = float2(*(device const half2*)(x_in + tr * 32u + c));
+                        const float2 fx_t = float2(*(device const half2*)(mg + tr * 32u + c));
+                        const float2 g_t  = float2(*(device const half2*)(proj + tr * 96u + 64u + c));
+                        u_rms[j] = g_t * fx_t + (1.0f - g_t) * x_t;
+                    } else {
+                        u_rms[j] = float2(0.0f);
+                    }
+                }
+                fz_rmsnorm_bwd_inplace(dy_reg, u_rms);
+            }
 
             float2  dfx[4], dg_l[4], kz[4], kh[4], A[4], B[4];
             ushort2 skip_bits[4];

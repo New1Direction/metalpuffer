@@ -44,6 +44,7 @@ inline float fast_exp(float x) {
 inline float round_to_half(float x) { return static_cast<float>(static_cast<_Float16>(x)); }
 inline float grad_half(float x) { return std::fmin(std::fmax(x, -1024.0f), 1024.0f); }  // mp_gh's clamp
 inline float symlog(float x) { return std::copysign(std::log1p(std::fabs(x)), x); }
+inline float symexp(float x) { return std::copysign(std::expm1(std::min(std::fabs(x), 20.0f)), x); }
 
 // C[M, N] (+)= op(A) * op(B), row-major.
 inline void gemm(bool ta, bool tb, uint32_t M, uint32_t N, uint32_t K, const float* A, uint32_t lda, const float* B,
@@ -251,6 +252,7 @@ struct Workspace {
     std::vector<uint16_t> X16, H0_16, G16, G2_16, Apack;
     std::vector<float>    HT, dHT;                  // [O1, R4]
     std::vector<float>    adv, old_lp, old_v, ret;  // [R4]: normalized advantage, and the value targets (symlog'd)
+    std::vector<float>    rho_bar;                  // [R4]: V-Trace min(1, pi/mu) on 1-lagged deferred share
     std::vector<int32_t>  act;                      // [branches, R4] (discrete)
     std::vector<uint8_t>  legal;                    // [O, R4] (discrete, with an action mask)
     std::vector<uint32_t> src;
@@ -270,6 +272,7 @@ struct Workspace {
         HT.resize(k.O1 * R4);
         dHT.resize(k.O1 * R4);
         adv.resize(R4); old_lp.resize(R4); old_v.resize(R4); ret.resize(R4);
+        rho_bar.resize(R4);
         act.resize(branches * R4);
         legal.resize(k.O * R4);
         src.resize(R4);
@@ -449,6 +452,7 @@ void loss_discrete(const CpuPpoJob& j, Workspace& ts, uint32_t R, uint32_t R4) {
         const float32x4_t adv       = vld1q_f32(ts.adv.data() + r);
         const float32x4_t log_ratio = vsubq_f32(new_lp, vld1q_f32(ts.old_lp.data() + r));
         const float32x4_t ratio     = exp4(vminq_f32(vmaxq_f32(log_ratio, vdupq_n_f32(-20.0f)), vdupq_n_f32(20.0f)));
+        if (j.vtrace_lag != 0u) vst1q_f32(ts.rho_bar.data() + r, vminq_f32(one, ratio));
         const float32x4_t pg1       = vmulq_f32(vnegq_f32(adv), ratio);
         const uint32x4_t  pg_clip   = vcgtq_f32(vabsq_f32(vsubq_f32(ratio, one)), clip);
         const float32x4_t pg2       = vmulq_f32(vnegq_f32(adv), vminq_f32(vmaxq_f32(ratio, lo), hi));
@@ -479,10 +483,11 @@ void loss_discrete(const CpuPpoJob& j, Workspace& ts, uint32_t R, uint32_t R4) {
 }
 
 // The clipped policy loss of one sample from its new log-prob; returns g_logp, the loss's derivative by it.
-inline float policy_terms(const CpuPpoJob& j, float new_lp, float old_lp, float adv, float* met) {
+inline float policy_terms(const CpuPpoJob& j, float new_lp, float old_lp, float adv, float* met, float* out_rho_bar) {
     const float clip_c    = j.pp.clip_coef;
     const float log_ratio = new_lp - old_lp;
     const float ratio     = fast_exp(std::clamp(log_ratio, -20.0f, 20.0f));
+    if (out_rho_bar != nullptr) *out_rho_bar = std::min(1.0f, ratio);
     const float pg1       = -adv * ratio;
     const bool  pg_clip   = std::fabs(ratio - 1.0f) > clip_c;
     const float pg2       = -adv * std::clamp(ratio, 1.0f - clip_c, 1.0f + clip_c);
@@ -496,7 +501,7 @@ inline float policy_terms(const CpuPpoJob& j, float new_lp, float old_lp, float 
 // Continuous heads (Gaussian, optionally tanh-squashed), one sample: d[dim] for the means and dls[dim] += the
 // log_std gradient.
 void loss_continuous(const CpuPpoJob& j, const float* mu, float* d, float* dls, uint32_t src, float adv, float old_lp,
-                     float* met) {
+                     float* met, float* out_rho_bar) {
     const uint32_t D        = j.pp.action_branches;
     const bool     squashed = j.pp.action_type == ACT_CONTINUOUS_TANH;
     const float*   act      = static_cast<const float*>(j.actions) + static_cast<size_t>(src) * D;
@@ -520,13 +525,28 @@ void loss_continuous(const CpuPpoJob& j, const float* mu, float* d, float* dls, 
         ent += ls + 0.5f + kHalfLog2Pi;
     }
     met[2] += ent;
-    const float g_logp = policy_terms(j, new_lp, old_lp, adv, met);
+    const float g_logp = policy_terms(j, new_lp, old_lp, adv, met, out_rho_bar);
     for (uint32_t k = 0; k < D; ++k) {
         const float u      = u_row[k];
         const float raw_ls = log_s[k];
         const float ls     = std::clamp(raw_ls, -4.0f, 1.5f);
         d[k] = grad_half(g_logp * u * std::exp(-ls));
         dls[k] += (raw_ls > -4.0f && raw_ls < 1.5f) ? (g_logp * (u * u - 1.0f) - j.pp.ent_coef) : 0.0f;
+    }
+}
+
+void apply_vtrace_ret(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
+    const float* val = ts.HT.data() + static_cast<size_t>(k.O) * R4;
+    const bool   sl  = j.pp.use_symlog != 0u;
+    for (uint32_t r = 0; r < R; ++r) {
+        if (sl) {
+            const float v_raw  = symexp(val[r]);
+            const float vt_raw = v_raw + ts.rho_bar[r] * (j.returns[ts.src[r]] - v_raw);
+            ts.ret[r] = symlog(vt_raw);
+        } else {
+            const float v_pred = val[r];
+            ts.ret[r] = v_pred + ts.rho_bar[r] * (ts.ret[r] - v_pred);
+        }
     }
 }
 
@@ -551,21 +571,24 @@ void process_chunk(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t 
     }
     gemm(false, true, O1, R, H, k.Wh.data(), H, ts.H1.data(), H, 0.0f, ts.HT.data(), R4);
     add_head_bias(k, ts, R, R4);
-    // Loss: d(loss)/d(head outputs) per sample.
-    value_loss(j, k, ts, R, R4);
+    // Loss: d(loss)/d(head outputs) per sample (policy loss first so --vtrace-lag reuses pi/mu ratios at zero cost).
     if (mp_is_continuous(j.pp.action_type)) {
         float mu[16], d[16];
+        const bool vt = j.vtrace_lag != 0u;
         for (uint32_t r = 0; r < R; ++r) {
             for (uint32_t a = 0; a < O; ++a) {
                 mu[a] = ts.HT[static_cast<size_t>(a) * R4 + r];
                 d[a]  = 0.0f;
             }
-            loss_continuous(j, mu, d, ts.dls.data(), ts.src[r], ts.adv[r], ts.old_lp[r], ts.met.data());
+            loss_continuous(j, mu, d, ts.dls.data(), ts.src[r], ts.adv[r], ts.old_lp[r], ts.met.data(),
+                            vt ? &ts.rho_bar[r] : nullptr);
             for (uint32_t a = 0; a < O; ++a) ts.dHT[static_cast<size_t>(a) * R4 + r] = d[a];
         }
     } else {
         loss_discrete(j, ts, R, R4);
     }
+    if (j.vtrace_lag != 0u) apply_vtrace_ret(j, k, ts, R, R4);
+    value_loss(j, k, ts, R, R4);
     // Backward: heads, then the block, then the encoder.
     gemm(false, false, O1, H, R, ts.dHT.data(), R4, ts.H1.data(), H, 1.0f, ts.dWh.data(), H);
     for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(ts.dHT.data() + static_cast<size_t>(a) * R4, R);

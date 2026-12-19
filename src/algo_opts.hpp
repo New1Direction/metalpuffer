@@ -51,7 +51,8 @@ inline bool v2_flags_supported(const EngineConfig& c, std::string* why) {
 // is checked where the network exists (ppo.mm), with fused_rollout_shape_note() and fused_train_shape_note().
 inline bool v2_speed_flags_supported(const EngineConfig& c, std::string* why) {
     if (!c.fused_rollout && !c.fused_env_rollout && !c.fused_train_fwd && !c.fused_train_bwd && !c.fused_gather &&
-        !c.fused_scan && !c.fused_heads && !c.cpu_mingru && !c.use_bf16 && !c.hl_gauss) return true;
+        !c.fused_scan && !c.fused_heads && !c.cpu_mingru && !c.use_bf16 && !c.hl_gauss && !c.vtrace_lag &&
+        !c.rms_norm) return true;
     const char* mode = (c.algo == "td3")               ? "FastTD3 (--algo td3)"
                      : !c.bc_demo_path.empty()         ? "behaviour cloning (--bc)"
                      : c.eval_mode                     ? "evaluation (--eval)"
@@ -59,7 +60,9 @@ inline bool v2_speed_flags_supported(const EngineConfig& c, std::string* why) {
                                                        : nullptr;
     if (mode == nullptr) return true;
     if (why != nullptr) {
-        const char* flag = c.hl_gauss          ? "--hl-gauss"
+        const char* flag = c.rms_norm          ? "--rms-norm"
+                         : c.vtrace_lag        ? "--vtrace-lag"
+                         : c.hl_gauss          ? "--hl-gauss"
                          : c.use_bf16          ? "--bf16"
                          : c.fused_env_rollout ? "--fused-env-rollout"
                          : c.fused_rollout     ? "--fused-rollout"
@@ -95,6 +98,11 @@ inline std::string fused_heads_shape_note() {
 inline std::string hl_gauss_shape_note() {
     return "--hl-gauss is written for FP16 shared-critic discrete/multidiscrete MinGRU networks of hidden size 32 "
            "(8, 16, 32 or 64 --bptt steps, up to 8 action outputs, without --bf16, --symlog, --self-play or --kl-ref).";
+}
+
+inline std::string rms_norm_shape_note() {
+    return "--rms-norm is written for FP16 shared-critic discrete/multidiscrete MinGRU networks of hidden size 32 "
+           "with 1..4 layers (8, 16, 32 or 64 --bptt steps, up to 8 action outputs, without --bf16 or --kl-ref).";
 }
 
 // --fused-gather moves the gather of observations into the fused forward, so it needs that kernel and the plain

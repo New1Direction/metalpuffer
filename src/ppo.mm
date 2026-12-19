@@ -115,6 +115,7 @@ static CpuMinGruJob cpu_mingru_job(const RolloutSlot& sl, const Tensor& perm_t, 
     j.num_layers    = pnet.num_layers;
     j.gae_recompute = cfg.gae_recompute ? 1u : 0u;
     j.clamp_rewards = cfg.clamp_rewards ? 1u : 0u;
+    j.rms_norm      = pnet.rms_norm ? 1u : 0u;
     j.gamma         = cfg.gamma;
     j.gae_lambda    = cfg.gae_lambda;
     j.padded_params = pnet.padded_param_count();
@@ -728,6 +729,15 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             nets[p].fused_heads = true;
         }
     }
+    if (cfg.rms_norm) {
+        for (uint32_t p = 0; p < num_pols; ++p) {
+            if (cfg.use_bf16 || !nets[p].can_fuse_fast_scan() || !nets[p].can_fuse_heads() || !cfg.kl_ref_path.empty()) {
+                std::fprintf(stderr, "[metalpuffer] %s\n", rms_norm_shape_note().c_str());
+                return result;
+            }
+            nets[p].rms_norm = true;
+        }
+    }
     if (cfg.use_bf16) {
         for (uint32_t p = 0; p < num_pols; ++p) {
             if (!nets[p].can_fuse_rollout() || !nets[p].can_fuse_fast_scan() || !nets[p].can_fuse_heads() ||
@@ -780,6 +790,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         for (uint32_t k = 0; k < (sp_pipelined ? 2u : 1u); ++k) {
             opp_nets[k].init(ctx, obs_dim, H, L, act_spec, B_half, 0u, 0u, cfg.seed + 999ULL, use_fp16, false, conv_spec, net.use_symlog, c_obs_dim, cfg.arch_type, true, entity_spec);
             if (cfg.fused_rollout && opp_nets[k].can_fuse_rollout()) opp_nets[k].fused_rollout = true;
+            if (cfg.rms_norm) opp_nets[k].rms_norm = true;
             if (cfg.use_bf16) opp_nets[k].enable_bf16(ctx);
         }
         sp_pool.init(cfg.sp_pool_size, net.weights_arena.total_bytes, obs_dim);
@@ -1032,9 +1043,10 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                                          : std::max(2u, std::thread::hardware_concurrency()) - 1u;
         cpu_share = std::make_unique<CpuPpoShare>(ctx.device, net.padded_param_count() + 8u, threads - 1u, cpu_share_cfg);
         if (!cfg.quiet) {
-            std::printf("[metalpuffer] CPU share: %u CPU threads train part of each FlashPPO minibatch (%s%s)\n", threads,
+            std::printf("[metalpuffer] CPU share: %u CPU threads train part of each FlashPPO minibatch (%s%s%s)\n", threads,
                         cpu_share_cfg < 0.0f ? "auto-balanced" : "fixed fraction",
-                        cpu_lag_cfg ? "; the first minibatch's part one iteration late" : "");
+                        cpu_lag_cfg ? "; the first minibatch's part one iteration late" : "",
+                        (cpu_lag_cfg && cfg.vtrace_lag) ? " + V-Trace" : "");
         }
     } else if (cpu_mingru_wanted) {
         const char*    thr_env = std::getenv("MP_CPU_THREADS");
@@ -1044,9 +1056,10 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         cpu_mingru_share = std::make_unique<CpuMinGruShare>(ctx.device, net.padded_param_count() + 8u, threads - 1u,
                                                             cpu_share_cfg);
         if (!cfg.quiet) {
-            std::printf("[metalpuffer] CPU+SME2 share: %u CPU threads co-train part of each MinGRU minibatch (%s, %s)\n",
+            std::printf("[metalpuffer] CPU+SME2 share: %u CPU threads co-train part of each MinGRU minibatch (%s, %s%s)\n",
                         threads, cpu_share_cfg < 0.0f ? "auto-balanced" : "fixed fraction",
-                        mg_lag_cfg ? "1-lag + 0-lag UMA" : "0-lag UMA");
+                        mg_lag_cfg ? "1-lag + 0-lag UMA" : "0-lag UMA",
+                        (mg_lag_cfg && cfg.vtrace_lag) ? " + V-Trace" : "");
         }
     }
     id<MTLComputePipelineState> pso_flash_red      = ctx.pso("flash_ppo_reduce");
@@ -1100,7 +1113,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         if (jit_mega_kind != JitMegaKind::None) {
             pso_jit_megakernel = compile_jit_rollout_megakernel(
                 ctx, jit_mega_kind, espec.type, lenv.gpu_plugin.jit_full_src,
-                obs_dim_pad, L, O, T, has_mask, net.use_symlog, net.hl_gauss
+                obs_dim_pad, L, O, T, has_mask, net.use_symlog, net.hl_gauss, net.rms_norm
             );
             if (!pso_jit_megakernel) jit_mega_kind = JitMegaKind::None;
         }
@@ -2254,6 +2267,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                         if (lag_mb && n_gpu < N_mb) {
                             lag_next          = cpu_ppo_job(sl, perm_t, perm_off, met_t, metrics_off, pnet, fp, pp, n_gpu,
                                                             cpu_share->row());
+                            lag_next.vtrace_lag = cfg.vtrace_lag ? 1u : 0u;
                             lag_next_perm     = fp.contiguous ? nullptr : lag_next.perm + fp.mb_offset;
                             lag_next_perm_len = fp.contiguous ? 0u : MB;
                             lag_next_pending  = true;
@@ -2418,6 +2432,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                         if (lag_mb && mb_gpu < MB) {
                             mg_lag_next          = cpu_mingru_job(sl, perm_t, perm_off, pnet, cfg, pp, T, B, MB, mbi,
                                                                   mb_gpu, use_rms, cpu_mingru_share->row());
+                            mg_lag_next.vtrace_lag = cfg.vtrace_lag ? 1u : 0u;
                             mg_lag_next_perm     = (mg_lag_next.contiguous != 0u)
                                 ? nullptr
                                 : (mg_lag_next.perm + mg_lag_next.mb_offset);

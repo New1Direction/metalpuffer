@@ -340,6 +340,8 @@ struct EngineConfig {
     bool        fused_heads        = false; // --fused-heads: inline critic fwd + single-pass actor/PPO-loss/head-bwd
     bool        cpu_mingru         = false; // --cpu-mingru: zero-staleness UMA CPU+SME2 recurrent co-training
     bool        hl_gauss           = false; // --hl-gauss: 32-bin Fisher-normalized HL-Gauss distributional critic
+    bool        vtrace_lag         = false; // --vtrace-lag: IMPALA V-Trace off-policy truncation on 1-lagged CPU share
+    bool        rms_norm           = false; // --rms-norm: zero-DRAM per-layer post-Highway register RMSNorm (H=32 FP16)
     bool        use_bf16           = false; // --bf16: native Apple9 bfloat16 + hardware simdgroup_bfloat8x8 MMA
     OptKind     opt                = OptKind::AdamW;     // --opt adamw|muon
     MuonScope   muon_scope         = MuonScope::All;     // --muon-scope all|trunk
@@ -1460,6 +1462,7 @@ struct PufferNet {
     bool       has_obs_rms     = false;
     bool       use_symlog      = false;
     bool       hl_gauss        = false;
+    bool       rms_norm        = false;
     bool       need_input_grad = false;
     bool       private_arenas  = true;
     // Opt-in per-phase GPU timing of the fp16 rollout body and training passes (MP_PROFILE_KERNELS=1). Null by

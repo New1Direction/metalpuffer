@@ -1383,6 +1383,7 @@ const Tensor* PufferNet::encode_rollout_body(
                 fp.w_blk_off[l] = static_cast<uint32_t>(layers[l].W_blk.offset_bytes >> 2u);
                 fp.b_blk_off[l] = static_cast<uint32_t>(layers[l].b_blk.offset_bytes >> 2u);
             }
+            fp.rms_norm = rms_norm ? 1u : 0u;
             [enc setBuffer:enc_src_buf           offset:enc_src_off          atIndex:0];
             [enc setBuffer:weights_f16_arena.buf offset:0                    atIndex:1];
             [enc setBuffer:weights_arena.buf     offset:0                    atIndex:2];
@@ -1854,6 +1855,7 @@ void PufferNet::encode_rollout_mingru_fused_sample(
     fp.w_crt_off   = static_cast<uint32_t>(W_critic.offset_bytes >> 2u);
     fp.b_crt_off   = static_cast<uint32_t>(b_critic.offset_bytes >> 2u);
     fp.log_std_off = static_cast<uint32_t>(log_std.offset_bytes  >> 2u);
+    fp.rms_norm    = rms_norm ? 1u : 0u;
 
     SampleParams sp{};
     sp.B               = rollout_B;
@@ -1914,6 +1916,7 @@ void PufferNet::encode_rollout_mingru_fused_boot(
     fp.w_crt_off   = static_cast<uint32_t>(W_critic.offset_bytes >> 2u);
     fp.b_crt_off   = static_cast<uint32_t>(b_critic.offset_bytes >> 2u);
     fp.log_std_off = static_cast<uint32_t>(log_std.offset_bytes  >> 2u);
+    fp.rms_norm    = rms_norm ? 1u : 0u;
 
     SampleParams sp{};
     sp.B             = rollout_B;
@@ -2196,6 +2199,7 @@ void PufferNet::encode_fast_train_fwd(id<MTLComputeCommandEncoder> enc, const Te
     fp.clamp_rewards  = gsrc.clamp_rewards ? 1u : 0u;
     fp.gamma          = gsrc.gamma;
     fp.gae_lambda     = gsrc.gae_lambda;
+    fp.rms_norm       = rms_norm ? 1u : 0u;
     const bool need_perm    = gather || (do_gae && !gsrc.contiguous);
     id<MTLBuffer> perm_buf  = gather ? src.perm        : (need_perm ? gsrc.perm        : t_obs.buf);
     const size_t  perm_off  = gather ? src.perm_offset : (need_perm ? gsrc.perm_offset : 0);
@@ -2238,6 +2242,7 @@ void PufferNet::encode_fast_train_bwd_all(id<MTLComputeCommandEncoder> enc, cons
     fp.enc_u_off     = halves(t_enc_u);
     fp.out_off       = halves(t_d_enc_u);
     fp.b_enc_off     = static_cast<uint32_t>(b_enc.offset_bytes >> 2u);
+    fp.rms_norm      = rms_norm ? 1u : 0u;
     for (uint32_t l = 0; l < num_layers; ++l) {
         fp.w_blk_off[l] = static_cast<uint32_t>(layers[l].W_blk.offset_bytes >> 2u);
         fp.x_off[l]     = halves(t_layer_in[l]);

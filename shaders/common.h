@@ -306,6 +306,7 @@ typedef struct {
     uint32_t w_crt_off;
     uint32_t b_crt_off;
     uint32_t log_std_off;
+    uint32_t rms_norm;
 } FusedMinGRUParams;
 
 // mingru_fused_train_fwd_h32_f16 (shaders/fused.metal). Rows are time-major: row = t * MB + b. The *_off fields
@@ -338,6 +339,7 @@ typedef struct {
     uint32_t clamp_rewards;    // 1 = clamp(reward, -1, 1)
     float    gamma;
     float    gae_lambda;
+    uint32_t rms_norm;
 } FusedTrainFwdParams;
 
 // mingru_heads_ppo_loss_bwd_h32_f16 + mingru_heads_ppo_finalize (shaders/fused.metal): fuses Actor head forward,
@@ -429,6 +431,7 @@ typedef struct {
     uint32_t h0_off;
     uint32_t enc_u_off;
     uint32_t out_off;
+    uint32_t rms_norm;
 } FusedTrainBwdFastParams;
 
 typedef struct {
@@ -447,6 +450,7 @@ typedef struct {
     uint32_t mg_off[8];
     uint32_t proj_off[8];
     uint32_t h0_off[8];
+    uint32_t rms_norm;
 } FusedFlashBwdAllParams;
 
 typedef struct {

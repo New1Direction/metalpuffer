@@ -32,8 +32,9 @@ struct CpuPpoJob {
     const PpoMetricsBuf* metrics      = nullptr;  // adv_mean and adv_inv_std of the minibatch
     FlashPpoParams       fp{};
     PpoLossParams        pp{};
-    uint32_t             hidden  = 0;             // H of the one-layer MLP (64 or 128)
-    uint32_t             n_begin = 0;
+    uint32_t             hidden     = 0;          // H of the one-layer MLP (64 or 128)
+    uint32_t             vtrace_lag = 0;          // 1 = IMPALA V-Trace truncation on 1-lagged deferred share
+    uint32_t             n_begin    = 0;
     uint32_t             n_end   = 0;
     float*               partial = nullptr;       // fp.padded_params + 8 floats, overwritten
 };

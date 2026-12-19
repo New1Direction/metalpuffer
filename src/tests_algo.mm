@@ -391,6 +391,7 @@ int run_algo_tests(const MetalCtx& ctx) {
         test_flash_reduce_norm(ctx),
         test_flash_mingru_fwd_gae(ctx),
         test_tensor_core_cnn_and_flash_entity(ctx),
+        test_vtrace_and_rmsnorm(ctx),
     };
     const size_t total = sizeof(results) / sizeof(results[0]);
     const size_t passed = static_cast<size_t>(std::count(results, results + total, true));

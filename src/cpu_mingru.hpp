@@ -52,6 +52,8 @@ struct CpuMinGruJob {
     uint32_t        num_layers    = 0;
     uint32_t        gae_recompute = 0;
     uint32_t        clamp_rewards = 0;
+    uint32_t        vtrace_lag    = 0;
+    uint32_t        rms_norm      = 0;
     float           gamma         = 0.99f;
     float           gae_lambda    = 0.95f;
     uint32_t        padded_params = 0;

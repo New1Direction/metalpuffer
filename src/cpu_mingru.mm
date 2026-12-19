@@ -68,6 +68,7 @@ inline float round_to_bf16(float x) {
     return x;
 }
 inline float symlog(float x) { return std::copysign(std::log1p(std::fabs(x)), x); }
+inline float symexp(float x) { return std::copysign(std::expm1(std::min(std::fabs(x), 20.0f)), x); }
 
 inline void gemm(bool ta, bool tb, uint32_t M, uint32_t N, uint32_t K, const float* A, uint32_t lda, const float* B,
                  uint32_t ldb, float beta, float* C, uint32_t ldc) {
@@ -196,6 +197,7 @@ struct Consts {
     uint32_t K = 0, L = 0, O = 0, C_bins = 1, O1 = 0;
     bool     bf16     = false;
     bool     hl_gauss = false;
+    bool     rms_norm = false;
     bool     use_sme2 = false;
     std::vector<float>    We;
     std::vector<float>    Wb[kMaxLayers];
@@ -213,6 +215,7 @@ struct Consts {
         L        = j.num_layers;
         O        = j.pp.actor_out_dim;
         hl_gauss = j.pp.hl_gauss != 0u;
+        rms_norm = j.rms_norm != 0u;
         C_bins   = hl_gauss ? HL_GAUSS_BINS : 1u;
         O1       = O + C_bins;
         bf16     = j.use_bf16 != 0u;
@@ -285,6 +288,7 @@ struct Workspace {
     std::vector<float>    val_pred;                 // [R4] (HL-Gauss expected raw value)
     std::vector<float>    dones, rew, next_nonterm; // [R]
     std::vector<float>    adv, old_lp, old_v, ret;  // [R4]
+    std::vector<float>    rho_bar, ret_raw;         // [R4] (IMPALA V-Trace 1-lag truncation)
     std::vector<int32_t>  act;                      // [branches, R4]
     std::vector<uint8_t>  legal;                    // [O, R4]
 
@@ -331,6 +335,8 @@ struct Workspace {
         old_lp.resize(R4);
         old_v.resize(R4);
         ret.resize(R4);
+        rho_bar.resize(R4);
+        ret_raw.resize(R4);
         act.resize(branches * R4);
         legal.resize(k.O * R4);
 
@@ -443,8 +449,9 @@ void gather_sequences(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uin
                 ts.rew[r]          = clamp_r ? std::clamp(rw, -1.0f, 1.0f) : rw;
                 ts.next_nonterm[r] = 1.0f - j.dones[src + j.B_total];
             } else {
-                ts.adv[r] = j.advantages[src];
-                ts.ret[r] = sl ? symlog(j.returns[src]) : j.returns[src];
+                ts.adv[r]     = j.advantages[src];
+                ts.ret_raw[r] = j.returns[src];
+                ts.ret[r]     = sl ? symlog(j.returns[src]) : j.returns[src];
             }
 
             const int32_t* act = static_cast<const int32_t*>(j.actions) + src * K_br;
@@ -457,7 +464,7 @@ void gather_sequences(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uin
     }
 
     for (uint32_t r = R; r < R4; ++r) {
-        ts.adv[r] = ts.old_lp[r] = ts.old_v[r] = ts.ret[r] = 0.0f;
+        ts.adv[r] = ts.old_lp[r] = ts.old_v[r] = ts.ret[r] = ts.ret_raw[r] = 0.0f;
         for (uint32_t br = 0; br < K_br; ++br) ts.act[static_cast<size_t>(br) * R4 + r] = 0;
         if (masked) {
             for (uint32_t a = 0; a < O; ++a) ts.legal[static_cast<size_t>(a) * R4 + r] = 1u;
@@ -506,7 +513,7 @@ void bias_silu_h32(const float* __restrict u_raw, float* __restrict out_x, uint1
 void mingru_fwd_scan_h32(float* __restrict gates, const float* __restrict x_in, const float* __restrict h0,
                          const float* __restrict dones, const float* __restrict b_blk, float* __restrict mg_out,
                          float* __restrict x_out, uint16_t* __restrict x_out16, uint16_t* __restrict x_out_pack,
-                         uint32_t T, uint32_t S, bool bf16) {
+                         uint32_t T, uint32_t S, bool bf16, bool rms_norm) {
     const float32x4_t one  = vdupq_n_f32(1.0f);
     const float32x4_t zero = vdupq_n_f32(0.0f);
     const uint32_t    R    = T * S;
@@ -528,29 +535,67 @@ void mingru_fwd_scan_h32(float* __restrict gates, const float* __restrict x_in, 
             const size_t   r96 = static_cast<size_t>(r) * kH3;
             float*         hs  = h_buf + static_cast<size_t>(s) * kH;
             const bool     rst = (dones[r] != 0.0f);
-            for (uint32_t q = 0; q < 8u; ++q) {
-                const uint32_t    c      = q * 4u;
-                const float32x4_t h_prev = rst ? zero : vld1q_f32(hs + c);
-                const float32x4_t pz     = round_act4(vld1q_f32(gates + r96 + c), bf16);
-                const float32x4_t ph     = round_act4(vld1q_f32(gates + r96 + kH + c), bf16);
-                const float32x4_t pg     = round_act4(vld1q_f32(gates + r96 + 2u * kH + c), bf16);
+            if (rms_norm) {
+                float32x4_t u_vec[8];
+                float32x4_t ss4 = zero;
+                for (uint32_t q = 0; q < 8u; ++q) {
+                    const uint32_t    c      = q * 4u;
+                    const float32x4_t h_prev = rst ? zero : vld1q_f32(hs + c);
+                    const float32x4_t pz     = round_act4(vld1q_f32(gates + r96 + c), bf16);
+                    const float32x4_t ph     = round_act4(vld1q_f32(gates + r96 + kH + c), bf16);
+                    const float32x4_t pg     = round_act4(vld1q_f32(gates + r96 + 2u * kH + c), bf16);
 
-                const float32x4_t z  = sigmoid4(vaddq_f32(pz, bz[q]));
-                const float32x4_t ht = tanh4(vaddq_f32(ph, bh[q]));
-                const float32x4_t g  = sigmoid4(vaddq_f32(pg, bg[q]));
+                    const float32x4_t z  = sigmoid4(vaddq_f32(pz, bz[q]));
+                    const float32x4_t ht = tanh4(vaddq_f32(ph, bh[q]));
+                    const float32x4_t g  = sigmoid4(vaddq_f32(pg, bg[q]));
 
-                const float32x4_t h_new = vfmaq_f32(vmulq_f32(vsubq_f32(one, z), h_prev), z, ht);
-                vst1q_f32(hs + c, h_new);
-                const float32x4_t x_old = vld1q_f32(x_in + r32 + c);
-                const float32x4_t x_raw = vfmaq_f32(vmulq_f32(vsubq_f32(one, g), x_old), g, h_new);
-                const float32x4_t x_new = round_act4(x_raw, bf16);
+                    const float32x4_t h_new = vfmaq_f32(vmulq_f32(vsubq_f32(one, z), h_prev), z, ht);
+                    vst1q_f32(hs + c, h_new);
+                    const float32x4_t g_q   = round_act4(g, bf16);
+                    const float32x4_t h_q   = round_act4(h_new, bf16);
+                    const float32x4_t x_old = vld1q_f32(x_in + r32 + c);
+                    const float32x4_t u_q   = vfmaq_f32(vmulq_f32(vsubq_f32(one, g_q), x_old), g_q, h_q);
+                    u_vec[q] = u_q;
+                    ss4      = vfmaq_f32(ss4, u_q, u_q);
 
-                vst1q_f32(gates + r96 + c, round_act4(z, bf16));
-                vst1q_f32(gates + r96 + kH + c, round_act4(ht, bf16));
-                vst1q_f32(gates + r96 + 2u * kH + c, round_act4(g, bf16));
-                vst1q_f32(mg_out + r32 + c, round_act4(h_new, bf16));
-                vst1q_f32(x_out + r32 + c, x_new);
-                if (x_out16 != nullptr) store_act4_u16(x_out16 + r32 + c, x_raw, bf16);
+                    vst1q_f32(gates + r96 + c, round_act4(z, bf16));
+                    vst1q_f32(gates + r96 + kH + c, round_act4(ht, bf16));
+                    vst1q_f32(gates + r96 + 2u * kH + c, g_q);
+                    vst1q_f32(mg_out + r32 + c, h_q);
+                }
+                const float inv_rms = 1.0f / std::sqrt(vaddvq_f32(ss4) * (1.0f / 32.0f) + 1e-5f);
+                const float32x4_t r_vec = vdupq_n_f32(inv_rms);
+                for (uint32_t q = 0; q < 8u; ++q) {
+                    const uint32_t    c     = q * 4u;
+                    const float32x4_t x_raw = vmulq_f32(u_vec[q], r_vec);
+                    vst1q_f32(x_out + r32 + c, round_act4(x_raw, bf16));
+                    if (x_out16 != nullptr) store_act4_u16(x_out16 + r32 + c, x_raw, bf16);
+                }
+            } else {
+                for (uint32_t q = 0; q < 8u; ++q) {
+                    const uint32_t    c      = q * 4u;
+                    const float32x4_t h_prev = rst ? zero : vld1q_f32(hs + c);
+                    const float32x4_t pz     = round_act4(vld1q_f32(gates + r96 + c), bf16);
+                    const float32x4_t ph     = round_act4(vld1q_f32(gates + r96 + kH + c), bf16);
+                    const float32x4_t pg     = round_act4(vld1q_f32(gates + r96 + 2u * kH + c), bf16);
+
+                    const float32x4_t z  = sigmoid4(vaddq_f32(pz, bz[q]));
+                    const float32x4_t ht = tanh4(vaddq_f32(ph, bh[q]));
+                    const float32x4_t g  = sigmoid4(vaddq_f32(pg, bg[q]));
+
+                    const float32x4_t h_new = vfmaq_f32(vmulq_f32(vsubq_f32(one, z), h_prev), z, ht);
+                    vst1q_f32(hs + c, h_new);
+                    const float32x4_t x_old = vld1q_f32(x_in + r32 + c);
+                    const float32x4_t x_raw = vfmaq_f32(vmulq_f32(vsubq_f32(one, g), x_old), g, h_new);
+                    const float32x4_t x_new = round_act4(x_raw, bf16);
+
+                    vst1q_f32(gates + r96 + c, round_act4(z, bf16));
+                    vst1q_f32(gates + r96 + kH + c, round_act4(ht, bf16));
+                    vst1q_f32(gates + r96 + 2u * kH + c, round_act4(g, bf16));
+                    vst1q_f32(mg_out + r32 + c, round_act4(h_new, bf16));
+                    vst1q_f32(x_out + r32 + c, x_new);
+                    if (x_out16 != nullptr) store_act4_u16(x_out16 + r32 + c, x_raw, bf16);
+                }
             }
             if (inline_pack && ((r & 3u) == 3u)) {
                 sme2::pack4_stage_u32(reinterpret_cast<const uint32_t*>(x_out16 + static_cast<size_t>(r - 3u) * kH),
@@ -568,7 +613,8 @@ void mingru_fwd_scan_h32(float* __restrict gates, const float* __restrict x_in, 
 void mingru_bwd_scan_h32(const float* __restrict dy_in, const float* __restrict x_in, const float* __restrict mg_out,
                          const float* __restrict gates, const float* __restrict h0, const float* __restrict dones,
                          float* __restrict d_gates, uint16_t* __restrict d_gates16, uint16_t* __restrict d_gates_pack,
-                         float* __restrict d_skip, float* __restrict dbb, uint32_t T, uint32_t S, bool bf16) {
+                         float* __restrict d_skip, float* __restrict dbb, uint32_t T, uint32_t S, bool bf16,
+                         bool rms_norm) {
     const float32x4_t one = vdupq_n_f32(1.0f);
     const uint32_t    R   = T * S;
     const bool inline_pack = (d_gates16 != nullptr) && (d_gates_pack != nullptr) && ((R & 3u) == 0u);
@@ -593,9 +639,38 @@ void mingru_bwd_scan_h32(const float* __restrict dy_in, const float* __restrict 
                                                : (mg_out + static_cast<size_t>(r - S) * kH);
             float*            dhc  = dh_buf + static_cast<size_t>(s) * kH;
 
+            float32x4_t dy_vec[8];
+            for (uint32_t q = 0; q < 8u; ++q) {
+                dy_vec[q] = round_act4(vld1q_f32(dy_in + r32 + q * 4u), bf16);
+            }
+            if (rms_norm) {
+                float32x4_t u_vec[8];
+                float32x4_t ss4 = vdupq_n_f32(0.0f);
+                for (uint32_t q = 0; q < 8u; ++q) {
+                    const uint32_t    c    = q * 4u;
+                    const float32x4_t x_t  = vld1q_f32(x_in + r32 + c);
+                    const float32x4_t fx_t = vld1q_f32(mg_out + r32 + c);
+                    const float32x4_t g    = vld1q_f32(gates + r96 + 2u * kH + c);
+                    const float32x4_t u_q  = vfmaq_f32(vmulq_f32(vsubq_f32(one, g), x_t), g, fx_t);
+                    u_vec[q] = u_q;
+                    ss4      = vfmaq_f32(ss4, u_q, u_q);
+                }
+                const float       inv_rms = 1.0f / std::sqrt(vaddvq_f32(ss4) * (1.0f / 32.0f) + 1e-5f);
+                const float32x4_t r_vec   = vdupq_n_f32(inv_rms);
+                float32x4_t       ds4     = vdupq_n_f32(0.0f);
+                for (uint32_t q = 0; q < 8u; ++q) {
+                    u_vec[q] = vmulq_f32(u_vec[q], r_vec);
+                    ds4      = vfmaq_f32(ds4, dy_vec[q], u_vec[q]);
+                }
+                const float32x4_t coeff = vdupq_n_f32(vaddvq_f32(ds4) * (1.0f / 32.0f));
+                for (uint32_t q = 0; q < 8u; ++q) {
+                    dy_vec[q] = vmulq_f32(r_vec, vfmsq_f32(dy_vec[q], u_vec[q], coeff));
+                }
+            }
+
             for (uint32_t q = 0; q < 8u; ++q) {
                 const uint32_t    c    = q * 4u;
-                const float32x4_t dy   = round_act4(vld1q_f32(dy_in + r32 + c), bf16);
+                const float32x4_t dy   = dy_vec[q];
                 const float32x4_t x_t  = vld1q_f32(x_in + r32 + c);
                 const float32x4_t fx_t = vld1q_f32(mg_out + r32 + c);
                 const float32x4_t h_in = vmulq_f32(vld1q_f32(hp + c), keep);
@@ -699,24 +774,97 @@ void compute_hl_gauss_values(const Consts& k, Workspace& ts, uint32_t R, uint32_
     }
 }
 
-void compute_gae_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32_t T, uint32_t S, uint32_t R4) {
+// IMPALA V-Trace truncated importance weights rho_bar = c_bar = min(1, pi(a|s)/mu(a|s)) for 1-lagged CPU share.
+void compute_vtrace_ratios_discrete(const CpuMinGruJob& j, Workspace& ts, uint32_t R4) {
+    constexpr uint32_t kMaxHead = 16u;
+    const uint32_t     K_br     = j.pp.action_branches;
+    const bool         masked   = j.pp.use_action_mask != 0u;
+    const float32x4_t  zero = vdupq_n_f32(0.0f), one = vdupq_n_f32(1.0f), illegal = vdupq_n_f32(kIllegal);
+    const uint32x4_t   all = vdupq_n_u32(~0u);
+    uint32x4_t ok[kMaxHead];
+    for (uint32_t r = 0; r < R4; r += kLanes) {
+        float32x4_t new_lp = zero;
+        uint32_t off = 0;
+        for (uint32_t br = 0; br < K_br; ++br) {
+            const uint32_t bs = j.pp.branch_sizes[br];
+            const float*   lg = ts.HT.data() + static_cast<size_t>(off) * R4 + r;
+            uint32x4_t any = vdupq_n_u32(0u);
+            for (uint32_t a = 0; a < bs; ++a) {
+                ok[off + a] = masked ? legal4(ts.legal.data() + static_cast<size_t>(off + a) * R4 + r) : all;
+                any = vorrq_u32(any, ok[off + a]);
+            }
+            float32x4_t max_l = vdupq_n_f32(-1e30f);
+            for (uint32_t a = 0; a < bs; ++a) {
+                ok[off + a] = vornq_u32(ok[off + a], any);
+                max_l = vbslq_f32(ok[off + a], vmaxq_f32(max_l, vld1q_f32(lg + static_cast<size_t>(a) * R4)), max_l);
+            }
+            float32x4_t sum_e = zero;
+            for (uint32_t a = 0; a < bs; ++a) {
+                sum_e = vaddq_f32(sum_e,
+                                  vbslq_f32(ok[off + a], exp4(vsubq_f32(vld1q_f32(lg + static_cast<size_t>(a) * R4), max_l)), zero));
+            }
+            const float32x4_t lse    = vaddq_f32(max_l, log4(sum_e));
+            const int32x4_t   chosen = vld1q_s32(ts.act.data() + static_cast<size_t>(br) * R4 + r);
+            for (uint32_t a = 0; a < bs; ++a) {
+                const float32x4_t l   = vsubq_f32(vld1q_f32(lg + static_cast<size_t>(a) * R4), lse);
+                const float32x4_t lpa = vbslq_f32(ok[off + a], l, illegal);
+                new_lp = vaddq_f32(new_lp,
+                                   vbslq_f32(vceqq_s32(chosen, vdupq_n_s32(static_cast<int32_t>(a))), lpa, zero));
+            }
+            off += bs;
+        }
+        const float32x4_t log_ratio = vsubq_f32(new_lp, vld1q_f32(ts.old_lp.data() + r));
+        const float32x4_t ratio     = exp4(vminq_f32(vmaxq_f32(log_ratio, vdupq_n_f32(-20.0f)), vdupq_n_f32(20.0f)));
+        vst1q_f32(ts.rho_bar.data() + r, vminq_f32(one, ratio));
+    }
+}
+
+void apply_vtrace_ret_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
     const float* val = k.hl_gauss ? ts.val_pred.data() : (ts.HT.data() + static_cast<size_t>(k.O) * R4);
     const bool   sl  = (!k.hl_gauss) && (j.pp.use_symlog != 0u);
+    for (uint32_t r = 0; r < R; ++r) {
+        const float v_raw  = sl ? symexp(val[r]) : val[r];
+        const float vt_raw = v_raw + ts.rho_bar[r] * (ts.ret_raw[r] - v_raw);
+        ts.ret[r] = sl ? symlog(vt_raw) : vt_raw;
+    }
+}
+
+void compute_gae_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, uint32_t T, uint32_t S, uint32_t R4) {
+    const float* val    = k.hl_gauss ? ts.val_pred.data() : (ts.HT.data() + static_cast<size_t>(k.O) * R4);
+    const bool   sl     = (!k.hl_gauss) && (j.pp.use_symlog != 0u);
+    const bool   vtrace = j.vtrace_lag != 0u;
     for (uint32_t s = 0; s < S; ++s) {
         const uint32_t last = (T - 1u) * S + s;
         ts.adv[last] = 0.0f;
         ts.ret[last] = sl ? symlog(val[last]) : val[last];
-        float gae = 0.0f;
-        for (int ti = static_cast<int>(T) - 2; ti >= 0; --ti) {
-            const uint32_t r  = static_cast<uint32_t>(ti) * S + s;
-            const float    nt = ts.next_nonterm[r];
-            const float    vc = val[r];
-            const float    vn = val[r + S];
-            const float    delta = ts.rew[r] + j.gamma * vn * nt - vc;
-            gae = delta + j.gamma * j.gae_lambda * nt * gae;
-            ts.adv[r] = gae;
-            const float ret_raw = gae + vc;
-            ts.ret[r] = sl ? symlog(ret_raw) : ret_raw;
+        if (vtrace) {
+            float dv = 0.0f;
+            for (int ti = static_cast<int>(T) - 2; ti >= 0; --ti) {
+                const uint32_t r     = static_cast<uint32_t>(ti) * S + s;
+                const float    nt    = ts.next_nonterm[r];
+                const float    vc    = val[r];
+                const float    vn    = val[r + S];
+                const float    delta = ts.rew[r] + j.gamma * vn * nt - vc;
+                const float    rho   = ts.rho_bar[r];
+                const float    trace = j.gamma * j.gae_lambda * nt * dv;
+                dv        = rho * delta + rho * trace;
+                ts.adv[r] = delta + trace;
+                const float ret_raw = vc + dv;
+                ts.ret[r] = sl ? symlog(ret_raw) : ret_raw;
+            }
+        } else {
+            float gae = 0.0f;
+            for (int ti = static_cast<int>(T) - 2; ti >= 0; --ti) {
+                const uint32_t r  = static_cast<uint32_t>(ti) * S + s;
+                const float    nt = ts.next_nonterm[r];
+                const float    vc = val[r];
+                const float    vn = val[r + S];
+                const float    delta = ts.rew[r] + j.gamma * vn * nt - vc;
+                gae = delta + j.gamma * j.gae_lambda * nt * gae;
+                ts.adv[r] = gae;
+                const float ret_raw = gae + vc;
+                ts.ret[r] = sl ? symlog(ret_raw) : ret_raw;
+            }
         }
     }
 }
@@ -998,7 +1146,7 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
             uint16_t* next_xpack = (l + 1u < L) ? ts.Apack.data()             : nullptr;
             mingru_fwd_scan_h32(ts.Gates[l].data(), ts.LayerIn[l].data(), ts.H0[l].data(), ts.dones.data(),
                                 k.bb[l].data(), ts.MgOut[l].data(), ts.LayerIn[l + 1u].data(),
-                                next_x16, next_xpack, T, S, k.bf16);
+                                next_x16, next_xpack, T, S, k.bf16, k.rms_norm);
         }
     } else {
         gemm(false, true, R, kH, K, ts.X.data(), K, k.We.data(), K, 0.0f, ts.EncU.data(), kH);
@@ -1006,7 +1154,8 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
         for (uint32_t l = 0; l < L; ++l) {
             gemm(false, true, R, kH3, kH, ts.LayerIn[l].data(), kH, k.Wb[l].data(), kH, 0.0f, ts.Gates[l].data(), kH3);
             mingru_fwd_scan_h32(ts.Gates[l].data(), ts.LayerIn[l].data(), ts.H0[l].data(), ts.dones.data(),
-                                k.bb[l].data(), ts.MgOut[l].data(), ts.LayerIn[l + 1u].data(), nullptr, nullptr, T, S, k.bf16);
+                                k.bb[l].data(), ts.MgOut[l].data(), ts.LayerIn[l + 1u].data(), nullptr, nullptr, T, S,
+                                k.bf16, k.rms_norm);
         }
     }
     if (O1 <= 9u) {
@@ -1016,9 +1165,11 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
         add_head_bias(k, ts, R, R4);
     }
 
-    // 2. Inline per-sequence GAE (--gae-recompute) + 4-wide NEON PPO policy & value loss
-    if (k.hl_gauss && j.gae_recompute != 0u) compute_hl_gauss_values(k, ts, R, R4);
+    // 2. Inline per-sequence GAE / V-Trace (--gae-recompute / --vtrace-lag) + 4-wide NEON PPO policy & value loss
+    if (k.hl_gauss && (j.gae_recompute != 0u || j.vtrace_lag != 0u)) compute_hl_gauss_values(k, ts, R, R4);
+    if (j.vtrace_lag != 0u) compute_vtrace_ratios_discrete(j, ts, R4);
     if (j.gae_recompute != 0u) compute_gae_chunk(j, k, ts, T, S, R4);
+    else if (j.vtrace_lag != 0u) apply_vtrace_ret_chunk(j, k, ts, R, R4);
     if (k.hl_gauss) value_loss_hl_gauss(j, k, ts, R, R4);
     else            value_loss(j, k, ts, R, R4);
     loss_discrete(j, k, ts, R, R4);
@@ -1037,7 +1188,7 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
             const uint32_t l = static_cast<uint32_t>(li);
             mingru_bwd_scan_h32(ts.dCur.data(), ts.LayerIn[l].data(), ts.MgOut[l].data(), ts.Gates[l].data(),
                                 ts.H0[l].data(), ts.dones.data(), nullptr, ts.dGates16.data(), ts.Apack.data(),
-                                ts.dSkip.data(), ts.dbb[l].data(), T, S, k.bf16);
+                                ts.dSkip.data(), ts.dbb[l].data(), T, S, k.bf16, k.rms_norm);
             sme_tn_acc(R, kH3, kH, ts.dGates16.data(), ts.LayerIn16[l].data(), ts.dWb[l].data());
             sme_nt(R, kH, kH3, ts.Apack.data(), k.Wbt_pack[l].data(), true, ts.dSkip.data());
             std::swap(ts.dCur, ts.dSkip);
@@ -1049,7 +1200,7 @@ void process_seq_chunk(const CpuMinGruJob& j, const Consts& k, Workspace& ts, ui
             const uint32_t l = static_cast<uint32_t>(li);
             mingru_bwd_scan_h32(ts.dCur.data(), ts.LayerIn[l].data(), ts.MgOut[l].data(), ts.Gates[l].data(),
                                 ts.H0[l].data(), ts.dones.data(), ts.dGates.data(), nullptr, nullptr, ts.dSkip.data(),
-                                ts.dbb[l].data(), T, S, k.bf16);
+                                ts.dbb[l].data(), T, S, k.bf16, k.rms_norm);
             gemm(true, false, kH3, kH, R, ts.dGates.data(), kH3, ts.LayerIn[l].data(), kH, 1.0f, ts.dWb[l].data(), kH);
             gemm(false, false, R, kH, kH3, ts.dGates.data(), kH3, k.Wb[l].data(), kH, 1.0f, ts.dSkip.data(), kH);
             std::swap(ts.dCur, ts.dSkip);
