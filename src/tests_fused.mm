@@ -2831,4 +2831,124 @@ bool test_hl_gauss_critic(const MetalCtx& ctx) {
     return report("hl_gauss_critic", ok, detail);
 }
 
+bool test_flash_reduce_norm(const MetalCtx& ctx) {
+    constexpr uint32_t P = 7206u, S = 37u, stride = P + 8u, N = 65536u;
+    Arena  ar;
+    Tensor partials, cpu_row, g_ref, g_fuz, m_ref, m_fuz, n_ref, n_fuz;
+    Tensor w_ref, w_fuz, w16_ref, w16_fuz, om_ref, om_fuz, ov_ref, ov_fuz;
+    ar.reg(partials, {S * stride});
+    ar.reg(cpu_row,  {stride});
+    ar.reg(g_ref,    {P});
+    ar.reg(g_fuz,    {P});
+    ar.reg_bytes(m_ref, sizeof(PpoMetricsBuf));
+    ar.reg_bytes(m_fuz, sizeof(PpoMetricsBuf));
+    ar.reg(n_ref,    {128u});
+    ar.reg(n_fuz,    {128u});
+    ar.reg(w_ref,    {P});
+    ar.reg(w_fuz,    {P});
+    ar.reg(w16_ref,  {P}, sizeof(half_t));
+    ar.reg(w16_fuz,  {P}, sizeof(half_t));
+    ar.reg(om_ref,   {P});
+    ar.reg(om_fuz,   {P});
+    ar.reg(ov_ref,   {P});
+    ar.reg(ov_fuz,   {P});
+    ar.finalize(ctx.device, "test_flash_red_norm", false);
+
+    Pcg32 rng;
+    pcg32_seed(&rng, 202680ULL, 23ULL);
+    for (size_t i = 0; i < static_cast<size_t>(S) * stride; ++i) partials.host_ptr[i] = (pcg32_uniform(&rng) - 0.5f) * 80.0f;
+    for (size_t i = 0; i < stride; ++i) cpu_row.host_ptr[i] = (pcg32_uniform(&rng) - 0.5f) * 120.0f;
+    for (uint32_t i = 0; i < P; ++i) {
+        const float wv = (pcg32_uniform(&rng) - 0.5f) * 0.5f;
+        const float mv = (pcg32_uniform(&rng) - 0.5f) * 0.02f;
+        const float vv = pcg32_uniform(&rng) * 0.005f;
+        w_ref.host_ptr[i] = w_fuz.host_ptr[i] = wv;
+        om_ref.host_ptr[i] = om_fuz.host_ptr[i] = mv;
+        ov_ref.host_ptr[i] = ov_fuz.host_ptr[i] = vv;
+    }
+    // Pre-fill n_fuz with poison to verify TG 0 zeros partial_norm[red_groups..127]!
+    for (uint32_t i = 0; i < 128u; ++i) n_fuz.host_ptr[i] = 999.0f;
+
+    FlashPpoParams fp{};
+    fp.padded_params = P;
+    fp.num_slices    = S;
+    fp.cpu_slices    = 1u;
+    PpoLossParams pp{};
+    pp.N = N;
+    const AdamWParams ap{P, 128u, 3e-3f, 0.9f, 0.999f, 1e-5f, 1e-2f, 0.5f, 1.0f / 0.1f, 1.0f / 0.001f};
+    const uint32_t red_groups = std::min(128u, std::max(1u, (P + 255u) / 256u));
+
+    run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+        [enc setBuffer:partials.buf offset:partials.offset_bytes atIndex:0];
+        [enc setBuffer:g_ref.buf    offset:g_ref.offset_bytes    atIndex:1];
+        [enc setBuffer:m_ref.buf    offset:m_ref.offset_bytes    atIndex:2];
+        [enc setBytes:&fp length:sizeof(fp) atIndex:3];
+        [enc setBytes:&pp length:sizeof(pp) atIndex:4];
+        [enc setBuffer:cpu_row.buf  offset:cpu_row.offset_bytes  atIndex:5];
+        dispatch_1d(enc, ctx.pso("flash_ppo_reduce"), P + 1u, 256u);
+
+        [enc setBuffer:g_ref.buf offset:g_ref.offset_bytes atIndex:0];
+        [enc setBuffer:n_ref.buf offset:n_ref.offset_bytes atIndex:1];
+        [enc setBytes:&ap length:sizeof(ap) atIndex:2];
+        dispatch_groups(enc, ctx.pso("grad_norm_sq_p1"), 128u, 256u);
+
+        [enc setBuffer:partials.buf offset:partials.offset_bytes atIndex:0];
+        [enc setBuffer:g_fuz.buf    offset:g_fuz.offset_bytes    atIndex:1];
+        [enc setBuffer:m_fuz.buf    offset:m_fuz.offset_bytes    atIndex:2];
+        [enc setBytes:&fp length:sizeof(fp) atIndex:3];
+        [enc setBytes:&pp length:sizeof(pp) atIndex:4];
+        [enc setBuffer:cpu_row.buf  offset:cpu_row.offset_bytes  atIndex:5];
+        [enc setBuffer:n_fuz.buf    offset:n_fuz.offset_bytes    atIndex:6];
+        dispatch_groups(enc, ctx.pso("flash_ppo_reduce_and_norm"), red_groups, 256u);
+    });
+
+    double max_g_err = 0.0, norm_ref_sq = 0.0, norm_fuz_sq = 0.0;
+    for (uint32_t i = 0; i < P; ++i) {
+        max_g_err = std::max(max_g_err, static_cast<double>(std::fabs(g_ref.host_ptr[i] - g_fuz.host_ptr[i])));
+    }
+    for (uint32_t i = 0; i < 128u; ++i) {
+        norm_ref_sq += n_ref.host_ptr[i];
+        norm_fuz_sq += n_fuz.host_ptr[i];
+    }
+    const double norm_rel_err = std::fabs(std::sqrt(norm_ref_sq) - std::sqrt(norm_fuz_sq)) /
+                                std::max(1e-6, std::sqrt(norm_ref_sq));
+
+    run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+        [enc setBuffer:w_ref.buf   offset:w_ref.offset_bytes   atIndex:0];
+        [enc setBuffer:w16_ref.buf offset:w16_ref.offset_bytes atIndex:1];
+        [enc setBuffer:g_ref.buf   offset:g_ref.offset_bytes   atIndex:2];
+        [enc setBuffer:om_ref.buf  offset:om_ref.offset_bytes  atIndex:3];
+        [enc setBuffer:ov_ref.buf  offset:ov_ref.offset_bytes  atIndex:4];
+        [enc setBuffer:n_ref.buf   offset:n_ref.offset_bytes   atIndex:5];
+        [enc setBuffer:m_ref.buf   offset:m_ref.offset_bytes   atIndex:6];
+        [enc setBytes:&ap length:sizeof(ap) atIndex:7];
+        dispatch_1d(enc, ctx.pso("adamw_fused_clip_step_f16"), P, 256u);
+
+        [enc setBuffer:w_fuz.buf   offset:w_fuz.offset_bytes   atIndex:0];
+        [enc setBuffer:w16_fuz.buf offset:w16_fuz.offset_bytes atIndex:1];
+        [enc setBuffer:g_fuz.buf   offset:g_fuz.offset_bytes   atIndex:2];
+        [enc setBuffer:om_fuz.buf  offset:om_fuz.offset_bytes  atIndex:3];
+        [enc setBuffer:ov_fuz.buf  offset:ov_fuz.offset_bytes  atIndex:4];
+        [enc setBuffer:n_fuz.buf   offset:n_fuz.offset_bytes   atIndex:5];
+        [enc setBuffer:m_fuz.buf   offset:m_fuz.offset_bytes   atIndex:6];
+        [enc setBytes:&ap length:sizeof(ap) atIndex:7];
+        dispatch_1d(enc, ctx.pso("adamw_fused_clip_step_f16"), P, 256u);
+    });
+
+    double max_w_err = 0.0, max_met_err = 0.0;
+    for (uint32_t i = 0; i < P; ++i) {
+        max_w_err = std::max(max_w_err, static_cast<double>(std::fabs(w_ref.host_ptr[i] - w_fuz.host_ptr[i])));
+    }
+    const auto* mr = m_ref.ptr<PpoMetricsBuf>();
+    const auto* mf = m_fuz.ptr<PpoMetricsBuf>();
+    for (uint32_t k = 0; k < 6u; ++k) {
+        max_met_err = std::max(max_met_err, static_cast<double>(std::fabs((&mr->pg_loss)[k] - (&mf->pg_loss)[k])));
+    }
+
+    char detail[180];
+    std::snprintf(detail, sizeof(detail), "P=%u S=%u+CPU (%u TGs): g=%.2e norm_rel=%.2e w=%.2e met=%.2e",
+                  P, S, red_groups, max_g_err, norm_rel_err, max_w_err, max_met_err);
+    return report("flash_reduce_norm", max_g_err == 0.0 && norm_rel_err < 1e-6 && max_w_err < 1e-7 && max_met_err < 1e-6, detail);
+}
+
 }  // namespace mp

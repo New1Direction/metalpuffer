@@ -2662,6 +2662,67 @@ kernel void flash_ppo_reduce(
     }
 }
 
+// Fused FlashPPO slice reduction + global L2 gradient-norm partial reduction (1 pass over grads instead of 2!).
+// Launches G = min(128, max(1, (P + 255) / 256)) threadgroups of 256 threads; TG 0 zeros partial_norm[G..127]
+// and reduces all 5 PPO loss metrics in parallel across lanes 0..4.
+kernel void flash_ppo_reduce_and_norm(
+    device const float*      partials     [[buffer(0)]],
+    device float*            grads        [[buffer(1)]],
+    device PpoMetricsBuf*    metrics      [[buffer(2)]],
+    constant FlashPpoParams& fp           [[buffer(3)]],
+    constant PpoLossParams&  pp           [[buffer(4)]],
+    device const float*      cpu_row      [[buffer(5)]],
+    device float*            partial_norm [[buffer(6)]],
+    uint gid  [[threadgroup_position_in_grid]],
+    uint lid  [[thread_index_in_threadgroup]],
+    uint sgid [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint num_groups [[threadgroups_per_grid]]
+) {
+    const uint  P      = fp.padded_params;
+    const uint  stride = P + 8u;
+    const uint  S      = fp.num_slices;
+    const bool  cpu    = fp.cpu_slices != 0u;
+    const float inv_N  = 1.0f / float(pp.N);
+
+    float sq = 0.0f;
+    for (uint idx = gid * 256u + lid; idx < P; idx += num_groups * 256u) {
+        float sum = 0.0f;
+        for (uint s = 0u; s < S; ++s) sum += partials[(size_t)s * stride + idx];
+        if (cpu) sum += cpu_row[idx];
+        const float g = sum * inv_N;
+        grads[idx] = g;
+        sq += g * g;
+    }
+
+    const float sg_sq = simd_sum(sq);
+    threadgroup float s_sg[8];
+    if (lane == 0u) s_sg[sgid] = sg_sq;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lid == 0u) {
+        float tg_sq = 0.0f;
+        #pragma unroll
+        for (uint w = 0u; w < 8u; ++w) tg_sq += s_sg[w];
+        partial_norm[gid] = tg_sq;
+    }
+    if (gid == 0u) {
+        if (lid >= num_groups && lid < 128u) {
+            partial_norm[lid] = 0.0f;
+        }
+        if (lid < 5u) {
+            float msum = 0.0f;
+            for (uint s = 0u; s < S; ++s) msum += partials[(size_t)s * stride + P + lid];
+            if (cpu) msum += cpu_row[P + lid];
+            const float mv = msum * inv_N;
+            if (lid == 0u)      metrics->pg_loss   = mv;
+            else if (lid == 1u) metrics->vf_loss   = mv;
+            else if (lid == 2u) metrics->ent_loss  = mv;
+            else if (lid == 3u) metrics->approx_kl = mv;
+            else                metrics->clipfrac  = mv;
+        }
+    }
+}
+
 // ============================================================================
 // Native GPU Random Network Distillation (RND) Intrinsic Curiosity Kernels
 // ============================================================================

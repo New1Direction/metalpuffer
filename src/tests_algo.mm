@@ -388,6 +388,7 @@ int run_algo_tests(const MetalCtx& ctx) {
         test_live_render_offscreen(ctx),
         test_jit_megakernel_rollout(ctx),
         test_hl_gauss_critic(ctx),
+        test_flash_reduce_norm(ctx),
     };
     const size_t total = sizeof(results) / sizeof(results[0]);
     const size_t passed = static_cast<size_t>(std::count(results, results + total, true));
