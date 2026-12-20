@@ -33,10 +33,15 @@ PY
     ;;
 cuda)
     cp ../cross-platform/build/build_info_cuda.txt "$out/build_info_cuda.txt"
-    python3 parity.py cuda --out "$out/parity.json"
+    if ! python3 parity.py cuda --out "$out/parity.json"; then
+        # Preserve cross-host discrepancies as well as the native divergence.
+        if [[ -f "$out/parity.json" ]]; then python3 canonical.py cuda "$out"; fi
+        exit 1
+    fi
     ;;
 *) exit 2 ;;
 esac
+python3 canonical.py "$1" "$out"
 python3 - "$1" "$out" <<'PY'
 import sys
 from pathlib import Path

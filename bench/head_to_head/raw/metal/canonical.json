@@ -1,0 +1,24 @@
+{
+  "canonical_sha256": "9ab22cef6c744beb49b35cbe81a12f3b6ba26e9292a19bd137ed5b24c1d21008",
+  "pass": true,
+  "reports": {
+    "fp32": {
+      "canonical_pass": true,
+      "local_pass": true,
+      "reference_differences": {},
+      "sha256": "48f772ac653ae2466df4982bc0949b1ebdb7f0e762807100a7455dab9c063c1b"
+    },
+    "inline": {
+      "canonical_pass": true,
+      "local_pass": true,
+      "reference_differences": {},
+      "sha256": "b0dece468b66143d315602581071466baf8c28b03a51b2fa6ea4a9619edd2004"
+    },
+    "numeric1": {
+      "canonical_pass": true,
+      "local_pass": true,
+      "reference_differences": {},
+      "sha256": "9ab22cef6c744beb49b35cbe81a12f3b6ba26e9292a19bd137ed5b24c1d21008"
+    }
+  }
+}
