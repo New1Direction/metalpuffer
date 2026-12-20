@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+xp=../cross-platform
+mkdir -p build
+make -C "$xp" eval
+obj=("$xp"/build/{breakout_ref_fma,eval_policy,eval_policy_mpw,eval_policy_puffer}.o)
+cc -std=c11 -O2 -Wall -Wextra -I"$xp"/reference -I"$xp"/eval native/shard.c "${obj[@]}" -lm -o build/shard

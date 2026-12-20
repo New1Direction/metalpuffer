@@ -1,0 +1,34 @@
+{
+  "common": {
+    "hidden": 32, "envs": 4096, "horizon": 32, "layers": 4, "minibatch": 65536,
+    "gamma": 0.96761483, "gae_lambda": 0.982877254, "clip_coef": 0.81228894,
+    "vf_coef": 3.46657705, "ent_coef": 0.00489364704, "max_grad_norm": 1.10759413,
+    "vf_clip_coef": 4.97819614, "learning_rate": 0.0627130643, "momentum": 0.869982362,
+    "replay_ratio": 1.0, "async": 0, "precision": "fp32", "arch": "upstream"
+  },
+  "metal": {
+    "base": {"arch": "metal", "precision": "fp16", "bias_lr": 0.1},
+    "anchor": "prior",
+    "candidates": {
+      "prior": {"layers": 2, "minibatch": 32768},
+      "deep": {"layers": 4},
+      "two_large": {"layers": 2},
+      "three": {"layers": 3, "minibatch": 32768}
+    }
+  },
+  "cuda": {
+    "base": {"arch": "upstream", "precision": "bf16", "async": 1, "replay_ratio": 1.88528275},
+    "anchor": "default",
+    "candidates": {
+      "default": {},
+      "trial13": {
+        "layers": 5, "envs": 2048, "horizon": 64, "minibatch": 8192,
+        "ent_coef": 0.00005062753, "gamma": 0.9509277, "gae_lambda": 0.9855744,
+        "clip_coef": 0.7069285, "vf_coef": 1.705623, "max_grad_norm": 0.2622155,
+        "learning_rate": 0.03960648, "replay_ratio": 1.069229, "vf_clip_coef": 3.455053, "momentum": 0.7891066
+      },
+      "two": {"layers": 2, "minibatch": 32768, "replay_ratio": 1.0},
+      "sync": {"async": 0}
+    }
+  }
+}
