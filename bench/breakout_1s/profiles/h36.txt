@@ -1,0 +1,17 @@
+[profile] dispatch flash_ppo_train_h64_fast_f16 depth=1 obs_pad=40 threads=256 simd_width=32 static_tg_bytes=32768 max_threads=1024
+[cpu-share] lag: 445 jobs: share 0.338 | CPU 1.465 ms, GPU part 1.084 ms per job | CPU starts -825.4 us after the GPU part, commits 441.5 us before it ends | GPU waited in 39 jobs, 36.1 us per job on average (0 of them handed over after the CPU was done) | lead target 466 us
+[profile] config: horizon=24 envs=4096 hidden=64 layers=1 epochs=1 minibatches=1 minibatch_samples=98304
+[profile] GPU time per iteration over 445 iterations (56 encoders/iter; samples at encoder boundaries, 1 GPU tick = 1.000 ns):
+[profile]   flash_ppo         1.080 ms/iter  51.0%
+[profile]   rollout_net       0.598 ms/iter  28.2%
+[profile]   env_step          0.340 ms/iter  16.0%
+[profile]   gae               0.034 ms/iter   1.6%
+[profile]   rollout_boot      0.024 ms/iter   1.1%
+[profile]   flash_reduce      0.019 ms/iter   0.9%
+[profile]   adv_stats         0.009 ms/iter   0.4%
+[profile]   rollout_copy      0.007 ms/iter   0.3%
+[profile]   grad_norm         0.005 ms/iter   0.2%
+[profile]   adamw             0.005 ms/iter   0.2%
+[profile] host encode + submit 0.2998 ms/iter (overlaps GPU execution)
+[profile] sum    2.119 ms/iter | command buffers    2.214 ms/iter | coverage  95.7%
+[metalpuffer] Finished breakout (gpu-mlp-fp16): steps=44040192 | time=1.00s | Total SPS=43892904 | Trained SPS=43892904 | final_ep_return=19.990 (peak=20.092) | ep_len=968.9 | approx_kl=0.00000 | NaNs=NO
