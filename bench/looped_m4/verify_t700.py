@@ -7,6 +7,7 @@ import json
 import math
 import re
 import statistics
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -64,9 +65,19 @@ def check_logs(root, name, r, flags):
         arch += f"R={depth},"
     arch += f"H={opt('--hidden', '32')})"
     require(arch in out, f"{folder}: expected {arch}")
-    if name.startswith("c12_mlp_"):
+    if "eval" in r:
+        # The v6 MPInferHeader adds the loop count after 32 uint32 fields in v5.
+        with (folder / "ck.mpw").open("rb") as f:
+            header = struct.unpack("<33I", f.read(33 * 4))
+        expected = (0x3157504D, 6 if int(depth) > 1 else 5, 118, int(opt("--hidden", "32")),
+                    int(opt("--layers", "4")))
+        require(header[:5] == expected and header[25] == int(opt("--arch", "mingru") == "mlp"),
+                f"{folder}: wrong MPW format or architecture")
+        if int(depth) > 1:
+            require(header[32] == int(depth), f"{folder}: incorrect MPW loop count")
+    if name.startswith(("c12_mlp_", "balanced_opt_")):
         require("FlashPPO minibatch" in out, f"{folder}: missing FlashPPO")
-    if name.startswith("c12_"):
+    if name.startswith(("c12_", "balanced_opt_")):
         require("Rollout autotune:" in out, f"{folder}: rollout choice missing")
 
 
@@ -136,6 +147,10 @@ def audit(root, logs):
                 if scored:
                     if not recorded:
                         check_evaluation(r, label)
+                    require(r.get("export_revision") == spec.get("export_revision"), f"{label}: exporter revision")
+                    if spec.get("export_revision"):
+                        require(spec["export_revision"] == CANDIDATE and re.fullmatch(r"[0-9a-f]{16}", r["export_sha16"]),
+                                f"{label}: wrong shared MPW exporter")
                     require(math.isfinite(r["eval_score"]), f"{label}: missing CPU score")
                 if logs:
                     check_logs(root, name, r, data["flags"])
@@ -212,7 +227,8 @@ def validate_fresh(base, candidate, final=False):
     ref_name = spec["selected_arm"] if final else "c12_mingru_M4"
     if final:
         require(ref_name == select_finalist()["selected_arm"], "final trial does not use the development winner")
-    require(bench.parse_seeds(spec["seeds"]) == seeds and spec["evaluate"], "unexpected trial plan")
+    require(bench.parse_seeds(spec["seeds"]) == seeds and spec["evaluate"] and not spec.get("export_revision"),
+            "unexpected trial plan")
     arms, plan = bench.run_plan(spec, seeds)
     require(tuple(arms) == names and sum(n == names[0] for _, n in plan[::2]) == 6, "unbalanced trial")
     for d, name, sha, ref in ((base, names[0], MAIN, "orig_mingru"),
@@ -237,6 +253,7 @@ def validate_fresh(base, candidate, final=False):
             label = f"{name} seed {r['seed']}"
             require(r["order"] == plan.index((r["seed"], name)), f"{label}: wrong run order")
             require(r["commit"] == sha and not r["dirty"], f"{label}: wrong build")
+            require("export_revision" not in r, f"{label}: external checkpoint exporter")
             require(bench.reached(r) and r.get("asleep_s") == 0, f"{label}: failed or interrupted run")
             require(r["steps"] == budget == r["iters"] * batch, f"{label}: incomplete training")
             require(0 < r["train_700_s"] <= r["engine_wall_s"] and r["peak_return"] >= 700

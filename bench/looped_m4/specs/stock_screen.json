@@ -1,0 +1,25 @@
+{
+  "description": "Check the three MLP depths on untouched main with the architecture-compatible --fused-env-rollout setting, then export all final policies with MPW v6 support. Each depth occupies each position once.",
+  "seeds": "701-703",
+  "evaluate": true,
+  "order": "balanced",
+  "order_seed": 20270102,
+  "arms": [
+    {
+      "name": "screen_stock_d1",
+      "flags": ["--fused-env-rollout", "--arch", "mlp", "--layers", "1", "--hidden", "64", "--loop-depth", "1"],
+      "revision": "020f617ced27b067c08ea1289c3b2ff261e29e7c"
+    },
+    {
+      "name": "screen_stock_d2",
+      "flags": ["--fused-env-rollout", "--arch", "mlp", "--layers", "1", "--hidden", "64", "--loop-depth", "2"],
+      "revision": "020f617ced27b067c08ea1289c3b2ff261e29e7c"
+    },
+    {
+      "name": "screen_stock_d4",
+      "flags": ["--fused-env-rollout", "--arch", "mlp", "--layers", "1", "--hidden", "64", "--loop-depth", "4"],
+      "revision": "020f617ced27b067c08ea1289c3b2ff261e29e7c"
+    }
+  ],
+  "export_revision": "4439462c86d8f692d98e8ec8b925de88e420f584"
+}

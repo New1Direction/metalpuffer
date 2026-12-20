@@ -1,0 +1,40 @@
+{
+  "description": "Balanced 12-seed comparison on a new cohort. Untouched main uses --fused-env-rollout, the equivalent MLP-specific part of the fixed preset. Test the optimized MLP configuration selected at each depth with --m4-maxout. Single physical block, hidden 64. All six arms occupy each position twice. Share the same MPW exporter across arms.",
+  "seeds": "711-722",
+  "evaluate": true,
+  "order": "balanced",
+  "order_seed": 20270103,
+  "arms": [
+    {
+      "name": "balanced_stock_d1",
+      "flags": ["--fused-env-rollout", "--arch", "mlp", "--layers", "1", "--hidden", "64", "--loop-depth", "1"],
+      "revision": "020f617ced27b067c08ea1289c3b2ff261e29e7c"
+    },
+    {
+      "name": "balanced_stock_d2",
+      "flags": ["--fused-env-rollout", "--arch", "mlp", "--layers", "1", "--hidden", "64", "--loop-depth", "2"],
+      "revision": "020f617ced27b067c08ea1289c3b2ff261e29e7c"
+    },
+    {
+      "name": "balanced_stock_d4",
+      "flags": ["--fused-env-rollout", "--arch", "mlp", "--layers", "1", "--hidden", "64", "--loop-depth", "4"],
+      "revision": "020f617ced27b067c08ea1289c3b2ff261e29e7c"
+    },
+    {
+      "name": "balanced_opt_d1",
+      "flags": ["--m4-maxout", "--arch", "mlp", "--layers", "1", "--hidden", "64", "--loop-depth", "1", "--minibatches", "4"],
+      "revision": "4439462c86d8f692d98e8ec8b925de88e420f584"
+    },
+    {
+      "name": "balanced_opt_d2",
+      "flags": ["--m4-maxout", "--arch", "mlp", "--layers", "1", "--hidden", "64", "--loop-depth", "2", "--minibatches", "4"],
+      "revision": "4439462c86d8f692d98e8ec8b925de88e420f584"
+    },
+    {
+      "name": "balanced_opt_d4",
+      "flags": ["--m4-maxout", "--arch", "mlp", "--layers", "1", "--hidden", "64", "--loop-depth", "4", "--minibatches", "4"],
+      "revision": "4439462c86d8f692d98e8ec8b925de88e420f584"
+    }
+  ],
+  "export_revision": "4439462c86d8f692d98e8ec8b925de88e420f584"
+}

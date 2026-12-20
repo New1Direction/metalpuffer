@@ -1,0 +1,9 @@
+MLP, one block, width 64, two minibatches, seed 700, 8 iterations of 131,072 steps
+main 020f617ced27b067c08ea1289c3b2ff261e29e7c --fused-env-rollout
+preset 16bbf4b2b7e73cff606711595ba2b0bd1e004274 --m4-maxout
+depth 1, stock preset rejected before training, exit 1
+depth 1, identical checkpoints, SHA-256 c7e8806963ea473fe4f5ebe4d332c850aa265ea15828cdbefbf217c0b6c19cf7
+depth 2, stock preset rejected before training, exit 1
+depth 2, identical checkpoints, SHA-256 176542b90c3e2d780af854a1a1b711d2dc1328f99c7c0c3edb32c1b35bf8780d
+depth 4, stock preset rejected before training, exit 1
+depth 4, identical checkpoints, SHA-256 90432adc6232fd2ce989a4c6ccf1513de65fd963799600002ce9bd0174e630a7

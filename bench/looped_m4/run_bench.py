@@ -405,7 +405,12 @@ def cmd_interleaved(args: argparse.Namespace) -> int:
     arms, plan = run_plan(spec, seeds)
     score = args.eval or spec.get("evaluate", False)
     save = args.save or score
+    # Main saves all loop parameters in checkpoint v10, but its v5 inference exporter drops them.
+    # A common exporter can read the original checkpoints after timed training has finished.
+    exporter = spec.get("export_revision")
     if args.dry_run:
+        if exporter:
+            print(f"Shared checkpoint exporter @ {exporter}")
         for name, a in arms.items():
             edit = f" with loop gate {a['loop_gate_init']}" if "loop_gate_init" in a else ""
             print(f"{name} @ {a['revision']}{edit}: ./metalpuffer " + " ".join(a["flags"]))
@@ -422,7 +427,10 @@ def cmd_interleaved(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="looped_m4_") as tmp:
         builds = {}
         keys = {name: (a["revision"], a.get("loop_gate_init")) for name, a in arms.items()}
-        for key in dict.fromkeys(keys.values()):
+        build_keys = list(keys.values())
+        if score and exporter:
+            build_keys.append((exporter, None))
+        for key in dict.fromkeys(build_keys):
             engine = build_snapshot(Path(tmp), *key)
             subprocess.run([str(engine), "--compile-shaders"], cwd=engine.parent, check=True)
             builds[key] = (engine, evaluate.sha256_file(engine)[:16])
@@ -451,7 +459,9 @@ def cmd_interleaved(args: argparse.Namespace) -> int:
 
             def score_one(item):
                 name, r = item
-                engine = builds[keys[name]][0]
+                engine, digest = builds[(exporter, None) if exporter else keys[name]]
+                if exporter:
+                    r = dict(r, export_revision=exporter, export_sha16=digest)
                 ck = RUNS_DIR / name / f"s{r['seed']}" / "ck"
                 return name, ck, score_run(engine, ck, r)
 
