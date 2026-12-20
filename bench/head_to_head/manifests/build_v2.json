@@ -1,0 +1,65 @@
+{
+  "commit": "d4e7331b30e38080e4d31dfda5fb6d54b1160b55",
+  "host": {
+    "arch": "arm64",
+    "clang": [
+      "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+      "Target: arm64-apple-darwin25.5.0"
+    ],
+    "cpu_cores_by_level": [
+      "4",
+      "6"
+    ],
+    "driver": [
+      "com.apple.iokit.IOGPUFamily (130.13)",
+      "com.apple.AGXG16G (351.2)",
+      "com.apple.AGXFirmwareKextRTBuddy64 (351.2)",
+      "com.apple.AGXFirmwareKextG16GRTBuddy (1)"
+    ],
+    "free_bytes": 3163521024,
+    "gpu": [
+      "Chipset Model: Apple M4",
+      "Total Number of Cores: 10",
+      "Metal Support: Metal 4"
+    ],
+    "inactive_bytes": 4307304448,
+    "kernel": "25.5.0",
+    "logical_cpus": 10,
+    "model": "Mac16,10",
+    "os": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80",
+    "physical_bytes": 17179869184,
+    "power_modes": [
+      "lowpowermode         0"
+    ],
+    "python": "3.15.3 (main, Dec  8 2026, 12:07:03) [Clang 21.0.0 (clang-2100.4.1.1)]",
+    "sdk": "26.5",
+    "soc": "Apple M4",
+    "speculative_bytes": 743817216,
+    "swap": "total = 1024.00M  used = 161.62M  free = 862.38M  (encrypted)",
+    "system_power": [
+      "Now drawing from 'AC Power'"
+    ],
+    "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "utc": "2026-12-20T21:41:36+00:00"
+  },
+  "jobs": [
+    {
+      "returncode": 0,
+      "script": "build_m4.sh",
+      "seconds": 19.874088958000357,
+      "sha256": "42ac8e8b1ddd37e5cc7075e2870f59faa00aa227f1a0c6fa74201772d3892195"
+    },
+    {
+      "returncode": 0,
+      "script": "build_diagnostic.sh",
+      "seconds": 4.6458391249980195,
+      "sha256": "ff878a17eb9b8d6a22196a3dfbe986d53b680c0b5c7b2172c29b2fdf7c7f39fb"
+    },
+    {
+      "returncode": 0,
+      "script": "build_profile.sh",
+      "seconds": 10.551818833002471,
+      "sha256": "aac6d4b82360d3399815a54e2ae436e78b95a3d999b00d1c19a06ae45854563f"
+    }
+  ]
+}
