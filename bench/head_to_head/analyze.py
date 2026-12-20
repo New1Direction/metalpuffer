@@ -331,8 +331,11 @@ def analyze(args):
         audit = supplemental(folder, engine)
         if not audit["canonical"] or audit["sampler"]["failures"]:
             failures.append(engine + " canonical reference or action check failed")
-        if any(x["failures"] for x in checks.values()):
-            failures.append(engine + " incomplete runs or failed inference checks")
+        for section in checks.values():
+            for label in section["failures"]:
+                failures.append(
+                    f"{engine} incomplete run or failed inference check ({label})"
+                )
         rescoring = getattr(args, engine + "_rescore")
         rescored = None
         if rescoring:
@@ -396,6 +399,9 @@ def analyze(args):
     write_csv(args.out / "runs.csv", all_trials)
     write_csv(args.out / "checkpoints.csv", all_evals)
     dump(args.out / "summary.json", report)
+    from tables import write
+
+    write(report, args.out)
     print("Archived", len(all_trials), "runs and", len(all_evals), "evaluations")
     for line in failures:
         print("Paired comparisons withheld.", line)
