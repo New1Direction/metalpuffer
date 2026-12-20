@@ -548,6 +548,14 @@ def main():
         if getattr(args, engine)
     }
     if archived:
+        import controls
+        import headline
+        import seal
+
+        result["inventory_files"] = seal.verify()
+        headline.check()
+        result["historical_control"] = controls.history()
+        result["host_control"] = controls.host_controls()
         result["rescoring"] = check_archive()
     print(json.dumps(result, indent=2))
     if args.output:

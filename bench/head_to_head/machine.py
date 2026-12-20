@@ -147,6 +147,9 @@ def artifacts(backend):
 
 def environment_gate(backend, directory):
     from parity import validate
+    from canonical import enforce
+
+    enforce(backend, directory)
 
     reports = {}
     names = ("numeric1", "fp32", "inline") if backend == "metal" else ("parity",)

@@ -30,6 +30,10 @@ trainer.
 python3 bench/head_to_head/verify.py
 ```
 
+The default check also verifies [SHA-256 for the entire study](manifests/study.sha256),
+the published comparison table, historical rescoring and the separate CPU
+portability controls. It accepts a faithfully recorded negative result.
+
 Run fresh trials on an M4 with `bench/head_to_head/run_m4.sh` or on an
 already available Linux RTX 5090 with `bench/head_to_head/run_5090.sh`.
 Each uses a new folder, stops at a failed gate and keeps the evidence. The

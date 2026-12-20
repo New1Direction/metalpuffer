@@ -51,6 +51,16 @@ def audit(engine, folder):
     }
 
 
+def enforce(engine, folder):
+    """Also guard direct session and component commands against changed inputs."""
+    verdict = audit(engine, folder)
+    require(verdict["pass"], "canonical replay failed")
+    require(
+        verdict == read(folder / "canonical.json"),
+        "unverified or changed canonical report",
+    )
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("engine", choices=("metal", "cuda"))
