@@ -1,0 +1,10 @@
+N=128 R=1 relL2=0.000398 max_abs=4.56e-05 shared=1.71e-05 gate=0 metrics=4e-05
+MPW v5 R=1 max_abs=2.1e-07
+N=128 R=2 relL2=5.29e-05 max_abs=1.76e-05 shared=4.51e-06 gate=2.03e-06 metrics=8.66e-06
+MPW v6 R=2 max_abs=6.79e-07
+N=128 R=4 relL2=4.21e-05 max_abs=0.000631 shared=6.9e-05 gate=4.22e-05 metrics=0.000234
+MPW v6 R=4 max_abs=8.98e-07
+CPU parity PASS
+{"policy_kind": "metalpuffer", "small_batch": 7, "large_batch": 64, "steps": 256, "compared": 5376, "mismatches": 0, "first_mismatch_step": -1, "max_abs_diff": 0, "max_abs_logit": 0.25584355}
+{"policy_kind": "metalpuffer", "small_batch": 7, "large_batch": 64, "steps": 256, "compared": 5376, "mismatches": 0, "first_mismatch_step": -1, "max_abs_diff": 0, "max_abs_logit": 0.203473926}
+{"policy_kind": "metalpuffer", "small_batch": 7, "large_batch": 64, "steps": 256, "compared": 5376, "mismatches": 0, "first_mismatch_step": -1, "max_abs_diff": 0, "max_abs_logit": 0.0842694938}

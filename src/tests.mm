@@ -1463,6 +1463,13 @@ static std::vector<FlashParityCase> flash_parity_cases() {
     // PPO losses are discontinuous, and an input with a sample right at a clip boundary can flip its branch between
     // FlashPPO's fp16 activations and the fp32 reference, which this tolerance does not cover.
     for (size_t i = 0; i < cases.size(); ++i) cases[i].seed = static_cast<uint32_t>(i);
+    // Keep the small normalized Breakout fixtures alongside the multi-tile ones. The R=4
+    // case catches CPU inputs missing the post-normalization fp16 rounding in the GPU gather.
+    for (uint32_t depth : {1u, 2u, 4u}) {
+        const uint32_t seed = depth == 1u ? 13u : (depth == 2u ? 14u : 15u);
+        cases.push_back({"k120_breakout_small", 64u, 32u, 8u, 16u, 8u, 118u, 8u,
+                         ActionSpec::discrete(3u), false, true, false, false, false, seed, depth});
+    }
     // Every H=64 case again, on the same data, through the specialized pipeline the trainer uses.
     const size_t generic_count = cases.size();
     for (size_t i = 0; i < generic_count; ++i) {

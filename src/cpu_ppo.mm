@@ -360,8 +360,13 @@ void gather(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t n0, uin
             for (; c + 4u <= K; c += 4u) vst1q_f32(x + c, vcvt_f32_f16(vld1_f16(o + c)));
             for (; c < K; ++c) x[c] = static_cast<float>(o[c]);
             if (use_rms) {
-                for (uint32_t c = 0; c < K; ++c)
-                    x[c] = (c < j.fp.obs_dim) ? std::clamp((x[c] - j.rms_mean[c]) * j.rms_inv_std[c], -10.0f, 10.0f) : 0.0f;
+                for (uint32_t c = 0; c < K; ++c) {
+                    const float v = (c < j.fp.obs_dim)
+                        ? std::clamp((x[c] - j.rms_mean[c]) * j.rms_inv_std[c], -10.0f, 10.0f) : 0.0f;
+                    // Both gather_minibatch_obs_f16 and flash_load_obs4_s store the normalized
+                    // input in half. Residual passes amplify an input mismatch across CPU/GPU.
+                    x[c] = k.L_loop > 1u ? round_to_half(v) : v;
+                }
             }
         }
         ts.adv[r]    = (j.advantages[adv_src] - adv_mean) * adv_inv_std;
