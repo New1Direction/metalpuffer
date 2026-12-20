@@ -1,0 +1,314 @@
+{
+  "angles": "2f1114d60be241044c51a087f40f60e1bf52771cc1455547a750190b2a9eab27",
+  "input_historical": false,
+  "intermediate_compressed": "6341b9540cdc2a2f4b42f00f871fb779ef51d7505ef6b302007391c3377069b4",
+  "linux": [
+    {
+      "angles": 152505,
+      "apple_episodes": 808,
+      "cos_diff": 31,
+      "discrete_mismatch_steps": 230248,
+      "episodes": 1935,
+      "field_mismatches": {
+        "ball_speed": 205558,
+        "ball_vx": 233482,
+        "ball_vy": 230149,
+        "ball_x": 232391,
+        "ball_y": 232167,
+        "balls_fired": 2412,
+        "brick_mask0": 165727,
+        "brick_mask1": 192659,
+        "brick_mask2": 224469,
+        "brick_mask3": 225763,
+        "hits": 224159,
+        "num_balls": 192263,
+        "paddle_width": 130353,
+        "paddle_x": 210380,
+        "paddle_y": 0,
+        "rng": 229969,
+        "score": 228347,
+        "tick": 228830
+      },
+      "first_discrete": {
+        "action": 1,
+        "arm64": 799,
+        "field": "score",
+        "lane": 47,
+        "step": 4901,
+        "test": 792
+      },
+      "first_state": {
+        "action": 0,
+        "arm64": -1.87478542328,
+        "field": "ball_vx",
+        "lane": 22,
+        "step": 145,
+        "test": -1.87478530407
+      },
+      "lanes": 128,
+      "last_state": {
+        "changed": 85,
+        "count": 1024,
+        "max_abs": 520.954576969,
+        "mean_abs": 8.45996986079
+      },
+      "misses": 0,
+      "mode": "free",
+      "observations": {
+        "changed": 16231683,
+        "count": 543744000,
+        "max_abs": 1.0078125,
+        "mean_abs": 0.0278696010839
+      },
+      "reward_mismatch_steps": 8762,
+      "sin_diff": 144,
+      "state": {
+        "changed": 1474480,
+        "count": 36864000,
+        "max_abs": 580.227661133,
+        "mean_abs": 3.48290166096
+      },
+      "state_mismatch_steps": 236420,
+      "steps": 36000,
+      "terminal_mismatch_steps": 1215,
+      "trig": "local"
+    },
+    {
+      "angles": 152505,
+      "apple_episodes": 808,
+      "cos_diff": 31,
+      "discrete_mismatch_steps": 0,
+      "episodes": 808,
+      "field_mismatches": {
+        "ball_speed": 0,
+        "ball_vx": 0,
+        "ball_vy": 0,
+        "ball_x": 0,
+        "ball_y": 0,
+        "balls_fired": 0,
+        "brick_mask0": 0,
+        "brick_mask1": 0,
+        "brick_mask2": 0,
+        "brick_mask3": 0,
+        "hits": 0,
+        "num_balls": 0,
+        "paddle_width": 0,
+        "paddle_x": 0,
+        "paddle_y": 0,
+        "rng": 0,
+        "score": 0,
+        "tick": 0
+      },
+      "first_discrete": null,
+      "first_state": null,
+      "lanes": 128,
+      "last_state": {
+        "changed": 0,
+        "count": 1024,
+        "max_abs": 0,
+        "mean_abs": 0
+      },
+      "misses": 0,
+      "mode": "free",
+      "observations": {
+        "changed": 0,
+        "count": 543744000,
+        "max_abs": 0,
+        "mean_abs": 0
+      },
+      "reward_mismatch_steps": 0,
+      "sin_diff": 144,
+      "state": {
+        "changed": 0,
+        "count": 36864000,
+        "max_abs": 0,
+        "mean_abs": 0
+      },
+      "state_mismatch_steps": 0,
+      "steps": 36000,
+      "terminal_mismatch_steps": 0,
+      "trig": "mac"
+    },
+    {
+      "angles": 152505,
+      "apple_episodes": 808,
+      "cos_diff": 31,
+      "discrete_mismatch_steps": 0,
+      "episodes": 808,
+      "field_mismatches": {
+        "ball_speed": 0,
+        "ball_vx": 140,
+        "ball_vy": 29,
+        "ball_x": 5,
+        "ball_y": 1,
+        "balls_fired": 0,
+        "brick_mask0": 0,
+        "brick_mask1": 0,
+        "brick_mask2": 0,
+        "brick_mask3": 0,
+        "hits": 0,
+        "num_balls": 0,
+        "paddle_width": 0,
+        "paddle_x": 0,
+        "paddle_y": 0,
+        "rng": 0,
+        "score": 0,
+        "tick": 0
+      },
+      "first_discrete": null,
+      "first_state": {
+        "action": 0,
+        "arm64": -1.87478542328,
+        "field": "ball_vx",
+        "lane": 22,
+        "step": 145,
+        "test": -1.87478530407
+      },
+      "lanes": 128,
+      "last_state": {
+        "changed": 0,
+        "count": 1024,
+        "max_abs": 0,
+        "mean_abs": 0
+      },
+      "misses": 0,
+      "mode": "lockstep",
+      "observations": {
+        "changed": 0,
+        "count": 543744000,
+        "max_abs": 0,
+        "mean_abs": 0
+      },
+      "reward_mismatch_steps": 0,
+      "sin_diff": 144,
+      "state": {
+        "changed": 175,
+        "count": 36864000,
+        "max_abs": 3.0517578125e-05,
+        "mean_abs": 2.30081948555e-12
+      },
+      "state_mismatch_steps": 169,
+      "steps": 36000,
+      "terminal_mismatch_steps": 0,
+      "trig": "local"
+    },
+    {
+      "angles": 152505,
+      "apple_episodes": 808,
+      "cos_diff": 31,
+      "discrete_mismatch_steps": 0,
+      "episodes": 808,
+      "field_mismatches": {
+        "ball_speed": 0,
+        "ball_vx": 0,
+        "ball_vy": 0,
+        "ball_x": 0,
+        "ball_y": 0,
+        "balls_fired": 0,
+        "brick_mask0": 0,
+        "brick_mask1": 0,
+        "brick_mask2": 0,
+        "brick_mask3": 0,
+        "hits": 0,
+        "num_balls": 0,
+        "paddle_width": 0,
+        "paddle_x": 0,
+        "paddle_y": 0,
+        "rng": 0,
+        "score": 0,
+        "tick": 0
+      },
+      "first_discrete": null,
+      "first_state": null,
+      "lanes": 128,
+      "last_state": {
+        "changed": 0,
+        "count": 1024,
+        "max_abs": 0,
+        "mean_abs": 0
+      },
+      "misses": 0,
+      "mode": "lockstep",
+      "observations": {
+        "changed": 0,
+        "count": 543744000,
+        "max_abs": 0,
+        "mean_abs": 0
+      },
+      "reward_mismatch_steps": 0,
+      "sin_diff": 144,
+      "state": {
+        "changed": 0,
+        "count": 36864000,
+        "max_abs": 0,
+        "mean_abs": 0
+      },
+      "state_mismatch_steps": 0,
+      "steps": 36000,
+      "terminal_mismatch_steps": 0,
+      "trig": "mac"
+    }
+  ],
+  "mac_control": {
+    "angles": 152505,
+    "apple_episodes": 808,
+    "cos_diff": 0,
+    "discrete_mismatch_steps": 0,
+    "episodes": 808,
+    "field_mismatches": {
+      "ball_speed": 0,
+      "ball_vx": 0,
+      "ball_vy": 0,
+      "ball_x": 0,
+      "ball_y": 0,
+      "balls_fired": 0,
+      "brick_mask0": 0,
+      "brick_mask1": 0,
+      "brick_mask2": 0,
+      "brick_mask3": 0,
+      "hits": 0,
+      "num_balls": 0,
+      "paddle_width": 0,
+      "paddle_x": 0,
+      "paddle_y": 0,
+      "rng": 0,
+      "score": 0,
+      "tick": 0
+    },
+    "first_discrete": null,
+    "first_state": null,
+    "lanes": 128,
+    "last_state": {
+      "changed": 0,
+      "count": 1024,
+      "max_abs": 0,
+      "mean_abs": 0
+    },
+    "misses": 0,
+    "mode": "free",
+    "observations": {
+      "changed": 0,
+      "count": 543744000,
+      "max_abs": 0,
+      "mean_abs": 0
+    },
+    "reward_mismatch_steps": 0,
+    "sin_diff": 0,
+    "state": {
+      "changed": 0,
+      "count": 36864000,
+      "max_abs": 0,
+      "mean_abs": 0
+    },
+    "state_mismatch_steps": 0,
+    "steps": 36000,
+    "terminal_mismatch_steps": 0,
+    "trig": "local"
+  },
+  "purpose": "CPU reference portability. No GPU, no score or speed qualification.",
+  "raw_log_sha256": "eb248d34489fda81a2e464a922118f01733f7d6836a15dc7ed93854a357d261f",
+  "tape": {
+    "bytes": 4608000,
+    "sha256": "f8abf1e62d76e424c7c8faf69c3f5c7cb6309a3d26edc092bc2c10da0dfdcd05"
+  }
+}

@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="770" viewBox="0 0 1240 770" role="img" aria-labelledby="t d">
+<title id="t">Energy per million transitions · MetalPuffer on M4</title><desc id="d">PSTR is an uncalibrated aggregate sensor. Multiple samples can repeat the same reading.</desc>
+<style>text{font-family:"Helvetica Neue",Arial,sans-serif;font-variant-numeric:tabular-nums}.k{font-weight:700;letter-spacing:1.7px}</style>
+<rect x="0" y="0" width="1240" height="770" fill="#ffffff"/>
+<text x="56" y="42" text-anchor="start" font-size="16" font-weight="400" class="k" fill="#435e70">BREAKOUT   /   METALPUFFER ON M4</text>
+<text x="1182" y="42" text-anchor="end" font-size="16" font-weight="400" class="k" fill="#435e70">FIG.  06</text>
+<text x="55" y="92" text-anchor="start" font-size="38" font-weight="700" class="" fill="#142939">Energy per million transitions</text>
+<text x="56" y="129" text-anchor="start" font-size="20" font-weight="400" class="" fill="#435e70">M4 system sensor during sustained training. Lower values use less measured energy.</text>
+<line x1="56" y1="150" x2="1184" y2="150" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<line x1="56" y1="686" x2="1184" y2="686" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="58" y="183" text-anchor="start" font-size="17" font-weight="600" class="" fill="#435e70">Configuration</text>
+<text x="1086" y="183" text-anchor="middle" font-size="17" font-weight="600" class="" fill="#435e70">Median  [95% CI]</text>
+<line x1="272" y1="205" x2="272" y2="624" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="272" y="648" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">0</text>
+<line x1="382" y1="205" x2="382" y2="624" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="382" y="648" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">1.5</text>
+<line x1="492" y1="205" x2="492" y2="624" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="492" y="648" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">3</text>
+<line x1="602" y1="205" x2="602" y2="624" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="602" y="648" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">4.5</text>
+<line x1="712" y1="205" x2="712" y2="624" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="712" y="648" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">6</text>
+<line x1="822" y1="205" x2="822" y2="624" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="822" y="648" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">7.5</text>
+<line x1="932" y1="205" x2="932" y2="624" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="932" y="648" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">9</text>
+<text x="600" y="677" text-anchor="middle" font-size="17" font-weight="500" class="" fill="#435e70">Joules per million agent steps</text>
+<text x="58" y="272.833" text-anchor="start" font-size="18" font-weight="650" class="" fill="#3656a8">Matched · FP32</text>
+<text x="58" y="294.833" text-anchor="start" font-size="15" font-weight="400" class="" fill="#435e70">Sustained  ·  n=10</text>
+<text x="1086" y="272.833" text-anchor="middle" font-size="22" font-weight="700" class="" fill="#142939">8.52</text>
+<text x="1086" y="294.833" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">[8.39–8.59]</text>
+<circle cx="879.14" cy="268.83" r="3.8" fill="#3656a8" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="883.63" cy="275.49" r="3.8" fill="#3656a8" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="888.81" cy="268.83" r="3.8" fill="#3656a8" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="891.07" cy="275.49" r="3.8" fill="#3656a8" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="893.44" cy="262.17" r="3.8" fill="#3656a8" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="899.48" cy="268.83" r="3.8" fill="#3656a8" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="900.39" cy="282.15" r="3.8" fill="#3656a8" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="902.25" cy="275.49" r="3.8" fill="#3656a8" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="902.31" cy="262.17" r="3.8" fill="#3656a8" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="903.59" cy="288.81" r="3.8" fill="#3656a8" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<line x1="887.351" y1="319.13" x2="902.252" y2="319.13" stroke="#142939" stroke-width="2.75" stroke-dasharray="none"/>
+<line x1="887.351" y1="315.13" x2="887.351" y2="323.13" stroke="#142939" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="902.252" y1="315.13" x2="902.252" y2="323.13" stroke="#142939" stroke-width="1.5" stroke-dasharray="none"/>
+<rect x="890.959" y="313.63" width="11" height="11" fill="white"/>
+<rect x="891.559" y="314.23" width="9.8" height="9.8" fill="#3656a8"/>
+<line x1="58" y1="345.667" x2="1183" y2="345.667" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="58" y="412.5" text-anchor="start" font-size="18" font-weight="650" class="" fill="#007762">Native · 100M</text>
+<text x="58" y="434.5" text-anchor="start" font-size="15" font-weight="400" class="" fill="#435e70">Sustained  ·  n=10</text>
+<text x="1086" y="412.5" text-anchor="middle" font-size="22" font-weight="700" class="" fill="#142939">2.35</text>
+<text x="1086" y="434.5" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">[2.34–2.39]</text>
+<circle cx="419.90" cy="408.50" r="3.8" fill="#007762" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="443.70" cy="408.50" r="3.8" fill="#007762" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="443.86" cy="421.82" r="3.8" fill="#007762" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="443.89" cy="395.18" r="3.8" fill="#007762" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="443.99" cy="435.14" r="3.8" fill="#007762" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="444.05" cy="381.86" r="3.8" fill="#007762" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="444.39" cy="415.16" r="3.8" fill="#007762" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="444.77" cy="401.84" r="3.8" fill="#007762" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="450.49" cy="428.48" r="3.8" fill="#007762" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="456.44" cy="408.50" r="3.8" fill="#007762" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<line x1="443.796" y1="458.797" x2="447.444" y2="458.797" stroke="#142939" stroke-width="2.75" stroke-dasharray="none"/>
+<line x1="443.796" y1="454.797" x2="443.796" y2="462.797" stroke="#142939" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="447.444" y1="454.797" x2="447.444" y2="462.797" stroke="#142939" stroke-width="1.5" stroke-dasharray="none"/>
+<circle cx="444.02" cy="458.80" r="5.5" fill="#007762" stroke="white" opacity="1" stroke-width="1.15"/>
+<line x1="58" y1="485.333" x2="1183" y2="485.333" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="58" y="552.167" text-anchor="start" font-size="18" font-weight="650" class="" fill="#b74a0a">Anchor · 55M</text>
+<text x="58" y="574.167" text-anchor="start" font-size="15" font-weight="400" class="" fill="#435e70">Sustained  ·  n=10</text>
+<text x="1086" y="552.167" text-anchor="middle" font-size="22" font-weight="700" class="" fill="#142939">2.57</text>
+<text x="1086" y="574.167" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">[2.50–2.59]</text>
+<circle cx="379.32" cy="548.17" r="3.8" fill="#b74a0a" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="453.76" cy="548.17" r="3.8" fill="#b74a0a" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="455.01" cy="561.49" r="3.8" fill="#b74a0a" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="458.48" cy="554.83" r="3.8" fill="#b74a0a" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="460.46" cy="541.51" r="3.8" fill="#b74a0a" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="461.18" cy="568.15" r="3.8" fill="#b74a0a" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="461.38" cy="528.19" r="3.8" fill="#b74a0a" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="461.74" cy="581.47" r="3.8" fill="#b74a0a" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="462.75" cy="548.17" r="3.8" fill="#b74a0a" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<circle cx="465.38" cy="554.83" r="3.8" fill="#b74a0a" stroke="white" opacity="0.77" stroke-width="1.15"/>
+<line x1="455.013" y1="598.463" x2="461.964" y2="598.463" stroke="#142939" stroke-width="2.75" stroke-dasharray="none"/>
+<line x1="455.013" y1="594.463" x2="455.013" y2="602.463" stroke="#142939" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="461.964" y1="594.463" x2="461.964" y2="602.463" stroke="#142939" stroke-width="1.5" stroke-dasharray="none"/>
+<path d="M460.82 591.59 L467.69 598.46 L460.82 605.34 L453.94 598.46 Z" fill="#b74a0a" stroke="white" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="1" stroke-dasharray="none"/>
+<text x="56" y="718" text-anchor="start" font-size="16" font-weight="400" class="" fill="#435e70">PSTR is an uncalibrated aggregate sensor. Multiple samples can repeat the same reading.</text>
+<text x="56" y="745" text-anchor="start" font-size="16" font-weight="400" class="" fill="#435e70">Lines show 95% bootstrap intervals for the median. Sensor scope and refresh uncertainty are not included.</text>
+</svg>

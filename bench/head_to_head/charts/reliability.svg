@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="770" viewBox="0 0 1240 770" role="img" aria-labelledby="t d">
+<title id="t">Learning reliability · MetalPuffer on M4</title><desc id="d">Rows display threshold hit counts and confidence intervals across all scheduled confirmation seeds.</desc>
+<style>text{font-family:"Helvetica Neue",Arial,sans-serif;font-variant-numeric:tabular-nums}.k{font-weight:700;letter-spacing:1.7px}</style>
+<rect x="0" y="0" width="1240" height="770" fill="#ffffff"/>
+<text x="56" y="42" text-anchor="start" font-size="16" font-weight="400" class="k" fill="#435e70">BREAKOUT   /   METALPUFFER ON M4</text>
+<text x="1182" y="42" text-anchor="end" font-size="16" font-weight="400" class="k" fill="#435e70">FIG.  05</text>
+<text x="55" y="92" text-anchor="start" font-size="38" font-weight="700" class="" fill="#142939">Learning reliability</text>
+<text x="56" y="129" text-anchor="start" font-size="20" font-weight="400" class="" fill="#435e70">Fraction reaching each score by the end of its schedule. Lines show 95% Wilson intervals.</text>
+<line x1="56" y1="150" x2="1184" y2="150" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<line x1="56" y1="686" x2="1184" y2="686" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<line x1="258" y1="207" x2="258" y2="651" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="258" y="191" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">0%</text>
+<line x1="407.2" y1="207" x2="407.2" y2="651" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="407.2" y="191" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">20%</text>
+<line x1="556.4" y1="207" x2="556.4" y2="651" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="556.4" y="191" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">40%</text>
+<line x1="705.6" y1="207" x2="705.6" y2="651" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="705.6" y="191" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">60%</text>
+<line x1="854.8" y1="207" x2="854.8" y2="651" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="854.8" y="191" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">80%</text>
+<line x1="1004" y1="207" x2="1004" y2="651" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="1004" y="191" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">100%</text>
+<text x="62" y="191" text-anchor="start" font-size="17" font-weight="600" class="" fill="#435e70">Target</text>
+<text x="1120" y="191" text-anchor="middle" font-size="17" font-weight="600" class="" fill="#435e70">Hits / seeds</text>
+<text x="61" y="256" text-anchor="start" font-size="23" font-weight="700" class="" fill="#142939">100</text>
+<text x="149" y="230" text-anchor="start" font-size="16" font-weight="600" class="" fill="#3656a8">Matched</text>
+<line x1="919.319" y1="225" x2="1004" y2="225" stroke="#3656a8" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="919.319" y1="221" x2="919.319" y2="229" stroke="#3656a8" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="1004" y1="221" x2="1004" y2="229" stroke="#3656a8" stroke-width="1.5" stroke-dasharray="none"/>
+<rect x="998.3" y="219.3" width="11.4" height="11.4" fill="white"/>
+<rect x="998.9" y="219.9" width="10.2" height="10.2" fill="#3656a8"/>
+<text x="1120" y="230" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#3656a8">30 / 30</text>
+<text x="149" y="253" text-anchor="start" font-size="16" font-weight="600" class="" fill="#007762">Native</text>
+<line x1="919.319" y1="248" x2="1004" y2="248" stroke="#007762" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="919.319" y1="244" x2="919.319" y2="252" stroke="#007762" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="1004" y1="244" x2="1004" y2="252" stroke="#007762" stroke-width="1.5" stroke-dasharray="none"/>
+<circle cx="1004.00" cy="248.00" r="5.7" fill="#007762" stroke="white" opacity="1" stroke-width="1.15"/>
+<text x="1120" y="253" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#007762">30 / 30</text>
+<text x="149" y="276" text-anchor="start" font-size="16" font-weight="600" class="" fill="#b74a0a">Anchor</text>
+<line x1="919.319" y1="271" x2="1004" y2="271" stroke="#b74a0a" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="919.319" y1="267" x2="919.319" y2="275" stroke="#b74a0a" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="1004" y1="267" x2="1004" y2="275" stroke="#b74a0a" stroke-width="1.5" stroke-dasharray="none"/>
+<path d="M1004.00 263.88 L1011.12 271.00 L1004.00 278.12 L996.88 271.00 Z" fill="#b74a0a" stroke="white" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="1" stroke-dasharray="none"/>
+<text x="1120" y="276" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#b74a0a">30 / 30</text>
+<line x1="58" y1="292" x2="1183" y2="292" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="61" y="344" text-anchor="start" font-size="23" font-weight="700" class="" fill="#142939">300</text>
+<text x="149" y="318" text-anchor="start" font-size="16" font-weight="600" class="" fill="#3656a8">Matched</text>
+<line x1="919.319" y1="313" x2="1004" y2="313" stroke="#3656a8" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="919.319" y1="309" x2="919.319" y2="317" stroke="#3656a8" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="1004" y1="309" x2="1004" y2="317" stroke="#3656a8" stroke-width="1.5" stroke-dasharray="none"/>
+<rect x="998.3" y="307.3" width="11.4" height="11.4" fill="white"/>
+<rect x="998.9" y="307.9" width="10.2" height="10.2" fill="#3656a8"/>
+<text x="1120" y="318" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#3656a8">30 / 30</text>
+<text x="149" y="341" text-anchor="start" font-size="16" font-weight="600" class="" fill="#007762">Native</text>
+<line x1="919.319" y1="336" x2="1004" y2="336" stroke="#007762" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="919.319" y1="332" x2="919.319" y2="340" stroke="#007762" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="1004" y1="332" x2="1004" y2="340" stroke="#007762" stroke-width="1.5" stroke-dasharray="none"/>
+<circle cx="1004.00" cy="336.00" r="5.7" fill="#007762" stroke="white" opacity="1" stroke-width="1.15"/>
+<text x="1120" y="341" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#007762">30 / 30</text>
+<text x="149" y="364" text-anchor="start" font-size="16" font-weight="600" class="" fill="#b74a0a">Anchor</text>
+<line x1="919.319" y1="359" x2="1004" y2="359" stroke="#b74a0a" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="919.319" y1="355" x2="919.319" y2="363" stroke="#b74a0a" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="1004" y1="355" x2="1004" y2="363" stroke="#b74a0a" stroke-width="1.5" stroke-dasharray="none"/>
+<path d="M1004.00 351.88 L1011.12 359.00 L1004.00 366.12 L996.88 359.00 Z" fill="#b74a0a" stroke="white" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="1" stroke-dasharray="none"/>
+<text x="1120" y="364" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#b74a0a">30 / 30</text>
+<line x1="58" y1="380" x2="1183" y2="380" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="61" y="432" text-anchor="start" font-size="23" font-weight="700" class="" fill="#142939">500</text>
+<text x="149" y="406" text-anchor="start" font-size="16" font-weight="600" class="" fill="#3656a8">Matched</text>
+<line x1="919.319" y1="401" x2="1004" y2="401" stroke="#3656a8" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="919.319" y1="397" x2="919.319" y2="405" stroke="#3656a8" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="1004" y1="397" x2="1004" y2="405" stroke="#3656a8" stroke-width="1.5" stroke-dasharray="none"/>
+<rect x="998.3" y="395.3" width="11.4" height="11.4" fill="white"/>
+<rect x="998.9" y="395.9" width="10.2" height="10.2" fill="#3656a8"/>
+<text x="1120" y="406" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#3656a8">30 / 30</text>
+<text x="149" y="429" text-anchor="start" font-size="16" font-weight="600" class="" fill="#007762">Native</text>
+<line x1="919.319" y1="424" x2="1004" y2="424" stroke="#007762" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="919.319" y1="420" x2="919.319" y2="428" stroke="#007762" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="1004" y1="420" x2="1004" y2="428" stroke="#007762" stroke-width="1.5" stroke-dasharray="none"/>
+<circle cx="1004.00" cy="424.00" r="5.7" fill="#007762" stroke="white" opacity="1" stroke-width="1.15"/>
+<text x="1120" y="429" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#007762">30 / 30</text>
+<text x="149" y="452" text-anchor="start" font-size="16" font-weight="600" class="" fill="#b74a0a">Anchor</text>
+<line x1="919.319" y1="447" x2="1004" y2="447" stroke="#b74a0a" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="919.319" y1="443" x2="919.319" y2="451" stroke="#b74a0a" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="1004" y1="443" x2="1004" y2="451" stroke="#b74a0a" stroke-width="1.5" stroke-dasharray="none"/>
+<path d="M1004.00 439.88 L1011.12 447.00 L1004.00 454.12 L996.88 447.00 Z" fill="#b74a0a" stroke="white" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="1" stroke-dasharray="none"/>
+<text x="1120" y="452" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#b74a0a">30 / 30</text>
+<line x1="58" y1="468" x2="1183" y2="468" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="61" y="520" text-anchor="start" font-size="23" font-weight="700" class="" fill="#142939">700</text>
+<text x="149" y="494" text-anchor="start" font-size="16" font-weight="600" class="" fill="#3656a8">Matched</text>
+<line x1="919.319" y1="489" x2="1004" y2="489" stroke="#3656a8" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="919.319" y1="485" x2="919.319" y2="493" stroke="#3656a8" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="1004" y1="485" x2="1004" y2="493" stroke="#3656a8" stroke-width="1.5" stroke-dasharray="none"/>
+<rect x="998.3" y="483.3" width="11.4" height="11.4" fill="white"/>
+<rect x="998.9" y="483.9" width="10.2" height="10.2" fill="#3656a8"/>
+<text x="1120" y="494" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#3656a8">30 / 30</text>
+<text x="149" y="517" text-anchor="start" font-size="16" font-weight="600" class="" fill="#007762">Native</text>
+<line x1="919.319" y1="512" x2="1004" y2="512" stroke="#007762" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="919.319" y1="508" x2="919.319" y2="516" stroke="#007762" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="1004" y1="508" x2="1004" y2="516" stroke="#007762" stroke-width="1.5" stroke-dasharray="none"/>
+<circle cx="1004.00" cy="512.00" r="5.7" fill="#007762" stroke="white" opacity="1" stroke-width="1.15"/>
+<text x="1120" y="517" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#007762">30 / 30</text>
+<text x="149" y="540" text-anchor="start" font-size="16" font-weight="600" class="" fill="#b74a0a">Anchor</text>
+<line x1="919.319" y1="535" x2="1004" y2="535" stroke="#b74a0a" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="919.319" y1="531" x2="919.319" y2="539" stroke="#b74a0a" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="1004" y1="531" x2="1004" y2="539" stroke="#b74a0a" stroke-width="1.5" stroke-dasharray="none"/>
+<path d="M1004.00 527.88 L1011.12 535.00 L1004.00 542.12 L996.88 535.00 Z" fill="#b74a0a" stroke="white" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="1" stroke-dasharray="none"/>
+<text x="1120" y="540" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#b74a0a">30 / 30</text>
+<line x1="58" y1="556" x2="1183" y2="556" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="61" y="608" text-anchor="start" font-size="23" font-weight="700" class="" fill="#142939">800</text>
+<text x="149" y="582" text-anchor="start" font-size="16" font-weight="600" class="" fill="#3656a8">Matched</text>
+<line x1="879.639" y1="577" x2="999.592" y2="577" stroke="#3656a8" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="879.639" y1="573" x2="879.639" y2="581" stroke="#3656a8" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="999.592" y1="573" x2="999.592" y2="581" stroke="#3656a8" stroke-width="1.5" stroke-dasharray="none"/>
+<rect x="973.433" y="571.3" width="11.4" height="11.4" fill="white"/>
+<rect x="974.033" y="571.9" width="10.2" height="10.2" fill="#3656a8"/>
+<text x="1120" y="582" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#3656a8">29 / 30</text>
+<text x="149" y="605" text-anchor="start" font-size="16" font-weight="600" class="" fill="#007762">Native</text>
+<line x1="812.867" y1="600" x2="978.188" y2="600" stroke="#007762" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="812.867" y1="596" x2="812.867" y2="604" stroke="#007762" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="978.188" y1="596" x2="978.188" y2="604" stroke="#007762" stroke-width="1.5" stroke-dasharray="none"/>
+<circle cx="929.40" cy="600.00" r="5.7" fill="#007762" stroke="white" opacity="1" stroke-width="1.15"/>
+<text x="1120" y="605" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#007762">27 / 30</text>
+<text x="149" y="628" text-anchor="start" font-size="16" font-weight="600" class="" fill="#b74a0a">Anchor</text>
+<line x1="844.927" y1="623" x2="990.216" y2="623" stroke="#b74a0a" stroke-width="2.6" stroke-dasharray="none"/>
+<line x1="844.927" y1="619" x2="844.927" y2="627" stroke="#b74a0a" stroke-width="1.5" stroke-dasharray="none"/>
+<line x1="990.216" y1="619" x2="990.216" y2="627" stroke="#b74a0a" stroke-width="1.5" stroke-dasharray="none"/>
+<path d="M954.27 615.88 L961.39 623.00 L954.27 630.12 L947.14 623.00 Z" fill="#b74a0a" stroke="white" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="1" stroke-dasharray="none"/>
+<text x="1120" y="628" text-anchor="middle" font-size="16" font-weight="600" class="" fill="#b74a0a">28 / 30</text>
+<text x="56" y="718" text-anchor="start" font-size="16" font-weight="400" class="" fill="#435e70">Matched and native run to the 100M ceiling. The anchor uses the 55M schedule. All scheduled seeds count.</text>
+<text x="56" y="745" text-anchor="start" font-size="16" font-weight="400" class="" fill="#435e70">A hit at any scheduled checkpoint counts here. Final-score distributions are reported separately.</text>
+</svg>

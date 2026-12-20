@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="770" viewBox="0 0 1240 770" role="img" aria-labelledby="t d">
+<title id="t">Time to an independently scored 700 · MetalPuffer on M4</title><desc id="d">First checkpoint with mean raw game score at least 700. Each observation is one training seed.</desc>
+<style>text{font-family:"Helvetica Neue",Arial,sans-serif;font-variant-numeric:tabular-nums}.k{font-weight:700;letter-spacing:1.7px}</style>
+<rect x="0" y="0" width="1240" height="770" fill="#ffffff"/>
+<text x="56" y="42" text-anchor="start" font-size="16" font-weight="400" class="k" fill="#435e70">BREAKOUT   /   METALPUFFER ON M4</text>
+<text x="1182" y="42" text-anchor="end" font-size="16" font-weight="400" class="k" fill="#435e70">FIG.  04</text>
+<text x="55" y="92" text-anchor="start" font-size="38" font-weight="700" class="" fill="#142939">Time to an independently scored 700</text>
+<text x="56" y="129" text-anchor="start" font-size="20" font-weight="400" class="" fill="#435e70">Kaplan–Meier estimate of the share reaching 700. Vertical ticks mark right-censoring.</text>
+<line x1="56" y1="150" x2="1184" y2="150" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<line x1="56" y1="686" x2="1184" y2="686" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<line x1="102" y1="627" x2="902" y2="627" stroke="#435e70" stroke-width="1" stroke-dasharray="none"/>
+<text x="88" y="633" text-anchor="end" font-size="16" font-weight="400" class="" fill="#435e70">0%</text>
+<line x1="102" y1="540" x2="902" y2="540" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="88" y="546" text-anchor="end" font-size="16" font-weight="400" class="" fill="#435e70">20%</text>
+<line x1="102" y1="453" x2="902" y2="453" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="88" y="459" text-anchor="end" font-size="16" font-weight="400" class="" fill="#435e70">40%</text>
+<line x1="102" y1="366" x2="902" y2="366" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="88" y="372" text-anchor="end" font-size="16" font-weight="400" class="" fill="#435e70">60%</text>
+<line x1="102" y1="279" x2="902" y2="279" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="88" y="285" text-anchor="end" font-size="16" font-weight="400" class="" fill="#435e70">80%</text>
+<line x1="102" y1="192" x2="902" y2="192" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<text x="88" y="198" text-anchor="end" font-size="16" font-weight="400" class="" fill="#435e70">100%</text>
+<text x="56" y="177" text-anchor="start" font-size="16" font-weight="600" class="" fill="#435e70">Share of seeds reaching 700</text>
+<line x1="102" y1="627" x2="102" y2="632" stroke="#435e70" stroke-width="1" stroke-dasharray="none"/>
+<text x="102" y="653" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">0</text>
+<line x1="235.333" y1="627" x2="235.333" y2="632" stroke="#435e70" stroke-width="1" stroke-dasharray="none"/>
+<text x="235.333" y="653" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">6</text>
+<line x1="368.667" y1="627" x2="368.667" y2="632" stroke="#435e70" stroke-width="1" stroke-dasharray="none"/>
+<text x="368.667" y="653" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">12</text>
+<line x1="502" y1="627" x2="502" y2="632" stroke="#435e70" stroke-width="1" stroke-dasharray="none"/>
+<text x="502" y="653" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">18</text>
+<line x1="635.333" y1="627" x2="635.333" y2="632" stroke="#435e70" stroke-width="1" stroke-dasharray="none"/>
+<text x="635.333" y="653" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">24</text>
+<line x1="768.667" y1="627" x2="768.667" y2="632" stroke="#435e70" stroke-width="1" stroke-dasharray="none"/>
+<text x="768.667" y="653" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">30</text>
+<line x1="902" y1="627" x2="902" y2="632" stroke="#435e70" stroke-width="1" stroke-dasharray="none"/>
+<text x="902" y="653" text-anchor="middle" font-size="16" font-weight="400" class="" fill="#435e70">36</text>
+<text x="502" y="677" text-anchor="middle" font-size="17" font-weight="500" class="" fill="#435e70">Synchronized training time (s)</text>
+<path d="M102.00 627.00 L642.30 627.00 L642.30 612.50 L670.91 612.50 L670.91 598.00 L673.85 598.00 L673.85 583.50 L684.41 583.50 L684.41 569.00 L684.43 569.00 L684.43 554.50 L685.93 554.50 L685.93 540.00 L714.77 540.00 L714.77 525.50 L716.95 525.50 L716.95 511.00 L728.19 511.00 L728.19 496.50 L732.93 496.50 L732.93 482.00 L733.12 482.00 L733.12 467.50 L748.20 467.50 L748.20 453.00 L758.95 453.00 L758.95 438.50 L759.35 438.50 L759.35 424.00 L761.23 424.00 L761.23 409.50 L761.87 409.50 L761.87 395.00 L764.86 395.00 L764.86 380.50 L776.80 380.50 L776.80 366.00 L778.67 366.00 L778.67 351.50 L780.56 351.50 L780.56 337.00 L802.15 337.00 L802.15 322.50 L805.38 322.50 L805.38 308.00 L820.17 308.00 L820.17 293.50 L822.59 293.50 L822.59 279.00 L823.09 279.00 L823.09 264.50 L823.66 264.50 L823.66 250.00 L825.23 250.00 L825.23 235.50 L827.50 235.50 L827.50 221.00 L830.70 221.00 L830.70 206.50 L860.12 206.50 L860.12 192.00 L860.12 192.00" fill="none" stroke="#3656a8" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" opacity="1" stroke-dasharray="none"/>
+<path d="M102.00 627.00 L177.87 627.00 L177.87 612.50 L183.63 612.50 L183.63 598.00 L183.63 598.00 L183.63 583.50 L183.90 583.50 L183.90 569.00 L184.00 569.00 L184.00 554.50 L184.03 554.50 L184.03 540.00 L184.38 540.00 L184.38 525.50 L184.38 525.50 L184.38 511.00 L184.40 511.00 L184.40 496.50 L184.45 496.50 L184.45 482.00 L184.47 482.00 L184.47 467.50 L184.80 467.50 L184.80 453.00 L184.84 453.00 L184.84 438.50 L189.20 438.50 L189.20 424.00 L189.52 424.00 L189.52 409.50 L189.69 409.50 L189.69 395.00 L190.09 395.00 L190.09 380.50 L190.15 380.50 L190.15 366.00 L190.43 366.00 L190.43 351.50 L190.56 351.50 L190.56 337.00 L191.85 337.00 L191.85 322.50 L194.92 322.50 L194.92 308.00 L195.44 308.00 L195.44 293.50 L195.44 293.50 L195.44 279.00 L195.77 279.00 L195.77 264.50 L195.91 264.50 L195.91 250.00 L195.96 250.00 L195.96 235.50 L196.13 235.50 L196.13 221.00 L196.15 221.00 L196.15 206.50 L200.80 206.50 L200.80 192.00 L200.80 192.00" fill="none" stroke="#007762" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" opacity="1" stroke-dasharray="11 4"/>
+<path d="M102.00 627.00 L147.21 627.00 L147.21 612.50 L147.61 612.50 L147.61 598.00 L153.49 598.00 L153.49 583.50 L153.53 583.50 L153.53 569.00 L153.57 569.00 L153.57 554.50 L153.58 554.50 L153.58 540.00 L153.95 540.00 L153.95 525.50 L154.06 525.50 L154.06 511.00 L154.25 511.00 L154.25 496.50 L154.30 496.50 L154.30 482.00 L154.36 482.00 L154.36 467.50 L154.36 467.50 L154.36 453.00 L154.37 453.00 L154.37 438.50 L154.43 438.50 L154.43 424.00 L154.56 424.00 L154.56 409.50 L154.66 409.50 L154.66 395.00 L157.73 395.00 L157.73 380.50 L159.98 380.50 L159.98 366.00 L160.39 366.00 L160.39 351.50 L160.50 351.50 L160.50 337.00 L160.61 337.00 L160.61 322.50 L160.64 322.50 L160.64 308.00 L160.78 308.00 L160.78 293.50 L160.78 293.50 L160.78 279.00 L160.79 279.00 L160.79 264.50 L160.86 264.50 L160.86 250.00 L161.08 250.00 L161.08 235.50 L161.11 235.50 L161.11 221.00 L161.24 221.00 L161.24 206.50 L161.50 206.50 L161.50 192.00 L161.50 192.00" fill="none" stroke="#b74a0a" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" opacity="1" stroke-dasharray="3 5"/>
+<rect x="937" y="177" width="260" height="463" fill="#f1f6f7"/>
+<text x="960" y="208" text-anchor="start" font-size="14" font-weight="400" class="k" fill="#435e70">KM MEDIAN</text>
+<line x1="961" y1="244" x2="993" y2="244" stroke="#3656a8" stroke-width="3" stroke-dasharray="none"/>
+<rect x="972" y="239" width="10" height="10" fill="white"/>
+<rect x="972.6" y="239.6" width="8.8" height="8.8" fill="#3656a8"/>
+<text x="1007" y="249" text-anchor="start" font-size="17" font-weight="600" class="" fill="#142939">Matched · FP32</text>
+<text x="960" y="290" text-anchor="start" font-size="29" font-weight="700" class="" fill="#3656a8">29.67 s</text>
+<text x="960" y="319" text-anchor="start" font-size="15" font-weight="400" class="" fill="#435e70">30 of 30 reached 700</text>
+<line x1="958" y1="351" x2="1175" y2="351" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<line x1="961" y1="377" x2="993" y2="377" stroke="#007762" stroke-width="3" stroke-dasharray="11 4"/>
+<circle cx="977.00" cy="377.00" r="5" fill="#007762" stroke="white" opacity="1" stroke-width="1.15"/>
+<text x="1007" y="382" text-anchor="start" font-size="17" font-weight="600" class="" fill="#142939">Native · 100M</text>
+<text x="960" y="423" text-anchor="start" font-size="29" font-weight="700" class="" fill="#007762">3.94 s</text>
+<text x="960" y="452" text-anchor="start" font-size="15" font-weight="400" class="" fill="#435e70">30 of 30 reached 700</text>
+<line x1="958" y1="484" x2="1175" y2="484" stroke="#d4dfe4" stroke-width="1" stroke-dasharray="none"/>
+<line x1="961" y1="510" x2="993" y2="510" stroke="#b74a0a" stroke-width="3" stroke-dasharray="3 5"/>
+<path d="M977.00 503.75 L983.25 510.00 L977.00 516.25 L970.75 510.00 Z" fill="#b74a0a" stroke="white" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="1" stroke-dasharray="none"/>
+<text x="1007" y="515" text-anchor="start" font-size="17" font-weight="600" class="" fill="#142939">Anchor · 55M</text>
+<text x="960" y="556" text-anchor="start" font-size="29" font-weight="700" class="" fill="#b74a0a">2.36 s</text>
+<text x="960" y="585" text-anchor="start" font-size="15" font-weight="400" class="" fill="#435e70">30 of 30 reached 700</text>
+<text x="56" y="718" text-anchor="start" font-size="16" font-weight="400" class="" fill="#435e70">Event time is the first qualifying checkpoint. A terminal miss is censored at the last valid checkpoint.</text>
+<text x="56" y="745" text-anchor="start" font-size="16" font-weight="400" class="" fill="#435e70">The 55M and 100M schedules have different follow-up limits. A threshold crossing can precede a lower final score.</text>
+</svg>
