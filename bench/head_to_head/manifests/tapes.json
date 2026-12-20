@@ -1,0 +1,46 @@
+{
+  "brick_corner": {
+    "bytes": 180224,
+    "sha256": "d07e8b4a7e8138f451f55db7ce3441c17f877113f6f42359aeab6f088b7999dd"
+  },
+  "free": {
+    "bytes": 12582912,
+    "sha256": "ea1a98ef24806af6776e290e77f5a79d19d30091933b36915c4b89905a63b600"
+  },
+  "last_brick": {
+    "bytes": 180224,
+    "sha256": "03f4cc1ce4455dd1d8235b1ebbe62ff8e95de23f7c50a150f344f636bb78d0a7"
+  },
+  "lockstep": {
+    "bytes": 12582912,
+    "sha256": "ea1a98ef24806af6776e290e77f5a79d19d30091933b36915c4b89905a63b600"
+  },
+  "long": {
+    "bytes": 4608000,
+    "sha256": "f8abf1e62d76e424c7c8faf69c3f5c7cb6309a3d26edc092bc2c10da0dfdcd05"
+  },
+  "lose_ball": {
+    "bytes": 180224,
+    "sha256": "c763d38a58f8add847665c02bd49118e98e98e62c068882145d4988350e0d683"
+  },
+  "max_speed": {
+    "bytes": 180224,
+    "sha256": "f1e65b1c6ad764081b3ec9848850dcb71e755d86664328ce10ba05bee3741781"
+  },
+  "paddle": {
+    "bytes": 180224,
+    "sha256": "21ffb6ab24fe2b2dd2f1cba7c09597547aa449a8f90a3bca5921b874806e46b9"
+  },
+  "random": {
+    "bytes": 180224,
+    "sha256": "80c2770731953899284f4ba1d4d1a4473bae05c8dd76a5d980dbfb77927b6aec"
+  },
+  "two_bricks": {
+    "bytes": 180224,
+    "sha256": "d9586fc7c60b096a309277d8a3eb0d0a7a4983d941dd131bbb52003fb0c7e60d"
+  },
+  "walls": {
+    "bytes": 180224,
+    "sha256": "cd97fd3a2c063bcc08c38132db7f0d41c0cca0a1f26643665c6ef43e2c82859e"
+  }
+}
