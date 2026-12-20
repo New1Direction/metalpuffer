@@ -1,0 +1,43 @@
+{
+  "input_sha256": {
+    "tuning-deep-240201": "5499af2d52613a05020d0a5da83d2a364f96a5796b4b371cdad9da8bbdaca64c",
+    "tuning-deep-240202": "4439a2b862e431380745a9765711c0e3d6b37f491df20487f26295a84a6daa2c",
+    "tuning-deep-240203": "430ec084bcd2fa129050e44866480ec02bfd2a238bd6a8c2197d93d60f3945ea",
+    "tuning-prior-240201": "c0cb6bb6e413b59c0c182bdd2170fc0eb1137202f26931ae857d4f38331d40da",
+    "tuning-prior-240202": "dd7f370d600f5f5734d9edf9681263ffa77b1b9210ec9115ce7936435eb95ff0",
+    "tuning-prior-240203": "9f31d867ed3199e686e2b215a831d08fcd4985e2d06ffe0789cd64a0ea9dd57e",
+    "tuning-three-240201": "6e15c803b63e2114f551c2e0ddeb2331437e4c7eaae22a59c5d485f119f109c9",
+    "tuning-three-240202": "5e871edb3a12203089e8e243673be166ad8a8e2e87024a4f6cf9015bd2ba2e78",
+    "tuning-three-240203": "14bb490108d41a03a4ea946e20417a2330e0c2097a3af3ebdc35611a05ddef5b",
+    "tuning-two_large-240201": "ba905336330b596145ebd32969d7c765d7213b126ec95944867eff2c1d50ded7",
+    "tuning-two_large-240202": "bd8ac4357fa7c17d6f6d6f74c133cfdc7f54780261d95615f083401a0a1c4c60",
+    "tuning-two_large-240203": "7ec96b4b0a7b85d283a7fc6eb2f71bc3d31f711f16b78ca226484690dff5897c"
+  },
+  "ranking": [
+    {
+      "hits": 3,
+      "mean_final": 856.857421875,
+      "median": 3.777358,
+      "name": "prior"
+    },
+    {
+      "hits": 3,
+      "mean_final": 852.0533854166666,
+      "median": 3.780363,
+      "name": "two_large"
+    },
+    {
+      "hits": 3,
+      "mean_final": 858.1448567708334,
+      "median": 4.724206,
+      "name": "three"
+    },
+    {
+      "hits": 3,
+      "mean_final": 844.9195963541666,
+      "median": 5.845222,
+      "name": "deep"
+    }
+  ],
+  "winner": "prior"
+}
