@@ -349,12 +349,61 @@ def check_log(r, folder):
         )
 
 
+def archive_file(folder, record):
+    return folder / ("evidence.zip" if record["complete"] else "partial.zip")
+
+
+def member_names(record, item):
+    weights, episodes = archive_names(item)
+    if not record["complete"] and record["job"]["backend"] == "cuda":
+        weights = f"checkpoints/breakout/{record['job']['id']}/{item['steps']:016d}.bin"
+    return weights, episodes
+
+
+def check_partial(r, folder):
+    j = r["job"]
+    require("error" in r, "missing failure reason")
+    meta = read(folder / "failure.json")
+    require(
+        meta["input_sha256"] == sha(folder / "run.json")
+        and meta["archive"] == sha(folder / "partial.zip"),
+        "changed failed trial",
+    )
+    total = 0
+    with zipfile.ZipFile(folder / "partial.zip") as z:
+        for i, c in enumerate(r["checkpoints"]):
+            require(
+                c["ceiling"] == j["budgets"][i]
+                and c["steps"] == c["ceiling"] // P["batch"] * P["batch"],
+                "wrong partial step",
+            )
+            n = (
+                P["final_episodes"]
+                if c["steps"] == j["steps"]
+                else P["intermediate_episodes"]
+            )
+            weights, episodes = member_names(r, c)
+            raw = z.read(episodes)
+            require(
+                digest(raw) == c["episode_sha256"]
+                and digest(z.read(weights)) == c["sha256"],
+                "changed partial checkpoint",
+            )
+            for k, v in read_episodes(raw, n).items():
+                same(c[k], v, k)
+            require(
+                c["seed"] == j["eval_seed"] and c["train_s"] <= r["active_s"] + 1e-9,
+                "invalid partial time",
+            )
+            total += n
+    return total, False
+
+
 def check_run(j, folder, batch):
     r = read(folder / "run.json")
     require(j == r["job"], "job mismatch")
     if not r["complete"]:
-        require("error" in r, "missing failure reason")
-        return 0, False
+        return check_partial(r, folder)
     work = HERE / "work" / "verify"
     args, cwd = cmd(j, work)
     require(

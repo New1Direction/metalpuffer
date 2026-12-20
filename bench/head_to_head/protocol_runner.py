@@ -178,6 +178,7 @@ def execute(engine, out):
             run("training-build", "bash", "build_m4.sh")
             run("diagnostic-build", "bash", "build_diagnostic.sh")
             run("profile-build", "bash", "build_profile.sh")
+            run("sampler-build", "bash", "build_sampler.sh")
         else:
             run("training-build", PY, "cuda_build.py")
             shutil.copyfile(BUILD / "cuda_sources.json", out / "cuda_sources.json")
@@ -189,8 +190,15 @@ def execute(engine, out):
             )
         run("update", PY, "diagnostic.py", engine, out / "diagnostic")
         for phase in ("smoke", "tuning", "confirm", "thermal"):
-            run(phase, PY, "session.py", engine, phase, "--out", out)
+            try:
+                run(phase, PY, "session.py", engine, phase, "--out", out)
+            finally:
+                if (out / phase / "plan.json").exists():
+                    from failures import retain
+
+                    retain(out, engine, phase)
         run("resources", PY, "micro.py", engine, out, out / "components")
+        run("native-sampler", PY, "sampler.py", engine, out, out / "sampler")
         run(
             "verify",
             PY,

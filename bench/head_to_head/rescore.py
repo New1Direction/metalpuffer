@@ -20,7 +20,7 @@ from design import P
 from evaluate import score, convert_matched
 from machine import machine
 from session import choose
-from evidence import PHASES, archive_names, digest, read_episodes, session
+from evidence import PHASES, archive_file, member_names, digest, read_episodes, session
 
 KEYS = (
     "episodes",
@@ -79,15 +79,15 @@ def run(folder, engine, out):
                 base = folder / phase / name
                 row = read(base / "run.json")
                 result = {"input_sha256": sha(base / "run.json"), "evaluations": []}
-                if row["complete"]:
-                    with zipfile.ZipFile(base / "evidence.zip") as z:
+                if row["checkpoints"]:
+                    with zipfile.ZipFile(archive_file(base, row)) as z:
                         for item in row["checkpoints"]:
-                            weights, episodes = archive_names(item)
+                            weights, episodes = member_names(row, item)
                             final = item["steps"] == j["steps"]
-                            policy = work / weights
+                            policy = work / Path(weights).name
                             policy.write_bytes(z.read(weights))
                             spec = item["format"] + ":" + str(policy)
-                            if final:
+                            if final and row["complete"]:
                                 log = json.loads(
                                     subprocess.check_output(
                                         [
@@ -170,15 +170,14 @@ def validate(folder, out, engine):
             )
             r = copy.deepcopy(row)
             canonical[name] = r
-            if not r["complete"]:
-                continue
-            log = result["batch_dependence"]
-            require(log["compared"] > 0, "empty logit check")
-            independent += int(log["mismatches"] == 0)
-            passed += 1
-            if engine == "metal":
-                require(result["fresh_export_identical"], "changed final export")
-            with zipfile.ZipFile(base / "evidence.zip") as z:
+            if r["complete"]:
+                log = result["batch_dependence"]
+                require(log["compared"] > 0, "empty logit check")
+                independent += int(log["mismatches"] == 0)
+                passed += 1
+                if engine == "metal":
+                    require(result["fresh_export_identical"], "changed final export")
+            with zipfile.ZipFile(archive_file(base, r)) as z:
                 for item, e in zip(
                     r["checkpoints"], result["evaluations"], strict=True
                 ):
@@ -189,7 +188,7 @@ def validate(folder, out, engine):
                         and item["episodes"] == e["episodes"],
                         "rescore mismatch",
                     )
-                    f = archive_names(item)[1]
+                    f = member_names(r, item)[1]
                     raw = z.read(f) if e["identical"] else (out / name / f).read_bytes()
                     require(
                         digest(gzip.decompress(raw)) == e["content_sha256"],
