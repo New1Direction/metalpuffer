@@ -62,6 +62,8 @@ def profile(folder):
 
 def build(up, source_only=False):
     source_check("cuda")
+    # A source-only run in a restored kit precedes every make target.
+    BUILD.mkdir(parents=True, exist_ok=True)
     cuda(up)
     folder = BUILD / "cuda"
     src = folder / "src/pufferl.cu"

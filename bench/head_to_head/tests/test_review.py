@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import cuda_build
 from canonical import enforce
 from common import RAW, read, dump
 from cuda_control import diagnose
@@ -18,6 +19,23 @@ from protocol_runner import execute
 
 
 class Guardrails(unittest.TestCase):
+    def test_source_only_clean_checkout(self):
+        # Simulate the first operation of prepare.cuda without the external checkout.
+        with tempfile.TemporaryDirectory() as root:
+            target = pathlib.Path(root) / "fresh" / "build"
+
+            def prepare(_):
+                (target / "cuda").mkdir()
+                raise RuntimeError("stage was reached")
+
+            with (
+                patch.object(cuda_build, "BUILD", target),
+                patch.object(cuda_build, "source_check"),
+                patch.object(cuda_build, "cuda", side_effect=prepare),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "stage was reached"):
+                    cuda_build.build(pathlib.Path(root), source_only=True)
+
     def test_replaced_canonical_verdict(self):
         with tempfile.TemporaryDirectory() as root:
             location = pathlib.Path(root)
