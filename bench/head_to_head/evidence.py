@@ -532,13 +532,23 @@ def main():
     ap.add_argument("--output", type=Path)
     args = ap.parse_args()
     check_sources()
-    if args.metal is None and args.cuda is None:
+    archived = args.metal is None and args.cuda is None
+    if archived:
         args.metal = RAW / "metal"
     result = {}
     for backend in ("metal", "cuda"):
         folder = getattr(args, backend)
         if folder:
             result[backend] = session(folder.resolve(), backend)
+    from review import check_archive, supplemental
+
+    result["additional"] = {
+        engine: supplemental(getattr(args, engine).resolve(), engine)
+        for engine in ("metal", "cuda")
+        if getattr(args, engine)
+    }
+    if archived:
+        result["rescoring"] = check_archive()
     print(json.dumps(result, indent=2))
     if args.output:
         dump(args.output, result)

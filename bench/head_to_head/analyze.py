@@ -19,6 +19,7 @@ from analysis_stats import (
 from common import HERE, RAW, dump, read, require, sha
 from design import P
 import rescore
+from review import supplemental
 from session import crossing
 from evidence import PHASES, check_sources, joint_gate, session
 
@@ -327,6 +328,9 @@ def analyze(args):
             failures.append("Missing " + engine + " training session")
             continue
         checks = session(folder, engine)
+        audit = supplemental(folder, engine)
+        if not audit["canonical"] or audit["sampler"]["failures"]:
+            failures.append(engine + " canonical reference or action check failed")
         if any(x["failures"] for x in checks.values()):
             failures.append(engine + " incomplete runs or failed inference checks")
         rescoring = getattr(args, engine + "_rescore")
@@ -352,6 +356,7 @@ def analyze(args):
         all_trials += trials
         all_evals += evals
         groups[engine] = records
+        data["supplemental"] = audit
         report[engine] = data
     if args.metal and args.cuda:
         if not joint_gate(args.metal, args.cuda):
