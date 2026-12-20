@@ -1,0 +1,8 @@
+BEGIN-GUEST
+Linux 6.1.0-50-amd64 x86_64 GNU/Linux
+PASS linked diagnostic CUDA replay
+PASS linked primary CUDA replay
+{"tool": "breakout_eval", "policy_kind": "uniform", "policy": "uniform", "protocol": "fixed", "envs": 1024, "episodes_per_env": 1, "stop_after": 0, "seed": 210101, "max_steps": 36000, "episodes": 1024, "truncated": 0, "max_score_episodes": 0, "score_mean": 0.591796875, "score_sd": 0.931354081, "score_min": 0, "score_q25": 0, "score_median": 0, "score_q75": 1, "score_max": 6, "frames_mean": 528.120117, "steps_mean": 176.165039, "agent_steps": 180393, "wall_s": 0.850}
+CONTROL RESULT 0
+DONE-GUEST
+[   90.451686] reboot: Power down

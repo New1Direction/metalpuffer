@@ -1,0 +1,19 @@
+BEGIN-GUEST
+Linux 6.1.0-50-amd64 x86_64 GNU/Linux
+bf7df40a2b4d45ba976d2ea4d5c55ddb3a19ad3d7a6e699793abfaf37c109dcf  rounding.bin
+test inputs 125829120, entries 1372241
+9d58882b07c2308ebf5ad1c6e89a843faafe218317289f0b8f27d01bf83ac0de  -
+{"case":"free","transitions":12582912,"episodes":35377,"ref_discrete":"bfd61b0819db8cd5635e06b8570d0bc2","ref_float":"a0f4a104fd492319b5fa5b88493c9c47","lane0_first_ball_bits":[1133331551,1125008750,1080081087,1075519130]}
+{"case":"long","transitions":4608000,"episodes":808,"ref_discrete":"2dca521302d5cd7cbb3367f4e2882c64","ref_float":"21feebadb7d9c857420285d2ba61783a","lane0_first_ball_bits":[1133331551,1125008750,1080081087,1075519130]}
+{"case":"lockstep","transitions":12582912,"episodes":35377,"ref_discrete":"bfd61b0819db8cd5635e06b8570d0bc2","ref_float":"a0f4a104fd492319b5fa5b88493c9c47","lane0_first_ball_bits":[1133331551,1125008750,1080081087,1075519130]}
+{"case":"brick_corner","transitions":32768,"episodes":23,"ref_discrete":"9ad665dcc1636d261816d7bcd5f1c225","ref_float":"a1c41426d5868a7ece6894e8992383de","lane0_first_ball_bits":[1092996677,1122214164,1088881069,1072964237]}
+{"case":"walls","transitions":32768,"episodes":108,"ref_discrete":"49ced31cea856e95abe9ea4a72b946e4","ref_float":"03560b26c09c3408a41ed07c5d1d1ade","lane0_first_ball_bits":[1141600341,1130266102,1080389802,1081915254]}
+{"case":"paddle","transitions":32768,"episodes":210,"ref_discrete":"9cea0ec063864e6bcfd82cfd0ce47365","ref_float":"6253fb4adc6aeeffe699a40de6515fbe","lane0_first_ball_bits":[1136963659,1133097162,3224021686,3230911800]}
+{"case":"lose_ball","transitions":32768,"episodes":1046,"ref_discrete":"1072eb2dc61f119818873c6f54153f7d","ref_float":"09b02c9261782d9442bf39f16c474c26","lane0_first_ball_bits":[0,1134456862,1081031412,1081728652]}
+{"case":"last_brick","transitions":32768,"episodes":1107,"ref_discrete":"a77371bb9488ccf80489b758d3f6f28b","ref_float":"b1eacaeefeb3950a4c07b85f4d3e8570","lane0_first_ball_bits":[1133216490,1124849908,1080081087,1075519130]}
+{"case":"random","transitions":32768,"episodes":124,"ref_discrete":"7e9e5292e94388e489fdf58ba9dc1936","ref_float":"71853ad3e914baa5df0dfd7d30ed98af","lane0_first_ball_bits":[1133216490,1124849908,1080081087,1075519130]}
+{"case":"two_bricks","transitions":32768,"episodes":239,"ref_discrete":"35a07f8f30e85fb8d220b88a0c3f3d2c","ref_float":"d490340f228d97a55364d25ab9f99255","lane0_first_ball_bits":[1098907648,1124658928,0,1089400560]}
+{"case":"max_speed","transitions":32768,"episodes":0,"ref_discrete":"e65e8e96dc63e6335a815599eafd3a9e","ref_float":"0cff6335a8f68ccd6af12a3a90debfe5","lane0_first_ball_bits":[1097789168,1127219200,1089400560,0]}
+CONTROL RESULT 0
+DONE-GUEST
+[  109.874401] reboot: Power down

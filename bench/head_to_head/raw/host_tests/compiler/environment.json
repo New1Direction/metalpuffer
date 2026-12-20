@@ -1,7 +1,9 @@
 {
   "conditions": [
     "Missing libjansson4 prevented linking the initial CPU-only reference. Missing cuda_profiler_api.h prevented compiling the first stock trainer. The replay unit compiled.",
-    "After installing both inputs in the guest filesystem, all 9 training and diagnostic translation units compiled. The CPU-only oracle ran separately. No parity or throughput claim for a physical device."
+    "After installing both inputs in the guest filesystem, all 9 training and diagnostic translation units compiled. The CPU-only oracle ran separately. No parity or throughput claim for a physical device.",
+    "Both replay executables linked. The Linux CPU scorer ran the uniform fixture. Elapsed time under TCG is irrelevant.",
+    "All nine training and diagnostic binaries linked with upstream build.sh. No GPU was present and no trainer was executed."
   ],
   "cuda_executed": false,
   "guest_inputs": {
@@ -24,6 +26,10 @@
     "busybox-static.deb": [
       "https://deb.debian.org/debian/pool/main/b/busybox/busybox-static_1.35.0-4+deb12u1+b1_amd64.deb",
       "3d3fdbe91d4660c873e14b092c213fe81c1da6362daa236eb25d0171eb108744"
+    ],
+    "ccache.deb": [
+      "https://deb.debian.org/debian/pool/main/c/ccache/ccache_4.8+really4.7.5-1_amd64.deb",
+      "d6562e03b90d4bbe299966117aef44975f57bea8270c233b1d71f1e6ba157e7d"
     ],
     "cpp-12.deb": [
       "https://deb.debian.org/debian/pool/main/g/gcc-12/cpp-12_12.2.0-14+deb12u1_amd64.deb",
@@ -61,9 +67,17 @@
       "https://deb.debian.org/debian/pool/main/g/gcc-12/gcc-12_12.2.0-14+deb12u1_amd64.deb",
       "b46f33cc2ec245e435e043807038cecf4b201ef004800e9dfc1455240360e49d"
     ],
+    "libatomic1.deb": [
+      "https://deb.debian.org/debian/pool/main/g/gcc-12/libatomic1_12.2.0-14+deb12u1_amd64.deb",
+      "fbd4e154a6b444229ea002cc209df099209c0adc09102e5fd21239a3d2b55e2d"
+    ],
     "libbinutils.deb": [
       "https://deb.debian.org/debian/pool/main/b/binutils/libbinutils_2.40-2_amd64.deb",
       "fcf55b99e5f8a78f3c8ce9b6957f1024f394cf20c196b100d308a57e43547710"
+    ],
+    "libbsd0.deb": [
+      "https://deb.debian.org/debian/pool/main/libb/libbsd/libbsd0_0.11.7-2_amd64.deb",
+      "bb31cc8b40f962a85b2cec970f7f79cc704a1ae4bad24257a822055404b2c60b"
     ],
     "libc6-dev.deb": [
       "https://deb.debian.org/debian/pool/main/g/glibc/libc6-dev_2.36-9+deb12u14_amd64.deb",
@@ -101,6 +115,22 @@
       "https://deb.debian.org/debian/pool/main/g/gcc-12/libgcc-s1_12.2.0-14+deb12u1_amd64.deb",
       "3016e62cb4b7cd8038822870601f5ed131befe942774d0f745622cc77d8a88f7"
     ],
+    "libgl-dev.deb": [
+      "https://deb.debian.org/debian/pool/main/libg/libglvnd/libgl-dev_1.6.0-1_amd64.deb",
+      "ebc12df48ae53924e114d9358ef3da4306d7ef8f7179300af52f1faef8b5db3e"
+    ],
+    "libgl1.deb": [
+      "https://deb.debian.org/debian/pool/main/libg/libglvnd/libgl1_1.6.0-1_amd64.deb",
+      "6f89b1702c48e9a2437bb3c1ffac8e1ab2d828fc28b3d14b2eecd4cc19b2c790"
+    ],
+    "libglvnd0.deb": [
+      "https://deb.debian.org/debian/pool/main/libg/libglvnd/libglvnd0_1.6.0-1_amd64.deb",
+      "b6da5b153dd62d8b5e5fbe25242db1fc05c068707c365db49abda8c2427c75f8"
+    ],
+    "libglx0.deb": [
+      "https://deb.debian.org/debian/pool/main/libg/libglvnd/libglx0_1.6.0-1_amd64.deb",
+      "95f568df73dedf43ae66834a75502112e0d4f3ad7124f3dbfa790b739383b896"
+    ],
     "libgmp10.deb": [
       "https://deb.debian.org/debian/pool/main/g/gmp/libgmp10_6.2.1+dfsg1-1.1_amd64.deb",
       "187aedef2ed763f425c1e523753b9719677633c7eede660401739e9c893482bd"
@@ -113,6 +143,10 @@
       "https://deb.debian.org/debian/pool/main/b/binutils/libgprofng0_2.40-2_amd64.deb",
       "a3c4092d84f19d13caf90f3c96eec53db8819f0e3a5247434944d71ed75fa53d"
     ],
+    "libhiredis0.14.deb": [
+      "https://deb.debian.org/debian/pool/main/h/hiredis/libhiredis0.14_0.14.1-3_amd64.deb",
+      "61f25d841052ad6cd6adfa9fad050345ea1047abc6ea79f931ab1a9ed55af3ae"
+    ],
     "libisl23.deb": [
       "https://deb.debian.org/debian/pool/main/i/isl/libisl23_0.25-1.1_amd64.deb",
       "ebff0b2f8b220c74224197523019366e97ee4770d464bebc48e4865114e4da0e"
@@ -121,6 +155,10 @@
       "https://deb.debian.org/debian/pool/main/j/jansson/libjansson4_2.14-2_amd64.deb",
       "3fc9742f9f1a37bcb9931df6074b4d1483419ef832ad5349f47323e75fc27864"
     ],
+    "libmd0.deb": [
+      "https://deb.debian.org/debian/pool/main/libm/libmd/libmd0_1.0.4-2_amd64.deb",
+      "03539fd30c509e27101d13a56e52eda9062bdf1aefe337c07ab56def25a13eab"
+    ],
     "libmpc3.deb": [
       "https://deb.debian.org/debian/pool/main/m/mpclib3/libmpc3_1.3.1-1_amd64.deb",
       "d7f79544790e44f9b0c8cb9034a18c58d37f8702a15f32539050718679e52f80"
@@ -128,6 +166,22 @@
     "libmpfr6.deb": [
       "https://deb.debian.org/debian/pool/main/m/mpfr4/libmpfr6_4.2.0-1_amd64.deb",
       "37b7a2b4e78890b6a074777f27b96c84f58e81558ba08410c2b6c0ca4a4ad77b"
+    ],
+    "libomp-14-dev.deb": [
+      "https://deb.debian.org/debian/pool/main/l/llvm-toolchain-14/libomp-14-dev_14.0.6-12_amd64.deb",
+      "be2ef363d3c97a4af2e2730d27753cee5f750566992e2fab6dfbb90181a7e428"
+    ],
+    "libomp-dev.deb": [
+      "https://deb.debian.org/debian/pool/main/l/llvm-defaults/libomp-dev_14.0-55.7~deb12u1_amd64.deb",
+      "2837cc1855ef8fa7c14d0385f4db7a6cfdbfdca3543fa1d6eaf5c2e110a6ff4d"
+    ],
+    "libomp5-14.deb": [
+      "https://deb.debian.org/debian/pool/main/l/llvm-toolchain-14/libomp5-14_14.0.6-12_amd64.deb",
+      "348a9d81c23fe7f2b632c44345bf0c1dfdefe40144e7684a07678755a3deaec9"
+    ],
+    "libomp5.deb": [
+      "https://deb.debian.org/debian/pool/main/l/llvm-defaults/libomp5_14.0-55.7~deb12u1_amd64.deb",
+      "304c6baff0dd270ee490453f16305c414728c3e7c0350c5a0acd709630778aff"
     ],
     "libstdc++-12-dev.deb": [
       "https://deb.debian.org/debian/pool/main/g/gcc-12/libstdc++-12-dev_12.2.0-14+deb12u1_amd64.deb",
@@ -141,6 +195,26 @@
       "https://deb.debian.org/debian/pool/main/n/ncurses/libtinfo6_6.4-4_amd64.deb",
       "072d908f38f51090ca28ca5afa3b46b2957dc61fe35094c0b851426859a49a51"
     ],
+    "libx11-6.deb": [
+      "https://deb.debian.org/debian/pool/main/libx/libx11/libx11-6_1.8.4-2+deb12u2_amd64.deb",
+      "d88c973e79fd9b65838d77624142952757e47a6eb1a58602acf0911cf35989f4"
+    ],
+    "libxau6.deb": [
+      "https://deb.debian.org/debian/pool/main/libx/libxau/libxau6_1.0.9-1_amd64.deb",
+      "679db1c4579ec7c61079adeaae8528adeb2e4bf5465baa6c56233b995d714750"
+    ],
+    "libxcb1.deb": [
+      "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb1_1.15-1_amd64.deb",
+      "fdc61332a3892168f3cc9cfa1fe9cf11a91dc3e0acacbc47cbc50ebaa234cc71"
+    ],
+    "libxdmcp6.deb": [
+      "https://deb.debian.org/debian/pool/main/libx/libxdmcp/libxdmcp6_1.1.2-3_amd64.deb",
+      "ecb8536f5fb34543b55bb9dc5f5b14c9dbb4150a7bddb3f2287b7cab6e9d25ef"
+    ],
+    "libxxhash0.deb": [
+      "https://deb.debian.org/debian/pool/main/x/xxhash/libxxhash0_0.8.1-1_amd64.deb",
+      "6c19a5d18c8350744581fbd25d5d29e2b7101053e25aafa4e1ffcc2b505b2f1c"
+    ],
     "libzstd1.deb": [
       "https://deb.debian.org/debian/pool/main/libz/libzstd/libzstd1_1.5.4+dfsg2-5_amd64.deb",
       "6315b5ac38b724a710fb96bf1042019398cb656718b1522279a5185ed39318fa"
@@ -153,6 +227,10 @@
       "https://deb.debian.org/debian/pool/main/l/linux/linux-libc-dev_6.1.176-1_amd64.deb",
       "8bb258735b9dffbb111da778ebdd024750878e435ffd9dfcadcb6762ede6b4cf"
     ],
+    "nccl.whl": [
+      "https://files.pythonhosted.org/packages/67/ca/f42388aed0fddd64ade7493dbba36e1f534d4e6fdbdd355c6a90030ae028/nvidia_nccl_cu12-2.26.2-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "694cf3879a206553cc9d7dbda76b13efaf610fdb70a50cba303de1b0d1530ac6"
+    ],
     "zlib1g.deb": [
       "https://deb.debian.org/debian/pool/main/z/zlib/zlib1g_1.2.13.dfsg-1_amd64.deb",
       "d7dd1d1411fedf27f5e27650a6eff20ef294077b568f4c8c5e51466dc7c08ce4"
@@ -163,14 +241,27 @@
   "normalization": "CRLF to LF in archived guest logs",
   "original_serial_output": {
     "guest-objects.txt": "8cdef0612fe99513c0adfb997c97a21f37b4d6d7878fe2a4468a010e2246ce17",
-    "guest-prerequisites.txt": "8a66eeb33324b6f011cdb73ade5af909d60b1b14dacf3e94dba018c5028e77f2"
+    "guest-prerequisites.txt": "8a66eeb33324b6f011cdb73ade5af909d60b1b14dacf3e94dba018c5028e77f2",
+    "linked.txt": "c3337354d2daa5d19de5f903912556f455233ee60dfa5db4610cd6577c8c273f",
+    "math.txt": "20811d2e9af927982670b0357326a29e4703aff4043e12bfc8c2d6f91c258c14",
+    "trainer-links.txt": "05da7328e56fc77f18b96b623ed47ac6900224e443dd46f34f9c97e4b6793d58"
+  },
+  "raylib": {
+    "asset_id": 207320726,
+    "bytes": 1781595,
+    "description": "The Linux build dependency selected by upstream build.sh",
+    "provenance": "Computed locally from the upstream release asset, not a published signature",
+    "release": "5.5",
+    "sha256": "3d95ef03d5b38dfa55c0a16ca122d382134b078f0e5b270b52fe7eae0549c000",
+    "url": "https://github.com/raysan5/raylib/releases/download/5.5/raylib-5.5_linux_amd64.tar.gz"
   },
   "systems": {
-    "cuda": "nvcc 12.8.93, -arch=sm_120 -c, no GPU or CUDA runtime invocation",
+    "cuda": "nvcc 12.8.93, -arch=sm_120 offline compilation and linking, no GPU execution",
     "debian": "bookworm 12, gcc 12.2.0-14+deb12u1, glibc 2.36-9+deb12u14",
-    "flags": "tests/compile_units.sh and tests/run_oracle.sh",
+    "flags": "tests/compile_units.sh, tests/link_trainers.sh, tests/link_control.sh, build_parity.sh and tests/run_oracle.sh",
     "guest": "QEMU 11.1.2 TCG CPU max, x86-64 Linux 6.1.0-50, 2 vCPU, 4096 MiB RAM, no network, no shared storage",
     "host": "M4 arm64 macOS 26.5.1",
-    "nccl": "headers from NVIDIA/nccl v2.26.2-1, API 22602"
+    "libraries": "CUDA SDK link stubs for cuBLAS, cuSOLVER, cuRAND and NVML at /cuda/lib/stubs. Upstream build.sh, CCACHE_DISABLE=1, CUDA_HOME=/cuda, NVCC_ARCH=sm_120, LIBRARY_PATH=/cuda/lib/stubs:/cuda/lib.",
+    "nccl": "NVIDIA 2.26.2 CU12 x86-64 wheel. Its header matched the generated 2.26.2-1 header byte for byte."
   }
 }

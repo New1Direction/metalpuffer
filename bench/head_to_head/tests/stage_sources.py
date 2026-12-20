@@ -17,6 +17,7 @@ def stage(dest, up):
     dest.mkdir(parents=True, exist_ok=False)
     hashes = read(BUILD / "cuda_sources.json")
     instr = BUILD / "cuda"
+    shutil.copy2(up / "build.sh", dest)
     for name in ("src", "vendor"):
         shutil.copytree(up / name, dest / name)
     shutil.copytree(up / "ocean/breakout", dest / "ocean/breakout")
@@ -40,8 +41,13 @@ def stage(dest, up):
     for name in ("audit.hpp", "cuda.cu"):
         shutil.copy2(HERE / "native" / name, dest)
     shutil.copy2(XP / "build/breakout_cu_cut.c", dest)
+    shutil.copy2(HERE.parents[1] / "runtime/puffernet.h", dest)
     for name in (
         "host_oracle.cpp",
+        "math_control.c",
+        "math_control.sh",
+        "link_control.sh",
+        "link_trainers.sh",
         "compile_units.sh",
         "run_oracle.sh",
         "host_drift.cpp",

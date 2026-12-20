@@ -269,6 +269,19 @@ def execute(engine, out):
                 "non-equivalent or incomplete replay, no training results"
             )
         dump(out / "outcome.json", verdict)
+        # Supplemental control after the irrevocable failure. Never resume training.
+        if (
+            engine == "cuda"
+            and blocks.name == "parity"
+            and (out / "parity.json").is_file()
+        ):
+            try:
+                run("host-control", PY, "cuda_control.py", out)
+            except Exception as diag:
+                dump(
+                    out / "control-error.json",
+                    {"error": clean(str(diag), out), "eligible": False},
+                )
         raise
     finally:
         pack(out)

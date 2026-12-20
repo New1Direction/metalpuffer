@@ -58,7 +58,8 @@ corruption. Verify its origin separately before executing received code.
 ## 2. Audit the committed observations without a GPU
 
 Run the remaining commands from `bench/head_to_head` unless stated otherwise.
-Python uses only the standard library. These commands do not train or tune.
+Python uses only the standard library. Separate guides cover the
+[historical controls](HISTORY.md) and [host arithmetic and offline CUDA builds](PORTABILITY.md). These commands do not train or tune.
 
 ```bash
 python3 verify.py
@@ -173,7 +174,8 @@ Blackwell compilation. The previous, **historical** host used Ubuntu 24.04,
 GCC 13 and CUDA 12.8. That does not certify a new build. Provide Bash,
 Python 3.10+, Git, Make, curl, tar, Clang, GCC/G++, ccache, OpenGL headers,
 OpenMP (`libomp5` and GCC support), nvcc, nvidia-smi, NVML development
-files, NCCL development files, cuBLAS, cuSOLVER and cuRAND. Use the same
+files, NCCL development files, the CUDA profiler API header
+(`cuda_profiler_api.h`), cuBLAS, cuSOLVER and cuRAND. Use the same
 CUDA toolkit for `CUDA_HOME` and `nvcc`. Run in an empty results directory
 on an idle device. No sudo or remote account action is part of the runner.
 
@@ -218,7 +220,10 @@ CPU signatures terminates the experiment before timing.
 
 If a gate or build fails, retain the new folder and its archive. Inspect
 `outcome.json`, `stages.json` and the named stage log. A complete negative
-replay also includes `parity.json` and `canonical.json`. A failed preflight
+replay also includes `parity.json` and `canonical.json`. After a failed
+CUDA replay, a separate [host control](PORTABILITY.md) may also write
+`host-control.json` or `control-error.json`. Neither can resume the run.
+A failed preflight
 may contain only the failure record. External termination such as a host
 crash can prevent final packaging. Preserve any partial output as such.
 

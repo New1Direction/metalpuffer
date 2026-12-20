@@ -1,0 +1,48 @@
+BEGIN-GUEST
+Linux 6.1.0-50-amd64 x86_64 GNU/Linux
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+ccache version 4.7.5
+Compiling ocean/breakout/breakout.cu -> stock_matched...
+Built: ./stock_matched
+9ab62dba2fc4a5eaea0ff8b0904dbd2f7da28a19e94b914fe9e5d25da70313af  stock_matched
+PASS link stock matched
+Compiling ocean/breakout/breakout.cu -> stock_native...
+Built: ./stock_native
+741030cef0d4461e67d8ec8aa98fad522f7c837b913a215f768304f364cfc9c5  stock_native
+PASS link stock native
+Compiling ocean/breakout/breakout.cu -> puffer_matched...
+Built: ./puffer_matched
+390b9b7dde8df16c79ee2660480c42da3e90ce95393283a93f48cca5888b495d  puffer_matched
+PASS link puffer matched
+Compiling ocean/breakout/breakout.cu -> puffer_native...
+Built: ./puffer_native
+63973bc0027e64795447056139a6bcdd5e73d72bf52e07fbc3ecee663a4944c0  puffer_native
+PASS link puffer native
+Compiling ocean/breakout/breakout.cu -> trace_matched_impl...
+Built: ./trace_matched_impl
+61c9e9333e5d156787b813ce91822536853fcf7aa77b831f3e5343598821342c  trace_matched_impl
+PASS link trace matched
+Compiling ocean/breakout/breakout.cu -> trace_native_impl...
+Built: ./trace_native_impl
+fd986035f4bf612bc97f009419b97e1855b143be12235b5c849cf0986a409488  trace_native_impl
+PASS link trace native
+Compiling ocean/breakout/breakout.cu -> update_matched...
+Built: ./update_matched
+7e00d9ae72b01a8be3eca21a8b0234f614d3d2f045c630dd551308b3ce7d0e51  update_matched
+PASS link update matched
+Compiling ocean/breakout/breakout.cu -> profile_matched...
+Built: ./profile_matched
+6c61183c6d406298052f90c1fff7eb2aa95e687c0120fbdabda420526e0bd665  profile_matched
+PASS link profile matched
+Compiling ocean/breakout/breakout.cu -> profile_native...
+Built: ./profile_native
+92466c97a63faf53a21c7ff516dd55bb5f786afdd6ac1e63f16bc4678af6754a  profile_native
+PASS link profile native
+PASS all CUDA trainer links
+CONTROL RESULT 0
+DONE-GUEST
+[  409.154542] reboot: Power down

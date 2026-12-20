@@ -15,6 +15,12 @@ loops and zero-filled host arrays. The physics body stays verbatim. It uses
 the cooperative eight-lane observation writer even on CPU. Neither
 PufferLib's standalone breakout.h nor MetalPuffer's built-in task is used.
 
+The [Linux CPU study](PORTABILITY.md) found that even the same source
+can diverge across host math libraries. Four cases had changed state
+signatures and three had changed discrete signatures. A separate
+[historical study](HISTORY.md) repeated the earlier evaluator checks
+with the corrected arithmetic.
+
 ## Source-level differences
 
 | Upstream CUDA lines | Metal implementation | Contract and tests |

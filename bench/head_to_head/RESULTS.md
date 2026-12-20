@@ -322,6 +322,15 @@ exposes discrete trajectory divergence under native math. Historical policy
 rescoring and environment controls are documented [separately](HISTORY.md).
 No archived policy participates in training.
 
+A separate [Linux CPU replication](PORTABILITY.md) found a host
+arithmetic problem before any physical GPU comparison. The first difference
+on the long replay was one binary32 spacing at decision 145. The first
+score difference came at decision 4,901. Matching host trig rounding
+reproduced the Mac signatures in every diagnostic case. It leaves the
+original qualification failure intact. The offline Linux guest also
+linked both CUDA replay binaries and all nine trainer variants. No device
+kernels ran. No guest clock was used.
+
 The prespecified 2% quality test would require a positive one-sided
 95% bootstrap lower bound on mean M4 score minus 0.98 times mean RTX score,
 and a separate reverse test for mutual non-inferiority. The paired analysis
