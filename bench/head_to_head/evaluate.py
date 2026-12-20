@@ -88,7 +88,8 @@ def convert_matched(mpw, hidden, layers):
     data = mpw.read_bytes()
     hdr = struct.unpack_from("<32I", data)
     require(hdr[0:5] == (0x3157504D, 5, 118, hidden, layers), "unexpected network shape")
-    require(hdr[6:8] == (1, 3) and hdr[15] == 3 and not any(hdr[16:]), "unexpected policy extras")
+    require(hdr[5:8] == (0, 1, 3) and hdr[15] == 3 and not any(hdr[16:23])
+            and hdr[23:25] == (1, 1) and not any(hdr[25:]), "unexpected policy extras")
     pos = 128
 
     def read_matrix(rows, cols):
