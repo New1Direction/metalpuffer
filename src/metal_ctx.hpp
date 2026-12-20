@@ -345,6 +345,7 @@ struct EngineConfig {
     bool        vtrace_lag         = false; // --vtrace-lag: IMPALA V-Trace off-policy truncation on 1-lagged CPU share
     bool        rms_norm           = false; // --rms-norm: zero-DRAM per-layer post-Highway register RMSNorm (H=32 FP16)
     bool        use_bf16           = false; // --bf16: native Apple9 bfloat16 + hardware simdgroup_bfloat8x8 MMA
+    bool        m4_maxout          = false; // --m4-maxout: enable all M4-fused rollout + learner kernels for active arch
     OptKind     opt                = OptKind::AdamW;     // --opt adamw|muon
     MuonScope   muon_scope         = MuonScope::All;     // --muon-scope all|trunk
     float       muon_lr            = 0.015f;             // --muon-lr: PufferLib's default learning rate

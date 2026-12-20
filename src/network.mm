@@ -4490,6 +4490,11 @@ struct MpwHeaderV5 {
     uint32_t entity_self_attn; // v5+: 1 if masked entity-to-entity self-attention is enabled
 };
 
+struct MpwHeaderV6 {
+    MpwHeaderV5 v5;
+    uint32_t    loop_depth;    // v6+: 2..MAX_LOOP_DEPTH for looped-depth residual MLP
+};
+
 static void write_json_f32_array(FILE* f, const float* data, size_t n) {
     std::fputc('[', f);
     for (size_t i = 0; i < n; ++i) {
@@ -4663,9 +4668,10 @@ bool PufferNet::export_infer_mpw(const std::string& path) const {
         std::fprintf(stderr, "[metalpuffer] ERROR: cannot open '%s' for writing\n", path.c_str());
         return false;
     }
+    const bool looped_v6 = is_looped_mlp();
     MpwHeaderV5 hdr{};
     hdr.magic            = 0x3157504Du; // "MPW1"
-    hdr.version          = 5u;
+    hdr.version          = looped_v6 ? 6u : 5u;
     hdr.obs_dim          = obs_dim;
     hdr.hidden_size      = hidden_size;
     hdr.num_layers       = num_layers;
@@ -4698,7 +4704,13 @@ bool PufferNet::export_infer_mpw(const std::string& path) const {
         }
     }
 
-    bool ok = (std::fwrite(&hdr, sizeof(hdr), 1, f) == 1);
+    bool ok = false;
+    if (looped_v6) {
+        MpwHeaderV6 hdr6{hdr, loop_depth};
+        ok = (std::fwrite(&hdr6, sizeof(hdr6), 1, f) == 1);
+    } else {
+        ok = (std::fwrite(&hdr, sizeof(hdr), 1, f) == 1);
+    }
     if (ok && has_obs_rms) {
         ok = (std::fwrite(rms_mean.host_ptr,    sizeof(float), obs_dim, f) == obs_dim) &&
              (std::fwrite(rms_inv_std.host_ptr, sizeof(float), obs_dim, f) == obs_dim);
@@ -4754,6 +4766,10 @@ bool PufferNet::export_infer_mpw(const std::string& path) const {
         size_t wcnt = static_cast<size_t>(blk_out) * hidden_size;
         ok = (std::fwrite(layers[l].W_blk.host_ptr, sizeof(float), wcnt,    f) == wcnt) &&
              (std::fwrite(layers[l].b_blk.host_ptr, sizeof(float), blk_out, f) == blk_out);
+        if (ok && looped_v6) {
+            ok = (std::fwrite(layers[l].b_loop.host_ptr, sizeof(float), layers[l].b_loop.numel, f) == layers[l].b_loop.numel) &&
+                 (std::fwrite(layers[l].g_loop.host_ptr, sizeof(float), layers[l].g_loop.numel, f) == layers[l].g_loop.numel);
+        }
     }
     if (ok) {
         size_t acnt = static_cast<size_t>(actor_out_dim) * hidden_size;

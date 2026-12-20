@@ -681,6 +681,18 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                      R_loop, cfg.hl_gauss);
     }
     PufferNet& net = nets[0];
+    if (cfg.m4_maxout) {
+        cfg.fused_env_rollout = true;
+        if (!net.is_mlp()) {
+            cfg.fused_rollout   = true;
+            cfg.fused_train_fwd = true;
+            cfg.fused_train_bwd = true;
+            cfg.fused_gather    = true;
+            cfg.fused_scan      = true;
+            cfg.fused_heads     = true;
+            cfg.cpu_mingru      = true;
+        }
+    }
     if (cfg.fused_env_rollout && !net.is_mlp() && net.can_fuse_rollout()) {
         cfg.fused_rollout = true;
     }

@@ -65,14 +65,8 @@ FlagParse parse_v2_flag(const std::string& a, NeedVal&& need_val, EngineConfig* 
         return FlagParse::Ok;
     }
     if (a == "--m4-maxout") {
-        cfg->fused_rollout     = true;
+        cfg->m4_maxout         = true;
         cfg->fused_env_rollout = true;
-        cfg->fused_train_fwd   = true;
-        cfg->fused_train_bwd   = true;
-        cfg->fused_gather      = true;
-        cfg->fused_scan        = true;
-        cfg->fused_heads       = true;
-        cfg->cpu_mingru        = true;
         return FlagParse::Ok;
     }
     if (a == "--init") {

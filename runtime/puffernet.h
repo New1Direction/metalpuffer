@@ -35,6 +35,7 @@ extern "C" {
 #define MP_INFER_MAX_HEAD_DIM        32u
 #define MP_INFER_MAX_CONT_DIM        16u
 #define MP_INFER_MAX_LAYERS          8u
+#define MP_INFER_MAX_LOOP_DEPTH      4u
 #define MP_INFER_MAX_ENTITIES        32u
 #define MP_INFER_MPW_MAGIC           0x3157504Du
 
@@ -68,6 +69,8 @@ typedef struct {
     uint32_t entity_heads;
     // v5 field (zeroed automatically when loading v1..v4 files -> disabled):
     uint32_t entity_self_attn;
+    // v6 field (defaults to 1 when loading v1..v5 files -> standard MLP):
+    uint32_t loop_depth;
 } MPInferHeader;
 
 typedef struct {
@@ -96,6 +99,8 @@ typedef struct {
     const float*  b_enc;
     const float*  W_blk[MP_INFER_MAX_LAYERS];
     const float*  b_blk[MP_INFER_MAX_LAYERS];
+    const float*  b_loop[MP_INFER_MAX_LAYERS];
+    const float*  g_loop[MP_INFER_MAX_LAYERS];
     const float*  W_actor;
     const float*  b_actor;
     const float*  log_std;
@@ -750,12 +755,13 @@ static inline int mp_infer_load_mpw_mem(const void* data, size_t size, MPInferNe
     const size_t hdr_v2_bytes = 100u;
     const size_t hdr_v3_bytes = 104u;
     const size_t hdr_v4_bytes = 124u;
-    const size_t hdr_v5_bytes = sizeof(MPInferHeader);
+    const size_t hdr_v5_bytes = sizeof(MPInferHeader) - sizeof(uint32_t);
+    const size_t hdr_v6_bytes = sizeof(MPInferHeader);
     if (!data || size < hdr_v1_bytes) return 0;
 
     memcpy(&net->hdr, data, hdr_v1_bytes);
     MPInferHeader* h = &net->hdr;
-    if (h->magic != MP_INFER_MPW_MAGIC || (h->version < 1u || h->version > 5u)) return 0;
+    if (h->magic != MP_INFER_MPW_MAGIC || (h->version < 1u || h->version > 6u)) return 0;
 
     size_t hdr_bytes = hdr_v1_bytes;
     if (h->version == 2u) {
@@ -770,11 +776,19 @@ static inline int mp_infer_load_mpw_mem(const void* data, size_t size, MPInferNe
         if (size < hdr_v4_bytes) return 0;
         memcpy(&net->hdr, data, hdr_v4_bytes);
         hdr_bytes = hdr_v4_bytes;
-    } else if (h->version >= 5u) {
+    } else if (h->version == 5u) {
         if (size < hdr_v5_bytes) return 0;
         memcpy(&net->hdr, data, hdr_v5_bytes);
         hdr_bytes = hdr_v5_bytes;
+    } else if (h->version >= 6u) {
+        if (size < hdr_v6_bytes) return 0;
+        memcpy(&net->hdr, data, hdr_v6_bytes);
+        hdr_bytes = hdr_v6_bytes;
     }
+    if (h->version < 6u || h->arch_type != MP_INFER_ARCH_MLP || h->loop_depth == 0u) {
+        h->loop_depth = 1u;
+    }
+    if (h->loop_depth > MP_INFER_MAX_LOOP_DEPTH) return 0;
 
     if (h->obs_dim == 0u || h->hidden_size == 0u ||
         h->num_layers > MP_INFER_MAX_LAYERS ||
@@ -825,8 +839,10 @@ static inline int mp_infer_load_mpw_mem(const void* data, size_t size, MPInferNe
         total_floats += Dm * h->entity_ego + Dm;
         total_floats += (2u * Dm) * Dm + (2u * Dm);
     }
+    size_t R = (h->arch_type == MP_INFER_ARCH_MLP && h->loop_depth > 1u) ? h->loop_depth : 1u;
     total_floats += H * E + H;
     total_floats += L * (blk_out * H + blk_out);
+    if (R > 1u) total_floats += L * ((R - 1u) * H + R * H);
     total_floats += O * H + O;
     if (h->action_type == MP_INFER_ACT_CONTINUOUS || h->action_type == MP_INFER_ACT_CONTINUOUS_TANH) total_floats += h->action_branches;
     total_floats += H + 1u;
@@ -868,6 +884,10 @@ static inline int mp_infer_load_mpw_mem(const void* data, size_t size, MPInferNe
     for (size_t l = 0; l < L; ++l) {
         net->W_blk[l] = p; p += blk_out * H;
         net->b_blk[l] = p; p += blk_out;
+        if (R > 1u) {
+            net->b_loop[l] = p; p += (R - 1u) * H;
+            net->g_loop[l] = p; p += R * H;
+        }
     }
     net->W_actor = p; p += O * H;
     net->b_actor = p; p += O;
@@ -1110,9 +1130,22 @@ static inline void mp_infer_step_masked(
     float* x_in  = x_a;
     float* x_out = x_b;
     if (net->hdr.arch_type == MP_INFER_ARCH_MLP) {
-        for (uint32_t l = 0u; l < L; ++l) {
-            mp_infer_matvec(net->W_blk[l], net->b_blk[l], x_in, x_out, H, H, 1);
-            float* tmp = x_in; x_in = x_out; x_out = tmp;
+        const uint32_t R = (net->hdr.loop_depth > 1u) ? net->hdr.loop_depth : 1u;
+        if (R == 1u) {
+            for (uint32_t l = 0u; l < L; ++l) {
+                mp_infer_matvec(net->W_blk[l], net->b_blk[l], x_in, x_out, H, H, 1);
+                float* tmp = x_in; x_in = x_out; x_out = tmp;
+            }
+        } else {
+            for (uint32_t l = 0u; l < L; ++l) {
+                for (uint32_t r = 0u; r < R; ++r) {
+                    const float* br = (r == 0u) ? net->b_blk[l] : (net->b_loop[l] + (size_t)(r - 1u) * H);
+                    const float* gr = net->g_loop[l] + (size_t)r * H;
+                    mp_infer_matvec(net->W_blk[l], br, x_in, proj, H, H, 1);
+                    for (uint32_t c = 0u; c < H; ++c) x_out[c] = x_in[c] + gr[c] * proj[c];
+                    float* tmp = x_in; x_in = x_out; x_out = tmp;
+                }
+            }
         }
     } else {
         const uint32_t threeH = 3u * H;
@@ -1191,9 +1224,30 @@ static inline void mp_infer_step_batch(
             float* cur_in  = xa;
             float* cur_out = xb;
             if (is_mlp) {
-                for (uint32_t l = 0u; l < L; ++l) {
-                    mp_infer_gemm4_neon(net->W_blk[l], net->b_blk[l], cur_in, H, cur_out, H, H, H, 1);
-                    float* tmp = cur_in; cur_in = cur_out; cur_out = tmp;
+                const uint32_t R = (net->hdr.loop_depth > 1u) ? net->hdr.loop_depth : 1u;
+                if (R == 1u) {
+                    for (uint32_t l = 0u; l < L; ++l) {
+                        mp_infer_gemm4_neon(net->W_blk[l], net->b_blk[l], cur_in, H, cur_out, H, H, H, 1);
+                        float* tmp = cur_in; cur_in = cur_out; cur_out = tmp;
+                    }
+                } else {
+                    for (uint32_t l = 0u; l < L; ++l) {
+                        for (uint32_t r = 0u; r < R; ++r) {
+                            const float* br = (r == 0u) ? net->b_blk[l] : (net->b_loop[l] + (size_t)(r - 1u) * H);
+                            const float* gr = net->g_loop[l] + (size_t)r * H;
+                            mp_infer_gemm4_neon(net->W_blk[l], br, cur_in, H, proj, H, H, H, 1);
+                            for (uint32_t a = 0u; a < 4u; ++a) {
+                                const float* xin = cur_in  + (size_t)a * H;
+                                const float* sil = proj    + (size_t)a * H;
+                                float*       xou = cur_out + (size_t)a * H;
+                                uint32_t c = 0u;
+                                for (; c + 4u <= H; c += 4u)
+                                    vst1q_f32(xou + c, vfmaq_f32(vld1q_f32(xin + c), vld1q_f32(gr + c), vld1q_f32(sil + c)));
+                                for (; c < H; ++c) xou[c] = xin[c] + gr[c] * sil[c];
+                            }
+                            float* tmp = cur_in; cur_in = cur_out; cur_out = tmp;
+                        }
+                    }
                 }
             } else {
                 for (uint32_t l = 0u; l < L; ++l) {
