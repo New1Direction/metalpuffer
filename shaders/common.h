@@ -41,6 +41,7 @@ using namespace metal;
 
 #define ARCH_MINGRU         0u
 #define ARCH_MLP            1u
+#define MAX_LOOP_DEPTH      4u
 
 #define MAX_ENTITIES        32u
 #define MAX_ENT_HEAD_DIM    32u
@@ -99,6 +100,7 @@ MP_INLINE bool mp_is_continuous(uint32_t t) {
 #define FLASH_FC_O              11
 #define FLASH_FC_MB             12
 #define FLASH_FC_FLAGS          13
+#define FLASH_FC_LOOP_DEPTH     14
 #define FLASH_SPEC_CONTIGUOUS   1u
 #define FLASH_SPEC_OBS_RMS      2u
 #define FLASH_SPEC_SYMLOG       4u
@@ -256,7 +258,7 @@ typedef struct {
     uint32_t split_k;
     uint32_t write_db;
     float    scale;
-    uint32_t pad0;
+    uint32_t accum_dw; // 0 = overwrite dW, 1 = accumulate (+=) into dW
 } SgmDwParams;
 
 typedef struct {
@@ -279,12 +281,14 @@ typedef struct {
     uint32_t b_enc_off;
     uint32_t w_blk_off[8];
     uint32_t b_blk_off[8];
+    uint32_t b_loop_off[8];  // element offset of untied loop biases [R-1, H] when loop_depth > 1
+    uint32_t g_loop_off[8];  // element offset of untied loop residual gates [R, H] when loop_depth > 1
     uint32_t w_act_off;
     uint32_t b_act_off;
     uint32_t w_crt_off;
     uint32_t b_crt_off;
     uint32_t log_std_off;
-    uint32_t pad0;
+    uint32_t loop_depth;     // 1 = standard MLP, 2..4 = SRAM looped-depth residual MLP
 } FusedRolloutParams;
 
 // mingru_fused_rollout_h32_f16 / mingru_fused_rollout_sample_h32_f16 (shaders/fused.metal). Offsets count elements of
@@ -492,6 +496,8 @@ typedef struct {
     uint32_t b_enc_off;
     uint32_t w_blk_off;
     uint32_t b_blk_off;
+    uint32_t b_loop_off;     // element offset of layers[0].b_loop [R-1, H] when loop_depth > 1
+    uint32_t g_loop_off;     // element offset of layers[0].g_loop [R, H]   when loop_depth > 1
     uint32_t w_act_off;
     uint32_t b_act_off;
     uint32_t w_crt_off;
@@ -500,6 +506,8 @@ typedef struct {
     uint32_t cpu_slices;     // 1 = flash_ppo_reduce adds CpuPpo's row (its buffer 5)
     uint32_t w_enc_t_off;    // half offset in weights_f16_arena for W_enc^T [obs_dim_pad, 64] (0 = disabled)
     uint32_t w_blk_t_off;    // half offset in weights_f16_arena for W_blk^T [64, 64] (0 = disabled)
+    uint32_t loop_depth;     // 1 = standard MLP, 2..4 = SRAM looped-depth residual MLP
+    uint32_t pad0;
 } FlashPpoParams;
 
 typedef struct {

@@ -25,7 +25,8 @@
 
 namespace mp {
 
-static constexpr uint32_t MAX_LAYERS = 8;
+static constexpr uint32_t MAX_LAYERS     = 8;
+static constexpr uint32_t MAX_LOOP_STEPS = MAX_LAYERS * MAX_LOOP_DEPTH;
 
 enum class EnvType : uint32_t {
     Squared   = ENV_SQUARED,
@@ -314,6 +315,7 @@ struct EngineConfig {
     uint32_t    bptt_horizon       = 16;
     uint32_t    hidden_size        = 128;
     uint32_t    num_layers         = 2;
+    uint32_t    loop_depth         = 1; // 1 = standard MLP, 2..4 = SRAM-pinned looped-depth residual MLP
     uint32_t    arch_type          = ARCH_MINGRU;
     uint32_t    update_epochs      = 2;
     uint32_t    num_minibatches    = 4;
@@ -891,6 +893,8 @@ struct MetalCtx {
             "unpack_conv_nhwc_bwd", "unpack_conv_nhwc_bwd_f16",
             "bias_silu_fwd", "bias_silu_bwd",
             "bias_silu_fwd_f16", "bias_silu_bwd_f16",
+            "loop_res_silu_fwd", "loop_res_silu_bwd",
+            "loop_res_silu_fwd_f16", "loop_res_silu_bwd_f16",
             "sgm_64x64_bias_silu_f16",
             "sgm_64x64_linear_f16", "sgm_64x64_linear_res_mask_f16", "sgm_64x64_linear_f32out_f16",
             "sgm_64x64_dx_f16", "sgm_splitk_dw_db_f16", "sgm_64x64_dw_db_f16", "sgm_splitk_dw_reduce",
@@ -1428,6 +1432,8 @@ struct CheckpointHeader {
     uint32_t entity_embed;
     uint32_t entity_heads;
     uint32_t entity_self_attn; // v9+: 1 if entity self-attention transformer layer is enabled
+    uint32_t loop_depth;       // v10+: looped-depth iterations per MLP block (1 = unlooped)
+    uint32_t reserved_v10;
     uint64_t weights_bytes;
 };
 
@@ -1437,8 +1443,10 @@ struct CheckpointHeader {
 class KernelProfiler;
 
 struct LayerWeights {
-    Tensor W_blk; // [3*H, H] for MinGRU+Highway, or [H, H] for MLP
-    Tensor b_blk; // [3*H] for MinGRU+Highway, or [H] for MLP
+    Tensor W_blk;  // [3*H, H] for MinGRU+Highway, or [H, H] for MLP
+    Tensor b_blk;  // [3*H] for MinGRU+Highway, or [H] for MLP (r = 0 bias when looped)
+    Tensor b_loop; // [loop_depth - 1, H] untied loop biases (registered only when is_mlp() && loop_depth > 1)
+    Tensor g_loop; // [loop_depth, H]     untied loop residual gates (registered only when is_mlp() && loop_depth > 1)
 };
 
 struct PufferNet {
@@ -1452,6 +1460,7 @@ struct PufferNet {
     uint32_t   enc_in_pad      = 0;
     uint32_t   hidden_size     = 0;
     uint32_t   num_layers      = 0;
+    uint32_t   loop_depth      = 1;
     uint32_t   arch_type       = ARCH_MINGRU;
     ActionSpec act_spec{};
     uint32_t   actor_out_dim   = 0;
@@ -1475,6 +1484,8 @@ struct PufferNet {
     uint32_t critic_bins() const { return hl_gauss ? HL_GAUSS_BINS : 1u; }
     bool has_critic_obs() const { return critic_obs_dim > 0u; }
     bool is_mlp() const { return arch_type == ARCH_MLP; }
+    bool is_looped_mlp() const { return is_mlp() && loop_depth > 1u && num_layers > 0u; }
+    uint32_t total_mlp_steps() const { return is_mlp() ? (num_layers * loop_depth) : num_layers; }
     uint32_t blk_out_dim() const { return is_mlp() ? hidden_size : (3u * hidden_size); }
 
     // Static UMA arenas
@@ -1570,8 +1581,8 @@ struct PufferNet {
     Tensor t_h0[MAX_LAYERS];              // [train_MB, H]
     Tensor t_h0_all;                      // [L, train_MB, H]
     Tensor t_enc_u;                       // [train_N, H]
-    Tensor t_layer_in[MAX_LAYERS + 1];    // [train_N, H]
-    Tensor t_blk_proj[MAX_LAYERS];        // [train_N, 3*H]
+    Tensor t_layer_in[MAX_LOOP_STEPS + 1];// [train_N, H]
+    Tensor t_blk_proj[MAX_LOOP_STEPS];    // [train_N, 3*H or H]
     Tensor t_mg_out[MAX_LAYERS];          // [train_N, H]
     Tensor t_logits;                      // [train_N, actor_out_dim] (FP32)
     Tensor t_values;                      // [train_N, 1]             (FP32)
@@ -1693,6 +1704,7 @@ struct PufferNet {
     MPSMatrixMultiplication* gemm_t_c_fc1_dW      = nil;
     MPSMatrixMultiplication* gemm_t_c_fc1_dX      = nil;
     MPSMatrixMultiplication* gemm_t_blk_dW        = nil;
+    MPSMatrixMultiplication* gemm_t_blk_dW_acc    = nil;
     MPSMatrixMultiplication* gemm_t_blk_dX_acc    = nil;
     MPSMatrixMultiplication* gemm_t_enc_dW        = nil;
     MPSMatrixMultiplication* gemm_t_enc_dX        = nil;
@@ -1732,8 +1744,8 @@ struct PufferNet {
     MPSMatrix* m_t_d_c_obs    = nil;
     MPSMatrix* m_t_enc_in     = nil;
     MPSMatrix* m_t_enc_u      = nil;
-    MPSMatrix* m_t_layer_in[MAX_LAYERS + 1] = {};
-    MPSMatrix* m_t_blk_proj[MAX_LAYERS]     = {};
+    MPSMatrix* m_t_layer_in[MAX_LOOP_STEPS + 1] = {};
+    MPSMatrix* m_t_blk_proj[MAX_LOOP_STEPS]     = {};
     MPSMatrix* m_t_logits     = nil;
     MPSMatrix* m_t_values     = nil;
     MPSMatrix* m_t_d_logits   = nil;
@@ -1775,6 +1787,8 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_unpack_conv_nhwc   = nil;
     id<MTLComputePipelineState> pso_bias_silu_fwd      = nil;
     id<MTLComputePipelineState> pso_bias_silu_bwd      = nil;
+    id<MTLComputePipelineState> pso_loop_res_fwd       = nil;
+    id<MTLComputePipelineState> pso_loop_res_bwd       = nil;
     id<MTLComputePipelineState> pso_sgm_bias_silu      = nil;
     id<MTLComputePipelineState> pso_sgm_linear         = nil;
     id<MTLComputePipelineState> pso_sgm_lin_res_mask   = nil;
@@ -1841,6 +1855,7 @@ struct PufferNet {
         uint32_t arch_type_ = ARCH_MINGRU,
         bool private_arenas_ = true,
         const EntitySpec& entity_spec_ = EntitySpec{},
+        uint32_t loop_depth_ = 1u,
         bool hl_gauss_ = false
     );
 
@@ -1881,13 +1896,13 @@ struct PufferNet {
         id<MTLBuffer> obs_buf, size_t obs_offset
     ) const;
 
-    // SRAM-Pinned "Zero-DRAM Mega-Kernel" MLP Rollout (H=64 or H=128): inline obs_rms + Enc + L*MLP + Heads + Sample/Boot in ONE kernel!
+    // SRAM-Pinned "Zero-DRAM Mega-Kernel" MLP Rollout (H=64 or H=128): inline obs_rms + Enc + L*R*MLP + Heads + Sample/Boot in ONE kernel!
     bool can_fused_mlp_rollout() const {
         return use_fp16 && is_mlp() && !conv.enabled() && !entity.enabled() &&
-               (hidden_size == 64u || hidden_size == 128u) && num_layers <= MAX_LAYERS;
+               (hidden_size == 64u || hidden_size == 128u) &&
+               num_layers <= MAX_LAYERS && loop_depth >= 1u && loop_depth <= MAX_LOOP_DEPTH;
     }
 
-    // "FlashPPO" SRAM-Fused Training Mega-Kernel eligibility (H=64, L=1, obs_dim_pad<=64, O<=12, shared critic)
     // --fused-rollout: the rollout's policy body as one dispatch (shaders/fused.metal).
     bool fused_rollout = false;
     bool can_fuse_rollout() const {
@@ -1999,9 +2014,11 @@ struct PufferNet {
         const PpoLossParams& pp, bool write_logits = false
     ) const;
 
+    // "FlashPPO" SRAM-Fused Training Mega-Kernel eligibility (H=64/128, L=1, R=1..4, obs_dim_pad<=64, O<=12, shared critic)
     bool can_flash_ppo() const {
         return use_fp16 && is_mlp() && !conv.enabled() && !entity.enabled() && !has_critic_obs() &&
                (hidden_size == 64u || hidden_size == 128u) && num_layers == 1u &&
+               loop_depth >= 1u && loop_depth <= MAX_LOOP_DEPTH &&
                obs_dim_pad <= 64u && actor_out_dim <= 12u;
     }
     const char* flash_ppo_kernel() const { return (hidden_size == 128u) ? "flash_ppo_train_h128_f16" : "flash_ppo_train_h64_f16"; }

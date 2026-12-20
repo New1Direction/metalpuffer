@@ -331,6 +331,7 @@ static void print_usage() {
         "  --bptt <T>              Rollout / BPTT sequence horizon (default: 16)\n"
         "  --hidden <H>            PufferNet hidden size (default: 128)\n"
         "  --layers <L>            Number of MinGRU+Highway or MLP blocks (default: 2)\n"
+        "  --loop-depth <R>        SRAM-pinned looped-depth residual passes per MLP block, 1..4 (default: 1)\n"
         "  --epochs <E>            PPO update epochs per rollout (default: 2)\n"
         "  --minibatches <M>       Sequence minibatches per epoch (default: 4)\n"
         "  --total-steps <S>       Total environment steps to train (default: 4000000)\n"
@@ -415,7 +416,7 @@ static int convert_checkpoint_to_infer(const mp::MetalCtx& ctx, const std::strin
                                              hdr.entity_heads > 0u ? hdr.entity_heads : 4u,
                                              hdr.entity_self_attn != 0u);
     mp::PufferNet net;
-    net.init(ctx, hdr.obs_dim, hdr.hidden_size, hdr.num_layers, as, 0u, 0u, 0u, 0ULL, false, false, cs, hdr.use_symlog != 0u, hdr.critic_obs_dim, hdr.arch_type, false, es);
+    net.init(ctx, hdr.obs_dim, hdr.hidden_size, hdr.num_layers, as, 0u, 0u, 0u, 0ULL, false, false, cs, hdr.use_symlog != 0u, hdr.critic_obs_dim, hdr.arch_type, false, es, hdr.loop_depth > 0u ? hdr.loop_depth : 1u);
     if (!net.load_checkpoint(ckpt_path)) return 1;
     if (!net.export_infer(out_path)) return 1;
     std::printf("[metalpuffer] Converted '%s' -> '%s' (arch=%s, obs=%u%s, enc=%s, H=%u, L=%u, action=%s, obs_rms=%s, symlog=%s)\n",
@@ -562,6 +563,12 @@ int main(int argc, char** argv) {
             cfg.hidden_size = static_cast<uint32_t>(std::strtoul(need_val("--hidden"), nullptr, 10));
         } else if (a == "--layers") {
             cfg.num_layers = static_cast<uint32_t>(std::strtoul(need_val("--layers"), nullptr, 10));
+        } else if (a == "--loop-depth") {
+            cfg.loop_depth = static_cast<uint32_t>(std::strtoul(need_val("--loop-depth"), nullptr, 10));
+            if (cfg.loop_depth < 1u || cfg.loop_depth > MAX_LOOP_DEPTH) {
+                std::fprintf(stderr, "Invalid --loop-depth %u (expected 1..%u)\n", cfg.loop_depth, MAX_LOOP_DEPTH);
+                return 1;
+            }
         } else if (a == "--epochs") {
             cfg.update_epochs = static_cast<uint32_t>(std::strtoul(need_val("--epochs"), nullptr, 10));
         } else if (a == "--minibatches") {
@@ -687,6 +694,10 @@ int main(int argc, char** argv) {
 
     if (std::string why; !mp::v2_flags_supported(cfg, &why) || !mp::v2_speed_flags_supported(cfg, &why)) {
         std::fprintf(stderr, "%s\n", why.c_str());
+        return 1;
+    }
+    if (cfg.loop_depth > 1u && cfg.arch_type != ARCH_MLP) {
+        std::fprintf(stderr, "--loop-depth > 1 requires --arch mlp\n");
         return 1;
     }
     if (cfg.save_every_iters > 0u && cfg.save_path.empty()) {

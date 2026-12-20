@@ -192,17 +192,19 @@ void mul_colsum(float* __restrict g, uint16_t* __restrict out_g16, const float* 
     }
 }
 
-// Job-wide values every thread reads: W matrices rounded to fp16 (as FlashPPO reads them) and the biases.
+// Job-wide values every thread reads: W matrices rounded to fp16 (as FlashPPO reads them) and the biases / loop gates.
 struct Consts {
-    uint32_t H = 0, K = 0, O = 0, O1 = 0;
+    uint32_t H = 0, K = 0, O = 0, O1 = 0, L_loop = 1;
     bool     use_sme2 = false;
     std::vector<float>    We, Wb, Wh;  // [H, K], [H, H], [O1, H] (actor rows, then the critic row)
-    std::vector<float>    be, bb, bh;  // [H], [H], [O1]
+    std::vector<float>    be, bb, bh;  // [H], [L_loop * H], [O1]
+    std::vector<float>    gb;          // [L_loop * H] (used when L_loop > 1)
     std::vector<uint16_t> We_pack, Wb_pack, Wbt_pack, We_T_16, Wb_T_16, Wb_16, w_tmp;
     void load(const CpuPpoJob& j, uint32_t num_threads) {
         H = j.hidden; K = j.fp.obs_dim_pad; O = j.pp.actor_out_dim; O1 = O + 1u;
+        L_loop = std::clamp(j.fp.loop_depth == 0u ? 1u : j.fp.loop_depth, 1u, MAX_LOOP_DEPTH);
         const bool force_sme2 = std::getenv("MP_CPU_PPO_SME2") != nullptr;
-        use_sme2 = mp::sme2::available_f16() && (H % 32u == 0u) && (K % 2u == 0u) &&
+        use_sme2 = (L_loop == 1u) && mp::sme2::available_f16() && (H % 32u == 0u) && (K % 2u == 0u) &&
                    (num_threads <= 2u || force_sme2) && (std::getenv("MP_NO_CPU_PPO_F16") == nullptr);
         const float* w = j.weights;
         if (use_sme2) {
@@ -245,7 +247,14 @@ struct Consts {
                       vcvt_f32_f16(vcvt_f16_f32(vld1q_f32(w + j.fp.w_crt_off + c))));
         }
         be.assign(w + j.fp.b_enc_off, w + j.fp.b_enc_off + H);
-        bb.assign(w + j.fp.b_blk_off, w + j.fp.b_blk_off + H);
+        bb.resize(static_cast<size_t>(L_loop) * H);
+        std::memcpy(bb.data(), w + j.fp.b_blk_off, H * sizeof(float));
+        if (L_loop > 1u) {
+            std::memcpy(bb.data() + H, w + j.fp.b_loop_off, static_cast<size_t>(L_loop - 1u) * H * sizeof(float));
+            gb.assign(w + j.fp.g_loop_off, w + j.fp.g_loop_off + static_cast<size_t>(L_loop) * H);
+        } else {
+            gb.clear();
+        }
         bh.resize(O1);
         for (uint32_t a = 0; a < O; ++a) bh[a] = w[j.fp.b_act_off + a];
         bh[O] = w[j.fp.b_crt_off];
@@ -258,13 +267,14 @@ struct Consts {
 struct Workspace {
     std::vector<float>    X, H0, D0, H1, D1, G, G2;
     std::vector<uint16_t> X16, H0_16, G16, G2_16, Apack;
+    std::vector<float>    HL, SL, DL;               // [(L_loop + 1) * RH], [L_loop * RH], [L_loop * RH] when L_loop > 1
     std::vector<float>    HT, dHT;                  // [O1, R4]
     std::vector<float>    adv, old_lp, old_v, ret;  // [R4]: normalized advantage, and the value targets (symlog'd)
     std::vector<float>    rho_bar;                  // [R4]: V-Trace min(1, pi/mu) on 1-lagged deferred share
     std::vector<int32_t>  act;                      // [branches, R4] (discrete)
     std::vector<uint8_t>  legal;                    // [O, R4] (discrete, with an action mask)
     std::vector<uint32_t> src;
-    std::vector<float>    dWe, dWb, dWh, dbe, dbb, dbh, dls, met;
+    std::vector<float>    dWe, dWb, dWh, dbe, dbb, dgb, dbh, dls, met;
     void reset(const Consts& k, uint32_t rows, uint32_t branches) {
         const uint32_t R4_u32 = (rows + kLanes - 1u) / kLanes * kLanes;
         const size_t   R4     = static_cast<size_t>(R4_u32);
@@ -277,6 +287,11 @@ struct Workspace {
             X.resize(R4 * k.K);
         }
         H0.resize(RH); D0.resize(RH); H1.resize(RH); D1.resize(RH); G.resize(RH); G2.resize(RH);
+        if (k.L_loop > 1u) {
+            HL.resize(static_cast<size_t>(k.L_loop + 1u) * RH);
+            SL.resize(static_cast<size_t>(k.L_loop) * RH);
+            DL.resize(static_cast<size_t>(k.L_loop) * RH);
+        }
         HT.resize(k.O1 * R4);
         dHT.resize(k.O1 * R4);
         adv.resize(R4); old_lp.resize(R4); old_v.resize(R4); ret.resize(R4);
@@ -287,7 +302,10 @@ struct Workspace {
         dWe.assign(static_cast<size_t>(k.H) * k.K, 0.0f);
         dWb.assign(static_cast<size_t>(k.H) * k.H, 0.0f);
         dWh.assign(static_cast<size_t>(k.O1) * k.H, 0.0f);
-        dbe.assign(k.H, 0.0f); dbb.assign(k.H, 0.0f); dbh.assign(k.O1, 0.0f);
+        dbe.assign(k.H, 0.0f);
+        dbb.assign(static_cast<size_t>(k.L_loop) * k.H, 0.0f);
+        dgb.assign(k.L_loop > 1u ? static_cast<size_t>(k.L_loop) * k.H : 0u, 0.0f);
+        dbh.assign(k.O1, 0.0f);
         dls.assign(k.O, 0.0f);
         met.assign(kMetrics, 0.0f);
     }
@@ -639,34 +657,72 @@ void heads_bwd_all_h64_neon(const Consts& k, Workspace& ts, uint32_t R, uint32_t
 
 // Forward, loss and backward for samples [n0, n0 + R) of the job, added to the thread's sums.
 void process_chunk(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t n0, uint32_t R) {
-    const uint32_t H = k.H, K = k.K, O = k.O, O1 = k.O1;
+    const uint32_t H = k.H, K = k.K, O = k.O, O1 = k.O1, L_loop = k.L_loop;
     const uint32_t R4 = (R + kLanes - 1u) / kLanes * kLanes;
+    const size_t   RH = static_cast<size_t>(R4) * H;
     gather(j, k, ts, n0, R, R4);
     // Forward; the head's outputs transposed.
-    if (k.use_sme2) {
-        mp::sme2::Sme2Ticket tk;
-        if (tk.held) {
-            mp::sme2::pack_rows_u16(ts.X16.data(), R, K, ts.Apack.data());
-            mp::sme2::gemm_nt_packed_f16(R, H, K, ts.Apack.data(), k.We_pack.data(), false, ts.H0.data());
-            bias_silu(ts.H0.data(), ts.H0_16.data(), ts.D0.data(), k.be.data(), R, H);
-            mp::sme2::pack_rows_u16(ts.H0_16.data(), R, H, ts.Apack.data());
-            mp::sme2::gemm_nt_packed_f16(R, H, H, ts.Apack.data(), k.Wb_pack.data(), false, ts.H1.data());
+    const float* head_in = ts.H1.data();
+    if (L_loop == 1u) {
+        if (k.use_sme2) {
+            mp::sme2::Sme2Ticket tk;
+            if (tk.held) {
+                mp::sme2::pack_rows_u16(ts.X16.data(), R, K, ts.Apack.data());
+                mp::sme2::gemm_nt_packed_f16(R, H, K, ts.Apack.data(), k.We_pack.data(), false, ts.H0.data());
+                bias_silu(ts.H0.data(), ts.H0_16.data(), ts.D0.data(), k.be.data(), R, H);
+                mp::sme2::pack_rows_u16(ts.H0_16.data(), R, H, ts.Apack.data());
+                mp::sme2::gemm_nt_packed_f16(R, H, H, ts.Apack.data(), k.Wb_pack.data(), false, ts.H1.data());
+            } else {
+                mp::sme2::neon_gemm_nn_f16(R, H, K, ts.X16.data(), k.We_T_16.data(), false, ts.H0.data());
+                bias_silu(ts.H0.data(), ts.H0_16.data(), ts.D0.data(), k.be.data(), R, H);
+                mp::sme2::neon_gemm_nn_f16(R, H, H, ts.H0_16.data(), k.Wb_T_16.data(), false, ts.H1.data());
+            }
+            bias_silu(ts.H1.data(), nullptr, ts.D1.data(), k.bb.data(), R, H);
         } else {
-            mp::sme2::neon_gemm_nn_f16(R, H, K, ts.X16.data(), k.We_T_16.data(), false, ts.H0.data());
-            bias_silu(ts.H0.data(), ts.H0_16.data(), ts.D0.data(), k.be.data(), R, H);
-            mp::sme2::neon_gemm_nn_f16(R, H, H, ts.H0_16.data(), k.Wb_T_16.data(), false, ts.H1.data());
+            gemm(false, true, R, H, K, ts.X.data(), K, k.We.data(), K, 0.0f, ts.H0.data(), H);
+            bias_silu(ts.H0.data(), nullptr, ts.D0.data(), k.be.data(), R, H);
+            gemm(false, true, R, H, H, ts.H0.data(), H, k.Wb.data(), H, 0.0f, ts.H1.data(), H);
+            bias_silu(ts.H1.data(), nullptr, ts.D1.data(), k.bb.data(), R, H);
         }
-        bias_silu(ts.H1.data(), nullptr, ts.D1.data(), k.bb.data(), R, H);
+        if (H == 64u && O1 <= 9u && R <= 640u) {
+            heads_fwd_bias_h64_neon(k, ts, R, R4);
+        } else {
+            gemm(false, true, O1, R, H, k.Wh.data(), H, ts.H1.data(), H, 0.0f, ts.HT.data(), R4);
+            add_head_bias(k, ts, R, R4);
+        }
     } else {
         gemm(false, true, R, H, K, ts.X.data(), K, k.We.data(), K, 0.0f, ts.H0.data(), H);
         bias_silu(ts.H0.data(), nullptr, ts.D0.data(), k.be.data(), R, H);
-        gemm(false, true, R, H, H, ts.H0.data(), H, k.Wb.data(), H, 0.0f, ts.H1.data(), H);
-        bias_silu(ts.H1.data(), nullptr, ts.D1.data(), k.bb.data(), R, H);
-    }
-    if (H == 64u && O1 <= 9u && R <= 640u) {
-        heads_fwd_bias_h64_neon(k, ts, R, R4);
-    } else {
-        gemm(false, true, O1, R, H, k.Wh.data(), H, ts.H1.data(), H, 0.0f, ts.HT.data(), R4);
+        const float32x4_t one = vdupq_n_f32(1.0f);
+        float* h_base = ts.HL.data();
+        for (size_t i = 0; i < static_cast<size_t>(R) * H; i += 4u)
+            vst1q_f32(h_base + i, vcvt_f32_f16(vcvt_f16_f32(vld1q_f32(ts.H0.data() + i))));
+        for (uint32_t li = 0u; li < L_loop; ++li) {
+            const float* h_cur  = ts.HL.data() + li * RH;
+            float*       h_next = ts.HL.data() + (li + 1u) * RH;
+            float*       s_cur  = ts.SL.data() + li * RH;
+            float*       d_cur  = ts.DL.data() + li * RH;
+            const float* b_cur  = k.bb.data() + static_cast<size_t>(li) * H;
+            const float* g_cur  = k.gb.data() + static_cast<size_t>(li) * H;
+            gemm(false, true, R, H, H, h_cur, H, k.Wb.data(), H, 0.0f, ts.H1.data(), H);
+            for (uint32_t r = 0u; r < R; ++r) {
+                const size_t ro = static_cast<size_t>(r) * H;
+                for (uint32_t c = 0u; c < H; c += 4u) {
+                    const float32x4_t pre = vcvt_f32_f16(vcvt_f16_f32(vld1q_f32(ts.H1.data() + ro + c)));
+                    const float32x4_t u   = vaddq_f32(pre, vld1q_f32(b_cur + c));
+                    const float32x4_t e   = exp4_act(vnegq_f32(u));
+                    const float32x4_t sig = recip4<1>(vaddq_f32(one, e));
+                    const float32x4_t sil = vmulq_f32(u, sig);
+                    const float32x4_t dsi = vmulq_f32(sig, vfmaq_f32(one, u, vmulq_f32(e, sig)));
+                    const float32x4_t hn  = vfmaq_f32(vld1q_f32(h_cur + ro + c), vld1q_f32(g_cur + c), sil);
+                    vst1q_f32(s_cur  + ro + c, sil);
+                    vst1q_f32(d_cur  + ro + c, dsi);
+                    vst1q_f32(h_next + ro + c, vcvt_f32_f16(vcvt_f16_f32(hn)));
+                }
+            }
+        }
+        head_in = ts.HL.data() + L_loop * RH;
+        gemm(false, true, O1, R, H, k.Wh.data(), H, head_in, H, 0.0f, ts.HT.data(), R4);
         add_head_bias(k, ts, R, R4);
     }
     // Loss: d(loss)/d(head outputs) per sample (policy loss first so --vtrace-lag reuses pi/mu ratios at zero cost).
@@ -687,35 +743,91 @@ void process_chunk(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t 
     }
     if (j.vtrace_lag != 0u) apply_vtrace_ret(j, k, ts, R, R4);
     value_loss(j, k, ts, R, R4);
-    // Backward: heads, then the block, then the encoder.
-    if (H == 64u && O1 <= 9u && R <= 640u) {
-        heads_bwd_all_h64_neon(k, ts, R, R4);
-    } else {
-        gemm(false, false, O1, H, R, ts.dHT.data(), R4, ts.H1.data(), H, 1.0f, ts.dWh.data(), H);
-        for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(ts.dHT.data() + static_cast<size_t>(a) * R4, R);
-        gemm(true, false, R, H, O1, ts.dHT.data(), R4, k.Wh.data(), H, 0.0f, ts.G.data(), H);
-    }
-    if (k.use_sme2) {
-        mul_colsum(ts.G.data(), ts.G16.data(), ts.D1.data(), ts.dbb.data(), R, H);
-        mp::sme2::Sme2Ticket tk;
-        if (tk.held) {
-            mp::sme2::gemm_tn_acc_f16(R, H, H, ts.G16.data(), ts.H0_16.data(), ts.dWb.data());
-            mp::sme2::pack_rows_u16(ts.G16.data(), R, H, ts.Apack.data());
-            mp::sme2::gemm_nt_packed_f16(R, H, H, ts.Apack.data(), k.Wbt_pack.data(), false, ts.G2.data());
-            mul_colsum(ts.G2.data(), ts.G2_16.data(), ts.D0.data(), ts.dbe.data(), R, H);
-            mp::sme2::gemm_tn_acc_f16(R, H, K, ts.G2_16.data(), ts.X16.data(), ts.dWe.data());
+    // Backward: heads, then the block (1-pass or L_loop-pass residual), then the encoder.
+    if (L_loop == 1u) {
+        if (H == 64u && O1 <= 9u && R <= 640u) {
+            heads_bwd_all_h64_neon(k, ts, R, R4);
         } else {
-            mp::sme2::neon_gemm_tn_acc_f16(R, H, H, ts.G16.data(), ts.H0_16.data(), ts.dWb.data());
-            mp::sme2::neon_gemm_nn_f16(R, H, H, ts.G16.data(), k.Wb_16.data(), false, ts.G2.data());
-            mul_colsum(ts.G2.data(), ts.G2_16.data(), ts.D0.data(), ts.dbe.data(), R, H);
-            mp::sme2::neon_gemm_tn_acc_f16(R, H, K, ts.G2_16.data(), ts.X16.data(), ts.dWe.data());
+            gemm(false, false, O1, H, R, ts.dHT.data(), R4, ts.H1.data(), H, 1.0f, ts.dWh.data(), H);
+            for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(ts.dHT.data() + static_cast<size_t>(a) * R4, R);
+            gemm(true, false, R, H, O1, ts.dHT.data(), R4, k.Wh.data(), H, 0.0f, ts.G.data(), H);
+        }
+        if (k.use_sme2) {
+            mul_colsum(ts.G.data(), ts.G16.data(), ts.D1.data(), ts.dbb.data(), R, H);
+            mp::sme2::Sme2Ticket tk;
+            if (tk.held) {
+                mp::sme2::gemm_tn_acc_f16(R, H, H, ts.G16.data(), ts.H0_16.data(), ts.dWb.data());
+                mp::sme2::pack_rows_u16(ts.G16.data(), R, H, ts.Apack.data());
+                mp::sme2::gemm_nt_packed_f16(R, H, H, ts.Apack.data(), k.Wbt_pack.data(), false, ts.G2.data());
+                mul_colsum(ts.G2.data(), ts.G2_16.data(), ts.D0.data(), ts.dbe.data(), R, H);
+                mp::sme2::gemm_tn_acc_f16(R, H, K, ts.G2_16.data(), ts.X16.data(), ts.dWe.data());
+            } else {
+                mp::sme2::neon_gemm_tn_acc_f16(R, H, H, ts.G16.data(), ts.H0_16.data(), ts.dWb.data());
+                mp::sme2::neon_gemm_nn_f16(R, H, H, ts.G16.data(), k.Wb_16.data(), false, ts.G2.data());
+                mul_colsum(ts.G2.data(), ts.G2_16.data(), ts.D0.data(), ts.dbe.data(), R, H);
+                mp::sme2::neon_gemm_tn_acc_f16(R, H, K, ts.G2_16.data(), ts.X16.data(), ts.dWe.data());
+            }
+        } else {
+            mul_colsum(ts.G.data(), nullptr, ts.D1.data(), ts.dbb.data(), R, H);
+            gemm(true, false, H, H, R, ts.G.data(), H, ts.H0.data(), H, 1.0f, ts.dWb.data(), H);
+            gemm(false, false, R, H, H, ts.G.data(), H, k.Wb.data(), H, 0.0f, ts.G2.data(), H);
+            mul_colsum(ts.G2.data(), nullptr, ts.D0.data(), ts.dbe.data(), R, H);
+            gemm(true, false, H, K, R, ts.G2.data(), H, ts.X.data(), K, 1.0f, ts.dWe.data(), K);
         }
     } else {
-        mul_colsum(ts.G.data(), nullptr, ts.D1.data(), ts.dbb.data(), R, H);
-        gemm(true, false, H, H, R, ts.G.data(), H, ts.H0.data(), H, 1.0f, ts.dWb.data(), H);
-        gemm(false, false, R, H, H, ts.G.data(), H, k.Wb.data(), H, 0.0f, ts.G2.data(), H);
-        mul_colsum(ts.G2.data(), nullptr, ts.D0.data(), ts.dbe.data(), R, H);
-        gemm(true, false, H, K, R, ts.G2.data(), H, ts.X.data(), K, 1.0f, ts.dWe.data(), K);
+        gemm(false, false, O1, H, R, ts.dHT.data(), R4, head_in, H, 1.0f, ts.dWh.data(), H);
+        for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(ts.dHT.data() + static_cast<size_t>(a) * R4, R);
+        gemm(true, false, R, H, O1, ts.dHT.data(), R4, k.Wh.data(), H, 0.0f, ts.G.data(), H);
+        for (size_t i = 0; i < static_cast<size_t>(R) * H; i += 4u)
+            vst1q_f32(ts.G.data() + i, vcvt_f32_f16(vcvt_f16_f32(vld1q_f32(ts.G.data() + i))));
+        for (int li = static_cast<int>(L_loop) - 1; li >= 0; --li) {
+            const uint32_t uli   = static_cast<uint32_t>(li);
+            const float*   h_cur = ts.HL.data() + uli * RH;
+            const float*   s_cur = ts.SL.data() + uli * RH;
+            const float*   d_cur = ts.DL.data() + uli * RH;
+            const float*   g_cur = k.gb.data() + static_cast<size_t>(uli) * H;
+            float*         dbb_r = ts.dbb.data() + static_cast<size_t>(uli) * H;
+            float*         dgb_r = ts.dgb.data() + static_cast<size_t>(uli) * H;
+            for (uint32_t c0 = 0u; c0 < H; c0 += 16u) {
+                float32x4_t sb0 = vld1q_f32(dbb_r + c0 +  0u), sb1 = vld1q_f32(dbb_r + c0 +  4u);
+                float32x4_t sb2 = vld1q_f32(dbb_r + c0 +  8u), sb3 = vld1q_f32(dbb_r + c0 + 12u);
+                float32x4_t sg0 = vld1q_f32(dgb_r + c0 +  0u), sg1 = vld1q_f32(dgb_r + c0 +  4u);
+                float32x4_t sg2 = vld1q_f32(dgb_r + c0 +  8u), sg3 = vld1q_f32(dgb_r + c0 + 12u);
+                const float32x4_t gv0 = vld1q_f32(g_cur + c0 +  0u), gv1 = vld1q_f32(g_cur + c0 +  4u);
+                const float32x4_t gv2 = vld1q_f32(g_cur + c0 +  8u), gv3 = vld1q_f32(g_cur + c0 + 12u);
+                for (uint32_t r = 0u; r < R; ++r) {
+                    const size_t ro = static_cast<size_t>(r) * H + c0;
+                    const float32x4_t dh0 = vld1q_f32(ts.G.data() + ro +  0u), dh1 = vld1q_f32(ts.G.data() + ro +  4u);
+                    const float32x4_t dh2 = vld1q_f32(ts.G.data() + ro +  8u), dh3 = vld1q_f32(ts.G.data() + ro + 12u);
+                    const float32x4_t dg0 = vcvt_f32_f16(vcvt_f16_f32(vmulq_f32(dh0, vld1q_f32(s_cur + ro +  0u))));
+                    const float32x4_t dg1 = vcvt_f32_f16(vcvt_f16_f32(vmulq_f32(dh1, vld1q_f32(s_cur + ro +  4u))));
+                    const float32x4_t dg2 = vcvt_f32_f16(vcvt_f16_f32(vmulq_f32(dh2, vld1q_f32(s_cur + ro +  8u))));
+                    const float32x4_t dg3 = vcvt_f32_f16(vcvt_f16_f32(vmulq_f32(dh3, vld1q_f32(s_cur + ro + 12u))));
+                    const float32x4_t du0 = vcvt_f32_f16(vcvt_f16_f32(vmulq_f32(vmulq_f32(dh0, gv0), vld1q_f32(d_cur + ro +  0u))));
+                    const float32x4_t du1 = vcvt_f32_f16(vcvt_f16_f32(vmulq_f32(vmulq_f32(dh1, gv1), vld1q_f32(d_cur + ro +  4u))));
+                    const float32x4_t du2 = vcvt_f32_f16(vcvt_f16_f32(vmulq_f32(vmulq_f32(dh2, gv2), vld1q_f32(d_cur + ro +  8u))));
+                    const float32x4_t du3 = vcvt_f32_f16(vcvt_f16_f32(vmulq_f32(vmulq_f32(dh3, gv3), vld1q_f32(d_cur + ro + 12u))));
+                    vst1q_f32(ts.G2.data() + ro +  0u, du0); vst1q_f32(ts.G2.data() + ro +  4u, du1);
+                    vst1q_f32(ts.G2.data() + ro +  8u, du2); vst1q_f32(ts.G2.data() + ro + 12u, du3);
+                    sb0 = vaddq_f32(sb0, du0); sb1 = vaddq_f32(sb1, du1);
+                    sb2 = vaddq_f32(sb2, du2); sb3 = vaddq_f32(sb3, du3);
+                    sg0 = vaddq_f32(sg0, dg0); sg1 = vaddq_f32(sg1, dg1);
+                    sg2 = vaddq_f32(sg2, dg2); sg3 = vaddq_f32(sg3, dg3);
+                }
+                vst1q_f32(dbb_r + c0 +  0u, sb0); vst1q_f32(dbb_r + c0 +  4u, sb1);
+                vst1q_f32(dbb_r + c0 +  8u, sb2); vst1q_f32(dbb_r + c0 + 12u, sb3);
+                vst1q_f32(dgb_r + c0 +  0u, sg0); vst1q_f32(dgb_r + c0 +  4u, sg1);
+                vst1q_f32(dgb_r + c0 +  8u, sg2); vst1q_f32(dgb_r + c0 + 12u, sg3);
+            }
+            gemm(true, false, H, H, R, ts.G2.data(), H, h_cur, H, 1.0f, ts.dWb.data(), H);
+            gemm(false, false, R, H, H, ts.G2.data(), H, k.Wb.data(), H, 1.0f, ts.G.data(), H);
+            if (uli > 0u) {
+                for (size_t i = 0; i < static_cast<size_t>(R) * H; i += 4u)
+                    vst1q_f32(ts.G.data() + i, vcvt_f32_f16(vcvt_f16_f32(vld1q_f32(ts.G.data() + i))));
+            }
+        }
+        mul_colsum(ts.G.data(), nullptr, ts.D0.data(), ts.dbe.data(), R, H);
+        gemm(true, false, H, K, R, ts.G.data(), H, ts.X.data(), K, 1.0f, ts.dWe.data(), K);
     }
 }
 
@@ -833,6 +945,10 @@ void CpuPpo::run(const CpuPpoJob& job) {
         add_vec(out + fp.w_crt_off, ts.dWh.data() + static_cast<size_t>(k.O) * k.H, k.H);
         add_vec(out + fp.b_enc_off, ts.dbe.data(), k.H);
         add_vec(out + fp.b_blk_off, ts.dbb.data(), k.H);
+        if (k.L_loop > 1u) {
+            add_vec(out + fp.b_loop_off, ts.dbb.data() + k.H, static_cast<size_t>(k.L_loop - 1u) * k.H);
+            add_vec(out + fp.g_loop_off, ts.dgb.data(), static_cast<size_t>(k.L_loop) * k.H);
+        }
         add_vec(out + fp.b_act_off, ts.dbh.data(), k.O);
         out[fp.b_crt_off] += ts.dbh[k.O];
         if (cont)

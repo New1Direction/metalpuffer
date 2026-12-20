@@ -2245,7 +2245,7 @@ bool test_hl_gauss_critic(const MetalCtx& ctx) {
 
         PufferNet net;
         net.init(ctx, obs_dim, H, L, plug.env_spec.act_spec, B, T, B, 202650ULL, true, false, ConvSpec{}, false, 0u,
-                 ARCH_MINGRU, false, EntitySpec{}, true);
+                 ARCH_MINGRU, false, EntitySpec{}, 1u, true);
         shape_and_muon_ok = (net.hl_gauss && net.critic_bins() == HL_GAUSS_BINS &&
                              net.W_critic.numel == static_cast<size_t>(HL_GAUSS_BINS) * H &&
                              net.b_critic.numel == HL_GAUSS_BINS);
@@ -2469,7 +2469,7 @@ bool test_hl_gauss_critic(const MetalCtx& ctx) {
         constexpr uint32_t T = 8u, MB = 8u, N = T * MB, H = 32u, L = 1u, O = 3u;
         PufferNet net;
         net.init(ctx, 16u, H, L, ActionSpec::discrete(O), 0u, T, MB, 202660ULL, true, false, ConvSpec{}, false, 0u,
-                 ARCH_MINGRU, false, EntitySpec{}, true);
+                 ARCH_MINGRU, false, EntitySpec{}, 1u, true);
         net.fused_scan  = false;  // contiguous untiled t_layer_in[L] and t_d_cur [N, 32]
         net.fused_heads = true;
 
@@ -2650,9 +2650,9 @@ bool test_hl_gauss_critic(const MetalCtx& ctx) {
         constexpr uint32_t T = 8u, B_total = 36u, MB = 24u, N_mb = T * MB;
         PufferNet n_gpu, n_spl;
         n_gpu.init(ctx, obs_dim, H, L, ActionSpec::discrete(O), 0u, T, MB, 202670ULL, true, false, ConvSpec{}, false,
-                   0u, ARCH_MINGRU, false, EntitySpec{}, true);
+                   0u, ARCH_MINGRU, false, EntitySpec{}, 1u, true);
         n_spl.init(ctx, obs_dim, H, L, ActionSpec::discrete(O), 0u, T, MB, 202670ULL, true, false, ConvSpec{}, false,
-                   0u, ARCH_MINGRU, false, EntitySpec{}, true);
+                   0u, ARCH_MINGRU, false, EntitySpec{}, 1u, true);
         const uint32_t K = n_gpu.W_enc.shape[1];
         const uint32_t padded_params = static_cast<uint32_t>(n_gpu.padded_param_count());
 
@@ -3043,7 +3043,7 @@ bool test_flash_mingru_fwd_gae(const MetalCtx& ctx) {
 
                 PufferNet net;
                 net.init(ctx, obs_dim, H, L, as, B_total, T, MB, 202690ULL + T + (use_hl ? 100u : 0u),
-                         true, false, ConvSpec{}, false, 0u, ARCH_MINGRU, false, EntitySpec{}, use_hl);
+                         true, false, ConvSpec{}, false, 0u, ARCH_MINGRU, false, EntitySpec{}, 1u, use_hl);
                 Pcg32 rng;
                 pcg32_seed(&rng, 202691ULL + T * 7u + (contig ? 3u : 0u), 29ULL);
                 auto* wf32 = static_cast<float*>(net.weights_arena.buf.contents);
