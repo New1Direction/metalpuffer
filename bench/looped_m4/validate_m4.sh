@@ -3,18 +3,22 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 benchdir=bench/looped_m4
-out="$benchdir/runs/validation"
-if [[ -e "$out" || -e "$benchdir/results/fresh_main.json" || -e "$benchdir/results/fresh_mingru_m4.json" ]]; then
-    echo "Existing validation output found. Preserve it and inspect before starting a new experiment." >&2
-    exit 2
-fi
+trial=final
+case "${1:-}" in
+    --holdout) trial=holdout ;;
+    --final|"") ;;
+    *) echo "Usage: bash $0 [--final|--holdout]" >&2; exit 2 ;;
+esac
+test -f "$benchdir/specs/$trial.json"
+mkdir -p "$benchdir/runs"
+out=$(mktemp -d "$benchdir/runs/$trial-replay.XXXXXX")
+printf 'Saving checks, raw training logs and results under %s\n' "$out"
 for var in $(compgen -e); do
     if [[ $var == MP_* ]]; then unset "$var"; fi
 done
 make -j4 metalpuffer
 ./metalpuffer --compile-shaders
 make -C bench/cross-platform eval
-mkdir -p "$out"
 for test in grad algo env; do
     ./metalpuffer "--test-$test" 2>&1 | tee "$out/$test.log"
 done
@@ -46,5 +50,5 @@ for cfg in A B C; do
     done
 done
 python3 bench/summarize.py "$out/abc" --base main --md | tee "$out/abc.md"
-python3 "$benchdir/run_bench.py" run --spec "$benchdir/specs/holdout.json" | tee "$out/holdout.log"
-python3 "$benchdir/verify_t700.py" --holdout --logs | tee "$out/verdict.log"
+python3 "$benchdir/run_bench.py" run --spec "$benchdir/specs/$trial.json" --output "$out" | tee "$out/$trial.log"
+python3 "$benchdir/verify_t700.py" "--$trial" --logs --root "$out" | tee "$out/verdict.log"

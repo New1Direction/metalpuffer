@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Audit recorded data, optionally recomputing it from JSONL. Only --holdout can pass the target."""
+"""Verify the development archive, the first held-out trial or the independently selected final trial."""
 import argparse
 import csv
+import hashlib
 import json
 import math
 import re
 import statistics
+import subprocess
 import sys
 from pathlib import Path
 
@@ -15,6 +17,7 @@ from paired import learning_kept, paired_comparison
 
 HERE = Path(__file__).resolve().parent
 FRESH = list(range(501, 513))
+FINAL_SEEDS = list(range(601, 613))
 MAIN = "020f617ced27b067c08ea1289c3b2ff261e29e7c"
 CANDIDATE = "4439462c86d8f692d98e8ec8b925de88e420f584"
 
@@ -46,8 +49,9 @@ def check_logs(root, name, r, flags):
         require(value == r[key], f"{folder}: {key} differs from training log")
     require("GPU: Apple M4 |" in out and "Env 'puffer_breakout'" in out, f"{folder}: hardware or environment")
     require("NaNs=NO" in out and "using the generic pipeline" not in err, f"{folder}: NaN or pipeline warning")
-    if name.startswith("fresh_"):
+    if "dispatch" in r:
         require(all(line in out.splitlines() for line in r["dispatch"]), f"{folder}: dispatch record")
+    if "eval" in r:
         for file, key in (("ck", "checkpoint_sha256"), ("ck.mpw", "mpw_sha256")):
             require(bench.evaluate.sha256_file(folder / file) == r[key], f"{folder}: {file} checksum")
 
@@ -65,16 +69,29 @@ def check_logs(root, name, r, flags):
         require("Rollout autotune:" in out, f"{folder}: rollout choice missing")
 
 
+def check_evaluation(r, label):
+    ev = r["eval"]
+    require(ev["policy_kind"] == "metalpuffer" and ev["protocol"] == "fixed"
+            and all(ev[k] == v for k, v in bench.FINAL.items())
+            and ev["episodes"] == r["eval_episodes"] == 1024 and not ev.get("error")
+            and ev["score_mean"] == r["eval_score"] and math.isfinite(r["eval_score"]),
+            f"{label}: wrong evaluation protocol or score")
+    for key in ("checkpoint_sha256", "mpw_sha256"):
+        require(re.fullmatch(r"[0-9a-f]{64}", r[key]), f"{label}: missing {key}")
+
+
 def audit(root, logs):
     rows = runs = iters = episodes = reached = stalls = 0
+    legacy = [0, 0, 0, 0]
     seen = set()
     for file in sorted((HERE / "specs").glob("*.json")):
         spec = json.loads(file.read_text())
-        if spec.get("order") != "recorded":
+        if file.stem in ("holdout", "final"):
             continue
+        recorded = spec.get("order") == "recorded"
         seeds = bench.parse_seeds(spec["seeds"])
-        require(not set(seeds).intersection(FRESH), f"{file}: development seed used for validation")
-        arms, _ = bench.run_plan(spec, seeds)
+        require(not set(seeds).intersection(FRESH + FINAL_SEEDS), f"{file}: development seed used for validation")
+        arms, plan = bench.run_plan(spec, seeds)
         for name, arm in arms.items():
             require(name not in seen, f"{name}: repeated arm")
             seen.add(name)
@@ -82,10 +99,29 @@ def audit(root, logs):
             require(data["flags"] == arm["flags"], f"{name}: flags differ from spec")
             require([r["seed"] for r in data["runs"]] == seeds, f"{name}: missing or duplicate seed")
             budget = int(data["flags"][data["flags"].index("--total-steps") + 1])
+            gate = arm.get("loop_gate_init")
+            if gate is not None:
+                source = subprocess.check_output(["git", "show", f"{arm['revision']}:src/network.mm"],
+                                                 cwd=bench.REPO, text=True)
+                expected_hash = hashlib.sha256(bench.gate_source(source, gate).encode()).hexdigest()
             rows += 1
+            legacy[0] += int(recorded)
             for r in data["runs"]:
                 label = f"{name} seed {r['seed']}"
-                require(r["commit"] == arm["revision"][:8] and not r["dirty"], f"{label}: revision")
+                revision = arm["revision"][:8] if recorded else arm["revision"]
+                require(r["commit"] == revision and r["dirty"] == (gate is not None), f"{label}: revision")
+                if gate is not None:
+                    require(r["loop_gate_init"] == gate and r["network_sha256"] == expected_hash,
+                            f"{label}: gate experiment source mismatch")
+                if recorded:
+                    legacy[1] += 1
+                    legacy[2] += r["iters"]
+                    legacy[3] += r.get("eval_episodes", 0)
+                else:
+                    require(r["order"] == plan.index((r["seed"], name)), f"{label}: order")
+                    require(data["env"] == arm.get("env", {}), f"{label}: environment overrides")
+                    if spec["evaluate"]:
+                        check_evaluation(r, label)
                 require(r["steps"] == budget and not r["exit_code"], f"{label}: incomplete training")
                 require(r["reached_700"] == (r["peak_return"] >= 700), f"{label}: inconsistent success")
                 require(r.get("eval_episodes", 0) == (1024 if spec["evaluate"] else 0), f"{label}: evaluation")
@@ -98,10 +134,10 @@ def audit(root, logs):
                 episodes += r.get("eval_episodes", 0)
                 reached += int(bench.reached(r))
                 stalls += int(r["stalled"])
-    require((rows, runs, iters, episodes) == (49, 237, 101232, 199680), "incomplete development archive")
+    require(legacy == [49, 237, 101232, 199680], "incomplete development archive")
     print(f"Recorded data verified | {rows} arms, {runs} runs, {iters} iterations, {episodes} CPU episodes")
     print(f"Reached 700 on {reached}/{runs} runs across all stages. Retained {stalls} stalled runs.")
-    print("Development data only. Fresh validation requires --holdout.")
+    print("Development data only. Use --holdout for the first trial and --final for final validation.")
 
 
 def paired_results(base, candidate):
@@ -128,59 +164,109 @@ def paired_results(base, candidate):
     return result
 
 
-def validate_fresh(base, candidate):
-    spec = json.loads((HERE / "specs/holdout.json").read_text())
-    arms, plan = bench.run_plan(spec, FRESH)
-    for d, name, sha, ref in ((base, "fresh_main", MAIN, "orig_mingru"),
-                              (candidate, "fresh_mingru_m4", CANDIDATE, "c12_mingru_M4")):
+def select_finalist():
+    """Select on the development seeds alone. Recompute the choice when verifying the final trial."""
+    spec = json.loads((HERE / "specs/stage5d_confirm12.json").read_text())
+    seeds = list(range(301, 313))
+    arms, plan = bench.run_plan(spec, seeds)
+    control = read_arm(HERE, "orig_mingru")
+    options = []
+    for name, arm in arms.items():
+        d = read_arm(HERE, name)
+        require([r["seed"] for r in d["runs"]] == seeds, f"{name}: missing development seeds")
+        require(d["flags"] == arm["flags"] and not d.get("env"), f"{name}: changed settings")
+        for r in d["runs"]:
+            require(r["commit"] == CANDIDATE and not r["dirty"] and plan[r["order"]] == (r["seed"], name),
+                    f"{name}: wrong build or order")
+            check_evaluation(r, name)
+        summary = bench.summarize_arm(d)
+        quality = paired_comparison(control, d, "eval_score")
+        kept, _ = learning_kept(quality)
+        lower = quality["bootstrap_ci"][0]
+        eligible = (summary["median_t700_s"] is not None and kept and lower >= -0.02 * quality["base_mean"])
+        options.append(dict(row=name, hits=summary["reached_700_count"], median_s=summary["median_t700_s"],
+                            median_sps=summary["median_sps"], mean_eval=summary["mean_eval_score"],
+                            quality_lower=lower, learning_kept=kept, eligible=eligible))
+    valid = [row for row in options if row["eligible"]]
+    require(valid, "no candidate met the development requirements")
+    return {"selected_arm": min(valid, key=lambda row: row["median_s"])["row"], "options": options}
+
+
+def validate_fresh(base, candidate, final=False):
+    spec = json.loads((HERE / "specs" / ("final.json" if final else "holdout.json")).read_text())
+    seeds = FINAL_SEEDS if final else FRESH
+    names = ("final_main", "final_candidate") if final else ("fresh_main", "fresh_mingru_m4")
+    ref_name = spec["selected_arm"] if final else "c12_mingru_M4"
+    if final:
+        require(ref_name == select_finalist()["selected_arm"], "final trial does not use the development winner")
+    require(bench.parse_seeds(spec["seeds"]) == seeds and spec["evaluate"], "unexpected trial plan")
+    arms, plan = bench.run_plan(spec, seeds)
+    require(tuple(arms) == names and sum(n == names[0] for _, n in plan[::2]) == 6, "unbalanced trial")
+    for d, name, sha, ref in ((base, names[0], MAIN, "orig_mingru"),
+                              (candidate, names[1], CANDIDATE, ref_name)):
         original = json.loads((HERE / "results" / f"{ref}.json").read_text())
+        require([r["seed"] for r in original["runs"]] == list(range(301, 313)), f"{ref}: wrong development seeds")
+        require(all(bench.reached(r) for r in original["runs"]), f"{ref}: incomplete development cohort")
         require(d["row"] == name and not d.get("env"), f"{name}: wrong workload or environment overrides")
+        require(arms[name]["revision"] == sha and not arms[name].get("env")
+                and arms[name].get("loop_gate_init") is None, f"{name}: changed build")
         require(d["flags"] == arms[name]["flags"] == original["flags"], f"{name}: changed hyperparameters")
-        require([r["seed"] for r in d["runs"]] == FRESH, f"{name}: expected seeds 501-512 exactly once")
+        require([r["seed"] for r in d["runs"]] == seeds, f"{name}: expected seeds {seeds[0]}-{seeds[-1]} once")
         require(len({r["binary_sha16"] for r in d["runs"]}) == 1, f"{name}: mixed binaries")
+        def option(flag):
+            return d["flags"][d["flags"].index(flag) + 1]
+        budget = int(option("--total-steps"))
+        batch = int(option("--num-envs")) * int(option("--bptt"))
+        arch = f"Env 'puffer_breakout': arch=mingru(L={option('--layers')},H=32)"
+        require(option("--env-metal") == bench.ENV_PLUGIN and option("--arch") == "mingru"
+                and option("--hidden") == "32" and "--m4-maxout" in d["flags"], f"{name}: wrong workload")
         for r in d["runs"]:
             label = f"{name} seed {r['seed']}"
             require(r["order"] == plan.index((r["seed"], name)), f"{label}: wrong run order")
             require(r["commit"] == sha and not r["dirty"], f"{label}: wrong build")
             require(bench.reached(r) and r.get("asleep_s") == 0, f"{label}: failed or interrupted run")
-            require(r["steps"] == 54919168 and r["iters"] == 419, f"{label}: incomplete training")
+            require(r["steps"] == budget == r["iters"] * batch, f"{label}: incomplete training")
             require(0 < r["train_700_s"] <= r["engine_wall_s"] and r["peak_return"] >= 700
                     and 0 < r["train_700_steps"] <= r["steps"], f"{label}: invalid threshold")
             info = "\n".join(r["dispatch"])
-            require("GPU: Apple M4 |" in info and "Env 'puffer_breakout': arch=mingru(L=4,H=32)" in info
+            require("GPU: Apple M4 |" in info and arch in info
                     and "CPU+SME2 share:" in info, f"{label}: unexpected dispatch")
-            ev = r["eval"]
-            require(ev["policy_kind"] == "metalpuffer" and ev["protocol"] == "fixed"
-                    and all(ev[k] == v for k, v in bench.FINAL.items())
-                    and ev["episodes"] == r["eval_episodes"] == 1024 and not ev.get("error")
-                    and ev["score_mean"] == r["eval_score"] and math.isfinite(r["eval_score"]),
-                    f"{label}: wrong evaluation protocol or score")
-            for key in ("checkpoint_sha256", "mpw_sha256"):
-                require(re.fullmatch(r"[0-9a-f]{64}", r[key]), f"{label}: missing {key}")
+            check_evaluation(r, label)
     return paired_results(base, candidate)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--logs", action="store_true", help="also check local, untracked train.jsonl logs")
-    parser.add_argument("--holdout", action="store_true", help="require the actual fresh paired trial")
+    trial = parser.add_mutually_exclusive_group()
+    trial.add_argument("--holdout", action="store_true", help="original paired trial, seeds 501-512")
+    trial.add_argument("--select", action="store_true", help="recompute the choice using only seeds 301-312")
+    trial.add_argument("--final", action="store_true", help="independent final trial, seeds 601-612")
     parser.add_argument("--root", type=Path, default=HERE)
     args = parser.parse_args()
-    if not args.holdout:
+    if args.select:
+        print(json.dumps(select_finalist(), indent=2))
+        return 0
+    if not (args.holdout or args.final):
         audit(args.root, args.logs)
         return 0
-    data = [read_arm(args.root, name) for name in ("fresh_main", "fresh_mingru_m4")]
+    names = ("final_main", "final_candidate") if args.final else ("fresh_main", "fresh_mingru_m4")
+    data = [read_arm(args.root, name) for name in names]
     for d in data:
         print(json.dumps(bench.summarize_arm(d), indent=2))
         if args.logs:
             for r in d["runs"]:
                 check_logs(args.root, d["row"], r, d["flags"])
-    outcome = validate_fresh(*data)
+    outcome = validate_fresh(*data, final=args.final)
     print(json.dumps(outcome, indent=2))
     if outcome["median_s"] >= 4 or not outcome["learning_kept"] or not outcome["noninferior"]:
         print("TARGET MISSED")
         return 1
     print("TARGET PASS | 12/12 paired seeds, 12,288 CPU episodes per build, median < 4s, quality retained")
+    if outcome["median_s"] < 3.5:
+        print("STRETCH PASS | median < 3.50s")
+    if bench.summarize_arm(data[1])["median_sps"] >= 13_000_000:
+        print("THROUGHPUT PASS | median sustained rate at least 13M SPS")
     return 0
 
 

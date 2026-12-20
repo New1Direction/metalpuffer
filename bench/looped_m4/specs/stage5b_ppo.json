@@ -1,0 +1,58 @@
+{
+  "description": "Three-seed MinGRU screen of update density, rollout batch, schedule and loss settings. The L2M4 control keeps the prior matched settings. All comparisons use the fixed final CPU protocol.",
+  "revision": "4439462c86d8f692d98e8ec8b925de88e420f584",
+  "seeds": "301-303",
+  "evaluate": true,
+  "order": "balanced",
+  "order_seed": 20261229,
+  "arms": [
+    {
+      "name": "s5b_L1M8",
+      "flags": ["--m4-maxout", "--layers", "1", "--minibatches", "8"]
+    },
+    {
+      "name": "s5b_L1M4_long",
+      "flags": ["--m4-maxout", "--layers", "1", "--minibatches", "4", "--total-steps", "60948480"]
+    },
+    {
+      "name": "s5b_L1M4_B2048",
+      "flags": ["--m4-maxout", "--layers", "1", "--minibatches", "4", "--num-envs", "2048"]
+    },
+    {
+      "name": "s5b_L2M4_control",
+      "flags": ["--m4-maxout", "--layers", "2", "--minibatches", "4"]
+    },
+    {
+      "name": "s5b_L2M8",
+      "flags": ["--m4-maxout", "--layers", "2", "--minibatches", "8"]
+    },
+    {
+      "name": "s5b_L2M4_short",
+      "flags": ["--m4-maxout", "--layers", "2", "--minibatches", "4", "--total-steps", "49807360"]
+    },
+    {
+      "name": "s5b_L2M4_B3072",
+      "flags": ["--m4-maxout", "--layers", "2", "--minibatches", "4", "--num-envs", "3072", "--total-steps", "54951936"]
+    },
+    {
+      "name": "s5b_L2M4_ent",
+      "flags": ["--m4-maxout", "--layers", "2", "--minibatches", "4", "--ent-coef", "0.0025"]
+    },
+    {
+      "name": "s5b_L2M4_lambda",
+      "flags": ["--m4-maxout", "--layers", "2", "--minibatches", "4", "--gae-lambda", "0.95"]
+    },
+    {
+      "name": "s5b_L2M4_clip",
+      "flags": ["--m4-maxout", "--layers", "2", "--minibatches", "4", "--clip-coef", "0.5"]
+    },
+    {
+      "name": "s5b_L2M4_linear",
+      "flags": ["--m4-maxout", "--layers", "2", "--minibatches", "4", "--lr-schedule", "linear"]
+    },
+    {
+      "name": "s5b_L2M4_adamw",
+      "flags": ["--m4-maxout", "--layers", "2", "--minibatches", "4", "--opt", "adamw", "--lr", "0.005"]
+    }
+  ]
+}

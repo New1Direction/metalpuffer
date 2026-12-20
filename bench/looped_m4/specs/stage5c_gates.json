@@ -1,0 +1,45 @@
+{
+  "description": "Check widths 32 and 96, extra minibatches and initial residual gates against H64 depth 2. Gate variants change only g_init inside isolated build copies. Log the source and binary hashes. The reference environment, training horizon and CPU scoring protocol are fixed.",
+  "revision": "4439462c86d8f692d98e8ec8b925de88e420f584",
+  "seeds": "301-303",
+  "evaluate": true,
+  "order": "balanced",
+  "order_seed": 20261230,
+  "arms": [
+    {
+      "name": "s5c_mlp_H32_R2",
+      "flags": ["--m4-maxout", "--arch", "mlp", "--hidden", "32", "--layers", "1", "--loop-depth", "2", "--minibatches", "4"]
+    },
+    {
+      "name": "s5c_mlp_H96_R1",
+      "flags": ["--m4-maxout", "--arch", "mlp", "--hidden", "96", "--layers", "1", "--loop-depth", "1", "--minibatches", "4"]
+    },
+    {
+      "name": "s5c_mlp_H96_R2",
+      "flags": ["--m4-maxout", "--arch", "mlp", "--hidden", "96", "--layers", "1", "--loop-depth", "2", "--minibatches", "4"]
+    },
+    {
+      "name": "s5c_mlp_H64_R2",
+      "flags": ["--m4-maxout", "--arch", "mlp", "--hidden", "64", "--layers", "1", "--loop-depth", "2", "--minibatches", "4"]
+    },
+    {
+      "name": "s5c_mlp_H64_R2_M8",
+      "flags": ["--m4-maxout", "--arch", "mlp", "--hidden", "64", "--layers", "1", "--loop-depth", "2", "--minibatches", "8"]
+    },
+    {
+      "name": "s5c_mlp_H64_R2_zero",
+      "flags": ["--m4-maxout", "--arch", "mlp", "--hidden", "64", "--layers", "1", "--loop-depth", "2", "--minibatches", "4"],
+      "loop_gate_init": 0
+    },
+    {
+      "name": "s5c_mlp_H64_R2_quarter",
+      "flags": ["--m4-maxout", "--arch", "mlp", "--hidden", "64", "--layers", "1", "--loop-depth", "2", "--minibatches", "4"],
+      "loop_gate_init": 0.25
+    },
+    {
+      "name": "s5c_mlp_H64_R2_unit",
+      "flags": ["--m4-maxout", "--arch", "mlp", "--hidden", "64", "--layers", "1", "--loop-depth", "2", "--minibatches", "4"],
+      "loop_gate_init": 1
+    }
+  ]
+}

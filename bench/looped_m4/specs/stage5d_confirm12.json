@@ -1,0 +1,26 @@
+{
+  "description": "Interleave the two strongest shallow MinGRU configurations, a nearby batch size and a higher-scoring two-layer alternative on 12 development seeds. Use complete iterations closest to 54.92M steps. Select the fastest median with 12/12 crossings, no stalls, the repository learning check and a 2% evaluation margin against the paired development baseline.",
+  "revision": "4439462c86d8f692d98e8ec8b925de88e420f584",
+  "seeds": "301-312",
+  "evaluate": true,
+  "order": "balanced",
+  "order_seed": 20261231,
+  "arms": [
+    {
+      "name": "s5d_L1_B2048",
+      "flags": ["--m4-maxout", "--layers", "1", "--minibatches", "4", "--num-envs", "2048", "--total-steps", "54919168"]
+    },
+    {
+      "name": "s5d_L1_B2560",
+      "flags": ["--m4-maxout", "--layers", "1", "--minibatches", "4", "--num-envs", "2560", "--total-steps", "54886400"]
+    },
+    {
+      "name": "s5d_L2_B4096",
+      "flags": ["--m4-maxout", "--layers", "2", "--minibatches", "4", "--num-envs", "4096", "--total-steps", "54919168"]
+    },
+    {
+      "name": "s5d_L2_B3072",
+      "flags": ["--m4-maxout", "--layers", "2", "--minibatches", "4", "--num-envs", "3072", "--total-steps", "54951936"]
+    }
+  ]
+}

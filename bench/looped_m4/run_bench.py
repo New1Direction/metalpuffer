@@ -87,17 +87,28 @@ def thermal_state() -> str:
     return out or "unavailable"
 
 
-def build_snapshot(root: Path, revision: str) -> Path:
+def gate_source(source: str, gate: float) -> str:
+    """Change only the initial gate in a temporary experimental build."""
+    original = "const float g_init = 1.0f / std::sqrt(static_cast<float>(loop_depth));"
+    if source.count(original) != 1 or not isinstance(gate, (float, int)) or not math.isfinite(gate):
+        raise ValueError("expected a single residual gate initializer and a finite value")
+    return source.replace(original, f"const float g_init = {float(gate)!r}f;")
+
+
+def build_snapshot(root: Path, revision: str, gate: float | None = None) -> Path:
     """Build a named revision with its own shaders. Never change the user's checkout."""
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("the benchmark requires a full commit id")
-    dest = root / revision
+    dest = root / (revision if gate is None else f"{revision}_gate_{float(gate)}")
     dest.mkdir()
     archive = dest / "source.tar"
     subprocess.run(["git", "archive", "-o", str(archive), revision, "Makefile", "src", "shaders",
                     "envs", "examples", "runtime"], check=True, cwd=REPO)
     subprocess.run(["tar", "-xf", str(archive)], cwd=dest, check=True)
     archive.unlink()
+    if gate is not None:
+        file = dest / "src/network.mm"
+        file.write_text(gate_source(file.read_text(), gate))
     subprocess.run(["make", "-j4", "metalpuffer"], cwd=dest, check=True)
     return dest / "metalpuffer"
 
@@ -368,6 +379,12 @@ def run_plan(spec: dict, seeds: list[int]) -> tuple[dict, list]:
                         "flags": build_flag_list(a["flags"], a.get("full_override", False))}
             for a in spec["arms"]}
     plan = [(seed, name) for seed, row in zip(seeds, orders(spec, seeds)) for name in row]
+    for a in arms.values():
+        if a.get("loop_gate_init") is not None:
+            flags = a["flags"]
+            if ("--arch" not in flags or flags[flags.index("--arch") + 1] != "mlp" or
+                    "--loop-depth" not in flags or int(flags[flags.index("--loop-depth") + 1]) <= 1):
+                raise ValueError("gate initialization requires a looped MLP")
     return arms, plan
 
 
@@ -380,7 +397,8 @@ def cmd_interleaved(args: argparse.Namespace) -> int:
     save = args.save or score
     if args.dry_run:
         for name, a in arms.items():
-            print(f"{name} @ {a['revision']}: ./metalpuffer " + " ".join(a["flags"]))
+            edit = f" with loop gate {a['loop_gate_init']}" if "loop_gate_init" in a else ""
+            print(f"{name} @ {a['revision']}{edit}: ./metalpuffer " + " ".join(a["flags"]))
         for seed, row in zip(seeds, orders(spec, seeds)):
             print(f"{seed}: " + " ".join(row))
         print(f"{len(plan)} timed runs, {len(seeds)*FINAL['envs'] if score else 0} evaluation episodes per arm")
@@ -393,10 +411,11 @@ def cmd_interleaved(args: argparse.Namespace) -> int:
             raise SystemExit(f"{name} already has records. Use --output with a new directory to replay.")
     with tempfile.TemporaryDirectory(prefix="looped_m4_") as tmp:
         builds = {}
-        for revision in dict.fromkeys(a["revision"] for a in arms.values()):
-            engine = build_snapshot(Path(tmp), revision)
+        keys = {name: (a["revision"], a.get("loop_gate_init")) for name, a in arms.items()}
+        for key in dict.fromkeys(keys.values()):
+            engine = build_snapshot(Path(tmp), *key)
             subprocess.run([str(engine), "--compile-shaders"], cwd=engine.parent, check=True)
-            builds[revision] = (engine, evaluate.sha256_file(engine)[:16])
+            builds[key] = (engine, evaluate.sha256_file(engine)[:16])
         if score:
             subprocess.run(["make", "-C", "bench/cross-platform", "eval"], cwd=REPO, check=True)
             subprocess.run([str(evaluate.EVALUATOR), "--self-test"], cwd=REPO, check=True)
@@ -404,9 +423,13 @@ def cmd_interleaved(args: argparse.Namespace) -> int:
                 for name, a in arms.items()}
         for order, (seed, name) in enumerate(plan):
             a = arms[name]
-            engine, digest = builds[a["revision"]]
+            engine, digest = builds[keys[name]]
             r = run_single(engine, name, a["flags"], seed, save, data[name]["env"])
-            r.update(commit=a["revision"], binary_sha16=digest, dirty=False, order=order)
+            modified = a.get("loop_gate_init") is not None
+            r.update(commit=a["revision"], binary_sha16=digest, dirty=modified, order=order)
+            if modified:
+                r.update(loop_gate_init=a["loop_gate_init"],
+                         network_sha256=evaluate.sha256_file(engine.parent / "src/network.mm"))
             data[name]["runs"].append(r)
             save_arm(data[name])
             print(f"{order + 1}/{len(plan)} {name} s{seed} T700={r.get('train_700_s')} "
@@ -414,20 +437,22 @@ def cmd_interleaved(args: argparse.Namespace) -> int:
 
         # Time all training before starting CPU scoring. Persist before optional checkpoint removal.
         if score:
-            for name, d in data.items():
-                engine = builds[arms[name]["revision"]][0]
-                todo = [r for r in d["runs"] if r["saved"] and not r.get("error")]
-                def score_one(r):
-                    return score_run(engine, RUNS_DIR / name / f"s{r['seed']}" / "ck", r)
+            todo = [(name, r) for name, d in data.items() for r in d["runs"] if r["saved"] and not r.get("error")]
 
-                with ThreadPoolExecutor(max_workers=args.workers) as pool:
-                    for scored in pool.map(score_one, todo):
-                        d["runs"] = [scored if r["seed"] == scored["seed"] else r for r in d["runs"]]
-                        save_arm(d)
-                        if args.prune_ckpts and scored["eval_score"] is not None:
-                            ck = RUNS_DIR / name / f"s{scored['seed']}" / "ck"
-                            ck.unlink()
-                            ck.with_suffix(".mpw").unlink()
+            def score_one(item):
+                name, r = item
+                engine = builds[keys[name]][0]
+                ck = RUNS_DIR / name / f"s{r['seed']}" / "ck"
+                return name, ck, score_run(engine, ck, r)
+
+            with ThreadPoolExecutor(max_workers=args.workers) as pool:
+                for name, ck, scored in pool.map(score_one, todo):
+                    d = data[name]
+                    d["runs"] = [scored if r["seed"] == scored["seed"] else r for r in d["runs"]]
+                    save_arm(d)
+                    if args.prune_ckpts and scored["eval_score"] is not None:
+                        ck.unlink()
+                        ck.with_suffix(".mpw").unlink()
     print_summary(list(arms))
     return int(any(r.get("error") or r.get("nonfinite") or (score and r.get("eval_score") is None)
                    for d in data.values() for r in d["runs"]))

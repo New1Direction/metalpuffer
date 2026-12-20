@@ -1,0 +1,42 @@
+{
+  "description": "Screen MinGRU layer count and update density on development seeds. Keep the same 54,919,168-step training horizon, cosine schedule, and CPU scoring protocol.",
+  "revision": "4439462c86d8f692d98e8ec8b925de88e420f584",
+  "seeds": "301-303",
+  "evaluate": true,
+  "order": "balanced",
+  "order_seed": 20261228,
+  "arms": [
+    {
+      "name": "s5a_gru_L1M2",
+      "flags": ["--m4-maxout", "--layers", "1", "--minibatches", "2"]
+    },
+    {
+      "name": "s5a_gru_L1M4",
+      "flags": ["--m4-maxout", "--layers", "1", "--minibatches", "4"]
+    },
+    {
+      "name": "s5a_gru_L2M2",
+      "flags": ["--m4-maxout", "--layers", "2", "--minibatches", "2"]
+    },
+    {
+      "name": "s5a_gru_L2M4",
+      "flags": ["--m4-maxout", "--layers", "2", "--minibatches", "4"]
+    },
+    {
+      "name": "s5a_gru_L3M2",
+      "flags": ["--m4-maxout", "--layers", "3", "--minibatches", "2"]
+    },
+    {
+      "name": "s5a_gru_L3M4",
+      "flags": ["--m4-maxout", "--layers", "3", "--minibatches", "4"]
+    },
+    {
+      "name": "s5a_gru_L4M2",
+      "flags": ["--m4-maxout", "--layers", "4", "--minibatches", "2"]
+    },
+    {
+      "name": "s5a_gru_L4M4",
+      "flags": ["--m4-maxout", "--layers", "4", "--minibatches", "4"]
+    }
+  ]
+}

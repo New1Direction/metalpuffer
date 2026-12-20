@@ -15,6 +15,32 @@ import verify_t700 as verify
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_gate_screen_only_changes_initial_gate(self):
+        source = (bench.REPO / "src/network.mm").read_text()
+        original = source.splitlines()
+        for gate in (0, 0.25, 1):
+            changed = bench.gate_source(source, gate).splitlines()
+            self.assertEqual(len(original), len(changed))
+            self.assertEqual([b.strip() for a, b in zip(original, changed) if a != b],
+                             [f"const float g_init = {float(gate)}f;"])
+        for text, value in [("", 1), (source + source, 1), (source, float("inf")), (source, "x")]:
+            with self.assertRaises(ValueError):
+                bench.gate_source(text, value)
+        invalid = {"arms": [dict(name="bad", flags=["--m4-maxout"], loop_gate_init=0)], "order_seed": 1}
+        with self.assertRaisesRegex(ValueError, "looped MLP"):
+            bench.run_plan(invalid, [1])
+
+    def test_first_fresh_trial_misses_the_timing_target(self):
+        control, candidate = (verify.read_arm(bench.HERE, name) for name in ("fresh_main", "fresh_mingru_m4"))
+        result = verify.validate_fresh(control, candidate)
+        self.assertTrue(result["learning_kept"] and result["noninferior"])
+        self.assertAlmostEqual(result["median_s"], 4.0723)
+        self.assertGreater(result["median_ci"][0], 4)
+        self.assertLess(result["median_diff_ci"][1], 0)
+        with self.assertRaisesRegex(ValueError, "changed hyperparameters"):
+            altered = candidate["flags"] + ["--difficulty", "0.1"]
+            verify.validate_fresh(control, dict(candidate, flags=altered))
+
     def test_first_crossing_uses_engine_clock(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "train.jsonl"
