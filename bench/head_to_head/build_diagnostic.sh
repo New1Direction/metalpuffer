@@ -12,9 +12,9 @@ for marker, include in (("[curRoll commit];","inject_metal.hpp"),
 (BUILD/"update.mm").write_text(src)
 PY
 cd ../..
-others=()
+others=("$here/build/cpu_mingru.o")
 for source in $(awk '/^SRCS /{for(i=3;i<=NF;i++) print $i}' Makefile); do
-    case "$source" in src/main.mm|src/ppo.mm) continue;; esac
+    case "$source" in src/main.mm|src/ppo.mm|src/cpu_mingru.mm) continue;; esac
     others+=("${source%.mm}.o")
 done
 clang++ -O3 -std=c++20 -fobjc-arc -Wall -Wextra -fno-exceptions -Isrc -I"$here/native" \

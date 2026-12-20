@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "envs": 4096,
   "horizon": 32,
   "batch": 131072,
@@ -14,7 +14,7 @@
   "development": [240001, 240002, 240003],
   "smoke": [240101, 240102, 240103],
   "tuning": [240201, 240202, 240203],
-  "confirm_start": 241001,
+  "confirm_start": 241031,
   "confirm_count": 30,
   "thermal_start": 242001,
   "thermal_count": 10,

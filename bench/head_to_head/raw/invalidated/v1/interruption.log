@@ -1,75 +1,75 @@
 2026-12-20T21:23:49+00:00 starting confirm-A-241008
-2026-12-20T21:24:50+00:00 confirm-A-241008 {'complete': True, 'inference': True, 'sha256': '1fbe25409a949e99da80001a7d65cfac2834b7f89829ddb54e9e513385965278'} 
+2026-12-20T21:24:50+00:00 confirm-A-241008 {'complete': True, 'inference': True, 'sha256': '1fbe25409a949e99da80001a7d65cfac2834b7f89829ddb54e9e513385965278'}
 2026-12-20T21:24:50+00:00 starting confirm-H-241008
-2026-12-20T21:24:56+00:00 confirm-H-241008 {'complete': True, 'inference': True, 'sha256': 'c1a575cac45e5eadc4ce18faabbd0f012fae0282d4d9a42b357ba102a6ea8f1e'} 
+2026-12-20T21:24:56+00:00 confirm-H-241008 {'complete': True, 'inference': True, 'sha256': 'c1a575cac45e5eadc4ce18faabbd0f012fae0282d4d9a42b357ba102a6ea8f1e'}
 2026-12-20T21:24:56+00:00 starting confirm-B-241008
-2026-12-20T21:25:07+00:00 confirm-B-241008 {'complete': True, 'inference': True, 'sha256': '54518bd8c725fe17af45c50ca6720ba6b900082b4abb85729d3740f0b6e091c4'} 
+2026-12-20T21:25:07+00:00 confirm-B-241008 {'complete': True, 'inference': True, 'sha256': '54518bd8c725fe17af45c50ca6720ba6b900082b4abb85729d3740f0b6e091c4'}
 2026-12-20T21:25:07+00:00 starting confirm-B-241025
-2026-12-20T21:25:17+00:00 confirm-B-241025 {'complete': True, 'inference': True, 'sha256': '45d5f819d8387a3dc497c462154914fa946d02f3c584aeb163ec12194abefc93'} 
+2026-12-20T21:25:17+00:00 confirm-B-241025 {'complete': True, 'inference': True, 'sha256': '45d5f819d8387a3dc497c462154914fa946d02f3c584aeb163ec12194abefc93'}
 2026-12-20T21:25:17+00:00 starting confirm-A-241025
-2026-12-20T21:26:16+00:00 confirm-A-241025 {'complete': True, 'inference': True, 'sha256': 'c063d862fcef68f9e4ed634f6797328efdcf19f01ccc080f7cf808316ac5dc23'} 
+2026-12-20T21:26:16+00:00 confirm-A-241025 {'complete': True, 'inference': True, 'sha256': 'c063d862fcef68f9e4ed634f6797328efdcf19f01ccc080f7cf808316ac5dc23'}
 2026-12-20T21:26:16+00:00 starting confirm-H-241025
-2026-12-20T21:26:22+00:00 confirm-H-241025 {'complete': True, 'inference': True, 'sha256': 'be85fe2e9dfac58109f5b8a2446fc058b99e43b92c6b526fa34cd0d263f2f37f'} 
+2026-12-20T21:26:22+00:00 confirm-H-241025 {'complete': True, 'inference': True, 'sha256': 'be85fe2e9dfac58109f5b8a2446fc058b99e43b92c6b526fa34cd0d263f2f37f'}
 2026-12-20T21:26:22+00:00 starting confirm-B-241007
-2026-12-20T21:26:35+00:00 confirm-B-241007 {'complete': True, 'inference': True, 'sha256': '9f2bc15de45cacf192cb6a68316ef3e8897c787ed66becf9b2b109e6fc9480a3'} 
+2026-12-20T21:26:35+00:00 confirm-B-241007 {'complete': True, 'inference': True, 'sha256': '9f2bc15de45cacf192cb6a68316ef3e8897c787ed66becf9b2b109e6fc9480a3'}
 2026-12-20T21:26:35+00:00 starting confirm-H-241007
-2026-12-20T21:26:43+00:00 confirm-H-241007 {'complete': True, 'inference': True, 'sha256': '63360d0729458a0af4711e47b0b56a7a9a99358f671fa50b3f65b0de1abdbed0'} 
+2026-12-20T21:26:43+00:00 confirm-H-241007 {'complete': True, 'inference': True, 'sha256': '63360d0729458a0af4711e47b0b56a7a9a99358f671fa50b3f65b0de1abdbed0'}
 2026-12-20T21:26:43+00:00 starting confirm-A-241007
-2026-12-20T21:27:45+00:00 confirm-A-241007 {'complete': True, 'inference': True, 'sha256': '296f2cafbd6c634c5ac9c4ea3e9e2e0206fd6b768def895179a08461ed676bde'} 
+2026-12-20T21:27:45+00:00 confirm-A-241007 {'complete': True, 'inference': True, 'sha256': '296f2cafbd6c634c5ac9c4ea3e9e2e0206fd6b768def895179a08461ed676bde'}
 2026-12-20T21:27:45+00:00 starting confirm-H-241026
-2026-12-20T21:27:51+00:00 confirm-H-241026 {'complete': True, 'inference': True, 'sha256': 'f77983251738218c63922d13ad3ddf58bb489b23681d8673f571f6fd694071aa'} 
+2026-12-20T21:27:51+00:00 confirm-H-241026 {'complete': True, 'inference': True, 'sha256': 'f77983251738218c63922d13ad3ddf58bb489b23681d8673f571f6fd694071aa'}
 2026-12-20T21:27:51+00:00 starting confirm-B-241026
-2026-12-20T21:28:01+00:00 confirm-B-241026 {'complete': True, 'inference': True, 'sha256': 'e3d883bf4ec8b4f9294ac33089380892a7f9ebf93208f2f5bceeba94ca2bcbd8'} 
+2026-12-20T21:28:01+00:00 confirm-B-241026 {'complete': True, 'inference': True, 'sha256': 'e3d883bf4ec8b4f9294ac33089380892a7f9ebf93208f2f5bceeba94ca2bcbd8'}
 2026-12-20T21:28:01+00:00 starting confirm-A-241026
-2026-12-20T21:29:00+00:00 confirm-A-241026 {'complete': True, 'inference': True, 'sha256': 'ac5463eea980621cba548e76615d71d75c4884d920cf4e3aaa1abf671ff4b9a6'} 
+2026-12-20T21:29:00+00:00 confirm-A-241026 {'complete': True, 'inference': True, 'sha256': 'ac5463eea980621cba548e76615d71d75c4884d920cf4e3aaa1abf671ff4b9a6'}
 2026-12-20T21:29:00+00:00 starting confirm-H-241016
-2026-12-20T21:29:06+00:00 confirm-H-241016 {'complete': True, 'inference': True, 'sha256': '02a0166936a520bbaf9ff9fb78c99b7830e7dc79520b14ae0b98202a5d344929'} 
+2026-12-20T21:29:06+00:00 confirm-H-241016 {'complete': True, 'inference': True, 'sha256': '02a0166936a520bbaf9ff9fb78c99b7830e7dc79520b14ae0b98202a5d344929'}
 2026-12-20T21:29:06+00:00 starting confirm-A-241016
-2026-12-20T21:30:12+00:00 confirm-A-241016 {'complete': True, 'inference': True, 'sha256': '05fafa1c6c3528f7540279c63a362ed59b95e630bafc9fdca335a47e2e7d8d44'} 
+2026-12-20T21:30:12+00:00 confirm-A-241016 {'complete': True, 'inference': True, 'sha256': '05fafa1c6c3528f7540279c63a362ed59b95e630bafc9fdca335a47e2e7d8d44'}
 2026-12-20T21:30:12+00:00 starting confirm-B-241016
-2026-12-20T21:30:22+00:00 confirm-B-241016 {'complete': True, 'inference': True, 'sha256': '1102a3f11c2bb0765cade2232dc42a93954a765cb6bdf40fee3ca98ff30900a2'} 
+2026-12-20T21:30:22+00:00 confirm-B-241016 {'complete': True, 'inference': True, 'sha256': '1102a3f11c2bb0765cade2232dc42a93954a765cb6bdf40fee3ca98ff30900a2'}
 2026-12-20T21:30:22+00:00 starting confirm-A-241027
-2026-12-20T21:31:22+00:00 confirm-A-241027 {'complete': True, 'inference': True, 'sha256': '065866542a0ae15b1758bc2604bc3986ae3d3b23fd810137e98168751ecccc47'} 
+2026-12-20T21:31:22+00:00 confirm-A-241027 {'complete': True, 'inference': True, 'sha256': '065866542a0ae15b1758bc2604bc3986ae3d3b23fd810137e98168751ecccc47'}
 2026-12-20T21:31:22+00:00 starting confirm-B-241027
-2026-12-20T21:31:33+00:00 confirm-B-241027 {'complete': True, 'inference': True, 'sha256': 'c86c478c673f66df58cdbcf1da3c3de6d5d89ab0c0e1854cfe7487d23791d505'} 
+2026-12-20T21:31:33+00:00 confirm-B-241027 {'complete': True, 'inference': True, 'sha256': 'c86c478c673f66df58cdbcf1da3c3de6d5d89ab0c0e1854cfe7487d23791d505'}
 2026-12-20T21:31:33+00:00 starting confirm-H-241027
-2026-12-20T21:31:39+00:00 confirm-H-241027 {'complete': True, 'inference': True, 'sha256': 'a91867accb37d9520d0531102e71b6e72d242be4a6974b63d6bafed00acd2490'} 
+2026-12-20T21:31:39+00:00 confirm-H-241027 {'complete': True, 'inference': True, 'sha256': 'a91867accb37d9520d0531102e71b6e72d242be4a6974b63d6bafed00acd2490'}
 2026-12-20T21:31:39+00:00 starting confirm-B-241009
-2026-12-20T21:31:50+00:00 confirm-B-241009 {'complete': True, 'inference': True, 'sha256': 'ac0086f42474f0a474ba6e97c1ee8d6b729fa901e9aa6e44f5289522157da6f0'} 
+2026-12-20T21:31:50+00:00 confirm-B-241009 {'complete': True, 'inference': True, 'sha256': 'ac0086f42474f0a474ba6e97c1ee8d6b729fa901e9aa6e44f5289522157da6f0'}
 2026-12-20T21:31:50+00:00 starting confirm-H-241009
-2026-12-20T21:31:57+00:00 confirm-H-241009 {'complete': True, 'inference': True, 'sha256': '8ae2543d0036ee4f4d15862f37e6b321d22ccef983c348e26b75c393efb7827b'} 
+2026-12-20T21:31:57+00:00 confirm-H-241009 {'complete': True, 'inference': True, 'sha256': '8ae2543d0036ee4f4d15862f37e6b321d22ccef983c348e26b75c393efb7827b'}
 2026-12-20T21:31:57+00:00 starting confirm-A-241009
-2026-12-20T21:32:58+00:00 confirm-A-241009 {'complete': True, 'inference': True, 'sha256': '62d5ad54d3b43f992a9e5addf2fb449b4026cada04b50b0ba9df30e383d5a8bd'} 
+2026-12-20T21:32:58+00:00 confirm-A-241009 {'complete': True, 'inference': True, 'sha256': '62d5ad54d3b43f992a9e5addf2fb449b4026cada04b50b0ba9df30e383d5a8bd'}
 2026-12-20T21:32:58+00:00 starting confirm-A-241006
-2026-12-20T21:33:58+00:00 confirm-A-241006 {'complete': True, 'inference': True, 'sha256': '1afbd5254f4872540a4ff9191d8888e389e5abe042cf1a1c5575b8c92c43e3c2'} 
+2026-12-20T21:33:58+00:00 confirm-A-241006 {'complete': True, 'inference': True, 'sha256': '1afbd5254f4872540a4ff9191d8888e389e5abe042cf1a1c5575b8c92c43e3c2'}
 2026-12-20T21:33:58+00:00 starting confirm-B-241006
-2026-12-20T21:34:09+00:00 confirm-B-241006 {'complete': True, 'inference': True, 'sha256': '1a0f97e464b62fc392397be64c1e2da8498541779f24bee79f00dcabecdae99e'} 
+2026-12-20T21:34:09+00:00 confirm-B-241006 {'complete': True, 'inference': True, 'sha256': '1a0f97e464b62fc392397be64c1e2da8498541779f24bee79f00dcabecdae99e'}
 2026-12-20T21:34:09+00:00 starting confirm-H-241006
-2026-12-20T21:34:15+00:00 confirm-H-241006 {'complete': True, 'inference': True, 'sha256': 'd5a1ab53eecfdfe9c0b246cc1444d300aecfc842adc9e9f7864b028194b134c5'} 
+2026-12-20T21:34:15+00:00 confirm-H-241006 {'complete': True, 'inference': True, 'sha256': 'd5a1ab53eecfdfe9c0b246cc1444d300aecfc842adc9e9f7864b028194b134c5'}
 2026-12-20T21:34:15+00:00 starting confirm-H-241011
-2026-12-20T21:34:21+00:00 confirm-H-241011 {'complete': True, 'inference': True, 'sha256': '79b1a4c75b0361d4e4f73228695043cd13375555dcc10d580e98d471c3cac0a5'} 
+2026-12-20T21:34:21+00:00 confirm-H-241011 {'complete': True, 'inference': True, 'sha256': '79b1a4c75b0361d4e4f73228695043cd13375555dcc10d580e98d471c3cac0a5'}
 2026-12-20T21:34:21+00:00 starting confirm-A-241011
-2026-12-20T21:35:19+00:00 confirm-A-241011 {'complete': True, 'inference': True, 'sha256': 'a831590ea0097272364f53aeabaec39baf4cbed13e4baf6755bec17384338a67'} 
+2026-12-20T21:35:19+00:00 confirm-A-241011 {'complete': True, 'inference': True, 'sha256': 'a831590ea0097272364f53aeabaec39baf4cbed13e4baf6755bec17384338a67'}
 2026-12-20T21:35:19+00:00 starting confirm-B-241011
-2026-12-20T21:35:29+00:00 confirm-B-241011 {'complete': True, 'inference': True, 'sha256': 'd7091179cca8dd4d54a796e17bf0175f3996394b489372a0e053d434d1174275'} 
+2026-12-20T21:35:29+00:00 confirm-B-241011 {'complete': True, 'inference': True, 'sha256': 'd7091179cca8dd4d54a796e17bf0175f3996394b489372a0e053d434d1174275'}
 2026-12-20T21:35:29+00:00 starting confirm-H-241028
-2026-12-20T21:35:36+00:00 confirm-H-241028 {'complete': True, 'inference': True, 'sha256': '6251a9689603f219d8b15983b13fe0ba9b800cff96396d5db67671dc662f6ead'} 
+2026-12-20T21:35:36+00:00 confirm-H-241028 {'complete': True, 'inference': True, 'sha256': '6251a9689603f219d8b15983b13fe0ba9b800cff96396d5db67671dc662f6ead'}
 2026-12-20T21:35:36+00:00 starting confirm-A-241028
-2026-12-20T21:36:36+00:00 confirm-A-241028 {'complete': True, 'inference': True, 'sha256': '02ee5bfc595bcc2b0d6249a08357083cb901035c6b5eadc570c508f80c7dd6e9'} 
+2026-12-20T21:36:36+00:00 confirm-A-241028 {'complete': True, 'inference': True, 'sha256': '02ee5bfc595bcc2b0d6249a08357083cb901035c6b5eadc570c508f80c7dd6e9'}
 2026-12-20T21:36:36+00:00 starting confirm-B-241028
-2026-12-20T21:36:46+00:00 confirm-B-241028 {'complete': True, 'inference': True, 'sha256': '31410812e3106cfaa8d34d724d043eb0e976a1b750c876ee70090d5b9d7eb52e'} 
+2026-12-20T21:36:46+00:00 confirm-B-241028 {'complete': True, 'inference': True, 'sha256': '31410812e3106cfaa8d34d724d043eb0e976a1b750c876ee70090d5b9d7eb52e'}
 2026-12-20T21:36:46+00:00 starting confirm-A-241024
-2026-12-20T21:37:44+00:00 confirm-A-241024 {'complete': True, 'inference': True, 'sha256': '98753a29e041db4671d419c92a537f938a6cc585fd00377981f54c8ab5058175'} 
+2026-12-20T21:37:44+00:00 confirm-A-241024 {'complete': True, 'inference': True, 'sha256': '98753a29e041db4671d419c92a537f938a6cc585fd00377981f54c8ab5058175'}
 2026-12-20T21:37:44+00:00 starting confirm-B-241024
-2026-12-20T21:37:54+00:00 confirm-B-241024 {'complete': True, 'inference': True, 'sha256': '9a199c2368116b9a13992b965b9f00e956b1df9e91298ecd560a585c14186441'} 
+2026-12-20T21:37:54+00:00 confirm-B-241024 {'complete': True, 'inference': True, 'sha256': '9a199c2368116b9a13992b965b9f00e956b1df9e91298ecd560a585c14186441'}
 2026-12-20T21:37:54+00:00 starting confirm-H-241024
-2026-12-20T21:38:01+00:00 confirm-H-241024 {'complete': True, 'inference': True, 'sha256': '32c5e0ce911af10fac7487a8f4b3dbc20b8e8379a510d5ded5686a2e6d6650d1'} 
+2026-12-20T21:38:01+00:00 confirm-H-241024 {'complete': True, 'inference': True, 'sha256': '32c5e0ce911af10fac7487a8f4b3dbc20b8e8379a510d5ded5686a2e6d6650d1'}
 2026-12-20T21:38:01+00:00 starting confirm-B-241002
-2026-12-20T21:38:11+00:00 confirm-B-241002 {'complete': True, 'inference': True, 'sha256': 'cb3595122bf3081f7175e6eba77fee65f7ac96133f739c8d4c04c579957d89c5'} 
+2026-12-20T21:38:11+00:00 confirm-B-241002 {'complete': True, 'inference': True, 'sha256': 'cb3595122bf3081f7175e6eba77fee65f7ac96133f739c8d4c04c579957d89c5'}
 2026-12-20T21:38:11+00:00 starting confirm-H-241002
-2026-12-20T21:38:18+00:00 confirm-H-241002 {'complete': True, 'inference': True, 'sha256': '86f2243330f6472fc24eb282df46839aefbf286b6f8953f2dac299af44791abc'} 
+2026-12-20T21:38:18+00:00 confirm-H-241002 {'complete': True, 'inference': True, 'sha256': '86f2243330f6472fc24eb282df46839aefbf286b6f8953f2dac299af44791abc'}
 2026-12-20T21:38:18+00:00 starting confirm-A-241002
-2026-12-20T21:39:15+00:00 confirm-A-241002 {'complete': True, 'inference': True, 'sha256': '7f5e11b29fa262e119be0d1b66320582744cf303c2a71a2c8258746aa32654cb'} 
+2026-12-20T21:39:15+00:00 confirm-A-241002 {'complete': True, 'inference': True, 'sha256': '7f5e11b29fa262e119be0d1b66320582744cf303c2a71a2c8258746aa32654cb'}
 2026-12-20T21:39:15+00:00 starting confirm-A-241001
 Traceback (most recent call last):
   File "$REPO/bench/head_to_head/session.py", line 149, in <module>

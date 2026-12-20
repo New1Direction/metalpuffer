@@ -31,6 +31,7 @@ CLOCKS = (
     "sps",
     "steady_sps",
     "checkpoint_s",
+    "cpu_fence_s",
     "pause_s",
     "teardown_s",
     "rss_bytes",

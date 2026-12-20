@@ -144,6 +144,10 @@ def observe(p, event_fd, ack_fd, record, work):
                     record["entry_ns"] = tick
                 elif tag == "I":
                     record["init_ns"] = start = tick
+                elif tag == "G":
+                    # GPU done. Waiting for the outstanding CPU gradient remains
+                    # inside the active segment ending at C.
+                    require(start is not None, "GPU fence outside active region")
                 elif tag == "C":
                     require(
                         start is not None and tick > start, "missing training boundary"
@@ -249,6 +253,10 @@ def wait_trainer(record, work, profile=False):
     record["launch_s"] = (record["entry_ns"] - record["launch_ns"]) * 1e-9
     record["init_s"] = (record["init_ns"] - record["entry_ns"]) * 1e-9
     record["teardown_s"] = (record["exit_ns"] - seg[-1]["resume_ns"]) * 1e-9
+    events = record["events"]
+    record["cpu_fence_s"] = (
+        sum(events[i + 1][2] - e[2] for i, e in enumerate(events) if e[0] == "G") * 1e-9
+    )
     record["checkpoint_s"] = sum(x.get("save_s", 0) for x in seg)
     record["pause_s"] = sum(x["resume_ns"] - x["done_ns"] for x in seg) * 1e-9
     record["rss_bytes"] = max(x[3] for x in record["events"])

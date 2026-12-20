@@ -41,7 +41,7 @@ class Analysis(unittest.TestCase):
             self.assertEqual(sum(map(len, groups)), len(set.union(*groups)))
 
     def test_selection(self):
-        self.assertEqual(choose("metal", RAW / "metal")["winner"], "prior")
+        self.assertEqual(choose("metal", RAW / "invalidated/v1")["winner"], "prior")
 
     def test_energy_boundaries(self):
         rows = [(0, 10), (100000000, 20), (200000000, 30)]

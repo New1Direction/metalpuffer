@@ -94,10 +94,18 @@ def check_clock(r):
     expected = [("E", 0), ("I", 0)]
     for i in groups:
         tags = "CR" if thermal and i == groups[0] else "CSR"
+        if j["backend"] == "metal" and j["arm"] != "A" and i < groups[-1]:
+            tags = "G" + tags
         expected.extend((tag, i) for tag in tags)
     expected.append(("D", groups[-1]))
     events = r["events"]
     require([(tag, i) for tag, i, *_ in events] == expected, "missing or extra fence")
+    same(
+        r["cpu_fence_s"],
+        sum(events[i + 1][2] - e[2] for i, e in enumerate(events) if e[0] == "G")
+        * 1e-9,
+        "CPU fence",
+    )
     times = [r["launch_ns"], *(e[2] for e in events), r["exit_ns"]]
     require(times == sorted(times), "clock reversal")
     require(

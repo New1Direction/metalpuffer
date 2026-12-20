@@ -100,6 +100,7 @@ def artifacts(backend):
     paths.extend(
         [
             HERE / "BENCHMARK_PLAN.md",
+            HERE / "AMENDMENTS.md",
             MANIFESTS / "sources.json",
             BUILD / "trace_cpu",
             BUILD / "shard",
@@ -123,6 +124,8 @@ def artifacts(backend):
             [
                 BUILD / "power",
                 BUILD / "trace_metal",
+                BUILD / "cpu_mingru.mm",
+                HERE / "native/lag.hpp",
                 BUILD / "reference_breakout.metal",
                 ROOT / "metalpuffer",
                 BUILD / "libm.bin",
