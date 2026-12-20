@@ -1,18 +1,192 @@
 # How fast did the M4 learn Breakout?
 
-**Four-minibatch MinGRU reached 700 in a median 3.99685 seconds on the development seeds.**
-All 12 seeds reached 700. The final policies averaged **846.59** over 12,288 CPU reference episodes.
-Six of the 12 crossed in under four seconds. The estimated 95% interval for the median spans **3.833–4.115 s**.
-Those seeds informed tuning. On fresh seeds, this configuration averaged 851.47 CPU points and took a median 4.0723 seconds.
+**Two-layer MinGRU reached 700 in a median 2.7495 seconds, down from 4.2282 seconds
+on unchanged main.** It was faster on all 12 fresh seeds. Even its slowest run reached 700 in 2.862 s.
+The median fell by 35.0%. Throughput rose by 46.1% to **17.40 million steps per second**,
+and the median steps to 700 fell by 6.2%. Every candidate run exceeded 16.9M sustained SPS.
 
-The fastest MLP in the 12-seed comparison processed 17.93 million steps per second and reached 700 in only four of 12 runs.
-At two passes, seven runs reached 700. No tested MLP met the reliability or quality requirement.
-The engine defaults are unchanged.
+The winning command changes the four-layer baseline to **two layers and four minibatches**.
+It keeps the 32-unit hidden state, 4,096 environments, 32-step horizon, one PPO epoch and
+54,919,168-step cosine schedule. All policies trained from scratch. The engine defaults,
+Breakout physics, rewards and evaluation difficulty are unchanged.
 
-## First fresh trial, four-layer MinGRU
+## Final comparison
 
-After selection, [seeds 501–512](specs/holdout.json) tested the original four-minibatch candidate
-against untouched main. It reached 700 sooner than main on all 12 pairs. Only **one** candidate run
+The MinGRU speedup is the ratio of paired trial medians on [seeds 601–612](specs/final.json).
+The MLP rows use a separate [balanced comparison on seeds 711–722](specs/stock_paired.json).
+SPS means environment steps per second. The table reports time and steps to 700 only when
+all 12 runs crossed the threshold. Dashes also mark unavailable historical values. CPU scores
+include every evaluated policy, including runs that missed the training threshold.
+
+| Configuration | Median SPS | Steps to 700 | Median T700 | P90 T700 | Eval score | Seeds passed | Speedup |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Original historical baseline | 11.45M | — | 4.420 s | — | 806.1 | 12/12 | — |
+| [Main MLP depth 1](results/balanced_stock_d1.json) | 11.76M | — | — | — | 262.1 | 0/12 | — |
+| [Main MLP depth 2](results/balanced_stock_d2.json) | 8.07M | — | — | — | 179.5 | 0/12 | — |
+| [Main MLP depth 4](results/balanced_stock_d4.json) | 5.59M | — | — | — | 209.5 | 0/12 | — |
+| [Best optimized MLP depth 1](results/balanced_opt_d1.json) | 18.11M | — | — | — | 593.9 | 2/12 | — |
+| [Best optimized MLP depth 2](results/balanced_opt_d2.json) | 13.74M | — | — | — | 722.0 | 6/12 | — |
+| [Best optimized MLP depth 4](results/balanced_opt_d4.json) | 9.97M | — | — | — | 556.8 | 2/12 | — |
+| [Unchanged main, MinGRU, 4 layers, 2 minibatches](results/final_main.json) | 11.91M | 50.46M | 4.2282 s | 4.442 s | 818.4 | 12/12 | 1.00× |
+| **[Winner, MinGRU, 2 layers, 4 minibatches](results/final_candidate.json)** | **17.40M** | **47.32M** | **2.7495 s** | **2.841 s** | **833.8** | **12/12** | **1.54×** |
+
+Main at `020f617` rejects the literal `--m4-maxout` flag for MLPs. The table measures that
+unmodified trainer with the equivalent MLP setting `--fused-env-rollout`. The branch uses
+`--m4-maxout` directly. Both share a loop-aware checkpoint exporter after the timed run.
+The selected depth-specific MLP settings came from the earlier development study below.
+
+![All 12 paired times to 700 and CPU scores for the final trial](profiles/pairs_601.svg)
+
+[Plotted values](profiles/pairs_601.csv) · [Main CSV](results/final_main.csv) · [Winner CSV](results/final_candidate.csv) · [Statistical checks](profiles/m4_validation/final_verdict.txt)
+
+### What the fresh seeds establish
+
+The [selection rule](specs/stage5d_confirm12.json) was fixed before the last development
+round. Commit `d583419` recorded its [choice](profiles/m4_validation/selection.json) and the
+independent schedule before training. Each build ran first on six pairs. All 24 runs finished
+419 iterations and ended above 700. T700 includes the first iteration and uses the first logged
+`ep_return >= 700` on the engine clock. CPU evaluation scores the final policy.
+
+| Quantity | Estimate | 95% interval |
+|---|---:|---:|
+| Candidate median T700 | 2.7495 s | 2.6701 to 2.7849 s |
+| Difference of medians, candidate minus main | −1.4787 s | −1.6155 to −1.3634 s |
+| Paired mean T700 difference | −1.5050 s | −1.6258 to −1.4069 s |
+| Paired mean CPU score difference | +15.39 points | −7.72 to +34.35 points |
+
+The time difference was consistent across seeds (two-sided sign-flip p = 0.00049).
+The mean CPU score was 833.77 versus 818.38. The lower confidence bound of −7.72 points
+cleared the prespecified −16.37-point margin, 2% of main's mean. The
+[repository learning check](../v2/paired.py) also passed (p = 0.194). The data support
+preserved quality. They leave open whether the mean score improved. Intervals use 20,000
+resamples of the 12 training seeds, preserving the pairs. Mean differences use BCa intervals
+and medians use percentile intervals.
+
+Each final checkpoint played 1,024 episodes with seed 900002, **12,288 episodes per build**.
+The reference evaluator scored all episodes that hit the standard 36,000-step cap at their
+current score, including 49 on main and 29 on the candidate. A [second CPU evaluation](episodes.py)
+reproduced all 24 policy summaries. Its [episode-level CSV](profiles/episodes_601.csv)
+contains every score, step count, frame count and truncation flag. These are the same
+episodes replayed to check reproducibility. They do not increase the number of independent seeds.
+
+The [10-core M4 GPU](profiles/m4_validation/machine_gpu.txt) ran on a 16 GB Mac with Low
+Power Mode off. The [before](profiles/m4_validation/final_before.txt) and
+[after](profiles/m4_validation/final_after.txt) readings show normal memory pressure, no
+thermal warning and identical swap-in and swap-out counts. The Mac had 177.62 MB of swap
+allocated. Under the [earlier v2 timing rules](../v2/PLAN.md) the speed measurements are
+exploratory. They describe this running Mac with warm shader caches. The complete trial took 207 s,
+including both builds, shader preparation, all 24 training runs and CPU scoring.
+
+## Run the winner
+
+Run from the repository root on a Metal-enabled M4 with no `MP_*` overrides. The training
+binary and shaders match `4439462`. This example trains one seed, writes the iteration log
+and checkpoint to a new temporary directory, and then evaluates the saved policy on the CPU.
+The first `elapsed_s` with `ep_return >= 700` is that run's T700. The last line from the CPU
+evaluator reports the final score. Individual times and policies can vary.
+
+```bash
+out=$(mktemp -d)
+make -j4 metalpuffer
+./metalpuffer --compile-shaders
+caffeinate -ims /usr/bin/time -l ./metalpuffer \
+  --env-metal examples/puffer_breakout.metal --num-envs 4096 --bptt 32 \
+  --minibatches 4 --epochs 1 --total-steps 54919168 \
+  --gamma 0.96761483 --gae-lambda 0.982877254 --clip-coef 0.81228894 \
+  --vf-coef 3.46657705 --ent-coef 0.00489364704 --max-grad-norm 1.10759413 \
+  --clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute \
+  --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 \
+  --lr-schedule cosine --no-adv-norm --lr 0.1 \
+  --arch mingru --hidden 32 --m4-maxout --layers 2 \
+  --seed 601 --no-tui --log "$out/train.jsonl" --save "$out/ck"
+./metalpuffer --convert "$out/ck" "$out/ck.mpw"
+make -C bench/cross-platform eval
+bench/cross-platform/build/breakout_eval --policy "mpw:$out/ck.mpw" \
+  --envs 1024 --episodes-per-env 1 --seed 900002 --max-steps 36000
+```
+
+## What happened at each MLP depth?
+
+The [stock command check](profiles/m4_validation/stock_equivalence.txt) tested main's literal
+preset at each depth. It exited with the MinGRU shape error at step zero. For MLPs, the
+[architecture-aware preset](../../src/ppo.mm) enables only `--fused-env-rollout` from that
+bundle of options. Giving main this flag directly produced the same checkpoint bytes as
+`16bbf4b` with `--m4-maxout` at all three depths in a fixed-seed 1,048,576-step check.
+
+Main can save full v10 training checkpoints. Its v5 inference exporter omits the extra biases
+and gates in looped policies. For these MLP controls both builds used `4439462` to export
+the saved checkpoints **after** training. The verifier checks the model architecture and
+the loop count in v6, with v5 retained at depth 1.
+
+The [three-seed screen](specs/stock_screen.json) on main used seeds 701–703. Depths 1, 2,
+and 4 sustained [11.82M](results/screen_stock_d1.json), [8.08M](results/screen_stock_d2.json)
+and [5.59M](results/screen_stock_d4.json) steps per second. None reached 700. The 12-seed
+comparison then used six configurations, pairing all depths and builds within each seed,
+with each configuration in each position twice. All used a single physical block of width 64,
+4,096 environments, a 32-step horizon and one epoch. Main used two minibatches. The
+optimized configurations used four. This comparison measures the combined effect of
+training settings and implementation changes.
+
+Throughput rose by **54.0%, 70.2% and 78.3%** at depths 1, 2 and 4. The optimized
+rollout tuner chose the JIT megakernel in 35 of 36 runs. All 36 main runs missed 700.
+Depth 1 reached the highest median throughput at 18.11M steps/s, yet missed 700 on ten
+seeds. Depth 2 was the strongest MLP on this cohort with six hits and a 721.97 CPU mean.
+A time-to-700 speedup cannot be estimated for any MLP depth on the whole cohort.
+The readings [before](profiles/m4_validation/stock_paired_before.txt) and
+[after](profiles/m4_validation/stock_paired_after.txt) the comparison show unchanged
+swap counts and no thermal warning.
+
+The following figures include **only the runs that reached 700** and describe the cost of a
+successful crossing. The table above retains all 12 seeds in each denominator.
+
+| Optimized MLP | Crossings | Misses | Median steps on hits | Mean T700 on hits | Median | P90 | Best |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Optimized D1 | 2 | 10 | 47.51M | 2.616 s | 2.616 s | 2.755 s | 2.442 s |
+| Optimized D2 | 6 | 6 | 50.40M | 3.699 s | 3.628 s | 3.962 s | 3.505 s |
+| Optimized D4 | 2 | 10 | 48.56M | 4.846 s | 4.846 s | 5.110 s | 4.516 s |
+
+### Timing and memory in the final comparisons
+
+The peak column gives the highest cumulative SPS reading after the initial 10% of training
+across all seeds. Warm measurements omit iteration 1. Full training uses the engine clock.
+Cold wall time runs from process launch through checkpoint save. The build, shader
+preparation and CPU evaluation are separate. Any runtime JIT work inside the process
+counts toward cold time. Mean, median and warm T700 require 12 hits.
+Best T700 shows the fastest observed crossing, even for a partial cohort.
+
+| Configuration | Warm SPS | Peak SPS | Iteration 1 | Mean T700 | Best T700 | Warm T700 | Full training | Cold wall |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Main D1 | 11.76M | 11.95M | 11.55 ms | — | — | — | 4.6702 s | 4.7296 s |
+| Main D2 | 8.08M | 8.15M | 16.70 ms | — | — | — | 6.8012 s | 6.8548 s |
+| Main D4 | 5.59M | 5.64M | 24.00 ms | — | — | — | 9.8222 s | 9.8831 s |
+| Optimized D1 | 18.12M | 18.54M | 8.20 ms | — | 2.4419 s | — | 3.0319 s | 3.0907 s |
+| Optimized D2 | 13.75M | 14.07M | 10.60 ms | — | 3.5054 s | — | 3.9960 s | 4.0528 s |
+| Optimized D4 | 9.97M | 10.10M | 14.30 ms | — | 4.5156 s | — | 5.5074 s | 5.5737 s |
+| Fresh main | 11.92M | 12.25M | 11.70 ms | 4.228 s | 3.9893 s | 4.216 s | 4.6095 s | 4.6719 s |
+| Winner | 17.41M | 17.55M | 9.20 ms | 2.723 s | 2.5405 s | 2.740 s | 3.1556 s | 3.2163 s |
+
+Rollout, learner and sync times are medians of per-run smoothed averages after iteration 1.
+The learner includes recomputed GAE. CPU seconds sum process time across threads. RSS and
+footprint are medians of per-run peaks. The two MinGRU rows use the independent 601–612 trial.
+
+| Configuration | Rollout ms | Learner ms | Sync ms | CPU s | RSS MiB | Footprint MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Main D1 | 2.16 | 8.98 | 0.023 | 0.08 | 46.8 | 246.4 |
+| Main D2 | 2.62 | 13.59 | 0.024 | 0.10 | 46.9 | 262.4 |
+| Main D4 | 3.57 | 19.86 | 0.026 | 0.11 | 47.0 | 294.4 |
+| Optimized D1 | 1.74 | 5.50 | 0.017 | 8.52 | 138.2 | 233.8 |
+| Optimized D2 | 2.20 | 7.32 | 0.018 | 12.93 | 146.1 | 249.7 |
+| Optimized D4 | 3.07 | 10.10 | 0.019 | 19.52 | 153.1 | 272.6 |
+| Fresh main | 3.70 | 7.29 | 0.024 | 24.93 | 172.6 | 336.9 |
+| Winner | 2.13 | 5.44 | 0.025 | 15.12 | 169.1 | 268.5 |
+
+## How the first fresh trial missed the target
+
+The first four-layer design reached 700 on all 12 development seeds in a median **3.99685 s**.
+The 95% interval for the median spanned 3.833–4.115 s. Six of 12 broke four seconds. Those
+seeds informed the search, and the final policies scored 846.59. After selection, the
+[trial on seeds 501–512](specs/holdout.json) compared that four-minibatch candidate with
+untouched main. It reached 700 sooner than main on all 12 pairs. Only **one** candidate run
 beat four seconds, so the earlier sub-four-second result did not hold up.
 
 | Configuration | Median SPS | Steps to 700 | Median T700 | P90 T700 | Eval score | Seeds passed | Speedup |
@@ -31,7 +205,7 @@ was 5.058 s for the candidate versus 4.862 s for main. Both ran 12,288 evaluatio
 are available. The evaluator retained all capped episodes, including 28 for main and 21 for the
 candidate, with the score at the standard 36,000-step cap.
 
-This and the later experiments used a [10-core M4 GPU](profiles/m4_validation/machine_gpu.txt),
+This trial used a [10-core M4 GPU](profiles/m4_validation/machine_gpu.txt),
 16 GB of unified memory and macOS 26.5.1 with Low Power Mode off. The
 [before](profiles/m4_validation/machine_before.txt) and [after](profiles/m4_validation/machine_after.txt)
 readings showed 247 MB of allocated swap with unchanged swap-in and swap-out counts, normal memory
@@ -57,13 +231,13 @@ the threshold or the original measurement was unavailable. Partial cohorts appea
 | [Best tested MLP depth 4, 4 minibatches](results/c12_mlp_d4_E1M4.json) | 9.93M | — | — | — | 649.6 | 6/12 | — |
 | [Optimized MinGRU, 2 minibatches](results/c12_mingru_base.json) | **12.39M** | 49.41M | 4.052 s | **4.173 s** | 820.5 | 12/12 | 1.04× |
 | [Optimized MinGRU, Muon 0.08 and 0.92](results/c12_mingru_mlr080_mom92.json) | 12.35M | 49.55M | 4.009 s | 4.339 s | 810.9 | 12/12 | 1.05× |
-| **[Development winner, MinGRU, 4 minibatches](results/c12_mingru_M4.json)** | 11.40M | **44.50M** | **3.997 s** | 4.392 s | **846.6** | **12/12** | **1.06×** |
+| **[First-round winner, MinGRU, 4 minibatches](results/c12_mingru_M4.json)** | 11.40M | **44.50M** | **3.997 s** | 4.392 s | **846.6** | **12/12** | **1.06×** |
 
 The first row comes from the prior benchmark brief, which also reported a peak of 11.60M SPS. At main commit `020f617`, the preset enabled
 MinGRU-only kernels for an MLP and failed the shape check. The original export also lacked the
 loop biases and gates. The first runnable comparison used `16bbf4b`, which dispatches the preset by
 architecture and exports looped policies as MPW v6. The rows named `main_d*` in raw data use that
-commit. The holdout uses untouched main for MinGRU. No result for a patched binary is attributed
+commit. The fresh trials use untouched main for MinGRU. No result for a patched binary is attributed
 to the unmodified one.
 
 ### What the misses cost
@@ -80,7 +254,7 @@ an arm with 12 successes. All misses, including the depth-4 seed 307 stall, rema
 ## Uncertainty in the original development comparison
 
 Seeds 301–303 screened configurations. The larger comparison reused them within 301–312.
-The original run order used a reproducible independent shuffle per seed. The new holdout balances
+The original run order used a reproducible independent shuffle per seed. Each MinGRU validation trial balances
 the order exactly, six first positions per build. The baseline rerun preceded optimization, so even
 paired seeds across those stages cannot control for changes in machine load. The two optimized
 MinGRU configurations were interleaved within the same stage.
@@ -102,7 +276,7 @@ median steps to threshold by 9.95% versus the optimized two-minibatch run. Media
 by 7.96%, and the slowest crossing took 4.584 s. Mean times were nearly identical.
 None of these original configurations achieved both a 3.50 s median and 13M sustained SPS at 12/12 success.
 
-## Timing and resources
+## Original development timings and resources
 
 The 237 original development logs contain 101,232 iterations across 49 configurations. Of these runs,
 195 had final checkpoints scored over 1,024 reference episodes each (199,680 episodes total).
@@ -178,7 +352,7 @@ took [3.948](profiles/opt2_flash_1tg_d1.txt), [5.804](profiles/opt2_flash_1tg_d2
 not directly measure achieved SIMD occupancy, register spills or cache residency. The archived
 `flash_only_d*` profiles use the built-in 37-observation environment and are excluded here.
 
-The final 36 MLP logs report FlashPPO CPU sharing and the requested depth. The
+The original 36 MLP confirmation logs report FlashPPO CPU sharing and the requested depth. The
 [rollout tuner](profiles/rollout_choice.csv) picked the JIT megakernel for 35 of those runs
 and the single encoder for all 36 MinGRU runs. The old logs lack the exact specialized pipeline
 name. The updated profiler records the first FlashPPO dispatch, loop depth, SIMD width, static
@@ -186,7 +360,7 @@ threadgroup memory and thread limit. A new check rejects generic fallback at eac
 
 ### MinGRU
 
-The most reliable learner spends most of its time updating the policy. In a
+The four-layer MinGRU spends most of its time updating the policy. In a
 [47-iteration GPU sample](profiles/mingru_minibatches.txt), four minibatches raised command
 buffer time from 10.757 to 11.918 ms. The fused backward pass alone accounted for 0.587 ms of
 the increase. The rollout body took 2.316 ms with either setting.
@@ -210,8 +384,11 @@ commit. CPU and GPU intervals overlap.
 ## What the search ruled out
 
 The [specifications](specs/) and [per-seed CSV and JSON files](results/) preserve the staged
-search. Seven earlier [single-seed probes](profiles/preflight.csv) have no matching full run
-records or CPU evaluations. They are separate from the 237 scheduled runs.
+search. Across all stages and both independent MinGRU trials, the archive contains 498 scheduled
+runs in 94 rows, 221,617 training iterations and 465,920 CPU episodes. It retains all
+three stalls and one run with nonfinite training metrics. Seven earlier
+[single-seed probes](profiles/preflight.csv) have no matching full run records or CPU
+evaluations. They are separate from the scheduled runs.
 
 - The [four-block, width-32 screen](specs/phase1_matched_L4H32_screen.json) reached 700 on
   0/3 seeds at each depth. Its mean evaluation scores were 101.2, 97.0 and 129.4.
@@ -252,6 +429,31 @@ The same screen varied the entropy coefficient, GAE lambda, PPO clipping, cosine
 length and linear decay. A two-layer AdamW run at a learning rate of 0.005 failed to reach 700
 on any seed and stalled on two. All [three outcomes](results/s5b_L2M4_adamw.json) are included.
 The development runs retain their full settings, so each finding applies to the combination tested.
+
+### Selecting the final design
+
+The [last development round](specs/stage5d_confirm12.json) tested four configurations across
+the same 12 training seeds, 301–312. Commit `e9aba61` fixed the eligibility rule before these
+48 runs. A candidate needed all 12 crossings, no stalls, a passing learning check, and a
+lower 95% bound on CPU score difference of at least −16.37 points relative to the
+[development control](results/orig_mingru.json). Among eligible candidates the lowest
+median T700 won. All four used one epoch and four minibatches. Step budgets used the
+nearest complete iteration to 54.92M steps.
+
+| Layers | Environments | Median SPS | Median T700 | Mean CPU score | Lower bound | Crossings | Decision |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | [2,048](results/s5d_L1_B2048.json) | 18.80M | — | — | — | 11/12 | Nonfinite run |
+| 1 | [2,560](results/s5d_L1_B2560.json) | 20.12M | 2.228 s | 811.17 | −29.71 | 12/12 | Quality uncertain |
+| 2 | [3,072](results/s5d_L2_B3072.json) | 15.80M | 2.712 s | 852.95 | +19.78 | 12/12 | Eligible |
+| 2 | [4,096](results/s5d_L2_B4096.json) | 17.30M | 2.695 s | 838.49 | −4.17 | 12/12 | Selected |
+
+The first row includes [the failed seed 302](profiles/m4_validation/failed_302.txt).
+Its optimizer metrics became nonfinite at iteration 446 of 838 (29,229,056 steps).
+The throughput column includes the partial run. Its checkpoint was excluded from scoring
+because training failed. The trial was never retried. The second row passed the repository
+learning check but missed the confidence-bound requirement. Between the eligible designs,
+the median gap was just 17 ms. The separate final trial compared the selected design only
+with main, so it cannot resolve which two-layer batch size generalizes better.
 
 ### Additional checks on the looped MLP
 
@@ -296,7 +498,7 @@ off. Both small and large GPU fixtures remain in [the test suite](../../src/test
 loss metrics, MPW v5 and v6 export, scalar inference and batched inference. The largest export
 error was 8.98 × 10⁻⁷. The reference evaluator reported zero mismatches across 16,128 logits.
 The original development checkpoints were pruned, so the earlier evaluation scores can only
-be checked against their saved summaries. The fresh trial retains checkpoints and MPW files.
+be checked against their saved summaries. Both fresh trials retain checkpoints and MPW files locally.
 
 [On-device gradient tests](profiles/m4_validation/grad.txt) passed all 28 checks and the
 additional FlashPPO and rollout cases. At depth 4 and N=128 the all-CPU comparison against the
@@ -306,13 +508,20 @@ Both are below the original 0.003 limit. All [32 algorithm checks](profiles/m4_v
 [byte-for-byte default checkpoint check](profiles/m4_validation/identity.txt) passed. Metal
 access resolved the earlier Admiral device error. The [Admiral](profiles/m4_validation/admiral_metal.txt),
 [Squared](profiles/m4_validation/squared.txt), [trainer](profiles/m4_validation/trainer_python.txt)
-and [evaluator](profiles/m4_validation/eval_metal.txt) GPU tests passed.
+and [evaluator](profiles/m4_validation/eval_metal.txt) GPU tests passed. A further
+[52 integration checks](profiles/m4_validation/integration.txt) covered native evaluation,
+periodic checkpoints, MPS matrix multiplication, reference evaluator checks, learning
+comparisons and the Breakout battery.
 
 ### Actual dispatch and regression checks
 
 The on-device profiler identified `flash_ppo_train_h64_k128_1tg_f16` at each MLP depth.
 All three used 120 padded inputs, 256 threads per threadgroup, SIMD width 32 and 20,992 bytes
-of static threadgroup memory. These 29-sample measurements used the new build, including
+of static threadgroup memory. The [Metal device](profiles/m4_validation/counters.txt) reported
+a 32,768-byte limit and only a timestamp counter at stage boundaries. The command-line
+developer tools lacked `metal`, `metal-objdump` and `xctrace`. The 20,992-byte allocation
+puts pressure on threadgroup resources, but the readings cannot quantify actual occupancy,
+register spills or cache hits. These 29-sample measurements used the new build, including
 automatic CPU sharing. Host time overlaps GPU time.
 
 | Profile | Host encode and submit | GPU command buffers | FlashPPO or MinGRU backward |
@@ -320,8 +529,41 @@ automatic CPU sharing. Host time overlaps GPU time.
 | [MLP depth 1](profiles/m4_validation/main_d1.txt) | 0.203 ms | 7.268 ms | 3.333 ms |
 | [MLP depth 2](profiles/m4_validation/main_d2.txt) | 0.244 ms | 8.198 ms | 4.240 ms |
 | [MLP depth 4](profiles/m4_validation/main_d4.txt) | 0.213 ms | 11.423 ms | 6.238 ms |
-| [MinGRU, 2 minibatches](profiles/m4_validation/c12_mingru_base.txt) | 0.448 ms | 10.600 ms | 3.849 ms |
-| [MinGRU, 4 minibatches](profiles/m4_validation/c12_mingru_M4.txt) | 0.559 ms | 11.630 ms | 4.358 ms |
+| [4-layer MinGRU, 2 minibatches](profiles/m4_validation/c12_mingru_base.txt) | 0.448 ms | 10.600 ms | 3.849 ms |
+| [4-layer MinGRU, 4 minibatches](profiles/m4_validation/c12_mingru_M4.txt) | 0.559 ms | 11.630 ms | 4.358 ms |
+| [2-layer MinGRU, 4 minibatches](profiles/m4_validation/selected.txt) | 0.586 ms | 7.979 ms | 2.360 ms |
+
+### What the two-layer profile changed
+
+With four minibatches, halving the layer count reduced the profiled fused backward pass
+from 4.358 to **2.360 ms**. It still accounted for 31.0% of measured GPU time. The input
+forward pass took 1.567 ms and the rollout body took 1.543 ms. Each of the 12 unprofiled
+winner runs selected the single-encoder rollout after measuring both paths. Both the
+4,096-environment development run and the final trial used the automatic CPU split.
+
+### Rollout buffers and the optimizer
+
+The [trainer](../../src/ppo.mm) chooses its rollout buffers according to whether work is
+deferred to the next iteration. On a single-agent MLP, recomputing GAE disables deferred
+CPU work. The optimized MLP comparisons therefore use two slots. The MinGRU CPU path
+can defer work with GAE recomputation and raw advantages. It uses three slots in the final
+trial. Profiling disables the zero-copy boundary.
+
+A separate [three-slot check](test_slots.py) disabled GAE recomputation for an untimed
+32-iteration exercise at each depth. With profiling off, [all three runs](profiles/m4_validation/lagged_mlp.txt)
+used deferred FlashPPO CPU work, exercised both the JIT and single-encoder rollouts, and
+finished with finite metrics. The slot count follows from the selected code path. The test
+does not measure physical cache residency.
+
+The [algorithm checks](profiles/m4_validation/algo.txt) compare the fused Muon and AdamW
+updates with their references. On looped width-64 and width-96 MLPs, the largest reported
+errors were 5.61 × 10⁻⁸ and 5.43 × 10⁻⁸ respectively for the two optimizers. The JIT parity
+test includes a two-pass Breakout MLP with 120 padded inputs. Four kernels across two
+rollouts each matched sampled actions, RNG state, environment state and masks, with a
+maximum value error of 1.21 × 10⁻⁴. The [test cases](../../src/tests_fused.mm) also check
+rollout boundaries.
+
+### Reference workloads
 
 The three [reference workloads](../RESULTS.md) each ran three interleaved repetitions per build
 using the [repository harness](../bench.sh). All [18 trials](profiles/m4_validation/abc.csv)
@@ -336,76 +578,71 @@ and differs from the time-to-700 task. See the [full table](profiles/m4_validati
 | B · Duel Arena | 71.84M | 72.24M | +0.6% |
 | C · Built-in Breakout | 50.23M | 51.62M | +2.8% |
 
-## Reproduction
+## Reproduce the comparisons
 
-Run from the repository root on the M4. Start with no `MP_*` environment overrides. The driver
-builds each pinned revision with its own shaders, warms compilation, runs the timed training jobs
-serially, then scores the final checkpoints on the CPU. The original development comparison used
-`51824f3`. To reproduce the four-minibatch configuration for one seed using the current checkout,
-run the following commands.
+Run from the repository root on the M4. The driver builds each named revision in isolation
+with its own shaders, warms compilation, runs all training serially and scores final checkpoints
+after timing. It refuses to overwrite recorded trials.
 
-```bash
-out=$(mktemp -d)
-make -j4 metalpuffer
-./metalpuffer --compile-shaders
-caffeinate -ims /usr/bin/time -l ./metalpuffer \
-  --env-metal examples/puffer_breakout.metal --num-envs 4096 --bptt 32 \
-  --minibatches 4 --epochs 1 --total-steps 54919168 \
-  --gamma 0.96761483 --gae-lambda 0.982877254 --clip-coef 0.81228894 \
-  --vf-coef 3.46657705 --ent-coef 0.00489364704 --max-grad-norm 1.10759413 \
-  --clamp-rewards --vf-clip-coef 4.97819614 --gae-recompute \
-  --opt muon --muon-lr 0.0627130643 --muon-momentum 0.869982362 \
-  --lr-schedule cosine --no-adv-norm --lr 0.1 \
-  --arch mingru --hidden 32 --layers 4 --m4-maxout \
-  --seed 301 --no-tui --log "$out/train.jsonl" --save "$out/ck"
-./metalpuffer --convert "$out/ck" "$out/ck.mpw"
-make -C bench/cross-platform eval
-bench/cross-platform/build/breakout_eval --policy "mpw:$out/ck.mpw" \
-  --envs 1024 --episodes-per-env 1 --seed 900002 --max-steps 36000
-```
+### Check the archived evidence
 
-For a full replay of the six 12-seed development configurations at the original revision,
-choose a new output directory. Replace the spec with any earlier stage to replay its schedule.
-
-```bash
-replay=$(mktemp -d)
-python3 bench/looped_m4/run_bench.py run \
-  --spec bench/looped_m4/specs/stage4f_confirm12.json --output "$replay"
-```
-
-The following checks use the committed records and the local CPU. Add `--logs` to the verifier
-on the original machine to recompute training summaries from the ignored per-iteration JSONL files.
-The old progress logs under `logs/` may report a median over successful crossings alone.
+These commands use the committed records. The host parity test builds a CPU reference with
+the macOS toolchain. Add `--logs` to the verifier on the original machine to recompute metrics
+from the local JSONL files and check retained checkpoint hashes and exported model shapes.
 
 ```bash
 python3 bench/looped_m4/verify_t700.py
+python3 bench/looped_m4/verify_t700.py --select
+python3 bench/looped_m4/verify_t700.py --final
+python3 bench/looped_m4/episodes.py
 python3 bench/looped_m4/run_bench.py summary
-python3 bench/looped_m4/run_bench.py compare --base orig_mingru --option c12_mingru_M4
-python3 bench/looped_m4/run_bench.py compare --base orig_mingru --option c12_mingru_M4 --metric train_700_s
+python3 bench/looped_m4/run_bench.py compare --base final_main --option final_candidate
+python3 bench/looped_m4/run_bench.py compare --base final_main --option final_candidate --metric train_700_s
 python3 bench/looped_m4/test_bench.py
 bash bench/looped_m4/test_cpu.sh
 ```
 
-### Fresh validation on the M4
+`python3 bench/looped_m4/verify_t700.py --holdout` checks the first trial on seeds 501–512.
+It returns exit code 1 because that four-layer design missed the target. The raw progress
+logs under `logs/` can show medians over successful runs only. The verifier reports a time
+for the whole group only if every seed reached 700.
 
-The [holdout](specs/holdout.json) fixes training seeds **501–512**, untouched main `020f617`,
-the candidate `4439462`, and 1,024 CPU episodes per final checkpoint with evaluator seed
-900002 and a 36,000-step cap. That gives 12,288 episodes per build. Only the minibatch count
-differs between the two training commands. Inspect the order without starting training, then run
-the validation script on a Metal-enabled machine.
+### Replay the final validation
+
+The [trial plan](specs/final.json) fixes seeds **601–612**, untouched main `020f617`, candidate
+`4439462` and a balanced random order. Both configurations train on the same Breakout plugin.
+Only layer and minibatch counts differ between the two training commands. The protocol requires
+12/12 valid crossings for each build, a candidate median below 4.00 s, a passing `learning_kept`
+check, and a lower 95% bound for the paired mean evaluation difference of at least −2% of
+the control mean.
 
 ```bash
-python3 bench/looped_m4/run_bench.py run --spec bench/looped_m4/specs/holdout.json --dry-run
+python3 bench/looped_m4/run_bench.py run --spec bench/looped_m4/specs/final.json --dry-run
 bash bench/looped_m4/validate_m4.sh
 ```
 
-The script runs GPU correctness checks, five diagnostic profiles, three interleaved repetitions
-of workloads A, B and C for each build with one attempt per run, then the paired trial. It keeps
-raw logs and checkpoints in `runs/` and refuses to overwrite existing trials. The A/B/C table
-is written to `runs/validation/abc.md`. Inspect that table separately for regressions.
+The [validation script](validate_m4.sh) runs GPU tests, diagnostic profiles and three
+interleaved repetitions of workloads A, B and C per build. It uses one attempt per run,
+then executes the paired trial. It prints the path to a new `runs/final-replay.*` directory
+containing the A/B/C table (`abc.md`), raw training logs, checkpoints, results and verdict.
+Pass `--holdout` to replay the first trial. For a shorter run covering just the final pairs,
+plus an independent CPU rescore of the saved policies, use a fresh directory.
 
-`python3 bench/looped_m4/verify_t700.py --holdout --logs` checks the two new result files against
-the logs, seeds, order, build revisions, workload and evaluation protocol. The target requires
-12/12 valid crossings per build, candidate median below 4.00 s, a pass from `learning_kept` and a
-lower 95% confidence bound for the mean evaluation difference of at least −2% of the control mean.
-The printed intervals quantify uncertainty even if the point estimate clears the threshold.
+```bash
+replay=$(mktemp -d)
+python3 bench/looped_m4/run_bench.py run --spec bench/looped_m4/specs/final.json --output "$replay"
+python3 bench/looped_m4/verify_t700.py --final --logs --root "$replay"
+python3 bench/looped_m4/episodes.py --root "$replay" --rescore --csv "$replay/episodes.csv"
+```
+
+### Replay the looped MLP comparisons
+
+The [stock command check](test_stock_mlp.py) tests the preset rejection and compares checkpoint
+hashes. The next two commands run the three-seed screen and the 12-seed comparison. To replay
+another development stage, substitute its [specification](specs/) and use a new output directory.
+
+```bash
+python3 bench/looped_m4/test_stock_mlp.py
+python3 bench/looped_m4/run_bench.py run --spec bench/looped_m4/specs/stock_screen.json --output "$(mktemp -d)"
+python3 bench/looped_m4/run_bench.py run --spec bench/looped_m4/specs/stock_paired.json --output "$(mktemp -d)"
+```

@@ -1,4 +1,5 @@
 """Small deterministic tests for parsing, scheduling and validation. No Metal device required."""
+import csv
 import json
 import re
 import shlex
@@ -10,6 +11,7 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
+import episodes
 import run_bench as bench
 import verify_t700 as verify
 
@@ -103,6 +105,54 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(len(set(plan)), 24)
         self.assertEqual(Counter(name for seed, name in plan[::2]), dict.fromkeys(arms, 6))
 
+    def test_final_trial_checks_evidence_and_flags(self):
+        control, candidate = (verify.read_arm(bench.HERE, name) for name in ("final_main", "final_candidate"))
+        result = verify.validate_fresh(control, candidate, final=True)
+        self.assertTrue(result["learning_kept"] and result["noninferior"])
+        self.assertAlmostEqual(result["median_s"], 2.7495)
+        self.assertLess(result["median_ci"][1], 3.50)
+        self.assertLess(result["median_diff_ci"][1], 0)
+        self.assertGreater(min(r["sps"] for r in candidate["runs"]), 13e6)
+        with patch.object(verify, "select_finalist", return_value={"selected_arm": "s5d_L1_B2560"}):
+            with self.assertRaisesRegex(ValueError, "development winner"):
+                verify.validate_fresh(control, candidate, final=True)
+        with patch.dict(candidate["runs"][0], {"export_revision": verify.MAIN}):
+            with self.assertRaisesRegex(ValueError, "external checkpoint exporter"):
+                verify.validate_fresh(control, candidate, final=True)
+
+    def test_episode_audit_rejects_duplicate_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "episodes.csv"
+            record = {("arm", 1): {"eval": {"envs": 2, "episodes": 2}}}
+            with file.open("w", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(["arm", "seed", *episodes.FIELDS])
+                writer.writerows([["arm", 1, 0, 0, 700, 7200, 2400, 0]] * 2)
+            with self.assertRaisesRegex(ValueError, "one episode per environment"):
+                episodes.audit(file, record)
+
+    def test_stock_depth_controls(self):
+        for stem, count in [("stock_screen", 3), ("stock_paired", 12)]:
+            spec = json.loads((bench.HERE / f"specs/{stem}.json").read_text())
+            seeds = bench.parse_seeds(spec["seeds"])
+            self.assertEqual(len(seeds), count)
+            self.assertTrue(set(seeds).isdisjoint(verify.FRESH + verify.FINAL_SEEDS))
+            self.assertEqual(spec["export_revision"], verify.CANDIDATE)
+            arms, plan = bench.run_plan(spec, seeds)
+            self.assertEqual(len(set(plan)), 9 if count == 3 else 72)
+            for column in zip(*bench.orders(spec, seeds)):
+                self.assertEqual(Counter(column), dict.fromkeys(arms, count // len(arms)))
+            for name, arm in arms.items():
+                depth = name[-1]
+                flags = bench.load_arm(f"main_d{depth}")["flags"].copy()
+                if "stock" in name:
+                    self.assertEqual(arm["revision"], verify.MAIN)
+                    flags[flags.index("--m4-maxout")] = "--fused-env-rollout"
+                else:
+                    self.assertEqual(arm["revision"], verify.CANDIDATE)
+                    flags[flags.index("--minibatches") + 1] = "4"
+                self.assertEqual(arm["flags"], flags)
+
     def test_balanced_order_and_builds(self):
         spec = json.loads((bench.HERE / "specs/holdout.json").read_text())
         self.assertEqual(bench.parse_seeds(spec["seeds"]), verify.FRESH)
@@ -141,8 +191,8 @@ class ProtocolTests(unittest.TestCase):
         launch = next(line for line in report.splitlines() if line.startswith("caffeinate "))
         args = shlex.split(launch)
         self.assertEqual(args[args.index("./metalpuffer") + 1:args.index("--seed")],
-                         bench.load_arm("c12_mingru_M4")["flags"])
-        self.assertEqual(args[-7:], ["--seed", "301", "--no-tui", "--log", "$out/train.jsonl", "--save", "$out/ck"])
+                         bench.load_arm("final_candidate")["flags"])
+        self.assertEqual(args[-7:], ["--seed", "601", "--no-tui", "--log", "$out/train.jsonl", "--save", "$out/ck"])
         for link in re.findall(r"\]\(([^)]+)\)", report):
             self.assertTrue((bench.HERE / link).exists(), link)
 

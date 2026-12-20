@@ -16,7 +16,7 @@ Train a policy, evaluate a checkpoint or add your own simulation in C11 or Metal
 
 **Benchmark against PufferLib 5.0:** [the report](bench/cross-platform/RESULTS.md) compares MetalPuffer on an Apple M4 with PufferLib 5.0 on an RTX 5090, on Breakout.
 
-The [M4 Breakout study](bench/looped_m4/README.md) compares the time to reach 700 for MinGRU and looped MLPs at depths 1, 2 and 4. Its four-minibatch candidate awaits fresh-seed validation.
+In the [M4 Breakout study](bench/looped_m4/README.md), two-layer MinGRU with four minibatches reached 700 in a median **2.7495 s** across 12 fresh seeds, down from 4.2282 s on main. It sustained 17.40M steps/s and passed the CPU evaluation quality check. The report includes the exact command, looped MLP comparisons at depths 1, 2 and 4, and timing conditions.
 
 ## Quick start
 
