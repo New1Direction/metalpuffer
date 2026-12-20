@@ -17,5 +17,8 @@ sweeps/
 __pycache__/
 *.py[cod]
 
-# v2 ablation: raw logs and checkpoints (records are in bench/v2/results)
+# v2 & looped_m4 benchmarks: raw logs and checkpoints (records are in results/)
 bench/v2/runs/
+bench/looped_m4/runs/
+bench/looped_m4/logs/
+bench/looped_m4/probe/

@@ -1,0 +1,23 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'puffer_breakout': arch=mlp(L=1,R=4,H=64) | obs=118 (mlp) | action=discrete(3) | agents/env=1 | obs_rms=off | symlog=off
+[    1/   32] steps=  131072 | sps=  5915213 (r=3.59 g=0.00 t=17.51 s=1.05 ms) | ret=  0.000 len=  0.0 | pg= 0.3303 vf= 0.1586 ent=1.097 kl=0.0018 cf=0.000 gn=7.08 lr=1.0e-01 | perf=0.000 | frames=0.000
+[   25/   32] steps= 3276800 | sps=  6134787 (r=3.64 g=0.00 t=17.67 s=0.03 ms) | ret=  4.590 len=363.8 | pg=-0.0006 vf= 0.0332 ent=0.895 kl=0.0000 cf=0.000 gn=0.07 lr=1.5e-02 | perf=0.005 | frames=1091.195
+[   32/   32] steps= 4194304 | sps=  6134717 (r=3.63 g=0.00 t=17.70 s=0.03 ms) | ret=  5.881 len=420.1 | pg= 0.0007 vf= 0.0348 ent=0.884 kl=0.0000 cf=0.000 gn=0.09 lr=2.4e-04 | perf=0.007 | frames=1260.338
+[profile] config: horizon=32 envs=4096 hidden=64 layers=1 epochs=1 minibatches=2 minibatch_samples=65536
+[profile] GPU time per iteration over 29 iterations (84 encoders/iter; samples at encoder boundaries, 1 GPU tick = 1.000 ns):
+[profile]   bwd_heads         9.789 ms/iter  46.6%
+[profile]   fwd_in            4.706 ms/iter  22.4%
+[profile]   rollout_net       2.946 ms/iter  14.0%
+[profile]   bwd_enc           1.048 ms/iter   5.0%
+[profile]   mb_gather         0.781 ms/iter   3.7%
+[profile]   fwd_heads         0.556 ms/iter   2.6%
+[profile]   env_step          0.497 ms/iter   2.4%
+[profile]   muon              0.403 ms/iter   1.9%
+[profile]   ppo_loss          0.119 ms/iter   0.6%
+[profile]   rollout_boot      0.089 ms/iter   0.4%
+[profile]   gae_mb            0.040 ms/iter   0.2%
+[profile]   rollout_copy      0.021 ms/iter   0.1%
+[profile]   grad_norm         0.013 ms/iter   0.1%
+[profile] sum   21.009 ms/iter | command buffers   21.348 ms/iter | coverage  98.4%
+
+[metalpuffer] Finished puffer_breakout (gpu-mlp-fp16): steps=4194304 | time=0.68s | Total SPS=6134717 | Trained SPS=6134717 | final_ep_return=5.881 (peak=5.881) | ep_len=420.1 | approx_kl=0.00000 | NaNs=NO | perf=0.007 | frames=1260.338

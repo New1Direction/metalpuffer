@@ -1,0 +1,22 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'puffer_breakout': arch=mingru(L=4,H=32) | obs=118 (mlp) | action=discrete(3) | agents/env=1 | obs_rms=off | symlog=off
+[metalpuffer] CPU+SME2 share: 6 CPU threads co-train part of each MinGRU minibatch (auto-balanced, 1-lag + 0-lag UMA)
+[    1/   32] steps=  131072 | sps=  6485409 (r=5.28 g=0.00 t=13.77 s=1.15 ms) | ret=  0.000 len=  0.0 | pg= 0.0664 vf= 0.0068 ent=1.098 kl=0.0008 cf=0.000 gn=0.35 lr=1.0e-01 | perf=0.000 | frames=0.000
+[   32/   32] steps= 4194304 | sps= 10799706 (r=3.10 g=0.00 t=7.99 s=0.04 ms) | ret=  5.721 len=423.7 | pg= 0.0004 vf= 0.0297 ent=0.865 kl=0.0000 cf=0.000 gn=0.07 lr=2.4e-04 | perf=0.007 | frames=1270.963
+[profile] config: horizon=32 envs=4096 hidden=32 layers=4 epochs=1 minibatches=2 minibatch_samples=65536
+[profile] GPU time per iteration over 29 iterations (83 encoders/iter; samples at encoder boundaries, 1 GPU tick = 1.000 ns):
+[profile]   bwd_fused         3.936 ms/iter  35.8%
+[profile]   roll_body         2.676 ms/iter  24.3%
+[profile]   fwd_in            2.596 ms/iter  23.6%
+[profile]   env_step          0.523 ms/iter   4.8%
+[profile]   heads_loss_bwd    0.493 ms/iter   4.5%
+[profile]   bwd_enc           0.438 ms/iter   4.0%
+[profile]   muon              0.147 ms/iter   1.3%
+[profile]   mb_gather         0.084 ms/iter   0.8%
+[profile]   gae_mb            0.057 ms/iter   0.5%
+[profile]   rollout_copy      0.038 ms/iter   0.3%
+[profile]   grad_norm         0.011 ms/iter   0.1%
+[profile]   cpu_grad_add      0.009 ms/iter   0.1%
+[profile] sum   11.008 ms/iter | command buffers   11.483 ms/iter | coverage  95.9%
+
+[metalpuffer] Finished puffer_breakout (gpu-fp16): steps=4194304 | time=0.39s | Total SPS=10799706 | Trained SPS=10799706 | final_ep_return=5.721 (peak=5.721) | ep_len=423.7 | approx_kl=0.00000 | NaNs=NO | perf=0.007 | frames=1270.963

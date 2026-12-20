@@ -1,0 +1,50 @@
+#!/bin/bash
+# Run from a Metal-enabled M4 session. Leave all raw output and checkpoints in place.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+benchdir=bench/looped_m4
+out="$benchdir/runs/validation"
+if [[ -e "$out" || -e "$benchdir/results/fresh_main.json" || -e "$benchdir/results/fresh_mingru_m4.json" ]]; then
+    echo "Existing validation output found. Preserve it and inspect before starting a new experiment." >&2
+    exit 2
+fi
+for var in $(compgen -e); do
+    if [[ $var == MP_* ]]; then unset "$var"; fi
+done
+make -j4 metalpuffer
+./metalpuffer --compile-shaders
+make -C bench/cross-platform eval
+mkdir -p "$out"
+for test in grad algo env; do
+    ./metalpuffer "--test-$test" 2>&1 | tee "$out/$test.log"
+done
+bash bench/v2/identity.sh | tee "$out/identity.log"
+python3 -m unittest bench.test_cpu_share bench.test_instrumentation bench.test_selfplay_pipeline
+python3 bench/cross-platform/tests/test_eval.py
+make -C bench/cross-platform test-admiral-metal squared
+python3 bench/cross-platform/tests/test_squared_parity.py
+python3 "$benchdir/run_bench.py" profile --output "$out/profiles" | tee "$out/profiles.log"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+PYTHONPATH="$benchdir" python3 - "$tmp" <<'PY'
+import sys
+from pathlib import Path
+from run_bench import build_snapshot
+from verify_t700 import MAIN
+build_snapshot(Path(sys.argv[1]), MAIN)
+PY
+baseline=$(find "$tmp" -type f -name metalpuffer -print)
+(cd "$(dirname "$baseline")" && ./metalpuffer --compile-shaders)
+# One attempt per cell preserves even the runs affected by background load.
+bash bench/bench.sh -r 1 -n 3 -c "A B C" -o "$out/abc" "main=$(dirname "$baseline")" "branch=$PWD" \
+    | tee "$out/abc.log"
+for cfg in A B C; do
+    for build in main branch; do
+        for n in 1 2 3; do
+            grep -q "Finished .*NaNs=NO" "$out/abc/${build}_${cfg}_${n}.out"
+        done
+    done
+done
+python3 bench/summarize.py "$out/abc" --base main --md | tee "$out/abc.md"
+python3 "$benchdir/run_bench.py" run --spec "$benchdir/specs/holdout.json" | tee "$out/holdout.log"
+python3 "$benchdir/verify_t700.py" --holdout --logs | tee "$out/verdict.log"

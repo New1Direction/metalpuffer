@@ -1,0 +1,8 @@
+=== mb=2 ===
+[metalpuffer] CPU+SME2 share: 6 CPU threads co-train part of each MinGRU minibatch (auto-balanced, 1-lag + 0-lag UMA)
+[cpu-mingru] sync: 99 jobs: share 0.320 | CPU 4.083 ms, GPU 4.456 ms/job | delay 65.4 us, lead 298.7 us | GPU waited in 20 jobs (167.6 us avg, 0 late handover) | lead target 444 us
+[cpu-mingru] lag: 98 jobs: share 0.493 | CPU 6.033 ms, GPU 3.398 ms/job | delay -2846.5 us, lead 201.1 us | GPU waited in 23 jobs (346.2 us avg, 0 late handover) | lead target 446 us
+=== mb=4 ===
+[metalpuffer] CPU+SME2 share: 6 CPU threads co-train part of each MinGRU minibatch (auto-balanced, 1-lag + 0-lag UMA)
+[cpu-mingru] sync: 298 jobs: share 0.298 | CPU 2.063 ms, GPU 2.546 ms/job | delay 64.4 us, lead 409.6 us | GPU waited in 43 jobs (32.7 us avg, 0 late handover) | lead target 413 us
+[cpu-mingru] lag: 99 jobs: share 0.653 | CPU 3.945 ms, GPU 1.444 ms/job | delay -2987.6 us, lead 477.1 us | GPU waited in 20 jobs (86.5 us avg, 0 late handover) | lead target 405 us

@@ -16,6 +16,8 @@ Train a policy, evaluate a checkpoint or add your own simulation in C11 or Metal
 
 **Benchmark against PufferLib 5.0:** [the report](bench/cross-platform/RESULTS.md) compares MetalPuffer on an Apple M4 with PufferLib 5.0 on an RTX 5090, on Breakout.
 
+The [M4 Breakout study](bench/looped_m4/README.md) compares the time to reach 700 for MinGRU and looped MLPs at depths 1, 2 and 4. Its four-minibatch candidate awaits fresh-seed validation.
+
 ## Quick start
 
 With the Xcode Command Line Tools installed, run these commands from the repository root.

@@ -1,0 +1,14 @@
+{
+  "description": "Interleaved Breakout comparison on main with compatibility fix 16bbf4b for the M4 preset and MPW export. MinGRU and MLP at L=1, H=64, R=1, 2, 4.",
+  "revision": "16bbf4b2b7e73cff606711595ba2b0bd1e004274",
+  "seeds": "301-312",
+  "evaluate": true,
+  "order": "recorded",
+  "order_seed": 20261220,
+  "arms": [
+    {"name": "orig_mingru", "flags": ["--m4-maxout"]},
+    {"name": "main_d1",     "flags": ["--m4-maxout", "--arch", "mlp", "--layers", "1", "--hidden", "64", "--loop-depth", "1"]},
+    {"name": "main_d2",     "flags": ["--m4-maxout", "--arch", "mlp", "--layers", "1", "--hidden", "64", "--loop-depth", "2"]},
+    {"name": "main_d4",     "flags": ["--m4-maxout", "--arch", "mlp", "--layers", "1", "--hidden", "64", "--loop-depth", "4"]}
+  ]
+}

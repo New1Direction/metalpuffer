@@ -1,0 +1,4 @@
+[share=default mb=2] sps=12683925 r=2.93 g=0.00 t=7.73 s=0.04 ms
+[share=default mb=4] sps=11101570 r=2.85 g=0.00 t=8.87 s=0.05 ms
+[share=0 mb=2] sps=8831294 r=3.04 g=0.00 t=11.86 s=0.05 ms
+[share=0 mb=4] sps=8293744 r=3.01 g=0.00 t=12.78 s=0.05 ms

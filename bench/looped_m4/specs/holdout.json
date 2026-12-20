@@ -1,0 +1,19 @@
+{
+  "description": "Fresh paired M4 comparison of unchanged main and the selected four-minibatch MinGRU",
+  "order": "balanced",
+  "order_seed": 20261227,
+  "seeds": "501-512",
+  "evaluate": true,
+  "arms": [
+    {
+      "name": "fresh_main",
+      "revision": "020f617ced27b067c08ea1289c3b2ff261e29e7c",
+      "flags": ["--m4-maxout"]
+    },
+    {
+      "name": "fresh_mingru_m4",
+      "revision": "4439462c86d8f692d98e8ec8b925de88e420f584",
+      "flags": ["--m4-maxout", "--minibatches", "4"]
+    }
+  ]
+}
