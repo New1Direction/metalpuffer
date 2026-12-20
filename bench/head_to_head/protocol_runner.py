@@ -171,6 +171,8 @@ def execute(engine, out):
                 },
             },
         )
+        if engine == "cuda":
+            run("runtime", PY, "device_cuda.py", out / "runtime.json")
         run("parity", "bash", "verify_parity.sh", engine, out)
         run("scoring-build", "bash", "build_eval.sh")
         run("scoring-test", PY, "fixtures.py", out / "fixtures")
