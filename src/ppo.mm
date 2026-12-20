@@ -1158,8 +1158,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     if (cfg.fused_env_rollout && cfg.backend == BackendType::GPU && use_fp16 && !cfg.use_bf16 && !prof_on &&
         !has_frontend && !has_cobs && !multi_pol && act_spec.action_type == ACT_DISCRETE &&
         act_spec.action_branches == 1u && O >= 1u && O <= 8u && std::getenv("MP_NO_MEGAKERNEL") == nullptr) {
-        if (net.is_mlp() && H == 64u && L >= 1u && L <= 4u &&
-            (!net.is_looped_mlp() || (L == 1u && (net.loop_depth <= 2u || std::getenv("MP_FORCE_MEGAKERNEL") != nullptr)))) {
+        if (net.is_mlp() && H == 64u && L >= 1u && L <= 4u && (!net.is_looped_mlp() || L == 1u)) {
             if (!self_play && K_agents == 1u && obs_dim_pad <= 128u) {
                 jit_mega_kind = JitMegaKind::MlpSingleH64;
             } else if (self_play && K_agents == 2u && !net.is_looped_mlp() && obs_dim_pad <= 40u) {
@@ -1177,6 +1176,18 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             if (!pso_jit_megakernel) jit_mega_kind = JitMegaKind::None;
         }
     }
+    // Rollout path autotune (--m4-maxout): the JIT megakernel and the single-encoder rollout compute the same rollout,
+    // but which is faster depends on the env (the megakernel runs env_step on 64 of each threadgroup's 256 threads).
+    // Iterations 1..6 alternate the two paths, their GPU rollout times are compared and the faster path is kept from
+    // iteration 8 on. MP_ROLLOUT_PATH=mega|single pins a path instead.
+    bool mega_on   = (pso_jit_megakernel != nil);
+    bool mega_tune = mega_on;
+    if (const char* rp = std::getenv("MP_ROLLOUT_PATH")) {
+        mega_tune = false;
+        if (std::strcmp(rp, "single") == 0) mega_on = false;
+    }
+    double   mega_tune_ms[2] = {0.0, 0.0};
+    uint32_t mega_tune_n[2]  = {0u, 0u};
 
     // Pre-allocated MTLSharedEvents for single-cmdbuf CPU ping-pong (zero hot-loop allocs!)
     id<MTLSharedEvent> cpu_ev_gpu = (cfg.backend == BackendType::CPU) ? [ctx.device newSharedEvent] : nil;
@@ -1381,7 +1392,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         // RUNTIME JIT-FUSED T-STEP ROLLOUT MEGAKERNEL:
         // Collapses copy_from_prev + h0_saved + ALL T steps (Policy + Sampler + Inlined EnvStep) + Bootstrap into ONE
         // persistent compute dispatch (66 -> 1 dispatch on Breakout T=32, 49 -> 1 on Duel Arena T=16 self-play).
-        if (pso_jit_megakernel != nil) {
+        if (pso_jit_megakernel != nil && mega_on) {
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             if (self_play && !opp_cur->has_external_weights()) {
                 opp_cur->encode_sync_weights_to_fp16(enc);
@@ -3434,6 +3445,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         double   prev_end_wall = t_global_start;
         double   prev_gpu_end  = 0.0;   // GPUEndTime of the last finished command buffer (s)
         double   r_frac = 0.45, g_frac = 0.03, t_frac = 0.52;
+        bool     prev_mega = mega_on;  // the rollout path the previous iteration used
 
         // GPU time of a command buffer not already covered by the one before it. Pipelined, a buffer's first encoder
         // can start while the previous buffer still runs (one that depends on nothing it writes, such as the
@@ -3458,6 +3470,20 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 r_ms = gpu_ms(prevRoll);
                 g_ms = gpu_ms(prevGae);
                 t_ms = gpu_ms_span(prevTrainFirst, prevTrain);
+                if (mega_tune && prev_it >= 1u && prev_it <= 6u) {
+                    mega_tune_ms[prev_mega ? 1 : 0] += r_ms;
+                    mega_tune_n[prev_mega ? 1 : 0] += 1u;
+                    if (mega_tune_n[0] >= 3u && mega_tune_n[1] >= 3u) {
+                        const double ms_single = mega_tune_ms[0] / mega_tune_n[0];
+                        const double ms_mega   = mega_tune_ms[1] / mega_tune_n[1];
+                        mega_on   = ms_mega < ms_single;
+                        mega_tune = false;
+                        if (!cfg.quiet) {
+                            std::printf("[metalpuffer] Rollout autotune: JIT megakernel %.3f ms vs single-encoder %.3f ms -> %s\n",
+                                        ms_mega, ms_single, mega_on ? "megakernel" : "single-encoder");
+                        }
+                    }
+                }
                 double tot_gpu = r_ms + g_ms + t_ms;
                 if (tot_gpu > 1e-4) {
                     r_frac = r_ms / tot_gpu;
@@ -3485,7 +3511,9 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             const uint32_t buf_idx = it & 1u;
             const float cur_lr = compute_iter_lr(it);
             cur_muon_lr = compute_iter_muon_lr(it);
-            const bool measure_split = (it < 4u) || ((it & 31u) == 0u) || (it + 1u == total_iters);
+            const bool tuning_it     = mega_tune && it >= 1u && it <= 6u;
+            if (tuning_it) mega_on = ((it & 1u) == 1u);  // odd: megakernel, even: single-encoder
+            const bool measure_split = (it < 4u) || tuning_it || ((it & 31u) == 0u) || (it + 1u == total_iters);
             const uint32_t slot      = zero_copy_boundary ? (it % num_slots)
                                                           : (any_lag ? (it % num_slots) : 0u);
             const uint32_t prev_slot = zero_copy_boundary ? ((it + num_slots - 1u) % num_slots)
@@ -3537,6 +3565,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             prevRoll = curRoll; prevGae = curGae; prevTrain = curTrain;
             prevFirst = curFirst; prevTrainFirst = curTrainFirst; prev_after_v = cur_after_v;
             prev_split = measure_split;
+            prev_mega  = mega_on;
             prev_it = it; prev_buf = buf_idx; prev_lr = cur_lr; prev_opp = cur_opp;
 
             const bool is_last_it = (it + 1u == total_iters);
