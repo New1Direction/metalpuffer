@@ -1,0 +1,122 @@
+{
+  "host": {
+    "arch": "arm64",
+    "clang": [
+      "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+      "Target: arm64-apple-darwin25.5.0"
+    ],
+    "cpu_cores_by_level": [
+      "4",
+      "6"
+    ],
+    "driver": [
+      "com.apple.iokit.IOGPUFamily (130.13)",
+      "com.apple.AGXG16G (351.2)",
+      "com.apple.AGXFirmwareKextRTBuddy64 (351.2)",
+      "com.apple.AGXFirmwareKextG16GRTBuddy (1)"
+    ],
+    "free_bytes": 1031176192,
+    "gpu": [
+      "Chipset Model: Apple M4",
+      "Total Number of Cores: 10",
+      "Metal Support: Metal 4"
+    ],
+    "inactive_bytes": 5131026432,
+    "kernel": "25.5.0",
+    "logical_cpus": 10,
+    "model": "Mac16,10",
+    "os": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80",
+    "physical_bytes": 17179869184,
+    "power_modes": [
+      "lowpowermode         0"
+    ],
+    "python": "3.15.3 (main, Dec  8 2026, 12:07:03) [Clang 21.0.0 (clang-2100.4.1.1)]",
+    "sdk": "26.5",
+    "soc": "Apple M4",
+    "speculative_bytes": 690946048,
+    "swap": "total = 1024.00M  used = 161.62M  free = 862.38M  (encrypted)",
+    "system_power": [
+      "Now drawing from 'AC Power'"
+    ],
+    "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "utc": "2026-12-20T21:42:55+00:00"
+  },
+  "plan_sha256": "97b82239f3f74e8f720a2f39de025fcb3e363e538d19fb47030b4fff139e119e",
+  "runs": {
+    "smoke-A-240101": {
+      "complete": true,
+      "inference": true,
+      "sha256": "0f9e3f48e7a8a105b622509c5e28f91766fa887c963c5afa1595e5f5ca08c906"
+    },
+    "smoke-A-240102": {
+      "complete": true,
+      "inference": true,
+      "sha256": "39abc575c658637c1cbe9291231a91fd4e7b73499bc55b03f46f3863966d4dca"
+    },
+    "smoke-A-240103": {
+      "complete": true,
+      "inference": true,
+      "sha256": "6bcd16cbb22cae182ec5971a1574ea13911152d97886b664a6db2dd1bcf9d98e"
+    },
+    "smoke-deep-240101": {
+      "complete": true,
+      "inference": true,
+      "sha256": "04f396a1a410a0764f287518386618369e63290bd0fdcff41780040034821c47"
+    },
+    "smoke-deep-240102": {
+      "complete": true,
+      "inference": true,
+      "sha256": "5c18529c6b8c4e19df63e799b68f75d04670cee88cf4961e4a226b7d5aeab873"
+    },
+    "smoke-deep-240103": {
+      "complete": true,
+      "inference": true,
+      "sha256": "aab177bb49b72cc62ce43a9d447c95fb25b35eb3f73ca7716741b68c1fd88959"
+    },
+    "smoke-prior-240101": {
+      "complete": true,
+      "inference": true,
+      "sha256": "1facda0c25da2dac4b95fb99976b5250db73cefe4c6f17f857fcf05ea42df59b"
+    },
+    "smoke-prior-240102": {
+      "complete": true,
+      "inference": true,
+      "sha256": "f301d99b090e663adc17f93881116b650bb1055b312a5abf4fdd2d2114ead3cb"
+    },
+    "smoke-prior-240103": {
+      "complete": true,
+      "inference": true,
+      "sha256": "72723b75d8bbad45c770deae5b54c605609b0440de37c5a6aac7bed14674efec"
+    },
+    "smoke-three-240101": {
+      "complete": true,
+      "inference": true,
+      "sha256": "9e46629ad4a33519c47f3a7135b2ce15ba7234ab12e65d961c2ec1e21edf2a0c"
+    },
+    "smoke-three-240102": {
+      "complete": true,
+      "inference": true,
+      "sha256": "0f9f3fceeb79e61b85453a22d121bd3cac84f86ba073941e1151bb1cd385dedd"
+    },
+    "smoke-three-240103": {
+      "complete": true,
+      "inference": true,
+      "sha256": "62ce63dcc10709eb388f2a1c4ea87a86c2b7b8fa757b65fdefff80e26dba3468"
+    },
+    "smoke-two_large-240101": {
+      "complete": true,
+      "inference": true,
+      "sha256": "e673edce5f1383cf80076970a03790c9719cbcda60be9a9299a3318a6d967414"
+    },
+    "smoke-two_large-240102": {
+      "complete": true,
+      "inference": true,
+      "sha256": "a08f42c6b53718e6a6810aaedfa312d1ff7fb1282ca1f19e96ab01d96fd77d54"
+    },
+    "smoke-two_large-240103": {
+      "complete": true,
+      "inference": true,
+      "sha256": "d9416476c31962300d491cfe7e0994e9bddec042f1d1c56cea3eb90aee043b99"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "archive": "90c2dac349e2802c441a4c3a6587f982d56ca2b6d1be0e46cf739be430a17b2d",
+  "checkpoints": 16,
+  "error": "ValueError trainer exit 1",
+  "input_sha256": "72fe342189857ea6cacabc0379a7821b93ad3ac23d00fbb9f7ccbd6c0b3de35a"
+}

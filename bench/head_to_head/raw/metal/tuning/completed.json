@@ -1,0 +1,107 @@
+{
+  "host": {
+    "arch": "arm64",
+    "clang": [
+      "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+      "Target: arm64-apple-darwin25.5.0"
+    ],
+    "cpu_cores_by_level": [
+      "4",
+      "6"
+    ],
+    "driver": [
+      "com.apple.iokit.IOGPUFamily (130.13)",
+      "com.apple.AGXG16G (351.2)",
+      "com.apple.AGXFirmwareKextRTBuddy64 (351.2)",
+      "com.apple.AGXFirmwareKextG16GRTBuddy (1)"
+    ],
+    "free_bytes": 2775695360,
+    "gpu": [
+      "Chipset Model: Apple M4",
+      "Total Number of Cores: 10",
+      "Metal Support: Metal 4"
+    ],
+    "inactive_bytes": 4431036416,
+    "kernel": "25.5.0",
+    "logical_cpus": 10,
+    "model": "Mac16,10",
+    "os": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80",
+    "physical_bytes": 17179869184,
+    "power_modes": [
+      "lowpowermode         0"
+    ],
+    "python": "3.15.3 (main, Dec  8 2026, 12:07:03) [Clang 21.0.0 (clang-2100.4.1.1)]",
+    "sdk": "26.5",
+    "soc": "Apple M4",
+    "speculative_bytes": 808419328,
+    "swap": "total = 1024.00M  used = 161.62M  free = 862.38M  (encrypted)",
+    "system_power": [
+      "Now drawing from 'AC Power'"
+    ],
+    "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "utc": "2026-12-20T21:45:10+00:00"
+  },
+  "plan_sha256": "f08f10eedb2655f3be34cabe36fd9342bbb6437992ae6d45290b1629214969d4",
+  "runs": {
+    "tuning-deep-240201": {
+      "complete": true,
+      "inference": true,
+      "sha256": "2eb75fc998a36112d78ee3d3e9851dad0a6fd9f86276a971d6f0ca9319bd15a9"
+    },
+    "tuning-deep-240202": {
+      "complete": true,
+      "inference": true,
+      "sha256": "a7590d4ea9de08c793e062ac591089cec5c2060fb0c05fe62ad8ccd1581d55f9"
+    },
+    "tuning-deep-240203": {
+      "complete": true,
+      "inference": true,
+      "sha256": "47abfb3cde417655cb5aa6ffba93de9030e4a99823f12ef195b055ac4bf10fff"
+    },
+    "tuning-prior-240201": {
+      "complete": true,
+      "inference": true,
+      "sha256": "dece1c00b13bc91997760391ead67f5530ab90dc07f1c8453b2dcd1a145aadf6"
+    },
+    "tuning-prior-240202": {
+      "complete": false,
+      "inference": null,
+      "sha256": "72fe342189857ea6cacabc0379a7821b93ad3ac23d00fbb9f7ccbd6c0b3de35a"
+    },
+    "tuning-prior-240203": {
+      "complete": true,
+      "inference": true,
+      "sha256": "821f229af842c08fe431fa3dd1d6cac1111a1ecc8c5d41f6bcda57f4d06cba39"
+    },
+    "tuning-three-240201": {
+      "complete": true,
+      "inference": true,
+      "sha256": "c13ba3d002a0aaf6c6dee6c01dedfe521549db30c9f0d88e296725f640bdf3cd"
+    },
+    "tuning-three-240202": {
+      "complete": true,
+      "inference": true,
+      "sha256": "45cf2fd2b6a783ca70f1b35cc8be62a85e5f38b596159fda7b7a8e9b6f175d05"
+    },
+    "tuning-three-240203": {
+      "complete": true,
+      "inference": true,
+      "sha256": "0d0cb5b4e91dacaf541b9c1619b97efe95676f19a34094e46b13a743427056d7"
+    },
+    "tuning-two_large-240201": {
+      "complete": true,
+      "inference": true,
+      "sha256": "28ae3fab9f5f63bbae7994d9fa359c73ff84fc74f9b789d0ee4f54d778d58a7e"
+    },
+    "tuning-two_large-240202": {
+      "complete": true,
+      "inference": true,
+      "sha256": "dc61e12321e033038c5d28cc64eabd2056468cd0e49f412f5a6469a5f878642f"
+    },
+    "tuning-two_large-240203": {
+      "complete": true,
+      "inference": true,
+      "sha256": "3734001c890e47660a12cd10a7332d6306b1c080c79353c0283dee2638f291df"
+    }
+  }
+}

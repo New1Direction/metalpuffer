@@ -1,0 +1,9 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'puffer_breakout': arch=mingru(L=4,H=32) | obs=118 (mlp) | action=discrete(3) | agents/env=1 | obs_rms=off | symlog=off
+[metalpuffer] CPU+SME2 share: 6 CPU threads co-train part of each MinGRU minibatch (auto-balanced, 1-lag + 0-lag UMA)
+[    1/   16] steps=  131072 | sps=  8916463 (r=4.16 g=0.00 t=8.97 s=1.56 ms) | ret=  0.000 len=  0.0 | pg= 0.0726 vf= 0.0065 ent=1.097 kl=0.0012 cf=0.000 gn=0.30 lr=1.0e-01 | perf=0.000 | frames=0.000
+[metalpuffer] Rollout autotune: JIT megakernel 3.710 ms vs single-encoder 2.980 ms -> single-encoder
+[   16/   16] steps= 2097152 | sps=  8547047 (r=3.03 g=0.00 t=8.35 s=2.36 ms) | ret=  1.092 len=193.4 | pg=-0.0120 vf= 0.0249 ent=1.065 kl=0.0000 cf=0.000 gn=0.05 lr=9.6e-04 | perf=0.001 | frames=579.818
+[metalpuffer] Wrote structured JSONL metrics to $RUN/train.jsonl
+
+[metalpuffer] Finished puffer_breakout (gpu-fp16): steps=2097152 | time=0.25s | Total SPS=8547047 | Trained SPS=8547047 | final_ep_return=1.092 (peak=2.176) | ep_len=193.4 | approx_kl=0.00000 | NaNs=NO | perf=0.001 | frames=579.818
