@@ -5,6 +5,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -81,10 +82,15 @@ def replay(backend, plugin, output, obs):
     source_check(backend)
     plan = read(PLAN)
     binary = BUILD / ("audit_" + backend)
+    if backend == "metal" and plugin != STOCK:
+        require(plugin == BUILD / "reference_breakout.metal", "unknown plugin")
+        binary = BUILD / "audit_reference"
+        os.environ["H2H_LIBM"] = str(BUILD / "libm.bin")
     inputs = read(INPUTS)
     result = {"protocol": sha(PLAN), "tapes": sha(INPUTS), "backend": backend,
               "binary": sha(binary), "reference": sha(XP / "build/breakout_ref_fma.o"),
               "plugin": sha(plugin) if backend == "metal" else None, "obs": obs, "runs": {}}
+    result["jit_inliner"] = bool(os.environ.get("H2H_CHECK_INLINE"))
     require(not output.exists(), f"will not overwrite {output}")
     for name, spec, kind in cases(plan):
         data = gzip.decompress(tape_path(name).read_bytes())

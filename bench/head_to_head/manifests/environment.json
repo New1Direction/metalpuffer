@@ -1,0 +1,142 @@
+{
+  "actions": [
+    "NOOP",
+    "LEFT",
+    "RIGHT"
+  ],
+  "authority": "ocean/breakout/breakout.cu",
+  "auto_reset": "continue remaining frames",
+  "bricks": {
+    "board_points": 432,
+    "reset": "paddle contact with score == 432",
+    "row_points": [
+      7,
+      7,
+      4,
+      4,
+      1,
+      1
+    ],
+    "top": 50
+  },
+  "collisions": {
+    "order": [
+      "bricks by row then column",
+      "walls",
+      "paddle"
+    ],
+    "rule": "positive overlap, earliest time, greatest overlap, first tie",
+    "time": "(0,1]"
+  },
+  "difficulty": {
+    "ceiling_paddle_width": 31,
+    "curriculum": false,
+    "hits_per_increment": 4,
+    "increment": 64,
+    "rows_force_max": [
+      0,
+      1,
+      2
+    ]
+  },
+  "evaluation_cap_decisions": 36000,
+  "ini": {
+    "ball_height": 32,
+    "ball_width": 32,
+    "brick_cols": 18,
+    "brick_height": 12,
+    "brick_rows": 6,
+    "brick_width": 32,
+    "continuous": 0,
+    "dr": 0,
+    "frameskip": 3,
+    "height": 330,
+    "initial_ball_speed": 256,
+    "max_ball_speed": 448,
+    "num_agents": 1,
+    "num_bots": 0,
+    "paddle_height": 8,
+    "paddle_speed": 620,
+    "paddle_width": 62,
+    "width": 576
+  },
+  "initial": {
+    "ball": [
+      272,
+      135
+    ],
+    "balls_fired": 0,
+    "destroyed": 0,
+    "hits": 0,
+    "lives_counter": 5,
+    "paddle_x": 257,
+    "score": 0,
+    "tick": 0,
+    "velocity": [
+      0,
+      0
+    ]
+  },
+  "launch_ignores_movement": true,
+  "lose_ball": "ball_y >= 320",
+  "normalized_perf": "score / 864",
+  "observation_dim": 118,
+  "observations": [
+    "paddle_x / 576",
+    "paddle_y / 330",
+    "ball_x / 576",
+    "ball_y / 330",
+    "ball_vx / 512",
+    "ball_vy / 512",
+    "balls_fired / 5",
+    "score / 864",
+    "0",
+    "0",
+    "row-major destroyed[0..107]"
+  ],
+  "paddle_x_range": [
+    0,
+    "576-paddle_width"
+  ],
+  "paddle_y": 312,
+  "precision": {
+    "metal": "safe, precise",
+    "metal_destinations": [
+      "fp16",
+      "fp32"
+    ],
+    "obs": "bf16 RNE",
+    "reference": "C11 -O2 -ffp-contract=fast host libm",
+    "state": "binary32"
+  },
+  "raw_score": "Log.score delta at terminal",
+  "reward": "brick points summed over three frames",
+  "rng": {
+    "algorithm": "xorshift32",
+    "fallback": "0xa341316c",
+    "launch_angle": "pi / 3.25",
+    "reset_reseeds": false,
+    "shifts": [
+      13,
+      17,
+      5
+    ],
+    "training_seed": "lane + 1"
+  },
+  "sha256": {
+    "breakout.cu": "d8b4a3cf307f9b467158b9cacd434c8d02297f0fb2b1b48bc71fbfcf05ce85df",
+    "breakout.ini": "ba73db9127cbe9222e7dffec14399cd132065e9cf4a858e58ac553c62d847f17",
+    "corrections": "d578cdc84420df1ea0583b5f77db32ea49dd849af22fc6cc0b66c8293d9fa67b",
+    "default.ini": "7f493977f49f2537a59c18c2a283f062e5d6063d9e130c2d15f6be075cda1084",
+    "evaluator": "07227ac5d15b5503042bf2b6f8e37071722666130145eeabf0a36404422dfb82",
+    "reference": "8b6f4dcfec94ce452422d9fb08aea04da4a97d7c47bb48c169be0ad6f98fb417",
+    "reference_metal": "9a50101116e0176ccb5d64fb2f387b98546c251718b0d84ec09e8bb79d1b5ae1",
+    "stock_metal": "e783a0c4a0560608219b86375ac4a0d58a3a02a1b4f1c9ae3ab01ade4325f74c"
+  },
+  "simulation_hz": 60,
+  "source": "64e45702080a4fd60873ba0fbd0de6f08a16520b",
+  "termination": "num_balls < 0 or score == 864",
+  "training_truncation": null,
+  "truncated_score": "current score",
+  "unit": "one single-agent transition = one decision = three internal frames"
+}
