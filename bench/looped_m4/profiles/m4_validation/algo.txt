@@ -1,0 +1,36 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+
+=== v2 ALGORITHM CHECKS ===
+  algo_gae_clamp         PASS  raw err 7.37e-06, clamped err 1.04e-06, clamp moved adv by 22.17, rewards untouched
+  algo_vf_clip           PASS  range 4.98: -32.932 -27.733 0.000 | range of the policy clip: -32.932 0.000 0.000
+  algo_flags_refused     PASS  The v2 learning options (--clamp-rewards, --vf-clip-coef, --init, --gae-recompute, --opt, --lr-schedule, --no-adv-norm) apply to PPO training only, not to behaviour cloning (--bc).
+  algo_flash_v2_k120     PASS  K=120 R=2 gae_recompute+vf_clip+raw_adv GPU+CPU: val=0.00e+00 grad_rel=3.15e-04 met=2.38e-07
+  algo_init_orthogonal   PASS  worst Gram error 3.15e-08, biases as documented, padding zero
+  algo_init_uniform      PASS  inside bounds yes, variance/expected: encoder 1.034, blocks within 0.021, biases zero, padding zero
+  algo_gae_minibatch     PASS  err permuted 3.32e-06, contiguous 3.14e-06, clamped 9.37e-07 (-1: last step not exact)
+  algo_cosine_lr         PASS  cosine worst error 9.91e-10 (start, middle, last, with a floor); linear unchanged
+  algo_muon_all          PASS  6 matrices; error: Muon 3.67e-08, AdamW 9.71e-08, vs the AdamW kernel 1.19e-07, fp16 mirror 4.8e-04 rel; padding kept
+  algo_muon_trunk        PASS  5 matrices; error: Muon 3.67e-08, AdamW 9.71e-08, vs the AdamW kernel 1.19e-07, fp16 mirror 4.8e-04 rel; padding kept
+  algo_muon_h64_h96      PASS  H=64,96 looped R=2 MLP; error: Muon 5.61e-08, AdamW 5.43e-08, fp16 mirror 4.9e-04 rel
+  algo_muon_nonfinite    PASS  metrics gradient norm after a NaN gradient: nan
+  fused_rollout          PASS  output: 0 differ (worst 0.00e+00, largest value 0.58); state: 0 differ (worst 0.00e+00); layer kernels skipped
+  fused_rollout_sample   PASS  differ: act 0, lp 0, val 0, boot 0, rng 0, state 0
+  fused_flags            PASS  modes ok, shapes ok; says: --fused-rollout applies to PPO training on the GPU only, not to the CPU backend.
+  fused_train_fwd        PASS  T 8, 16, 32, 64: 0 of 3125760 values differ (worst 0.00e+00, largest value 3.71); fused kernel ran
+  fused_train_bwd        PASS  gate gradients, one layer: 28 of 426240 differ, 0 by more than one half-float step; four layers: worst gradient difference 4.91e-04 of the tensor's largest value (gradient handed to the encoder at 32 steps); fused kernel ran
+  fused_gather           PASS  T 8, 16, 32, 64: 0 of 3125760 outputs differ, 0 of 532800 gathered observations differ; fused kernel ran
+  fused_fast_scan        PASS  T 8..64: fwd rel 4.79e-04, bwd worst 2.22e-03 (layer 0 biases at T=16); fast kernels ran
+  fused_heads_loss       PASS  T 8..64: val err 5.37e-05, metrics 1.19e-07, grad rel 1.16e-03 (layer 2 biases); head tensors bypassed
+  cpu_mingru_parity      PASS  T 8..64: 100% CPU grad 9.53e-04 met 2.14e-06 | GPU+CPU split grad 7.51e-04 (b_blk0) met 1.21e-06
+  flash_rollout_spec     PASS  differ (unmasked+masked): act 0, lp 0, val 0, rng 0, boot err 5.96e-08
+  pso_binary_archive     PASS  cache hit YES (187 PSOs, 10.9 ms CPU init)
+  native_bf16            PASS  grad rel vs f16 9.70e-03 (layer 2 biases), met 1.57e-05; 1e5 range: bf16 finite, f16 overflowed
+  live_render_offscreen  PASS  5 GPU envs x {64x64 (4096 envs), 1x1} private->BGRA8: min 3 color bins, alpha=255
+  jit_megakernel         PASS  4 JIT megakernels x 2 rollouts: act=0 rng=0 st=0 mask=0 | err val=1.21e-04 lp=8.34e-07 boot=4.60e-05 h=2.44e-04 obs=0.00e+00
+  hl_gauss_critic        PASS  erf=2.73e-07 q_sum=0.00e+00 | V0=0.00e+00 peak=0.00e+00 jit=3.68e-05 fwd=1.40e-04 | FD64 grad=7.59e-04 met=9.28e-08 | CPU+GPU=2.02e-04/1.06e-04
+  flash_reduce_norm      PASS  P=7206 S=37+CPU (29 TGs): g=0.00e+00 norm_rel=2.11e-10 w=0.00e+00 met=0.00e+00
+  flash_mingru_fwd_gae   PASS  T=8..64 (scalar+HL): val=0.00e+00 adv=1.91e-06 ret=1.91e-06 | cpu_add+norm: g=0.00e+00 norm_rel=6.89e-10 met=0.00e+00
+  tensor_cnn_flash_ent   PASS  cnn: fwd=9.5e-04 pre=7.3e-04 dx=9.0e-04 dw=3.6e-07 db=1.1e-07 | ent: sa=0.0e+00/0.0e+00 mha=0.0e+00/0.0e+00 res_diff=0
+  vtrace_and_rmsnorm     PASS  vt: on=7.6e-06 shift=0.41 ref=4.5e-06 ppo=0 | rms: jit=0/4.5e-04 fwd=2.1e-03 cpu=3.8e-03 fd64=4.1e-03
+  round4_flash_zero_gath PASS  zg grad=8.44e-07 met=1.19e-07 | 8T sme2+neon norm=4.01e-05/4.77e-07 | trans_diff=0 | zc_act=0/0.0e+00
+=== v2 ALGORITHM CHECKS (32/32): PASS ===

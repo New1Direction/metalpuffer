@@ -1,0 +1,91 @@
+{
+  "row": "fresh_main",
+  "n": 12,
+  "reached_700_count": 12,
+  "median_sps": 11446237.399999999,
+  "median_warm_sps": 11448412.661566421,
+  "max_peak_sps": 11943709.9,
+  "median_steps_700": 49938432.0,
+  "median_t700_s": 4.3519,
+  "mean_t700_s": 4.3974,
+  "p90_t700_s": 4.56242,
+  "best_t700_s": 4.2202,
+  "hit_median_s": 4.3519,
+  "median_warm_t700_s": 4.3384,
+  "median_cold_wall_s": 4.8618500000000004,
+  "median_engine_s": 4.79805,
+  "median_warmup_s": 0.0123,
+  "mean_train_return": 819.6350908333334,
+  "mean_eval_score": 819.2678221666666,
+  "rollout_ms": 3.9209820574162677,
+  "gae_ms": 0.0,
+  "train_ms": 7.517100478468899,
+  "sync_ms": 0.025648325358851677,
+  "peak_rss_mb": 172.55
+}
+{
+  "row": "fresh_mingru_m4",
+  "n": 12,
+  "reached_700_count": 12,
+  "median_sps": 10991379.8,
+  "median_warm_sps": 10995775.60171147,
+  "max_peak_sps": 11424351.8,
+  "median_steps_700": 44761088.0,
+  "median_t700_s": 4.0723,
+  "mean_t700_s": 4.087658333333333,
+  "p90_t700_s": 4.21245,
+  "best_t700_s": 3.9766,
+  "hit_median_s": 4.0723,
+  "median_warm_t700_s": 4.0584,
+  "median_cold_wall_s": 5.05775,
+  "median_engine_s": 4.99655,
+  "median_warmup_s": 0.0139,
+  "mean_train_return": 849.9764,
+  "mean_eval_score": 851.4735515000001,
+  "rollout_ms": 3.099566985645933,
+  "gae_ms": 0.0,
+  "train_ms": 8.840596889952153,
+  "sync_ms": 0.026078947368421056,
+  "peak_rss_mb": 176.05
+}
+{
+  "eval_score": {
+    "mean_diff": 32.20572933333333,
+    "bootstrap_ci": [
+      17.154468529095652,
+      51.3963575880076
+    ],
+    "signflip_p": 0.00244140625,
+    "paired_t_ci": [
+      12.35552825417657,
+      52.05593041249009
+    ]
+  },
+  "learning_kept": true,
+  "learning_reason": "the option scores higher (mean difference +32.2, p = 0.00244)",
+  "margin": -16.385356443333333,
+  "noninferior": true,
+  "train_700_s": {
+    "mean_diff": -0.30974166666666664,
+    "bootstrap_ci": [
+      -0.3981813846032131,
+      -0.20133147920061686
+    ],
+    "signflip_p": 0.00048828125,
+    "paired_t_ci": [
+      -0.4255645289238925,
+      -0.19391880440944076
+    ]
+  },
+  "median_s": 4.0723,
+  "median_ci": [
+    4.02195,
+    4.15705
+  ],
+  "median_diff": -0.2795999999999994,
+  "median_diff_ci": [
+    -0.46685,
+    -0.18205000000000027
+  ]
+}
+TARGET MISSED

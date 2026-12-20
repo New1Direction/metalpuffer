@@ -1,0 +1,8 @@
+test_zero_metalpuffer_weights_play_exactly_like_the_uniform_policy (__main__.EvaluatorTest.test_zero_metalpuffer_weights_play_exactly_like_the_uniform_policy) ... ok
+test_a_metalpuffer_policy_gives_each_env_the_same_logits_in_any_batch (__main__.EvaluatorTest.test_a_metalpuffer_policy_gives_each_env_the_same_logits_in_any_batch) ... ok
+test_a_metalpuffer_policy_with_an_infinite_weight_is_unscorable (__main__.EvaluatorTest.test_a_metalpuffer_policy_with_an_infinite_weight_is_unscorable) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.325s
+
+OK

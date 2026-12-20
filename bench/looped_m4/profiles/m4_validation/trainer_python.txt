@@ -1,0 +1,17 @@
+test_deferred_work_is_opt_in_for_self_play (bench.test_cpu_share.CpuShareModeTests.test_deferred_work_is_opt_in_for_self_play) ... ok
+test_gpu_only_overrides_lag (bench.test_cpu_share.CpuShareModeTests.test_gpu_only_overrides_lag) ... ok
+test_default_share_trains_a_32_sample_minibatch (bench.test_cpu_share.CpuShareSmallMinibatchTests.test_default_share_trains_a_32_sample_minibatch) ... ok
+test_fixed_share_trains_minibatches_too_small_for_a_gpu_tile (bench.test_cpu_share.CpuShareSmallMinibatchTests.test_fixed_share_trains_minibatches_too_small_for_a_gpu_tile) ... ok
+test_profile_is_silent_unless_enabled (bench.test_instrumentation.KernelProfileTests.test_profile_is_silent_unless_enabled) ... ok
+test_self_play_profile_times_the_opponent_separately (bench.test_instrumentation.KernelProfileTests.test_self_play_profile_times_the_opponent_separately) ... ok
+test_single_agent_profile_times_each_hot_kernel (bench.test_instrumentation.KernelProfileTests.test_single_agent_profile_times_each_hot_kernel) ... ok
+test_final_line_reports_trained_sps_next_to_total_sps (bench.test_instrumentation.TrainedSpsTests.test_final_line_reports_trained_sps_next_to_total_sps) ... ok
+test_self_play_trained_sps_is_half_of_sps (bench.test_instrumentation.TrainedSpsTests.test_self_play_trained_sps_is_half_of_sps) ... ok
+test_single_agent_trained_sps_equals_sps_in_every_log_record (bench.test_instrumentation.TrainedSpsTests.test_single_agent_trained_sps_equals_sps_in_every_log_record) ... ok
+test_self_play_hides_cpu_sync_behind_gpu_work (bench.test_selfplay_pipeline.SelfPlayPipelineTests.test_self_play_hides_cpu_sync_behind_gpu_work) ... ok
+test_self_play_league_still_rates_and_grows (bench.test_selfplay_pipeline.SelfPlayPipelineTests.test_self_play_league_still_rates_and_grows) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 2.915s
+
+OK

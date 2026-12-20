@@ -1,0 +1,7 @@
+python3 tests/test_admiral_parity.py
+.......
+----------------------------------------------------------------------
+Ran 7 tests in 5.213s
+
+OK
+clang++ -O2 -std=c++20 -fobjc-arc -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -I../../src -Ireference -Iparity -Ieval parity/squared_parity.mm build/squared_ref.o -framework Metal -framework Foundation -o build/squared_parity

@@ -3,11 +3,37 @@
 **Four-minibatch MinGRU reached 700 in a median 3.99685 seconds on the development seeds.**
 All 12 seeds reached 700. The final policies averaged **846.59** over 12,288 CPU reference episodes.
 Six of the 12 crossed in under four seconds. The estimated 95% interval for the median spans **3.833–4.115 s**.
-Those seeds informed tuning, so the sub-four-second target remains unconfirmed.
+Those seeds informed tuning. On fresh seeds, this configuration averaged 851.47 CPU points and took a median 4.0723 seconds.
 
 The fastest MLP in the 12-seed comparison processed 17.93 million steps per second and reached 700 in only four of 12 runs.
 At two passes, seven runs reached 700. No tested MLP met the reliability or quality requirement.
 The engine defaults are unchanged.
+
+## First fresh trial, four-layer MinGRU
+
+After selection, [seeds 501–512](specs/holdout.json) tested the original four-minibatch candidate
+against untouched main. It reached 700 sooner than main on all 12 pairs. Only **one** candidate run
+beat four seconds, so the earlier sub-four-second result did not hold up.
+
+| Configuration | Median SPS | Steps to 700 | Median T700 | P90 T700 | Eval score | Seeds passed | Speedup |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| [Main 020f617, 2 minibatches](results/fresh_main.json) | 11.45M | 49.94M | 4.352 s | 4.562 s | 819.3 | 12/12 | 1.00× |
+| [Branch 4439462, 4 minibatches](results/fresh_mingru_m4.json) | 10.99M | 44.76M | 4.072 s | 4.212 s | 851.5 | 12/12 | 1.07× |
+
+The candidate median was **4.0723 s** (95% interval 4.022–4.157). The paired difference of
+medians was −0.280 s [−0.467, −0.182]. The mean time difference was −0.310 s [−0.398, −0.201],
+sign-flip p = 0.00049. CPU score rose by 32.21 points [17.15, 51.40], p = 0.00244, meeting
+both quality tests against a −16.39 point margin. The [full result](profiles/m4_validation/verdict.txt)
+includes paired t intervals. Cold wall time to complete all 54.92M steps and save the checkpoint
+was 5.058 s for the candidate versus 4.862 s for main. Both ran 12,288 evaluation episodes.
+
+This and the later experiments used a [10-core M4 GPU](profiles/m4_validation/machine_gpu.txt),
+16 GB of unified memory and macOS 26.5.1 with Low Power Mode off. The
+[before](profiles/m4_validation/machine_before.txt) and [after](profiles/m4_validation/machine_after.txt)
+readings showed 247 MB of allocated swap with unchanged swap-in and swap-out counts, normal memory
+pressure and no thermal warning. The [v2 speed study](../v2/PLAN.md) treats swap-allocated
+measurements as exploratory. These results describe the running Mac and do not claim a fresh-boot
+measurement.
 
 ## Development comparison
 
@@ -74,11 +100,11 @@ The 3.50 s stretch goal and 13M sustained SPS goal remain unmet for a reliable l
 
 ## Timing and resources
 
-The 237 M4 training logs contain 101,232 iterations across 49 configurations. Of these runs,
+The 237 original development logs contain 101,232 iterations across 49 configurations. Of these runs,
 195 had final checkpoints scored over 1,024 reference episodes each (199,680 episodes total).
 The 42 Stage 4A screening runs used training metrics only. No recorded run reported sleep
 or a thermal warning. The host identified itself as an Apple M4 with four performance cores, six
-efficiency cores and 16 GB of unified memory. The device logs do not independently count GPU cores.
+efficiency cores and 16 GB of unified memory. A later hardware check confirmed 10 GPU cores.
 
 T700 uses the first logged `ep_return >= 700` and that iteration's `elapsed_s`, including iteration 1.
 Each main comparison ran all 419 iterations of 4,096 environments × 32 steps (54,919,168 steps).
@@ -197,7 +223,7 @@ GAE recomputation, learning rates, momentum and cosine budgets of 39.85M–70.25
 Coverage was sparse. Width 96, alternate gate initializations, entropy, GAE lambda, clipping,
 other schedule shapes and other optimizers have no matched evidence in these runs.
 
-## Correctness and remaining checks
+## Correctness and regression checks
 
 The [original 51824f3 test log](profiles/prior_correctness.txt) records the earlier gradient,
 algorithm and default checkpoint identity checks. That run used a larger minibatch in place of
@@ -214,11 +240,46 @@ off. Both small and large GPU fixtures remain in [the test suite](../../src/test
 [Host checks](profiles/cpu_parity.txt) cover depths 1, 2 and 4, shared-weight and gate gradients,
 loss metrics, MPW v5 and v6 export, scalar inference and batched inference. The largest export
 error was 8.98 × 10⁻⁷. The reference evaluator reported zero mismatches across 16,128 logits.
-The engine builds with the new profiler in `4439462`. Metal was unavailable in the continuation
-session, so the restored GPU cases, on-device profiler, Admiral and Squared GPU parity, FlashPPO
-A/B/C comparisons and fresh training runs are still pending. The Admiral GPU tests reported
-`no Metal device`. The saved CPU evaluation summaries cannot be rescored independently because
-the earlier development checkpoints were pruned.
+The original development checkpoints were pruned, so the earlier evaluation scores can only
+be checked against their saved summaries. The fresh trial retains checkpoints and MPW files.
+
+[On-device gradient tests](profiles/m4_validation/grad.txt) passed all 28 checks and the
+additional FlashPPO and rollout cases. At depth 4 and N=128 the all-CPU comparison against the
+GPU reference had a maximum absolute error of 0.000787. The split CPU/GPU case reached 0.000942.
+Both are below the original 0.003 limit. All [32 algorithm checks](profiles/m4_validation/algo.txt),
+[environment and physics checks](profiles/m4_validation/env.txt) and the
+[byte-for-byte default checkpoint check](profiles/m4_validation/identity.txt) passed. Metal
+access resolved the earlier Admiral device error. The [Admiral](profiles/m4_validation/admiral_metal.txt),
+[Squared](profiles/m4_validation/squared.txt), [trainer](profiles/m4_validation/trainer_python.txt)
+and [evaluator](profiles/m4_validation/eval_metal.txt) GPU tests passed.
+
+### Actual dispatch and regression checks
+
+The on-device profiler identified `flash_ppo_train_h64_k128_1tg_f16` at each MLP depth.
+All three used 120 padded inputs, 256 threads per threadgroup, SIMD width 32 and 20,992 bytes
+of static threadgroup memory. These 29-sample measurements used the new build, including
+automatic CPU sharing. Host time overlaps GPU time.
+
+| Profile | Host encode and submit | GPU command buffers | FlashPPO or MinGRU backward |
+|---|---:|---:|---:|
+| [MLP depth 1](profiles/m4_validation/main_d1.txt) | 0.203 ms | 7.268 ms | 3.333 ms |
+| [MLP depth 2](profiles/m4_validation/main_d2.txt) | 0.244 ms | 8.198 ms | 4.240 ms |
+| [MLP depth 4](profiles/m4_validation/main_d4.txt) | 0.213 ms | 11.423 ms | 6.238 ms |
+| [MinGRU, 2 minibatches](profiles/m4_validation/c12_mingru_base.txt) | 0.448 ms | 10.600 ms | 3.849 ms |
+| [MinGRU, 4 minibatches](profiles/m4_validation/c12_mingru_M4.txt) | 0.559 ms | 11.630 ms | 4.358 ms |
+
+The three [reference workloads](../RESULTS.md) each ran three interleaved repetitions per build
+using the [repository harness](../bench.sh). All [18 trials](profiles/m4_validation/abc.csv)
+finished on the first attempt without NaNs. Other GPU clients used 1.6–2.7% during these runs.
+Each median increased, although three observations provide limited precision. Workload B counts
+both players and trains on half the steps. Workload C uses built-in Breakout with 37 observations
+and differs from the time-to-700 task. See the [full table](profiles/m4_validation/abc.md).
+
+| Workload | Main SPS | Branch SPS | Change |
+|---|---:|---:|---:|
+| A · Squared | 66.95M | 69.10M | +3.2% |
+| B · Duel Arena | 71.84M | 72.24M | +0.6% |
+| C · Built-in Breakout | 50.23M | 51.62M | +2.8% |
 
 ## Reproduction
 

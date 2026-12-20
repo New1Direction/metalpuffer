@@ -1,0 +1,21 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'puffer_breakout': arch=mlp(L=1,H=64) | obs=118 (mlp) | action=discrete(3) | agents/env=1 | obs_rms=off | symlog=off
+[metalpuffer] CPU share: 9 CPU threads train part of each FlashPPO minibatch (auto-balanced)
+[profile] dispatch flash_ppo_train_h64_k128_1tg_f16 depth=1 obs_pad=120 threads=256 simd_width=32 static_tg_bytes=20992 max_threads=1024
+[    1/   32] steps=  131072 | sps=  9949734 (r=3.14 g=0.00 t=8.93 s=1.10 ms) | ret=  0.000 len=  0.0 | pg= 0.0968 vf= 0.0144 ent=1.097 kl=0.0019 cf=0.000 gn=0.66 lr=1.0e-01 | perf=0.000 | frames=0.000
+[   32/   32] steps= 4194304 | sps= 16938256 (r=1.76 g=0.00 t=4.65 s=0.09 ms) | ret=  5.244 len=394.8 | pg= 0.0019 vf= 0.0330 ent=0.897 kl=-0.0000 cf=0.000 gn=0.04 lr=2.4e-04 | perf=0.006 | frames=1184.227
+[profile] config: horizon=32 envs=4096 hidden=64 layers=1 epochs=1 minibatches=2 minibatch_samples=65536
+[profile] GPU time per iteration over 29 iterations (76 encoders/iter; samples at encoder boundaries, 1 GPU tick = 1.000 ns):
+[profile]   flash_ppo         3.333 ms/iter  47.1%
+[profile]   rollout_net       1.502 ms/iter  21.2%
+[profile]   gae_mb            1.062 ms/iter  15.0%
+[profile]   env_step          0.554 ms/iter   7.8%
+[profile]   muon              0.512 ms/iter   7.2%
+[profile]   flash_reduce      0.045 ms/iter   0.6%
+[profile]   rollout_boot      0.045 ms/iter   0.6%
+[profile]   rollout_copy      0.016 ms/iter   0.2%
+[profile]   grad_norm         0.012 ms/iter   0.2%
+[profile] host encode + submit 0.2031 ms/iter (overlaps GPU execution)
+[profile] sum    7.082 ms/iter | command buffers    7.268 ms/iter | coverage  97.4%
+
+[metalpuffer] Finished puffer_breakout (gpu-mlp-fp16): steps=4194304 | time=0.25s | Total SPS=16938256 | Trained SPS=16938256 | final_ep_return=5.244 (peak=5.244) | ep_len=394.8 | approx_kl=-0.00000 | NaNs=NO | perf=0.006 | frames=1184.227

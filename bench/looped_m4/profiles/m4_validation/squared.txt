@@ -1,0 +1,14 @@
+test_a_partial_threadgroup (__main__.ExactParity.test_a_partial_threadgroup) ... ok
+test_exhaustive_transitions_are_exact (__main__.ExactParity.test_exhaustive_transitions_are_exact) ... ok
+test_fp32_observations (__main__.ExactParity.test_fp32_observations) ... ok
+test_free_running_never_diverges (__main__.ExactParity.test_free_running_never_diverges) ... ok
+test_lockstep_is_exact_for_every_policy (__main__.ExactParity.test_lockstep_is_exact_for_every_policy) ... ok
+test_policies_reach_every_kind_of_terminal (__main__.ExactParity.test_policies_reach_every_kind_of_terminal) ... ok
+test_every_mutant_is_reported (__main__.MutantsAreCaught.test_every_mutant_is_reported) ... ok
+test_free_mode_reports_the_first_divergence_of_each_env (__main__.MutantsAreCaught.test_free_mode_reports_the_first_divergence_of_each_env) ... ok
+test_the_unmodified_plugin_passes_the_same_runs (__main__.MutantsAreCaught.test_the_unmodified_plugin_passes_the_same_runs) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 12.515s
+
+OK
