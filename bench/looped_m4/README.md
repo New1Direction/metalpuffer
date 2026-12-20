@@ -27,6 +27,10 @@ both quality tests against a −16.39 point margin. The [full result](profiles/m
 includes paired t intervals. Cold wall time to complete all 54.92M steps and save the checkpoint
 was 5.058 s for the candidate versus 4.862 s for main. Both ran 12,288 evaluation episodes.
 
+[All 12 seed pairs](profiles/pairs_501.svg) and their [plotted values](profiles/pairs_501.csv)
+are available. The evaluator retained all capped episodes, including 28 for main and 21 for the
+candidate, with the score at the standard 36,000-step cap.
+
 This and the later experiments used a [10-core M4 GPU](profiles/m4_validation/machine_gpu.txt),
 16 GB of unified memory and macOS 26.5.1 with Low Power Mode off. The
 [before](profiles/m4_validation/machine_before.txt) and [after](profiles/m4_validation/machine_after.txt)
@@ -35,7 +39,7 @@ pressure and no thermal warning. The [v2 speed study](../v2/PLAN.md) treats swap
 measurements as exploratory. These results describe the running Mac and do not claim a fresh-boot
 measurement.
 
-## Development comparison
+## Original development comparison
 
 Scores are means over all evaluated final policies. Speedup divides the contemporaneous two-minibatch
 baseline median by the row's median. A dash in the timing columns means the full cohort did not reach
@@ -73,7 +77,7 @@ an arm with 12 successes. All misses, including the depth-4 seed 307 stall, rema
 | Depth 2 | 7 | 5 | 51.64M | 3.783 s | 3.853 s | 3.888 s | 3.454 s |
 | Depth 4 | 6 | 6 | 50.99M | 5.090 s | 5.086 s | 5.385 s | 4.715 s |
 
-## How much evidence supports the result?
+## Uncertainty in the original development comparison
 
 Seeds 301–303 screened configurations. The larger comparison reused them within 301–312.
 The original run order used a reproducible independent shuffle per seed. The new holdout balances
@@ -96,7 +100,7 @@ Both comparisons meet the repository learning check and the prespecified 2% non-
 criterion on development data. Both timing intervals include zero. Four minibatches reduced the
 median steps to threshold by 9.95% versus the optimized two-minibatch run. Median throughput fell
 by 7.96%, and the slowest crossing took 4.584 s. Mean times were nearly identical.
-The 3.50 s stretch goal and 13M sustained SPS goal remain unmet for a reliable learner.
+None of these original configurations achieved both a 3.50 s median and 13M sustained SPS at 12/12 success.
 
 ## Timing and resources
 
@@ -217,11 +221,62 @@ records or CPU evaluations. They are separate from the 237 scheduled runs.
   gave a 3.874 s median on three seeds. The [12-seed result](results/c12_mingru_mlr080_mom92.json)
   was 4.009 s. The four-minibatch run retained the original Muon settings.
 
-The screens covered widths 32, 64 and 128, one, two and four blocks, depths 1, 2 and 4,
+The original screens covered widths 32, 64 and 128, one, two and four blocks, depths 1, 2 and 4,
 2,048 and 4,096 environments, horizons 16 and 32, one to three epochs, two to eight minibatches,
 GAE recomputation, learning rates, momentum and cosine budgets of 39.85M–70.25M steps.
-Coverage was sparse. Width 96, alternate gate initializations, entropy, GAE lambda, clipping,
-other schedule shapes and other optimizers have no matched evidence in these runs.
+
+## Why fewer recurrent layers helped
+
+The four-layer profile pointed to the cost of the learner. The [layer screen](specs/stage5a_layers.json)
+kept the 54,919,168-step budget, 4,096 environments, 32-step horizon, 32 hidden units and one
+epoch. All candidates started from scratch. With four minibatches, reducing the number of layers
+from four to two raised median throughput by 52% while steps to 700 stayed close to 46M. The
+one-layer policies required more frequent updates to learn reliably.
+
+| Three-seed screen | Median SPS | Median steps to 700 | Median T700 | Mean CPU score | Crossings |
+|---|---:|---:|---:|---:|---:|
+| [4 layers, 4 minibatches](results/s5a_gru_L4M4.json) | 11.36M | 46.01M | 4.048 s | 845.2 | 3/3 |
+| [3 layers, 4 minibatches](results/s5a_gru_L3M4.json) | 13.74M | 46.14M | 3.374 s | 847.3 | 3/3 |
+| [2 layers, 4 minibatches](results/s5a_gru_L2M4.json) | 17.23M | 46.01M | 2.666 s | 828.5 | 3/3 |
+| [1 layer, 4 minibatches](results/s5a_gru_L1M4.json) | 23.02M | — | — | 753.7 | 2/3 |
+| [1 layer, 8 minibatches](results/s5b_L1M8.json) | 17.35M | 47.32M | 2.716 s | 828.4 | 3/3 |
+| [1 layer, 4 minibatches, 2,048 environments](results/s5b_L1M4_B2048.json) | 18.84M | 42.60M | 2.373 s | 852.8 | 3/3 |
+
+In the [second screen](specs/stage5b_ppo.json), halving the environment count doubled the
+number of rollouts and optimizer updates for the same step budget. The policy could use new
+experience after 65,536 steps, and each update used 16,384 samples. Eight minibatches at the
+original environment count also gave 16,384 samples per update, with half as many rollouts.
+Only three seeds informed each of these comparisons.
+
+The same screen varied the entropy coefficient, GAE lambda, PPO clipping, cosine schedule
+length and linear decay. A two-layer AdamW run at a learning rate of 0.005 failed to reach 700
+on any seed and stalled on two. All [three outcomes](results/s5b_L2M4_adamw.json) are included.
+The development runs retain their full settings, so each finding applies to the combination tested.
+
+### Additional checks on the looped MLP
+
+The [gate and width screen](specs/stage5c_gates.json) tested one physical block and four
+minibatches unless marked. With two passes at width 64, the original gate was 1/√2. Each
+alternate value changed only the initialization in a temporary copy of `src/network.mm`.
+These rows carry `dirty=true`, the gate value, the modified source hash and the binary hash.
+The checkout and final candidate use the original initialization. The width-32 and width-96
+shapes used the general path because the optimized kernel requires width 64 for this input.
+
+| Width | Passes | Gate setting | Median SPS | Mean CPU score | Crossings |
+|---|---:|---|---:|---:|---:|
+| [32](results/s5c_mlp_H32_R2.json) | 2 | Default | 11.77M | 417.5 | 0/3 |
+| [96](results/s5c_mlp_H96_R1.json) | 1 | None | 6.69M | 673.2 | 2/3 |
+| [96](results/s5c_mlp_H96_R2.json) | 2 | Default | 4.22M | 738.1 | 1/3 |
+| [64](results/s5c_mlp_H64_R2.json) | 2 | Default | 13.94M | 663.4 | 0/3 |
+| [64](results/s5c_mlp_H64_R2_zero.json) | 2 | 0 | 13.94M | 615.9 | 1/3 |
+| [64](results/s5c_mlp_H64_R2_quarter.json) | 2 | 0.25 | 13.92M | 598.7 | 1/3 |
+| [64](results/s5c_mlp_H64_R2_unit.json) | 2 | 1 | 13.91M | 397.5 | 0/3 |
+| [64](results/s5c_mlp_H64_R2_M8.json) | 2 | Default, 8 minibatches | 11.09M | 754.5 | 2/3 |
+
+Automatic CPU sharing adapts to timing. Repeating the same training seed can produce different
+weights. For example, the default width-64 two-pass MLP crossed 700 on 2/3 seeds in
+[Stage 4B](results/s4b_d2_M4.json) and 0/3 here. Changing the initial gate provided no evidence
+of a reliable solution.
 
 ## Correctness and regression checks
 
