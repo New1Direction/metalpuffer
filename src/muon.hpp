@@ -23,17 +23,20 @@ struct MuonOpt {
     Tensor   mats_t, mask_t, scratch_t;
     uint32_t num_mats = 0;
 
-    // The table with each matrix's scratch regions assigned; `scratch_floats` gets their total size.
+    // The table with each matrix's 8x8-padded scratch regions assigned; `scratch_floats` gets their total size.
     static std::vector<MuonMat> with_scratch(const std::vector<MuonMat>& geometry, uint32_t* scratch_floats) {
         std::vector<MuonMat> mats;
         uint32_t next = 0u;
         for (const MuonMat& g : geometry) {
-            const uint32_t n = std::min(g.rows, g.cols);
+            const uint32_t n     = std::min(g.rows, g.cols);
+            const uint32_t mc    = std::max(g.rows, g.cols);
+            const uint32_t n_pad = (n + 7u) & ~7u;
+            const uint32_t m_pad = (mc + 7u) & ~7u;
             MuonMat m = g;
             m.x_off = next;
-            m.a_off = m.x_off + 2u * g.rows * g.cols;
-            m.m_off = m.a_off + n * n;
-            next    = m.m_off + n * n;
+            m.a_off = m.x_off + 2u * n_pad * m_pad;
+            m.m_off = m.a_off + n_pad * n_pad;
+            next    = m.m_off + n_pad * n_pad;
             mats.push_back(m);
         }
         *scratch_floats = next;

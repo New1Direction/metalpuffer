@@ -57,6 +57,7 @@ struct InitCase {
 // tests_muon.mm
 bool test_cosine_lr();
 bool test_muon_step(const MetalCtx& ctx, MuonScope scope);
+bool test_muon_h64_h128(const MetalCtx& ctx);
 bool test_muon_nonfinite(const MetalCtx& ctx);
 
 // tests_fused.mm

@@ -291,6 +291,67 @@ bool test_muon_step(const MetalCtx& ctx, MuonScope scope) {
     return report(name, ok, detail);
 }
 
+// Tensor-core simdgroup_float8x8 Muon Newton-Schulz on H=64 (SRAM-Gram [64, 68]) and H=96 (L2-tiled) looped MLPs
+// against the fp64 host Newton-Schulz + AdamW reference.
+bool test_muon_h64_h128(const MetalCtx& ctx) {
+    const uint32_t widths[2] = {64u, 96u};
+    double worst_muon = 0.0, worst_adamw = 0.0, worst_mirror = 0.0;
+    bool all_ok = true;
+    for (uint32_t H : widths) {
+        PufferNet net, plain;
+        net.init(ctx, 118u, H, 1u, ActionSpec::discrete(4u), 0u, 8u, 64u, 2026ULL + H, true, false, ConvSpec{}, false,
+                 0u, ARCH_MLP, false, EntitySpec{}, 2u, false);
+        plain.init(ctx, 118u, H, 1u, ActionSpec::discrete(4u), 0u, 8u, 64u, 2026ULL + H, true, false, ConvSpec{}, false,
+                   0u, ARCH_MLP, false, EntitySpec{}, 2u, false);
+        MuonOpt opt;
+        if (!opt.init(ctx, net, MuonScope::All)) return report("algo_muon_h64_h96", false, "no matrix table");
+        const size_t padded = net.padded_param_count();
+        const std::vector<MuonMat> mats(opt.mats_t.ptr<MuonMat>(), opt.mats_t.ptr<MuonMat>() + opt.num_mats);
+        const uint8_t* mask = opt.mask_t.u8_ptr();
+        const std::vector<float> start(floats(net.weights_arena), floats(net.weights_arena) + padded);
+        HostOpt host(start.data(), padded);
+        StepBuffers sb(ctx), sb_plain(ctx);
+        Pcg32 rng;
+        pcg32_seed(&rng, 20261220ULL + H, 47ULL);
+        const float scales[2] = {0.04f, 0.004f};
+        for (uint64_t step = 1; step <= 2u; ++step) {
+            std::vector<float> grads(padded);
+            for (float& g : grads) g = (pcg32_uniform(&rng) * 2.0f - 1.0f) * scales[step - 1u];
+            std::memcpy(floats(net.grads_arena), grads.data(), padded * sizeof(float));
+            std::memcpy(floats(plain.grads_arena), grads.data(), padded * sizeof(float));
+            muon_step(ctx, net, opt, sb, step);
+            plain_adamw_step(ctx, plain, sb_plain, step);
+            host.step(grads.data(), mats, mask);
+        }
+        const float* w = floats(net.weights_arena);
+        const auto* mirror = static_cast<const _Float16*>(net.weights_f16_arena.buf.contents);
+        std::vector<bool> in_matrix(padded, false);
+        for (const MuonMat& m : mats) {
+            for (uint32_t el = 0; el < m.rows * m.cols; ++el) {
+                const uint32_t idx = arena_index(m, el);
+                in_matrix[idx] = true;
+                worst_muon = std::max(worst_muon, std::fabs(static_cast<double>(w[idx]) - host.w[idx]));
+            }
+        }
+        for (size_t i = 0; i < padded; ++i) {
+            const double wi = w[i];
+            worst_mirror = std::max(worst_mirror,
+                                    std::fabs(static_cast<double>(mirror[i]) - wi) / std::max(1e-3, std::fabs(wi)));
+            if (mask[i] == 0u) {
+                worst_adamw = std::max(worst_adamw, std::fabs(wi - host.w[i]));
+            } else if (!in_matrix[i]) {
+                all_ok = all_ok && w[i] == start[i];
+            }
+        }
+        all_ok = all_ok && std::isfinite(sb.metrics.ptr<PpoMetricsBuf>()->grad_norm);
+    }
+    char detail[180];
+    std::snprintf(detail, sizeof(detail), "H=64,96 looped R=2 MLP; error: Muon %.2e, AdamW %.2e, fp16 mirror %.1e rel",
+                  worst_muon, worst_adamw, worst_mirror);
+    return report("algo_muon_h64_h96",
+                  all_ok && worst_muon < 2e-6 && worst_adamw < 1e-6 && worst_mirror < 1e-3, detail);
+}
+
 // A NaN in the gradient reaches the metrics' gradient norm, which is what the trainer stops on.
 bool test_muon_nonfinite(const MetalCtx& ctx) {
     InitCase c(ctx);

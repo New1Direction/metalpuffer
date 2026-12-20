@@ -55,12 +55,13 @@ static inline void muon_matrix_body(
     const float           weight_decay,
     const float           max_grad_norm,
     const bool            zero_grads,
-    threadgroup float*    sS,
-    threadgroup float*    sGram,
+    threadgroup float*    sBuf,
     uint                  sgid,
     uint                  lid
 ) {
     const uint tg = 256u;
+    threadgroup float* sS    = sBuf;
+    threadgroup float* sGram = sBuf + 4224u;
     threadgroup float* sdata = sGram;  // Aliased onto sGram (1,152 floats >= 256 floats -> 0 B extra SRAM!)
 
     float grad_norm;
@@ -221,6 +222,314 @@ static inline void muon_matrix_body(
         }
         return;
     }
+
+    // Tensor-core simdgroup_float8x8 Newton-Schulz fast path for H=64..128 (and m <= 512):
+    // - n <= 64 keeps Gram & Poly [64, 68] in Threadgroup SRAM (0 B extra SRAM: aliases sBuf[0..4351]) with 2x4
+    //   register-blocked MMA on L2-resident x0/x1.
+    // - 64 < n <= 128 tiles [n_pad, n_pad] in 64x64 quadrants on L2-resident x0/x1/gram/poly using 2x4 MMA.
+    if (n <= 128u && m <= 512u) {
+        const uint n_pad = (n + 7u) & ~7u;
+        const uint m_pad = (m + 7u) & ~7u;
+        const uint pad_total = n_pad * m_pad;
+        device float* x0 = scratch + mt.x_off;
+        device float* x1 = x0 + pad_total;
+
+        float sum = 0.0f;
+        for (uint idx_p = lid; idx_p < pad_total; idx_p += tg) {
+            uint si = idx_p / m_pad, sk = idx_p % m_pad;
+            if (si < n && sk < m) {
+                uint row = wide ? si : sk;
+                uint col = wide ? sk : si;
+                uint idx = (row < mt.seg_rows[0]) ? mt.seg_off[0] + row * mt.stride + col
+                                                  : mt.seg_off[1] + (row - mt.seg_rows[0]) * mt.stride + col;
+                float g = grads[idx] * clip;
+                if (zero_grads) grads[idx] = 0.0f;
+                float mom = mom_coef * momentum[idx] + g;
+                momentum[idx] = mom;
+                float u = g + mom_coef * mom;
+                x0[idx_p] = u;
+                sum += u * u;
+            } else {
+                x0[idx_p] = 0.0f;
+            }
+        }
+        if (zero_grads && C < mt.stride) {
+            const uint pad_cols = mt.stride - C;
+            const uint pad_tot  = R * pad_cols;
+            for (uint p_e = lid; p_e < pad_tot; p_e += tg) {
+                uint row = p_e / pad_cols, col = C + (p_e % pad_cols);
+                uint idx = (row < mt.seg_rows[0]) ? mt.seg_off[0] + row * mt.stride + col
+                                                  : mt.seg_off[1] + (row - mt.seg_rows[0]) * mt.stride + col;
+                grads[idx] = 0.0f;
+            }
+        }
+        sdata[lid] = sum;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint s = tg >> 1u; s > 0u; s >>= 1u) {
+            if (lid < s) sdata[lid] += sdata[lid + s];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        const float inv_norm = 1.0f / max(sqrt(sdata[0]), 1e-7f);
+        for (uint idx_p = lid; idx_p < pad_total; idx_p += tg) {
+            x0[idx_p] *= inv_norm;
+        }
+        threadgroup_barrier(mem_flags::mem_device);
+
+        if (n <= 64u) {
+            threadgroup float* sGram64 = sBuf;  // [64, 68] = 4,352 floats <= 5,376 floats
+            const uint nt   = n_pad >> 3;
+            const uint sg_r = (sgid >> 1) * 16u;
+            const uint sg_c = (sgid & 1u) * 32u;
+
+            for (uint s = 0u; s < 5u; ++s) {
+                device float* src = ((s & 1u) != 0u) ? x1 : x0;
+                device float* dst = ((s & 1u) != 0u) ? x0 : x1;
+                const float a = kMuonNs[3u * s], b = kMuonNs[3u * s + 1u], c = kMuonNs[3u * s + 2u];
+
+                // 1. Gram [n_pad, n_pad] = src [n_pad, m_pad] @ src^T [m_pad, n_pad] (2x4 blocked MMA into SRAM)
+                simdgroup_float8x8 g_acc[2][4];
+                for (uint r = 0u; r < 2u; ++r)
+                    for (uint cl = 0u; cl < 4u; ++cl)
+                        g_acc[r][cl] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+
+                for (uint kk = 0u; kk < m_pad; kk += 8u) {
+                    simdgroup_float8x8 ma[2], mb[4];
+                    if (sg_r + 0u < n_pad) simdgroup_load(ma[0], src + (sg_r + 0u) * m_pad + kk, m_pad);
+                    if (sg_r + 8u < n_pad) simdgroup_load(ma[1], src + (sg_r + 8u) * m_pad + kk, m_pad);
+                    for (uint cl = 0u; cl < 4u; ++cl) {
+                        const uint gc = sg_c + cl * 8u;
+                        if (gc < n_pad) simdgroup_load(mb[cl], src + gc * m_pad + kk, m_pad, 0, true);
+                    }
+                    for (uint r = 0u; r < 2u; ++r) {
+                        if (sg_r + r * 8u < n_pad) {
+                            for (uint cl = 0u; cl < 4u; ++cl) {
+                                if (sg_c + cl * 8u < n_pad) {
+                                    simdgroup_multiply_accumulate(g_acc[r][cl], ma[r], mb[cl], g_acc[r][cl]);
+                                }
+                            }
+                        }
+                    }
+                }
+                for (uint r = 0u; r < 2u; ++r) {
+                    const uint gr = sg_r + r * 8u;
+                    if (gr < n_pad) {
+                        for (uint cl = 0u; cl < 4u; ++cl) {
+                            const uint gc = sg_c + cl * 8u;
+                            if (gc < n_pad) simdgroup_store(g_acc[r][cl], sGram64 + gr * 68u + gc, 68u);
+                        }
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+
+                // 2. Poly [n_pad, n_pad] = a I + b Gram + c Gram^2 in-place in sGram64
+                simdgroup_float8x8 p_acc[2][4];
+                for (uint r = 0u; r < 2u; ++r)
+                    for (uint cl = 0u; cl < 4u; ++cl)
+                        p_acc[r][cl] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+
+                for (uint kk = 0u; kk < n_pad; kk += 8u) {
+                    simdgroup_float8x8 ma[2], mb[4];
+                    if (sg_r + 0u < n_pad) simdgroup_load(ma[0], sGram64 + (sg_r + 0u) * 68u + kk, 68u);
+                    if (sg_r + 8u < n_pad) simdgroup_load(ma[1], sGram64 + (sg_r + 8u) * 68u + kk, 68u);
+                    for (uint cl = 0u; cl < 4u; ++cl) {
+                        const uint gc = sg_c + cl * 8u;
+                        if (gc < n_pad) simdgroup_load(mb[cl], sGram64 + kk * 68u + gc, 68u);
+                    }
+                    for (uint r = 0u; r < 2u; ++r) {
+                        if (sg_r + r * 8u < n_pad) {
+                            for (uint cl = 0u; cl < 4u; ++cl) {
+                                if (sg_c + cl * 8u < n_pad) {
+                                    simdgroup_multiply_accumulate(p_acc[r][cl], ma[r], mb[cl], p_acc[r][cl]);
+                                }
+                            }
+                        }
+                    }
+                }
+                float g_saved[16];
+                for (uint q = 0u; q < 16u; ++q) {
+                    const uint idx = lid + q * tg;
+                    g_saved[q] = (idx < n_pad * n_pad) ? sGram64[(idx / n_pad) * 68u + (idx % n_pad)] : 0.0f;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                for (uint r = 0u; r < 2u; ++r) {
+                    const uint gr = sg_r + r * 8u;
+                    if (gr < n_pad) {
+                        for (uint cl = 0u; cl < 4u; ++cl) {
+                            const uint gc = sg_c + cl * 8u;
+                            if (gc < n_pad) simdgroup_store(p_acc[r][cl], sGram64 + gr * 68u + gc, 68u);
+                        }
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                for (uint q = 0u; q < 16u; ++q) {
+                    const uint idx = lid + q * tg;
+                    if (idx < n_pad * n_pad) {
+                        uint i = idx / n_pad, j = idx % n_pad;
+                        uint off = i * 68u + j;
+                        sGram64[off] = (i < n && j < n)
+                                           ? (c * sGram64[off] + b * g_saved[q] + ((i == j) ? a : 0.0f))
+                                           : 0.0f;
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+
+                // 3. dst [n_pad, m_pad] = Poly [n_pad, n_pad] @ src [n_pad, m_pad] by 8-col strips
+                for (uint k0 = 0u; k0 < m_pad; k0 += 64u) {
+                    const uint col = k0 + sgid * 8u;
+                    if (col < m_pad) {
+                        simdgroup_float8x8 s_acc[8];
+                        for (uint i = 0u; i < nt; ++i) s_acc[i] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                        for (uint jj = 0u; jj < n_pad; jj += 8u) {
+                            simdgroup_float8x8 bf;
+                            simdgroup_load(bf, src + jj * m_pad + col, m_pad);
+                            for (uint i = 0u; i < nt; ++i) {
+                                simdgroup_float8x8 af;
+                                simdgroup_load(af, sGram64 + (i * 8u) * 68u + jj, 68u);
+                                simdgroup_multiply_accumulate(s_acc[i], af, bf, s_acc[i]);
+                            }
+                        }
+                        for (uint i = 0u; i < nt; ++i) {
+                            simdgroup_store(s_acc[i], dst + (i * 8u) * m_pad + col, m_pad);
+                        }
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_device);
+            }
+        } else {
+            device float* gram = scratch + mt.a_off;
+            device float* poly = scratch + mt.m_off;
+            for (uint s = 0u; s < 5u; ++s) {
+                device float* src = ((s & 1u) != 0u) ? x1 : x0;
+                device float* dst = ((s & 1u) != 0u) ? x0 : x1;
+                const float a = kMuonNs[3u * s], b = kMuonNs[3u * s + 1u], c = kMuonNs[3u * s + 2u];
+
+                for (uint qr = 0u; qr < n_pad; qr += 64u) {
+                    for (uint qc = 0u; qc < n_pad; qc += 64u) {
+                        const uint sg_r = qr + (sgid >> 1) * 16u;
+                        const uint sg_c = qc + (sgid & 1u) * 32u;
+                        simdgroup_float8x8 g_acc[2][4];
+                        for (uint r = 0u; r < 2u; ++r)
+                            for (uint cl = 0u; cl < 4u; ++cl)
+                                g_acc[r][cl] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                        for (uint kk = 0u; kk < m_pad; kk += 8u) {
+                            simdgroup_float8x8 ma[2], mb[4];
+                            if (sg_r + 0u < n_pad) simdgroup_load(ma[0], src + (sg_r + 0u) * m_pad + kk, m_pad);
+                            if (sg_r + 8u < n_pad) simdgroup_load(ma[1], src + (sg_r + 8u) * m_pad + kk, m_pad);
+                            for (uint cl = 0u; cl < 4u; ++cl) {
+                                const uint gc = sg_c + cl * 8u;
+                                if (gc < n_pad) simdgroup_load(mb[cl], src + gc * m_pad + kk, m_pad, 0, true);
+                            }
+                            for (uint r = 0u; r < 2u; ++r) {
+                                if (sg_r + r * 8u < n_pad) {
+                                    for (uint cl = 0u; cl < 4u; ++cl) {
+                                        if (sg_c + cl * 8u < n_pad) {
+                                            simdgroup_multiply_accumulate(g_acc[r][cl], ma[r], mb[cl], g_acc[r][cl]);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for (uint r = 0u; r < 2u; ++r) {
+                            const uint gr = sg_r + r * 8u;
+                            if (gr < n_pad) {
+                                for (uint cl = 0u; cl < 4u; ++cl) {
+                                    const uint gc = sg_c + cl * 8u;
+                                    if (gc < n_pad) simdgroup_store(g_acc[r][cl], gram + gr * n_pad + gc, n_pad);
+                                }
+                            }
+                        }
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_device);
+
+                for (uint qr = 0u; qr < n_pad; qr += 64u) {
+                    for (uint qc = 0u; qc < n_pad; qc += 64u) {
+                        const uint sg_r = qr + (sgid >> 1) * 16u;
+                        const uint sg_c = qc + (sgid & 1u) * 32u;
+                        simdgroup_float8x8 p_acc[2][4];
+                        for (uint r = 0u; r < 2u; ++r)
+                            for (uint cl = 0u; cl < 4u; ++cl)
+                                p_acc[r][cl] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                        for (uint kk = 0u; kk < n_pad; kk += 8u) {
+                            simdgroup_float8x8 ma[2], mb[4];
+                            if (sg_r + 0u < n_pad) simdgroup_load(ma[0], gram + (sg_r + 0u) * n_pad + kk, n_pad);
+                            if (sg_r + 8u < n_pad) simdgroup_load(ma[1], gram + (sg_r + 8u) * n_pad + kk, n_pad);
+                            for (uint cl = 0u; cl < 4u; ++cl) {
+                                const uint gc = sg_c + cl * 8u;
+                                if (gc < n_pad) simdgroup_load(mb[cl], gram + kk * n_pad + gc, n_pad);
+                            }
+                            for (uint r = 0u; r < 2u; ++r) {
+                                if (sg_r + r * 8u < n_pad) {
+                                    for (uint cl = 0u; cl < 4u; ++cl) {
+                                        if (sg_c + cl * 8u < n_pad) {
+                                            simdgroup_multiply_accumulate(p_acc[r][cl], ma[r], mb[cl], p_acc[r][cl]);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for (uint r = 0u; r < 2u; ++r) {
+                            const uint gr = sg_r + r * 8u;
+                            if (gr < n_pad) {
+                                for (uint cl = 0u; cl < 4u; ++cl) {
+                                    const uint gc = sg_c + cl * 8u;
+                                    if (gc < n_pad) simdgroup_store(p_acc[r][cl], poly + gr * n_pad + gc, n_pad);
+                                }
+                            }
+                        }
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_device);
+
+                for (uint idx = lid; idx < n_pad * n_pad; idx += tg) {
+                    uint i = idx / n_pad, j = idx % n_pad;
+                    poly[idx] = (i < n && j < n) ? (c * poly[idx] + b * gram[idx] + ((i == j) ? a : 0.0f)) : 0.0f;
+                }
+                threadgroup_barrier(mem_flags::mem_device);
+
+                for (uint r0 = 0u; r0 < n_pad; r0 += 64u) {
+                    const uint nt_chunk = min(8u, (n_pad - r0) >> 3);
+                    for (uint k0 = 0u; k0 < m_pad; k0 += 64u) {
+                        const uint col = k0 + sgid * 8u;
+                        if (col < m_pad) {
+                            simdgroup_float8x8 s_acc[8];
+                            for (uint i = 0u; i < nt_chunk; ++i)
+                                s_acc[i] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                            for (uint jj = 0u; jj < n_pad; jj += 8u) {
+                                simdgroup_float8x8 bf;
+                                simdgroup_load(bf, src + jj * m_pad + col, m_pad);
+                                for (uint i = 0u; i < nt_chunk; ++i) {
+                                    simdgroup_float8x8 af;
+                                    simdgroup_load(af, poly + (r0 + i * 8u) * n_pad + jj, n_pad);
+                                    simdgroup_multiply_accumulate(s_acc[i], af, bf, s_acc[i]);
+                                }
+                            }
+                            for (uint i = 0u; i < nt_chunk; ++i) {
+                                simdgroup_store(s_acc[i], dst + (r0 + i * 8u) * m_pad + col, m_pad);
+                            }
+                        }
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_device);
+            }
+        }
+
+        const float step = lr * sqrt(max(1.0f, float(R) / float(C)));
+        const float keep = 1.0f - lr * weight_decay;
+        for (uint e = lid; e < count; e += tg) {
+            uint row = e / C, col = e % C;
+            uint idx = (row < mt.seg_rows[0]) ? mt.seg_off[0] + row * mt.stride + col
+                                              : mt.seg_off[1] + (row - mt.seg_rows[0]) * mt.stride + col;
+            uint si = wide ? row : col;
+            uint sk = wide ? col : row;
+            float w = weights[idx] * keep - step * x1[si * m_pad + sk];
+            weights[idx] = w;
+            if (has_f16 == 1u) weights_f16[idx] = half(w);
+            else if (has_f16 == 2u) ((device bfloat*)weights_f16)[idx] = bfloat(w);
+        }
+        return;
+    }
+
     device float* x0   = scratch + mt.x_off;
     device float* x1   = x0 + count;
     device float* gram = scratch + mt.a_off;
@@ -316,11 +625,10 @@ kernel void muon_step(
     uint sgid [[simdgroup_index_in_threadgroup]],
     uint lid  [[thread_position_in_threadgroup]]
 ) {
-    threadgroup float sS[32u * 132u];
-    threadgroup float sGram[32u * 36u];
+    threadgroup float sBuf[5376];
     muon_matrix_body(weights, weights_f16, (device float*)grads, momentum, partial_norm, scratch,
                      mats[gid], p.has_f16, p.lr, p.momentum, p.weight_decay, p.max_grad_norm,
-                     false, sS, sGram, sgid, lid);
+                     false, sBuf, sgid, lid);
 }
 
 // Single-dispatch fused Muon + AdamW step: TGs 0..num_mats-1 run Newton-Schulz on Muon matrices (zeroing their own
@@ -343,16 +651,15 @@ kernel void muon_and_adamw_step(
     uint sgid [[simdgroup_index_in_threadgroup]],
     uint lid  [[thread_position_in_threadgroup]]
 ) {
-    threadgroup float sS[32u * 132u];
-    threadgroup float sGram[32u * 36u];
+    threadgroup float sBuf[5376];
     if (gid < mp.num_mats) {
         muon_matrix_body(weights, weights_f16, grads, opt_m, partial_norm, scratch,
                          mats[gid], mp.has_f16, mp.muon_lr, mp.momentum, ap.weight_decay, ap.max_grad_norm,
-                         true, sS, sGram, sgid, lid);
+                         true, sBuf, sgid, lid);
         return;
     }
     float grad_norm;
-    const float clip = clip_scale_of(partial_norm, sGram, lid, ap.max_grad_norm, grad_norm);
+    const float clip = clip_scale_of(partial_norm, sBuf, lid, ap.max_grad_norm, grad_norm);
     if (gid == mp.num_mats && lid == 0u) metrics->grad_norm = grad_norm;
 
     const uint adam_tg  = gid - mp.num_mats;
