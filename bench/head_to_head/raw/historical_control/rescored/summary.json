@@ -1,0 +1,42 @@
+{
+  "cuda-defaults": {
+    "counts_identical": 30,
+    "episodes": 30720,
+    "lane_checks": 0,
+    "lane_checks_identical": 0,
+    "max_absolute_vs_printed": 5.000000555810402e-07,
+    "prior_mean": 815.6679363,
+    "rescored_mean": 815.6679361979167,
+    "score_sums_identical": 30
+  },
+  "cuda-tuned": {
+    "counts_identical": 30,
+    "episodes": 30720,
+    "lane_checks": 0,
+    "lane_checks_identical": 0,
+    "max_absolute_vs_printed": 5.000000555810402e-07,
+    "prior_mean": 819.3429686666667,
+    "rescored_mean": 819.34296875,
+    "score_sums_identical": 30
+  },
+  "metal-defaults": {
+    "counts_identical": 30,
+    "episodes": 30720,
+    "lane_checks": 30,
+    "lane_checks_identical": 30,
+    "max_absolute_vs_printed": 4.3750000600084604e-07,
+    "prior_mean": 83.77145183,
+    "rescored_mean": 83.77145182291666,
+    "score_sums_identical": 30
+  },
+  "metal-tuned": {
+    "counts_identical": 30,
+    "episodes": 30720,
+    "lane_checks": 30,
+    "lane_checks_identical": 30,
+    "max_absolute_vs_printed": 4.999999987376214e-07,
+    "prior_mean": 140.67906899,
+    "rescored_mean": 140.67906901041667,
+    "score_sums_identical": 30
+  }
+}

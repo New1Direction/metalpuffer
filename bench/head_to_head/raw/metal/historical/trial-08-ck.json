@@ -1,0 +1,76 @@
+{
+  "checkpoint": "dbcbcc3ce33f8beca5ff6da9078b2220f341cdd5826527be830b6d84a6c64855",
+  "command": [
+    "$REPO/bench/head_to_head/build/port",
+    "--mode",
+    "native",
+    "--plugin",
+    "$REPO/bench/head_to_head/build/reference_breakout.metal",
+    "--obs",
+    "fp16",
+    "--eval-policy",
+    "mpw:$RUN/policy.mpw",
+    "--envs",
+    "4096",
+    "--seed",
+    "900003",
+    "--max-steps",
+    "36000",
+    "--episodes-csv",
+    "$RUN/games.csv"
+  ],
+  "export": "360d80dd041ecd52f9223b7f24cf1790c0755c586a9b5fff940d1e0b92a08c02",
+  "gate": {
+    "fp32": "48f772ac653ae2466df4982bc0949b1ebdb7f0e762807100a7455dab9c063c1b",
+    "inline": "b0dece468b66143d315602581071466baf8c28b03a51b2fa6ea4a9619edd2004",
+    "numeric1": "9ab22cef6c744beb49b35cbe81a12f3b6ba26e9292a19bd137ed5b24c1d21008"
+  },
+  "historical_control_only": true,
+  "historical_csv": "5de442e2edd6e492f17f57bfc3397f1340e9f8e99fb01b63ca765eb990b62e3f",
+  "new_pairs_different": 0,
+  "old_reference_changed": 0,
+  "paired_csv": "36bf3a520ec7a88880de1308ac7fbc9dcd27bd43b0169a4bb1a17d4b444c9b70",
+  "report": {
+    "backend": "metal",
+    "device": "Apple M4",
+    "edge_cases_per_kind": 8192,
+    "edge_steps": 3,
+    "envs": 4096,
+    "mode": "native",
+    "obs": "fp16",
+    "policy": "eval_policy",
+    "reference_build": "unknown",
+    "reference_ftz": false,
+    "result": {
+      "eval_policy": "mpw:trial-08-ck",
+      "max_steps": 36000,
+      "native": {
+        "episodes": 4096,
+        "score_mean": 15.4697266,
+        "score_sd": 9.64807162,
+        "steps_mean": 399.927734,
+        "truncated": 0
+      },
+      "paired": {
+        "envs": 4096,
+        "mean_diff": 0,
+        "never_diverged": 4096,
+        "sd_diff": 0
+      },
+      "policy_kind": "metalpuffer",
+      "reference": {
+        "episodes": 4096,
+        "score_mean": 15.4697266,
+        "score_sd": 9.64807162,
+        "steps_mean": 399.927734,
+        "truncated": 0
+      },
+      "self_test": false,
+      "steps_run": 822
+    },
+    "seed": 900003,
+    "steps": 1024,
+    "tool": "breakout_parity",
+    "trig_substituted": false
+  }
+}
