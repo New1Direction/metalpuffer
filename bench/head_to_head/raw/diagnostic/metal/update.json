@@ -1,0 +1,48 @@
+{
+  "B": 64,
+  "T": 32,
+  "after": {
+    "max_abs": 8.56444239616394e-06,
+    "mean_abs": 2.3455574517005184e-07,
+    "n": 16192,
+    "relative_l2": 5.5818526805505726e-05,
+    "rms": 5.800838034090086e-07
+  },
+  "backend": "metal",
+  "batch_sha256": "bc3847102ed1e99759ea7473dc4b9571423cc9cc871d3bcbe2c306a286b88c0f",
+  "common_initial": true,
+  "cpu": [
+    {
+      "clip_scale": 0.150783081609,
+      "directional_analytic": 0.0310052656976,
+      "directional_numerical": 0.0310052716834,
+      "grad_norm": 7.34561177156,
+      "loss": 0.788785571844
+    },
+    {
+      "clip_scale": 0.216151208606,
+      "directional_analytic": 0.0187388118485,
+      "directional_numerical": 0.0187388127237,
+      "grad_norm": 5.12416248325,
+      "loss": 0.562568487887
+    }
+  ],
+  "layers": 4,
+  "minibatches": 2,
+  "momentum": {
+    "max_abs": 8.940696716308594e-08,
+    "mean_abs": 7.146811512981136e-10,
+    "n": 16192,
+    "relative_l2": 1.3097712739814046e-07,
+    "rms": 2.1300944498314245e-09
+  },
+  "parameters": 16192,
+  "pass": true,
+  "relative_limit": 0.005,
+  "seed": 240003,
+  "vectors": {
+    "after": "2b5b413389545d756ca4a4ceb04f7eb26ad864a4a7d5be42da10dbb9bb1f3667",
+    "before": "53d46352ad6e3c8baa35ca0efa516687e03e77a84265ca252f1a8fa5da4ad84c",
+    "momentum": "c577471417353898075c69d2a8d8e66f97fd65846bc4ae66e64eaabb417332fa"
+  }
+}
