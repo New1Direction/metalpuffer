@@ -56,6 +56,10 @@ struct MpJitParams {
     uint32_t b_crt_off;
     uint32_t zc_next;
     uint32_t w_blk_t_off;
+    uint32_t w_enc_t_off;
+    uint32_t b_loop_off;
+    uint32_t g_loop_off;
+    uint32_t loop_depth;
 };
 
 namespace jit_detail {
@@ -321,17 +325,21 @@ inline bool extract_inline_env_step(const std::string& base_src, const std::stri
 }
 
 inline std::string emit_common_jit_preamble(uint32_t K_obs, uint32_t L, uint32_t O, uint32_t T,
-                                            bool has_mask, bool use_symlog, bool hl_gauss, bool rms_norm) {
+                                            bool has_mask, bool use_symlog, bool hl_gauss, bool rms_norm,
+                                            uint32_t R_loop = 1u) {
     const uint32_t K8        = (K_obs + 7u) & ~7u;
+    const uint32_t K_c0      = std::min(64u, K8);
     const uint32_t K_stride  = K8 + 4u;
     const uint32_t mask_cols = has_mask ? O : 1u;
     std::ostringstream oss;
     oss << "\n#define MP_JIT_K_OBS     " << K_obs << "u\n"
         << "#define MP_JIT_K8        " << K8 << "u\n"
+        << "#define MP_JIT_K_C0      " << K_c0 << "u\n"
         << "#define MP_JIT_K4        " << (K_obs >> 2u) << "u\n"
         << "#define MP_JIT_K8_4      " << (K8 >> 2u) << "u\n"
         << "#define MP_JIT_K_STRIDE  " << K_stride << "u\n"
         << "#define MP_JIT_L         " << L << "u\n"
+        << "#define MP_JIT_R         " << std::max(1u, R_loop) << "u\n"
         << "#define MP_JIT_O         " << O << "u\n"
         << "#define MP_JIT_T         " << T << "u\n"
         << "#define MP_JIT_HAS_MASK  " << (has_mask ? 1u : 0u) << "u\n"
@@ -366,6 +374,10 @@ typedef struct {
     uint32_t b_crt_off;
     uint32_t zc_next;
     uint32_t w_blk_t_off;
+    uint32_t w_enc_t_off;
+    uint32_t b_loop_off;
+    uint32_t g_loop_off;
+    uint32_t loop_depth;
 } MpJitParams;
 
 static inline float2 mp_jit_sigmoid2(float2 x) {
@@ -922,6 +934,413 @@ inline std::string emit_mlp_single_h64_body() {
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
+
+        float4 x0 = float4(0.0f), x1 = float4(0.0f), x2 = float4(0.0f), x3 = float4(0.0f);
+        if (b < B) {
+            threadgroup const half* xe = sX + e * 68u + d0;
+            x0 = float4(*(threadgroup const half4*)(xe + 0u));
+            x1 = float4(*(threadgroup const half4*)(xe + 4u));
+            x2 = float4(*(threadgroup const half4*)(xe + 8u));
+            x3 = float4(*(threadgroup const half4*)(xe + 12u));
+        }
+        threadgroup const half* wc = sWhead + MP_JIT_O * 68u + d0;
+        float acc_v = dot(x0, float4(*(threadgroup const half4*)(wc + 0u)))
+                    + dot(x1, float4(*(threadgroup const half4*)(wc + 4u)))
+                    + dot(x2, float4(*(threadgroup const half4*)(wc + 8u)))
+                    + dot(x3, float4(*(threadgroup const half4*)(wc + 12u)));
+        acc_v += simd_shuffle_xor(acc_v, 1u);
+        acc_v += simd_shuffle_xor(acc_v, 2u);
+        float val = acc_v + b_crt_val;
+#if MP_JIT_SYMLOG
+        val = mp_jit_symexp(val);
+#endif
+        if (b < B && sub == 0u) last_value[b] = val;
+    }
+}
+)MSL";
+}
+
+// Generator A2: Single-Agent 64-Env/TG MLP H=64 for K_obs <= 128 AND/OR Looped-Depth Residual MLP R=1..4.
+// Uses 18.1 KB SRAM (sX[64, 68] + sWblk[64, 68] + sWhead[O+1, 68]), reads pre-transposed W_enc^T [K8, 64] directly from
+// L1 cache with zero staging barriers when unnormalized, pins W_blk[0] & actor/critic heads in SRAM across all T steps
+// x R residual passes, and executes env_step across 2 full 32-lane simdgroups (64 threads/TG).
+inline std::string emit_mlp_single_h64_ext_body() {
+    std::string pre = R"MSL(
+static inline void mp_jit_mlp_ext_forward_tile(
+    device const half*      obs_src,
+    device const half*      weights_f16,
+    device const float*     weights_f32,
+    device const float*     rms_mean,
+    device const float*     rms_inv_std,
+    constant MpJitParams&   mp,
+    threadgroup half*       sX,
+    threadgroup const half* sWblk,
+    uint m0, uint B, uint sg_m, uint sg_n, uint fr_r, uint fr_c, uint lid
+) {
+    device const float* b_enc = weights_f32 + mp.b_enc_off;
+
+    // 1. Encoder MMA (direct L1 W_enc^T when unnormalized & aligned, otherwise <= 2 streamed [64, 64] obs chunks)
+    {
+        simdgroup_float8x8 acc[2][4];
+        #pragma unroll
+        for (uint i = 0u; i < 2u; ++i)
+            #pragma unroll
+            for (uint j = 0u; j < 4u; ++j)
+                acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+
+        const bool has_wt     = (mp.w_enc_t_off != 0u);
+        const bool direct_obs = (mp.lrn_use_rms == 0u) && has_wt && (m0 + 64u <= B) && ((MP_JIT_K_OBS & 7u) == 0u);
+        if (direct_obs) {
+            device const half* W_enc_T = weights_f16 + mp.w_enc_t_off;
+            #pragma unroll
+            for (uint kk = 0u; kk < MP_JIT_K_OBS; kk += 8u) {
+                simdgroup_half8x8 af[2], bf[4];
+                #pragma unroll
+                for (uint i = 0u; i < 2u; ++i)
+                    simdgroup_load(af[i], obs_src + (size_t)(m0 + sg_m * 16u + i * 8u) * MP_JIT_K_OBS + kk, MP_JIT_K_OBS);
+                #pragma unroll
+                for (uint j = 0u; j < 4u; ++j)
+                    simdgroup_load(bf[j], W_enc_T + (size_t)kk * 64u + sg_n * 32u + j * 8u, 64u);
+                #pragma unroll
+                for (uint i = 0u; i < 2u; ++i)
+                    #pragma unroll
+                    for (uint j = 0u; j < 4u; ++j)
+                        simdgroup_multiply_accumulate(acc[i][j], af[i], bf[j], acc[i][j]);
+            }
+        } else {
+            device const half* W_enc   = weights_f16 + mp.w_enc_off;
+            device const half* W_enc_T = weights_f16 + mp.w_enc_t_off;
+            for (uint idx = lid; idx < 1024u; idx += 256u) {
+                const uint r  = idx >> 4;
+                const uint c4 = (idx & 15u) * 4u;
+                *(threadgroup half4*)(sX + r * 68u + c4) =
+                    mp_jit_load_obs4(obs_src, rms_mean, rms_inv_std, m0 + r, c4, B, mp.obs_dim, mp.lrn_use_rms);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            #pragma unroll
+            for (uint kk = 0u; kk < MP_JIT_K_C0; kk += 8u) {
+                simdgroup_half8x8 af[2], bf[4];
+                #pragma unroll
+                for (uint i = 0u; i < 2u; ++i)
+                    simdgroup_load(af[i], sX + (sg_m * 16u + i * 8u) * 68u + kk, 68u);
+                if (has_wt) {
+                    #pragma unroll
+                    for (uint j = 0u; j < 4u; ++j)
+                        simdgroup_load(bf[j], W_enc_T + (size_t)kk * 64u + sg_n * 32u + j * 8u, 64u);
+                } else {
+                    #pragma unroll
+                    for (uint j = 0u; j < 4u; ++j)
+                        simdgroup_load(bf[j], W_enc + (size_t)(sg_n * 32u + j * 8u) * MP_JIT_K_OBS + kk, MP_JIT_K_OBS, ulong2(0), true);
+                }
+                #pragma unroll
+                for (uint i = 0u; i < 2u; ++i)
+                    #pragma unroll
+                    for (uint j = 0u; j < 4u; ++j)
+                        simdgroup_multiply_accumulate(acc[i][j], af[i], bf[j], acc[i][j]);
+            }
+
+#if MP_JIT_K8 > 64u
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for (uint idx = lid; idx < 1024u; idx += 256u) {
+                const uint r  = idx >> 4;
+                const uint c4 = (idx & 15u) * 4u;
+                *(threadgroup half4*)(sX + r * 68u + c4) =
+                    mp_jit_load_obs4(obs_src, rms_mean, rms_inv_std, m0 + r, 64u + c4, B, mp.obs_dim, mp.lrn_use_rms);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            #pragma unroll
+            for (uint kk = 64u; kk < MP_JIT_K8; kk += 8u) {
+                simdgroup_half8x8 af[2], bf[4];
+                #pragma unroll
+                for (uint i = 0u; i < 2u; ++i)
+                    simdgroup_load(af[i], sX + (sg_m * 16u + i * 8u) * 68u + (kk - 64u), 68u);
+                if (has_wt) {
+                    #pragma unroll
+                    for (uint j = 0u; j < 4u; ++j)
+                        simdgroup_load(bf[j], W_enc_T + (size_t)kk * 64u + sg_n * 32u + j * 8u, 64u);
+                } else {
+                    #pragma unroll
+                    for (uint j = 0u; j < 4u; ++j)
+                        simdgroup_load(bf[j], W_enc + (size_t)(sg_n * 32u + j * 8u) * MP_JIT_K_OBS + kk, MP_JIT_K_OBS, ulong2(0), true);
+                }
+                #pragma unroll
+                for (uint i = 0u; i < 2u; ++i)
+                    #pragma unroll
+                    for (uint j = 0u; j < 4u; ++j)
+                        simdgroup_multiply_accumulate(acc[i][j], af[i], bf[j], acc[i][j]);
+            }
+#endif
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+
+        #pragma unroll
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint   c  = sg_n * 32u + j * 8u + fr_c;
+            const float2 bv = float2(b_enc[c], b_enc[c + 1u]);
+            #pragma unroll
+            for (uint i = 0u; i < 2u; ++i) {
+                const float2 u = reinterpret_cast<thread float2&>(acc[i][j].thread_elements()) + bv;
+                *(threadgroup half2*)(sX + (sg_m * 16u + i * 8u + fr_r) * 68u + c) = half2(u * mp_jit_sigmoid2(u));
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    // 2. Trunk MLP Layers (layer 0 100% SRAM-pinned in sWblk[64, 68]!)
+#if MP_JIT_R == 1u
+    for (uint l = 0u; l < MP_JIT_L; ++l) {
+        simdgroup_float8x8 acc[2][4];
+        #pragma unroll
+        for (uint i = 0u; i < 2u; ++i)
+            #pragma unroll
+            for (uint j = 0u; j < 4u; ++j)
+                acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+
+        device const half* W_blk_l = weights_f16 + mp.w_blk_off[l];
+        #pragma unroll
+        for (uint kk = 0u; kk < 64u; kk += 8u) {
+            simdgroup_half8x8 af[2], bf[4];
+            #pragma unroll
+            for (uint i = 0u; i < 2u; ++i)
+                simdgroup_load(af[i], sX + (sg_m * 16u + i * 8u) * 68u + kk, 68u);
+            if (l == 0u) {
+                #pragma unroll
+                for (uint j = 0u; j < 4u; ++j)
+                    simdgroup_load(bf[j], sWblk + (sg_n * 32u + j * 8u) * 68u + kk, 68u, ulong2(0), true);
+            } else {
+                #pragma unroll
+                for (uint j = 0u; j < 4u; ++j)
+                    simdgroup_load(bf[j], W_blk_l + (size_t)(sg_n * 32u + j * 8u) * 64u + kk, 64u, ulong2(0), true);
+            }
+            #pragma unroll
+            for (uint i = 0u; i < 2u; ++i)
+                #pragma unroll
+                for (uint j = 0u; j < 4u; ++j)
+                    simdgroup_multiply_accumulate(acc[i][j], af[i], bf[j], acc[i][j]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        device const float* b_blk = weights_f32 + mp.b_blk_off[l];
+        #pragma unroll
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint   c  = sg_n * 32u + j * 8u + fr_c;
+            const float2 bv = float2(b_blk[c], b_blk[c + 1u]);
+            #pragma unroll
+            for (uint i = 0u; i < 2u; ++i) {
+                const float2 u = reinterpret_cast<thread float2&>(acc[i][j].thread_elements()) + bv;
+                *(threadgroup half2*)(sX + (sg_m * 16u + i * 8u + fr_r) * 68u + c) = half2(u * mp_jit_sigmoid2(u));
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+#else
+    #pragma unroll
+    for (uint r_idx = 0u; r_idx < MP_JIT_R; ++r_idx) {
+        simdgroup_float8x8 acc[2][4];
+        #pragma unroll
+        for (uint i = 0u; i < 2u; ++i)
+            #pragma unroll
+            for (uint j = 0u; j < 4u; ++j)
+                acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+
+        #pragma unroll
+        for (uint kk = 0u; kk < 64u; kk += 8u) {
+            simdgroup_half8x8 af[2], bf[4];
+            #pragma unroll
+            for (uint i = 0u; i < 2u; ++i)
+                simdgroup_load(af[i], sX + (sg_m * 16u + i * 8u) * 68u + kk, 68u);
+            #pragma unroll
+            for (uint j = 0u; j < 4u; ++j)
+                simdgroup_load(bf[j], sWblk + (sg_n * 32u + j * 8u) * 68u + kk, 68u, ulong2(0), true);
+            #pragma unroll
+            for (uint i = 0u; i < 2u; ++i)
+                #pragma unroll
+                for (uint j = 0u; j < 4u; ++j)
+                    simdgroup_multiply_accumulate(acc[i][j], af[i], bf[j], acc[i][j]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        device const float* br = (r_idx == 0u) ? (weights_f32 + mp.b_blk_off[0])
+                                               : (weights_f32 + mp.b_loop_off + (r_idx - 1u) * 64u);
+        device const float* gr = weights_f32 + mp.g_loop_off + r_idx * 64u;
+        #pragma unroll
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint   c  = sg_n * 32u + j * 8u + fr_c;
+            const float2 bv = float2(br[c], br[c + 1u]);
+            const float2 gv = float2(gr[c], gr[c + 1u]);
+            #pragma unroll
+            for (uint i = 0u; i < 2u; ++i) {
+                const uint   off = (sg_m * 16u + i * 8u + fr_r) * 68u + c;
+                const float2 u   = float2(half2(reinterpret_cast<thread float2&>(acc[i][j].thread_elements()))) + bv;
+                const float2 hp  = float2(*(threadgroup const half2*)(sX + off));
+                *(threadgroup half2*)(sX + off) = half2(hp + gv * (u * mp_jit_sigmoid2(u)));
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+#endif
+}
+)MSL";
+
+    return pre + emit_kernel_signature() + R"MSL({
+    (void)buf18; (void)buf19; (void)buf20; (void)buf21;
+    const uint B  = mp.B;
+    const uint m0 = tgid * 64u;
+    if (m0 >= B) return;
+
+    const uint sg_m = sgid >> 1;
+    const uint sg_n = sgid & 1u;
+    const uint fq   = lane >> 2;
+    const uint fr_r = (fq & 4u) + ((lane >> 1) & 3u);
+    const uint fr_c = ((fq & 2u) << 1) + ((lane & 1u) << 1);
+
+    // 18.1 KB <= 32,768 B Apple9 SRAM: sX[64, 68] + sWblk[64, 68] + sWhead[O+1, 68] pinned across all T x R steps!
+    threadgroup half sX[64u * 68u];
+    threadgroup half sWblk[64u * 68u];
+    threadgroup half sWhead[(MP_JIT_O + 1u) * 68u];
+
+    if (mp.copy_from_prev != 0u) {
+        for (uint idx = lid; idx < 64u * MP_JIT_K4; idx += 256u) {
+            const uint r  = idx / MP_JIT_K4;
+            const uint c4 = (idx % MP_JIT_K4) * 4u;
+            if (m0 + r < B) {
+                *(device half4*)(obs + (size_t)(m0 + r) * MP_JIT_K_OBS + c4) =
+                    *(device const half4*)(prev_obs + (size_t)(m0 + r) * MP_JIT_K_OBS + c4);
+            }
+        }
+        if (lid < 64u && (m0 + lid) < B) {
+            dones[m0 + lid] = prev_dones[m0 + lid];
+        }
+#if MP_JIT_HAS_MASK
+        for (uint idx = lid; idx < 64u * MP_JIT_O; idx += 256u) {
+            const uint r = idx / MP_JIT_O;
+            const uint c = idx % MP_JIT_O;
+            if (m0 + r < B) {
+                masks[(size_t)(m0 + r) * MP_JIT_O + c] = prev_masks[(size_t)(m0 + r) * MP_JIT_O + c];
+            }
+        }
+#else
+        (void)prev_masks;
+#endif
+        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+    }
+
+    // Preload W_blk[0], W_actor, and W_critic into SRAM ONCE for all T steps!
+    {
+        device const half* W_blk0 = weights_f16 + mp.w_blk_off[0];
+        for (uint idx = lid; idx < 1024u; idx += 256u) {
+            const uint r  = idx >> 4;
+            const uint c4 = (idx & 15u) * 4u;
+            *(threadgroup half4*)(sWblk + r * 68u + c4) = *(device const half4*)(W_blk0 + r * 64u + c4);
+        }
+        device const half* W_act = weights_f16 + mp.w_act_off;
+        device const half* W_crt = weights_f16 + mp.w_crt_off;
+        for (uint idx = lid; idx < (MP_JIT_O + 1u) * 16u; idx += 256u) {
+            const uint r  = idx >> 4;
+            const uint c4 = (idx & 15u) * 4u;
+            device const half* src = (r < MP_JIT_O) ? (W_act + (size_t)r * 64u + c4) : (W_crt + c4);
+            *(threadgroup half4*)(sWhead + r * 68u + c4) = *(device const half4*)src;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    const uint e   = lid >> 2;         // 0..63
+    const uint sub = lid & 3u;         // 0..3
+    const uint b   = m0 + e;
+    const uint d0  = sub * 16u;        // 0, 16, 32, 48
+
+    Pcg32 my_rng{0ULL, 0ULL};
+    if (b < B && sub == 0u) my_rng = rngs[b];
+
+    device const float* b_act = weights_f32 + mp.b_act_off;
+    const float b_crt_val     = weights_f32[mp.b_crt_off];
+
+    for (uint t = 0u; t < MP_JIT_T; ++t) {
+        device const half* obs_t = obs + (size_t)t * B * MP_JIT_K_OBS;
+        mp_jit_mlp_ext_forward_tile(obs_t, weights_f16, weights_f32, rms_mean, rms_inv_std, mp, sX, sWblk,
+                                    m0, B, sg_m, sg_n, fr_r, fr_c, lid);
+
+        float4 x0 = float4(0.0f), x1 = float4(0.0f), x2 = float4(0.0f), x3 = float4(0.0f);
+        if (b < B) {
+            threadgroup const half* xe = sX + e * 68u + d0;
+            x0 = float4(*(threadgroup const half4*)(xe + 0u));
+            x1 = float4(*(threadgroup const half4*)(xe + 4u));
+            x2 = float4(*(threadgroup const half4*)(xe + 8u));
+            x3 = float4(*(threadgroup const half4*)(xe + 12u));
+        }
+        threadgroup const half* wc = sWhead + MP_JIT_O * 68u + d0;
+        float acc_v = dot(x0, float4(*(threadgroup const half4*)(wc + 0u)))
+                    + dot(x1, float4(*(threadgroup const half4*)(wc + 4u)))
+                    + dot(x2, float4(*(threadgroup const half4*)(wc + 8u)))
+                    + dot(x3, float4(*(threadgroup const half4*)(wc + 12u)));
+        acc_v += simd_shuffle_xor(acc_v, 1u);
+        acc_v += simd_shuffle_xor(acc_v, 2u);
+        float val = acc_v + b_crt_val;
+#if MP_JIT_SYMLOG
+        val = mp_jit_symexp(val);
+#endif
+        float lg[MP_JIT_O];
+        #pragma unroll
+        for (uint a = 0u; a < MP_JIT_O; ++a) {
+            threadgroup const half* wa = sWhead + a * 68u + d0;
+            float acc_a = dot(x0, float4(*(threadgroup const half4*)(wa + 0u)))
+                        + dot(x1, float4(*(threadgroup const half4*)(wa + 4u)))
+                        + dot(x2, float4(*(threadgroup const half4*)(wa + 8u)))
+                        + dot(x3, float4(*(threadgroup const half4*)(wa + 12u)));
+            acc_a += simd_shuffle_xor(acc_a, 1u);
+            acc_a += simd_shuffle_xor(acc_a, 2u);
+            lg[a] = acc_a + b_act[a];
+        }
+        if (b < B && sub == 0u) {
+            mp_jit_sample_disc(lg, val, b, t * B, mp.deterministic,
+                               masks + (size_t)t * B * MP_JIT_MASK_COLS,
+                               my_rng, actions, logprobs, values);
+        }
+
+        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+
+        if (lid < 64u && (m0 + lid) < B) {
+            if (mp.zc_next != 0u && (t + 1u == MP_JIT_T)) {
+                mp_jit_call_env_step(
+                    env_states,
+                    actions + (size_t)t * B,
+                    prev_obs,
+                    rewards + (size_t)t * B,
+                    dones + (size_t)(t + 1u) * B,
+                    stats,
+                    ep,
+                    prev_masks,
+                    nullptr,
+                    m0 + lid
+                );
+                prev_dones[m0 + lid] = dones[(size_t)MP_JIT_T * B + m0 + lid];
+            } else {
+                mp_jit_call_env_step(
+                    env_states,
+                    actions + (size_t)t * B,
+                    obs + (size_t)(t + 1u) * B * MP_JIT_K_OBS,
+                    rewards + (size_t)t * B,
+                    dones + (size_t)(t + 1u) * B,
+                    stats,
+                    ep,
+                    masks + (size_t)(t + 1u) * B * MP_JIT_MASK_COLS,
+                    nullptr,
+                    m0 + lid
+                );
+            }
+        }
+
+        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+    }
+
+    if (b < B && sub == 0u) rngs[b] = my_rng;
+
+    if (mp.do_boot != 0u) {
+        device const half* obs_T = (mp.zc_next != 0u) ? prev_obs : (obs + (size_t)MP_JIT_T * B * MP_JIT_K_OBS);
+        mp_jit_mlp_ext_forward_tile(obs_T, weights_f16, weights_f32, rms_mean, rms_inv_std, mp, sX, sWblk,
+                                    m0, B, sg_m, sg_n, fr_r, fr_c, lid);
 
         float4 x0 = float4(0.0f), x1 = float4(0.0f), x2 = float4(0.0f), x3 = float4(0.0f);
         if (b < B) {
@@ -1710,10 +2129,13 @@ inline id<MTLComputePipelineState> compile_jit_rollout_megakernel(
     bool has_mask,
     bool use_symlog,
     bool hl_gauss = false,
-    bool rms_norm = false
+    bool rms_norm = false,
+    uint32_t loop_depth = 1u
 ) {
     if (kind == JitMegaKind::None || !ctx.device) return nil;
     if ((hl_gauss || rms_norm) && kind != JitMegaKind::MinGruSingleH32) return nil;
+    const uint32_t R_loop = std::max(1u, loop_depth);
+    if (R_loop > 1u && (kind != JitMegaKind::MlpSingleH64 || L != 1u || R_loop > MAX_LOOP_DEPTH)) return nil;
 
     std::string base_src;
     std::string step_fn_name;
@@ -1740,14 +2162,19 @@ inline id<MTLComputePipelineState> compile_jit_rollout_megakernel(
     }
 
     std::string body;
-    if (kind == JitMegaKind::MlpSingleH64)         body = jit_detail::emit_mlp_single_h64_body();
-    else if (kind == JitMegaKind::MlpSelfPlayH64)  body = jit_detail::emit_mlp_self_play_h64_body();
-    else if (kind == JitMegaKind::MinGruSingleH32) body = jit_detail::emit_mingru_single_h32_body();
+    if (kind == JitMegaKind::MlpSingleH64) {
+        if (K_obs > 64u || R_loop > 1u) {
+            body = jit_detail::emit_mlp_single_h64_ext_body();
+        } else {
+            body = jit_detail::emit_mlp_single_h64_body();
+        }
+    } else if (kind == JitMegaKind::MlpSelfPlayH64)  body = jit_detail::emit_mlp_self_play_h64_body();
+    else if (kind == JitMegaKind::MinGruSingleH32)   body = jit_detail::emit_mingru_single_h32_body();
     else return nil;
 
     const std::string full_jit_src =
         base_src + "\n" + wrapper +
-        jit_detail::emit_common_jit_preamble(K_obs, L, O, T, has_mask, use_symlog, hl_gauss, rms_norm) +
+        jit_detail::emit_common_jit_preamble(K_obs, L, O, T, has_mask, use_symlog, hl_gauss, rms_norm, R_loop) +
         body;
 
     const std::string os_ver = [[NSProcessInfo processInfo].operatingSystemVersionString UTF8String];
@@ -1882,6 +2309,10 @@ inline void encode_jit_megakernel_rollout(
     mp.deterministic   = deterministic ? 1u : 0u;
     mp.zc_next         = zc_next ? 1u : 0u;
     mp.w_blk_t_off     = lrn.w_blk_t_f16_off;
+    mp.w_enc_t_off     = lrn.w_enc_t_f16_off;
+    mp.b_loop_off      = lrn.is_looped_mlp() ? static_cast<uint32_t>(lrn.layers[0].b_loop.offset_bytes >> 2u) : 0u;
+    mp.g_loop_off      = lrn.is_looped_mlp() ? static_cast<uint32_t>(lrn.layers[0].g_loop.offset_bytes >> 2u) : 0u;
+    mp.loop_depth      = lrn.loop_depth;
     mp.w_enc_off       = static_cast<uint32_t>(lrn.W_enc.offset_bytes >> 2u);
     mp.b_enc_off       = static_cast<uint32_t>(lrn.b_enc.offset_bytes >> 2u);
     for (uint32_t l = 0; l < lrn.num_layers && l < MAX_LAYERS; ++l) {

@@ -113,12 +113,14 @@ MP_INLINE bool mp_is_continuous(uint32_t t) {
 #define ROLL_FC_L               21
 #define ROLL_FC_O               22
 #define ROLL_FC_FLAGS           23
+#define ROLL_FC_LOOP_DEPTH      24
 #define ROLL_SPEC_OBS_RMS       1u
 #define ROLL_SPEC_BOOT_ONLY     2u
 #define ROLL_SPEC_ACTION_MASK   4u
 #define ROLL_SPEC_SYMLOG        8u
 #define ROLL_SPEC_SKIP_VAL      16u
 #define ROLL_SPEC_DISC_1BR_8    32u
+#define ROLL_SPEC_W_TRANS       64u
 
 // ============================================================================
 // PCG32 Inline RNG (Bit-Exact Across C11 CPU & Metal GPU)
@@ -290,6 +292,8 @@ typedef struct {
     uint32_t b_crt_off;
     uint32_t log_std_off;
     uint32_t loop_depth;     // 1 = standard MLP, 2..4 = SRAM looped-depth residual MLP
+    uint32_t w_enc_t_off;    // half offset in weights_f16_arena for W_enc^T [K8, 64] (0 = disabled)
+    uint32_t w_blk_t_off;    // half offset in weights_f16_arena for W_blk^T [64, 64] (0 = disabled)
 } FusedRolloutParams;
 
 // mingru_fused_rollout_h32_f16 / mingru_fused_rollout_sample_h32_f16 (shaders/fused.metal). Offsets count elements of

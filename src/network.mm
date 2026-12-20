@@ -540,7 +540,7 @@ void PufferNet::init(
     if (use_fp16) {
         Tensor dummy_f16;
         size_t f16_bytes = weights_arena.total_bytes / 2u;
-        if (is_mlp() && num_layers == 1u && hidden_size == 64u && !conv.enabled() && !entity.enabled() && enc_in_pad <= 128u) {
+        if (is_mlp() && num_layers >= 1u && num_layers <= 4u && hidden_size == 64u && !conv.enabled() && !entity.enabled() && enc_in_pad <= 128u) {
             const uint32_t base_h = static_cast<uint32_t>(weights_arena.total_bytes / sizeof(float));
             const uint32_t k8     = (enc_in_pad + 7u) & ~7u;
             w_enc_t_f16_off = base_h;
@@ -1834,6 +1834,8 @@ void PufferNet::encode_rollout_mlp_fused_sample(
     fp.w_crt_off   = static_cast<uint32_t>(W_critic.offset_bytes >> 2u);
     fp.b_crt_off   = static_cast<uint32_t>(b_critic.offset_bytes >> 2u);
     fp.log_std_off = static_cast<uint32_t>(log_std.offset_bytes  >> 2u);
+    fp.w_enc_t_off = ext_w_f16_buf ? 0u : w_enc_t_f16_off;
+    fp.w_blk_t_off = ext_w_f16_buf ? 0u : w_blk_t_f16_off;
 
     SampleParams sp{};
     sp.B               = rollout_B;
@@ -1860,7 +1862,7 @@ void PufferNet::encode_rollout_mlp_fused_sample(
     [enc setBytes:&fp length:sizeof(fp) atIndex:10];
     [enc setBytes:&sp length:sizeof(sp) atIndex:11];
     if (hidden_size == 64u) {
-        id<MTLComputePipelineState> pso = (!deterministic && pso_mlp_fused_h64_spec != nil)
+        id<MTLComputePipelineState> pso = (!deterministic && !ext_w_f16_buf && pso_mlp_fused_h64_spec != nil)
                                               ? pso_mlp_fused_h64_spec
                                               : pso_mlp_fused_h64;
         dispatch_groups(enc, pso, (rollout_B + 63u) / 64u, 256u);
@@ -1967,6 +1969,8 @@ void PufferNet::encode_rollout_mlp_fused_boot(
     fp.w_crt_off   = static_cast<uint32_t>(W_critic.offset_bytes >> 2u);
     fp.b_crt_off   = static_cast<uint32_t>(b_critic.offset_bytes >> 2u);
     fp.log_std_off = static_cast<uint32_t>(log_std.offset_bytes  >> 2u);
+    fp.w_enc_t_off = w_enc_t_f16_off;
+    fp.w_blk_t_off = w_blk_t_f16_off;
 
     SampleParams sp{};
     sp.B             = rollout_B;

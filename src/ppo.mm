@@ -1026,12 +1026,15 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         rspec.obs_dim_pad     = obs_dim_pad;
         rspec.num_layers      = net.num_layers;
         rspec.actor_out_dim   = O;
+        rspec.loop_depth      = net.loop_depth;
         rspec.use_obs_rms     = use_rms;
         rspec.boot_only       = false;
         rspec.use_action_mask = has_mask;
         rspec.use_symlog      = net.use_symlog;
         rspec.skip_value      = has_cobs;
         rspec.disc_1br_8      = (act_spec.action_type == ACT_DISCRETE && act_spec.action_branches == 1u && O <= 8u);
+        rspec.use_w_trans     = (net.w_enc_t_f16_off != 0u) && (net.num_layers == 1u) && (std::getenv("MP_ROLL_GENERIC") == nullptr);
+        rspec.pin_wblk        = (std::getenv("MP_ROLL_PIN_WBLK") != nullptr);
         id<MTLComputePipelineState> pso_roll = rollout_mlp_h64_specialized(ctx, rspec);
         id<MTLComputePipelineState> pso_dual = (self_play && !net.is_looped_mlp()) ? rollout_mlp_dual_h64_specialized(ctx, rspec) : nil;
         rspec.boot_only       = true;
@@ -1155,10 +1158,11 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     if (cfg.fused_env_rollout && cfg.backend == BackendType::GPU && use_fp16 && !cfg.use_bf16 && !prof_on &&
         !has_frontend && !has_cobs && !multi_pol && act_spec.action_type == ACT_DISCRETE &&
         act_spec.action_branches == 1u && O >= 1u && O <= 8u && std::getenv("MP_NO_MEGAKERNEL") == nullptr) {
-        if (net.is_mlp() && !net.is_looped_mlp() && H == 64u && L >= 1u && L <= 4u) {
-            if (!self_play && K_agents == 1u && obs_dim_pad <= 64u) {
+        if (net.is_mlp() && H == 64u && L >= 1u && L <= 4u &&
+            (!net.is_looped_mlp() || (L == 1u && (net.loop_depth <= 2u || std::getenv("MP_FORCE_MEGAKERNEL") != nullptr)))) {
+            if (!self_play && K_agents == 1u && obs_dim_pad <= 128u) {
                 jit_mega_kind = JitMegaKind::MlpSingleH64;
-            } else if (self_play && K_agents == 2u && obs_dim_pad <= 40u) {
+            } else if (self_play && K_agents == 2u && !net.is_looped_mlp() && obs_dim_pad <= 40u) {
                 jit_mega_kind = JitMegaKind::MlpSelfPlayH64;
             }
         } else if (!net.is_mlp() && !self_play && K_agents == 1u &&
@@ -1168,7 +1172,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         if (jit_mega_kind != JitMegaKind::None) {
             pso_jit_megakernel = compile_jit_rollout_megakernel(
                 ctx, jit_mega_kind, espec.type, lenv.gpu_plugin.jit_full_src,
-                obs_dim_pad, L, O, T, has_mask, net.use_symlog, net.hl_gauss, net.rms_norm
+                obs_dim_pad, L, O, T, has_mask, net.use_symlog, net.hl_gauss, net.rms_norm, net.loop_depth
             );
             if (!pso_jit_megakernel) jit_mega_kind = JitMegaKind::None;
         }
