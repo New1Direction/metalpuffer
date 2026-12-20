@@ -1,0 +1,75 @@
+"""Reproducible isolated CUDA builds, including the separate diagnostic executable."""
+
+from __future__ import annotations
+import argparse
+from pathlib import Path
+import shutil
+import subprocess
+from common import HERE, XP, BUILD, source_check, sha, dump
+from overlay import replace
+from prepare import cuda
+
+
+def diagnostic(folder):
+    src = folder / "src/pufferl.cu"
+    text = src.read_text()
+    point = "static void pufferl_forward_step(PuffeRL* pufferl, int buf, int t,"
+    pos = text.index(point)
+    text = text[:pos] + "static Prec h2h_dec;\n" + text[pos:]
+    point = (
+        "        Prec dec = arch_forward(&pol->arch, *w, *acts, obs_b, *st, stream);"
+    )
+    text = replace(text, point, point + "\n        h2h_dec = dec;")
+    point = "TrainResult run_train(Ini* ini, TrainContext* ctx) {"
+    text = replace(text, point, '#include "cuda_trace.cuh"\n' + point)
+    point = "    PuffeRL* pufferl = create_pufferl(ini, ctx);"
+    text = replace(text, point, point + "\n    h2h_infer(pufferl);")
+    (folder / "src/pufferl.cu").write_text(text)
+    for f in (
+        XP / "eval/eval_protocol.h",
+        XP / "eval/eval_policy.h",
+        HERE / "native/cuda_trace.cuh",
+    ):
+        shutil.copy2(f, folder / "src")
+
+
+def build(up, source_only=False):
+    source_check("cuda")
+    cuda(up)
+    folder = BUILD / "cuda"
+    src = folder / "src/pufferl.cu"
+    instrumented = src.read_bytes()
+    stock = (up / "src/pufferl.cu").read_bytes()
+    manifest = {}
+    try:
+        for group in ("stock", "puffer", "trace"):
+            if group == "trace":
+                diagnostic(folder)
+            else:
+                src.write_bytes(stock if group == "stock" else instrumented)
+            manifest[group] = {"sha256": sha(src), "builds": []}
+            for mode in ("matched", "native"):
+                name = group + "_" + mode
+                binary = name + ("_impl" if group == "trace" else "")
+                args = ["bash", "build.sh", "breakout", binary, "--cu"]
+                if mode == "matched":
+                    args.append("--float")
+                details = {"command": args}
+                if not source_only:
+                    subprocess.run(args, check=True, cwd=folder)
+                    details["binary"] = sha(folder / binary)
+                manifest[group]["builds"].append(details)
+                if group == "trace":
+                    shutil.copy2(HERE / "native/cuda_trace.sh", folder / name)
+                    (folder / name).chmod(0o755)
+    finally:
+        src.write_bytes(instrumented)
+    dump(BUILD / "cuda_sources.json", manifest)
+
+
+if __name__ == "__main__":
+    import os
+
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--source-only", action="store_true")
+    build(Path(os.environ["PUFFERLIB"]).resolve(), ap.parse_args().source_only)
