@@ -103,3 +103,48 @@ The original plugin, training source and CPU evaluator remain intact.
 The inliner test uses the trainer's extracted environment step with fixed
 actions. It tests the generated step separately from the sampling network.
 All conclusions apply to the tested compiler, host library, device and tapes.
+
+### Arithmetic in the historical CUDA runs
+
+The [31 archived GPU diagnostic records](raw/historical_control/cuda_parity.json)
+come from the December 17 session. The extraction checked the original
+SHA-256 inventory for each report and omitted local commands and elapsed
+time. These controls used their original tapes, tolerances and hardware.
+They have no role in passing the fresh gates.
+
+| Historical arithmetic | Lockstep transitions | Float-only differences | Discrete differences | Changed bf16 observations |
+|---|---:|---:|---:|---:|
+| Native trig and default contraction | 33,554,432 | 751,709 | 0 | 0 |
+| Device trig supplied to host, default contraction | 33,554,432 | 154 | 0 | 0 |
+| Device trig supplied to host, contraction disabled on both | 33,554,432 | 0 | 0 | 0 |
+
+The 154 residual differences all affect position. The tracker produced
+101 x and 17 y differences. Mixed actions produced 29 x and seven y
+differences. Maxima were two and eight ULP respectively. Changing only
+the mixed-action host to the strict build while retaining CUDA contraction
+increased the discrepancy count from 36 to 109,315. Removing fusion on
+both sides isolates contraction as a source of the residuals. The prior
+CUDA trig report also recorded a one-ULP discrepancy at launch for the sine.
+Substituting device values on the host explains a large fraction of the
+lockstep failures. That substitution is disallowed for the present gate.
+
+Free-running natural arithmetic tells a different story. Every lane
+diverged in ball x on the first decision. After 4,096 decisions in 4,096
+lanes, the two sides had different episode counts for **all four** policies.
+
+| Historical free tape | Host episodes | RTX episodes |
+|---|---:|---:|
+| Tracker | 747 | 756 |
+| Mixed | 51,097 | 51,127 |
+| Random | 93,627 | 93,689 |
+| Sticky | 58,994 | 58,997 |
+
+The old statement about equal discrete results applied to specific
+matched-math diagnostics. It cannot certify natural-arithmetic equality
+over free trajectories. The new runner requires both a complete locally
+passing battery and the [arm64 reference signatures](raw/metal/canonical.json)
+before timing on a second host. Differences in host arithmetic are a separate
+failure from GPU disagreement with the local host. A signature checks
+reproducibility, while the native-versus-reference comparison examines every
+field. The [generated sources](SOURCE_DIFFS.md) show the exact code paths
+that would enter the timing comparison.
