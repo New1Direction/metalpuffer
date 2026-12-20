@@ -68,6 +68,41 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual((s["n"], s["reached_700_count"]), (13, 4))
         self.assertIsNone(s["mean_eval_score"])
 
+    def test_preserve_partial_training_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "train.jsonl"
+            log.write_text('{"iter":1,"steps":20,"elapsed_s":0.25,"ep_return":325,"sps":80,"kl":nan}\n')
+            output = "GPU: Apple M4 | Env 'puffer_breakout' NaNs=YES"
+            run = bench.attach_training({"exit_code": 1, "seed": 302}, log, output)
+            self.assertEqual(run["error"], "nonfinite training metrics")
+            self.assertEqual((run["iters"], run["steps"], run["nonfinite"]), (1, 20, True))
+            self.assertFalse(bench.reached(run))
+        data = verify.read_arm(bench.HERE, "s5d_L1_B2048")
+        failed = [r for r in data["runs"] if r.get("error")]
+        self.assertEqual([(r["seed"], r["iters"], r["nonfinite"]) for r in failed], [(302, 446, True)])
+        summary = bench.summarize_arm(data)
+        self.assertEqual((summary["n"], summary["reached_700_count"]), (12, 11))
+        self.assertIsNone(summary["median_t700_s"])
+        self.assertIsNone(summary["mean_eval_score"])
+
+    def test_selection_and_independent_final_plan(self):
+        selection = verify.select_finalist()
+        archived = json.loads((bench.HERE / "profiles/m4_validation/selection.json").read_text())
+        self.assertEqual(selection["selected_arm"], archived["selected_arm"])
+        self.assertEqual([o["eligible"] for o in selection["options"]], [False, False, True, True])
+        self.assertEqual(selection["selected_arm"], "s5d_L2_B4096")
+        spec = json.loads((bench.HERE / "specs/final.json").read_text())
+        self.assertEqual(spec["selected_arm"], selection["selected_arm"])
+        seeds = bench.parse_seeds(spec["seeds"])
+        self.assertEqual(seeds, verify.FINAL_SEEDS)
+        self.assertTrue(set(seeds).isdisjoint(verify.FRESH + list(range(301, 313))))
+        arms, plan = bench.run_plan(spec, seeds)
+        self.assertEqual([a["revision"] for a in arms.values()], [verify.MAIN, verify.CANDIDATE])
+        self.assertEqual(arms["final_main"]["flags"], bench.load_arm("orig_mingru")["flags"])
+        self.assertEqual(arms["final_candidate"]["flags"], bench.load_arm(spec["selected_arm"])["flags"])
+        self.assertEqual(len(set(plan)), 24)
+        self.assertEqual(Counter(name for seed, name in plan[::2]), dict.fromkeys(arms, 6))
+
     def test_balanced_order_and_builds(self):
         spec = json.loads((bench.HERE / "specs/holdout.json").read_text())
         self.assertEqual(bench.parse_seeds(spec["seeds"]), verify.FRESH)
@@ -125,11 +160,13 @@ class ProtocolTests(unittest.TestCase):
                 print(f"[profile] dispatch flash_ppo_train_h64_k128_{kernel}_f16 depth={depth} "
                       "obs_pad=120 threads=256 simd_width=32", file=stream)
                 print("[profile]   flash_ppo   4.0 ms/iter", file=stream)
+            else:
+                print("arch=mingru(L=4,H=32) CPU+SME2 share: bwd_fused", file=stream)
             return bench.subprocess.CompletedProcess(cmd, 0)
 
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
             for fallback in (None, "1", "2", "4"):
-                args = type("Args", (), dict(output=Path(tmp) / str(fallback), dry_run=False))
+                args = type("Args", (), dict(output=Path(tmp) / str(fallback), dry_run=False, selected=False))
                 with self.subTest(fallback=fallback), patch.object(bench.subprocess, "run", side_effect=mock_profile):
                     if fallback:
                         with self.assertRaisesRegex(SystemExit, f"depth {fallback}"):

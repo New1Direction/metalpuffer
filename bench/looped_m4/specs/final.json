@@ -1,0 +1,20 @@
+{
+  "description": "Final 12-pair M4 trial of the fastest eligible 12-seed configuration from stage 5D against unchanged main. Keep every pair, score 1,024 CPU episodes per policy, and require both learning checks.",
+  "seeds": "601-612",
+  "evaluate": true,
+  "order": "balanced",
+  "order_seed": 20270101,
+  "arms": [
+    {
+      "name": "final_main",
+      "flags": ["--m4-maxout"],
+      "revision": "020f617ced27b067c08ea1289c3b2ff261e29e7c"
+    },
+    {
+      "name": "final_candidate",
+      "flags": ["--m4-maxout", "--layers", "2", "--minibatches", "4", "--num-envs", "4096", "--total-steps", "54919168"],
+      "revision": "4439462c86d8f692d98e8ec8b925de88e420f584"
+    }
+  ],
+  "selected_arm": "s5d_L2_B4096"
+}

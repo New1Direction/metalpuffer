@@ -48,7 +48,8 @@ def check_logs(root, name, r, flags):
     for key, value in metrics.items():
         require(value == r[key], f"{folder}: {key} differs from training log")
     require("GPU: Apple M4 |" in out and "Env 'puffer_breakout'" in out, f"{folder}: hardware or environment")
-    require("NaNs=NO" in out and "using the generic pipeline" not in err, f"{folder}: NaN or pipeline warning")
+    marker = "NaNs=YES" if r["nonfinite"] else "NaNs=NO"
+    require(marker in out and "using the generic pipeline" not in err, f"{folder}: NaN or pipeline mismatch")
     if "dispatch" in r:
         require(all(line in out.splitlines() for line in r["dispatch"]), f"{folder}: dispatch record")
     if "eval" in r:
@@ -81,7 +82,7 @@ def check_evaluation(r, label):
 
 
 def audit(root, logs):
-    rows = runs = iters = episodes = reached = stalls = 0
+    rows = runs = iters = episodes = reached = stalls = failures = 0
     legacy = [0, 0, 0, 0]
     seen = set()
     for file in sorted((HERE / "specs").glob("*.json")):
@@ -120,12 +121,21 @@ def audit(root, logs):
                 else:
                     require(r["order"] == plan.index((r["seed"], name)), f"{label}: order")
                     require(data["env"] == arm.get("env", {}), f"{label}: environment overrides")
-                    if spec["evaluate"]:
-                        check_evaluation(r, label)
-                require(r["steps"] == budget and not r["exit_code"], f"{label}: incomplete training")
+                if r.get("error"):
+                    require(r["nonfinite"] and r["exit_code"] != 0 and 0 < r["steps"] <= budget
+                            and not r.get("reached_700") and "eval_score" not in r and "eval" not in r,
+                            f"{label}: invalid failure record")
+                    failures += 1
+                    print(f"Retained failure | {label}, {r['error']}, {r['iters']} logged iterations")
+                else:
+                    require(r["steps"] == budget and not r["exit_code"] and not r["nonfinite"],
+                            f"{label}: incomplete or invalid training")
                 require(r["reached_700"] == (r["peak_return"] >= 700), f"{label}: inconsistent success")
-                require(r.get("eval_episodes", 0) == (1024 if spec["evaluate"] else 0), f"{label}: evaluation")
-                if spec["evaluate"]:
+                scored = spec["evaluate"] and not r.get("error")
+                require(r.get("eval_episodes", 0) == (1024 if scored else 0), f"{label}: evaluation")
+                if scored:
+                    if not recorded:
+                        check_evaluation(r, label)
                     require(math.isfinite(r["eval_score"]), f"{label}: missing CPU score")
                 if logs:
                     check_logs(root, name, r, data["flags"])
@@ -136,7 +146,7 @@ def audit(root, logs):
                 stalls += int(r["stalled"])
     require(legacy == [49, 237, 101232, 199680], "incomplete development archive")
     print(f"Recorded data verified | {rows} arms, {runs} runs, {iters} iterations, {episodes} CPU episodes")
-    print(f"Reached 700 on {reached}/{runs} runs across all stages. Retained {stalls} stalled runs.")
+    print(f"Reached 700 on {reached}/{runs} development runs | stalled runs {stalls} | runs with errors {failures}")
     print("Development data only. Use --holdout for the first trial and --final for final validation.")
 
 
@@ -178,12 +188,15 @@ def select_finalist():
         for r in d["runs"]:
             require(r["commit"] == CANDIDATE and not r["dirty"] and plan[r["order"]] == (r["seed"], name),
                     f"{name}: wrong build or order")
-            check_evaluation(r, name)
+            if not r.get("error"):
+                check_evaluation(r, name)
         summary = bench.summarize_arm(d)
-        quality = paired_comparison(control, d, "eval_score")
-        kept, _ = learning_kept(quality)
-        lower = quality["bootstrap_ci"][0]
-        eligible = (summary["median_t700_s"] is not None and kept and lower >= -0.02 * quality["base_mean"])
+        kept, lower, eligible = None, None, False
+        if summary["median_t700_s"] is not None and summary["mean_eval_score"] is not None:
+            quality = paired_comparison(control, d, "eval_score")
+            kept, _ = learning_kept(quality)
+            lower = quality["bootstrap_ci"][0]
+            eligible = kept and lower >= -0.02 * quality["base_mean"]
         options.append(dict(row=name, hits=summary["reached_700_count"], median_s=summary["median_t700_s"],
                             median_sps=summary["median_sps"], mean_eval=summary["mean_eval_score"],
                             quality_lower=lower, learning_kept=kept, eligible=eligible))

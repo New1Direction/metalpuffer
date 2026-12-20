@@ -307,18 +307,28 @@ def run_single(engine: Path, arm: str, flags: list[str], seed: int, save_ckpt: b
         "saved": save_ckpt and (run_dir / "ck").is_file(),
         **parse_time_l(done.stderr),
     }
-    if done.returncode != 0 or not log.exists():
-        return {**rec, "error": "training failed or produced no log"}
-    if "GPU: Apple M4 |" not in done.stdout or "Env 'puffer_breakout'" not in done.stdout:
+    return attach_training(rec, log, done.stdout)
+
+
+def attach_training(rec: dict, log: Path, stdout: str) -> dict:
+    """Preserve partial training measurements on failure without scoring the failed checkpoint."""
+    if not log.exists():
+        return {**rec, "error": "training produced no log"}
+    if "GPU: Apple M4 |" not in stdout or "Env 'puffer_breakout'" not in stdout:
         return {**rec, "error": "unexpected hardware or environment"}
-    metadata = [line for line in done.stdout.splitlines()
+    metadata = [line for line in stdout.splitlines()
                 if line.startswith(("[metalpuffer] Hardware:", "[metalpuffer] Env ", "[metalpuffer] CPU",
                                     "[metalpuffer] Rollout autotune:"))]
     try:
-        metrics = parse_train_jsonl(log, done.stdout)
+        metrics = parse_train_jsonl(log, stdout)
     except (ValueError, RuntimeError, TypeError, KeyError) as exc:
         return {**rec, "error": f"invalid training log ({type(exc).__name__})"}
-    return {**rec, **metrics, "dispatch": metadata}
+    record = {**rec, **metrics, "dispatch": metadata}
+    if metrics["nonfinite"]:
+        record["error"] = "nonfinite training metrics"
+    elif rec["exit_code"]:
+        record["error"] = "training failed"
+    return record
 
 
 def reached(r: dict) -> bool:
@@ -471,9 +481,13 @@ def cmd_profile(args: argparse.Namespace) -> int:
         destination.mkdir(exist_ok=False, parents=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("MP_")}
     env["MP_PROFILE_KERNELS"] = "1"
-    for name in ["main_d1", "main_d2", "main_d4", "c12_mingru_base", "c12_mingru_M4"]:
+    names = ["main_d1", "main_d2", "main_d4", "c12_mingru_base", "c12_mingru_M4"]
+    if args.selected:
+        names = [json.loads((HERE / "specs/final.json").read_text())["selected_arm"]]
+    for name in names:
         flags = load_arm(name)["flags"].copy()
-        flags[flags.index("--total-steps") + 1] = str(32 * 4096 * 32)
+        batch = int(flags[flags.index("--num-envs") + 1]) * int(flags[flags.index("--bptt") + 1])
+        flags[flags.index("--total-steps") + 1] = str(32 * batch)
         cmd = ["./metalpuffer", *flags, "--seed", "301", "--no-tui"]
         print("MP_PROFILE_KERNELS=1", shlex.join(cmd), flush=True)
         if args.dry_run:
@@ -492,6 +506,10 @@ def cmd_profile(args: argparse.Namespace) -> int:
             expected = f"dispatch flash_ppo_train_h64_k128_1tg_f16 depth={depth} obs_pad=120 threads=256 "
             if expected not in out or not re.search(r"\[profile\]\s+flash_ppo\s+[\d.]+ ms/iter", out):
                 raise SystemExit(f"{target}: expected the pinned K<=128 FlashPPO kernel at depth {depth}")
+        else:
+            layers = flags[flags.index("--layers") + 1]
+            if f"arch=mingru(L={layers},H=32)" not in out or "CPU+SME2 share:" not in out or "bwd_fused" not in out:
+                raise SystemExit(f"{target}: expected a fused MinGRU profile with CPU sharing")
         for line in out.splitlines():
             if line.startswith("[profile]"):
                 print(line)
@@ -536,6 +554,7 @@ def main() -> int:
 
     profile = sub.add_parser("profile", help="profile the current build and check FlashPPO dispatch")
     profile.add_argument("--output", type=Path, required=True, help="new directory for GPU timestamps")
+    profile.add_argument("--selected", action="store_true", help="profile only the selected final architecture")
     profile.add_argument("--dry-run", action="store_true")
     profile.set_defaults(func=cmd_profile)
 

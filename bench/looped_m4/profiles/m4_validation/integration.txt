@@ -1,0 +1,48 @@
+python3 bench/cross-platform/tests/test_native_eval_metal.py
+..
+----------------------------------------------------------------------
+Ran 2 tests in 2.878s
+
+OK
+
+python3 bench/cross-platform/tests/test_save_every.py
+......
+----------------------------------------------------------------------
+Ran 6 tests in 0.597s
+
+OK
+
+python3 bench/cross-platform/tests/test_mps_gemm.py
+..
+----------------------------------------------------------------------
+Ran 2 tests in 0.331s
+
+OK
+
+python3 bench/cross-platform/tests/test_check_evaluator.py
+........
+----------------------------------------------------------------------
+Ran 8 tests in 0.001s
+
+OK
+
+python3 bench/cross-platform/tests/test_learning_check.py
+...
+----------------------------------------------------------------------
+Ran 3 tests in 0.001s
+
+OK
+
+python3 bench/cross-platform/tests/test_learning_compare.py
+.............
+----------------------------------------------------------------------
+Ran 13 tests in 0.271s
+
+OK
+
+python3 bench/cross-platform/tests/test_breakout_battery.py
+..................
+----------------------------------------------------------------------
+Ran 18 tests in 0.211s
+
+OK

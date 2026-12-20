@@ -1,0 +1,55 @@
+Original failure record before parsing the partial log
+{
+  "seed": 302,
+  "exit_code": 1,
+  "cold_wall_s": 1.7032,
+  "asleep_s": 0.0,
+  "swap_used_mb": 177.62,
+  "thermal": "Note: No thermal warning level has been recorded",
+  "saved": true,
+  "peak_rss_mb": 115.42,
+  "peak_footprint_mb": 185.74,
+  "user_cpu_s": 5.73,
+  "sys_cpu_s": 0.23,
+  "error": "training failed or produced no log",
+  "commit": "4439462c86d8f692d98e8ec8b925de88e420f584",
+  "binary_sha16": "0267efcd2b123c0a",
+  "dirty": false,
+  "order": 5
+}
+
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'puffer_breakout': arch=mingru(L=1,H=32) | obs=118 (mlp) | action=discrete(3) | agents/env=1 | obs_rms=off | symlog=off
+[metalpuffer] CPU+SME2 share: 6 CPU threads co-train part of each MinGRU minibatch (auto-balanced, 1-lag + 0-lag UMA)
+[    1/  838] steps=   65536 | sps= 15219252 (r=1.01 g=0.00 t=2.97 s=0.32 ms) | ret=  0.000 len=  0.0 | pg=-0.0261 vf= 0.0041 ent=1.093 kl=0.0053 cf=0.000 gn=0.28 lr=1.0e-01 | perf=0.000 | frames=0.000
+[metalpuffer] Rollout autotune: JIT megakernel 1.053 ms vs single-encoder 1.025 ms -> single-encoder
+[  133/  838] steps= 8716288 | sps= 17279156 (r=1.14 g=0.00 t=2.45 s=0.02 ms) | ret= 64.309 len=1042.3 | pg=-0.0004 vf= 0.0179 ent=0.404 kl=0.0393 cf=0.020 gn=0.29 lr=9.4e-02 | perf=0.074 | frames=3126.965
+[  269/  838] steps=17629184 | sps= 17512803 (r=1.20 g=0.00 t=2.47 s=0.01 ms) | ret=135.912 len=1272.6 | pg=-0.0019 vf= 0.0146 ent=0.324 kl=0.0767 cf=0.030 gn=0.26 lr=7.7e-02 | perf=0.157 | frames=3817.889
+[  409/  838] steps=26804224 | sps= 17751623 (r=1.28 g=0.00 t=2.69 s=0.05 ms) | ret=286.807 len=1783.3 | pg=-0.0034 vf= 0.0376 ent=0.365 kl=0.0751 cf=0.031 gn=0.39 lr=5.2e-02 | perf=0.326 | frames=5250.131
+[  446/  838] steps=29229056 | sps= 17731961 (r=1.04 g=0.00 t=2.68 s=0.02 ms) | ret=324.668 len=2105.2 | pg=    nan vf=    nan ent=nan kl=nan cf=0.627 gn=nan lr=4.5e-02 | perf=0.377 | frames=6294.033
+[metalpuffer] Wrote structured JSONL metrics to bench/looped_m4/runs/s5d_L1_B2048/s302/train.jsonl
+[metalpuffer] Saved checkpoint to bench/looped_m4/runs/s5d_L1_B2048/s302/ck (0.03 MB)
+
+[metalpuffer] Finished puffer_breakout (gpu-fp16): steps=29229056 | time=1.65s | Total SPS=17731961 | Trained SPS=17731961 | final_ep_return=324.668 (peak=329.195) | ep_len=2105.2 | approx_kl=nan | NaNs=YES | perf=0.377 | frames=6294.033
+[metalpuffer] ERROR: NaN detected at iteration 445!
+        1.69 real         5.73 user         0.23 sys
+           121028608  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                7721  page reclaims
+                   1  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+               38199  involuntary context switches
+         53595016253  instructions retired
+         19484632610  cycles elapsed
+           194757328  peak memory footprint
+{"iter":444,"steps":29097984,"elapsed_s":1.6412,"sps":17729646.7,"trained_sps":17729646.7,"rollout_ms":1.056,"gae_ms":0.000,"train_ms":2.719,"sync_ms":0.021,"ep_return":319.18555,"ep_len":2044.90,"pg_loss":-0.00060,"vf_loss":0.03754,"entropy":0.37414,"kl":0.055283,"clipfrac":0.0233,"grad_norm":0.3461,"lr":0.0455074,"difficulty":0.000,"perf":0.37084,"frames":6112.97852}
+{"iter":445,"steps":29163520,"elapsed_s":1.6447,"sps":17731407.7,"trained_sps":17731407.7,"rollout_ms":1.045,"gae_ms":0.000,"train_ms":2.693,"sync_ms":0.018,"ep_return":321.28906,"ep_len":2061.76,"pg_loss":nan,"vf_loss":nan,"entropy":nan,"kl":nan,"clipfrac":0.1861,"grad_norm":nan,"lr":0.0453207,"difficulty":0.000,"perf":0.37327,"frames":6163.53711}
+{"iter":446,"steps":29229056,"elapsed_s":1.6484,"sps":17731961.2,"trained_sps":17731961.2,"rollout_ms":1.040,"gae_ms":0.000,"train_ms":2.681,"sync_ms":0.018,"ep_return":324.66797,"ep_len":2105.25,"pg_loss":nan,"vf_loss":nan,"entropy":nan,"kl":nan,"clipfrac":0.6267,"grad_norm":nan,"lr":0.0451341,"difficulty":0.000,"perf":0.37718,"frames":6294.03320}

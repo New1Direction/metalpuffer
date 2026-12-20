@@ -28,6 +28,9 @@ python3 bench/cross-platform/tests/test_eval.py
 make -C bench/cross-platform test-admiral-metal squared
 python3 bench/cross-platform/tests/test_squared_parity.py
 python3 "$benchdir/run_bench.py" profile --output "$out/profiles" | tee "$out/profiles.log"
+if [[ "$trial" == final ]]; then
+    python3 "$benchdir/run_bench.py" profile --selected --output "$out/selected" | tee "$out/selected.log"
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 PYTHONPATH="$benchdir" python3 - "$tmp" <<'PY'

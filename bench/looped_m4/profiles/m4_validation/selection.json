@@ -1,0 +1,45 @@
+{
+  "selected_arm": "s5d_L2_B4096",
+  "options": [
+    {
+      "row": "s5d_L1_B2048",
+      "hits": 11,
+      "median_s": null,
+      "median_sps": 18800741.0,
+      "mean_eval": null,
+      "quality_lower": null,
+      "learning_kept": null,
+      "eligible": false
+    },
+    {
+      "row": "s5d_L1_B2560",
+      "hits": 12,
+      "median_s": 2.2278000000000002,
+      "median_sps": 20119396.65,
+      "mean_eval": 811.1664226666667,
+      "quality_lower": -29.711110050723853,
+      "learning_kept": true,
+      "eligible": false
+    },
+    {
+      "row": "s5d_L2_B4096",
+      "hits": 12,
+      "median_s": 2.6948499999999997,
+      "median_sps": 17302903.65,
+      "mean_eval": 838.4878743333334,
+      "quality_lower": -4.171326322736338,
+      "learning_kept": true,
+      "eligible": true
+    },
+    {
+      "row": "s5d_L2_B3072",
+      "hits": 12,
+      "median_s": 2.7119999999999997,
+      "median_sps": 15796657.399999999,
+      "mean_eval": 852.9528808333333,
+      "quality_lower": 19.784938976009975,
+      "learning_kept": true,
+      "eligible": true
+    }
+  ]
+}
