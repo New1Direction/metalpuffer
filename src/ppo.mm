@@ -455,6 +455,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     const uint32_t   T            = cfg.bptt_horizon;
     const uint32_t   H            = (cfg.hidden_size + 3u) & ~3u;
     const uint32_t   L            = std::min(cfg.num_layers, MAX_LAYERS);
+    const uint32_t   R_loop       = (cfg.arch_type == ARCH_MLP) ? std::clamp(cfg.loop_depth == 0u ? 1u : cfg.loop_depth, 1u, MAX_LOOP_DEPTH) : 1u;
     const uint32_t   O            = act_spec.actor_out_dim;
     const uint32_t   O_pad        = (O + 3u) & ~3u;
     const uint32_t   act_stride   = act_spec.action_stride();
@@ -498,9 +499,10 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                        self_play || multi_pol || use_kl_ref || use_curr || cfg.target_kl > 0.0f ||
                        cfg.rnd_coef > 0.0f || cfg.arch_type == ARCH_MLP)) {
         const std::string fe_desc = entity_spec.enabled() ? entity_spec.describe() : conv_spec.describe();
-        std::printf("[metalpuffer] Env '%s': arch=%s(L=%u,H=%u) | obs=%u%s (%s) | action=%s%s | agents/env=%u | obs_rms=%s | symlog=%s%s%s%s%s%s\n",
+        const std::string loop_tag = (R_loop > 1u) ? (",R=" + std::to_string(R_loop)) : "";
+        std::printf("[metalpuffer] Env '%s': arch=%s(L=%u%s,H=%u) | obs=%u%s (%s) | action=%s%s | agents/env=%u | obs_rms=%s | symlog=%s%s%s%s%s%s\n",
                     espec.name.c_str(),
-                    (cfg.arch_type == ARCH_MLP) ? "mlp" : "mingru", L, H,
+                    (cfg.arch_type == ARCH_MLP) ? "mlp" : "mingru", L, loop_tag.c_str(), H,
                     obs_dim,
                     has_cobs ? ("+ctde(" + std::to_string(c_obs_dim) + ")").c_str() : "",
                     fe_desc.c_str(),
@@ -520,7 +522,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     for (uint32_t p = 0; p < num_pols; ++p) {
         nets[p].init(ctx, obs_dim, H, L, act_spec, rollout_batch, T, MB,
                      cfg.seed + static_cast<uint64_t>(p) * 1337ULL,
-                     use_fp16, false, conv_spec, cfg.use_symlog, c_obs_dim, cfg.arch_type, true, entity_spec);
+                     use_fp16, false, conv_spec, cfg.use_symlog, c_obs_dim, cfg.arch_type, true, entity_spec, R_loop);
     }
     PufferNet& net = nets[0];
 
@@ -546,7 +548,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     SelfPlayPool sp_pool;
     if (self_play) {
         for (uint32_t k = 0; k < (sp_pipelined ? 2u : 1u); ++k) {
-            opp_nets[k].init(ctx, obs_dim, H, L, act_spec, B_half, 0u, 0u, cfg.seed + 999ULL, use_fp16, false, conv_spec, net.use_symlog, c_obs_dim, cfg.arch_type, true, entity_spec);
+            opp_nets[k].init(ctx, obs_dim, H, L, act_spec, B_half, 0u, 0u, cfg.seed + 999ULL, use_fp16, false, conv_spec, net.use_symlog, c_obs_dim, cfg.arch_type, true, entity_spec, R_loop);
         }
         sp_pool.init(cfg.sp_pool_size, net.weights_arena.total_bytes, obs_dim);
     }
@@ -555,15 +557,17 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     if (use_kl_ref) {
         CheckpointHeader rhdr{};
         uint32_t ref_arch = cfg.arch_type;
+        uint32_t ref_loop = R_loop;
         EntitySpec ref_ent = entity_spec;
         if (PufferNet::peek_checkpoint(cfg.kl_ref_path, rhdr)) {
             ref_arch = rhdr.arch_type;
+            ref_loop = (rhdr.loop_depth > 0u) ? rhdr.loop_depth : 1u;
             ref_ent = EntitySpec::make(rhdr.obs_dim, rhdr.entity_ego, rhdr.entity_max, rhdr.entity_dim,
                                        rhdr.entity_embed > 0u ? rhdr.entity_embed : 64u,
                                        rhdr.entity_heads > 0u ? rhdr.entity_heads : 4u,
                                        rhdr.entity_self_attn != 0u);
         }
-        ref_net.init(ctx, obs_dim, H, L, act_spec, 0u, T, MB, cfg.seed + 555ULL, use_fp16, false, conv_spec, net.use_symlog, 0u, ref_arch, true, ref_ent);
+        ref_net.init(ctx, obs_dim, H, L, act_spec, 0u, T, MB, cfg.seed + 555ULL, use_fp16, false, conv_spec, net.use_symlog, 0u, ref_arch, true, ref_ent, ref_loop);
         if (!ref_net.load_checkpoint(cfg.kl_ref_path)) {
             std::fprintf(stderr, "[metalpuffer] ERROR: failed to load --kl-ref checkpoint '%s'\n", cfg.kl_ref_path.c_str());
             return result;
@@ -720,6 +724,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         spec.obs_dim_pad     = obs_dim_pad;
         spec.actor_out_dim   = O;
         spec.minibatch       = MB;
+        spec.loop_depth      = net.loop_depth;
         spec.contiguous      = flash_contiguous;
         spec.use_obs_rms     = use_rms;
         spec.use_symlog      = net.use_symlog;
@@ -1610,11 +1615,14 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                         fp.b_enc_off     = static_cast<uint32_t>(pnet.b_enc.offset_bytes           >> 2u);
                         fp.w_blk_off     = static_cast<uint32_t>(pnet.layers[0].W_blk.offset_bytes >> 2u);
                         fp.b_blk_off     = static_cast<uint32_t>(pnet.layers[0].b_blk.offset_bytes >> 2u);
+                        fp.b_loop_off    = pnet.is_looped_mlp() ? static_cast<uint32_t>(pnet.layers[0].b_loop.offset_bytes >> 2u) : 0u;
+                        fp.g_loop_off    = pnet.is_looped_mlp() ? static_cast<uint32_t>(pnet.layers[0].g_loop.offset_bytes >> 2u) : 0u;
                         fp.w_act_off     = static_cast<uint32_t>(pnet.W_actor.offset_bytes         >> 2u);
                         fp.b_act_off     = static_cast<uint32_t>(pnet.b_actor.offset_bytes         >> 2u);
                         fp.w_crt_off     = static_cast<uint32_t>(pnet.W_critic.offset_bytes        >> 2u);
                         fp.b_crt_off     = static_cast<uint32_t>(pnet.b_critic.offset_bytes        >> 2u);
                         fp.log_std_off   = static_cast<uint32_t>(pnet.log_std.offset_bytes         >> 2u);
+                        fp.loop_depth    = pnet.loop_depth;
 
                         // 1. Direct advantage stats (zero gather!)
                         prof_switch(enc, cmd, "adv_stats");
@@ -2691,8 +2699,9 @@ bool run_bc_training(const MetalCtx& ctx, const EngineConfig& cfg) {
         ? EntitySpec::make(obs_dim, 0u, 0u, 0u)
         : EntitySpec::make(obs_dim, cfg.entity_ego, cfg.entity_max, cfg.entity_dim, cfg.entity_embed, cfg.entity_heads, cfg.entity_self_attn);
 
+    const uint32_t R_loop = (cfg.arch_type == ARCH_MLP) ? std::clamp(cfg.loop_depth == 0u ? 1u : cfg.loop_depth, 1u, MAX_LOOP_DEPTH) : 1u;
     PufferNet net;
-    net.init(ctx, obs_dim, H, L, as, 0u, T, MB, cfg.seed, use_fp16, false, conv_spec, cfg.use_symlog, 0u, cfg.arch_type, true, entity_spec);
+    net.init(ctx, obs_dim, H, L, as, 0u, T, MB, cfg.seed, use_fp16, false, conv_spec, cfg.use_symlog, 0u, cfg.arch_type, true, entity_spec, R_loop);
     if (!cfg.load_path.empty()) {
         if (!net.load_checkpoint(cfg.load_path)) return false;
         if (use_fp16) net.sync_weights_to_fp16(ctx);
@@ -2936,12 +2945,13 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     const uint32_t obs_dim_pad = (obs_dim + 3u) & ~3u;
     const uint32_t H           = hdr.hidden_size;
     const uint32_t L           = hdr.num_layers;
+    const uint32_t R_loop      = (hdr.loop_depth > 0u) ? hdr.loop_depth : 1u;
     const size_t   h_elem_bytes = use_fp16 ? sizeof(uint16_t) : sizeof(float);
     const uint32_t mask_cols   = has_mask ? O : 1u;
 
     const uint32_t rollout_batch = (cfg.backend == BackendType::CPU || h2h) ? B_half : B;
     PufferNet net;
-    net.init(ctx, obs_dim, H, L, act_spec, rollout_batch, 0u, 0u, cfg.seed, use_fp16, false, conv_spec, hdr.use_symlog != 0u, hdr.critic_obs_dim, hdr.arch_type, true, entity_spec);
+    net.init(ctx, obs_dim, H, L, act_spec, rollout_batch, 0u, 0u, cfg.seed, use_fp16, false, conv_spec, hdr.use_symlog != 0u, hdr.critic_obs_dim, hdr.arch_type, true, entity_spec, R_loop);
     if (!net.load_checkpoint(cfg.load_path)) return res;
     if (use_fp16) net.sync_weights_to_fp16(ctx);
 
@@ -2950,7 +2960,7 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     if (h2h) {
         ConvSpec opp_conv = conv_spec;
         EntitySpec opp_entity = entity_spec;
-        uint32_t opp_H = H, opp_L = L, opp_cobs = hdr.critic_obs_dim, opp_arch = hdr.arch_type;
+        uint32_t opp_H = H, opp_L = L, opp_R = R_loop, opp_cobs = hdr.critic_obs_dim, opp_arch = hdr.arch_type;
         bool opp_symlog = net.use_symlog;
         if (!cfg.eval_opp_path.empty()) {
             CheckpointHeader ohdr{};
@@ -2958,7 +2968,8 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 std::fprintf(stderr, "[metalpuffer] ERROR: cannot read opponent checkpoint '%s'\n", cfg.eval_opp_path.c_str());
                 return res;
             }
-            opp_H = ohdr.hidden_size; opp_L = ohdr.num_layers; opp_symlog = (ohdr.use_symlog != 0u);
+            opp_H = ohdr.hidden_size; opp_L = ohdr.num_layers; opp_R = (ohdr.loop_depth > 0u) ? ohdr.loop_depth : 1u;
+            opp_symlog = (ohdr.use_symlog != 0u);
             opp_cobs = ohdr.critic_obs_dim; opp_arch = ohdr.arch_type;
             opp_conv = ConvSpec::make(ohdr.obs_dim, ohdr.conv_c_in, ohdr.conv_h_in, ohdr.conv_w_in,
                                       ohdr.conv_c1 > 0u ? ohdr.conv_c1 : 16u, ohdr.conv_c2 > 0u ? ohdr.conv_c2 : 32u);
@@ -2967,7 +2978,7 @@ EvalResult run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                                           ohdr.entity_heads > 0u ? ohdr.entity_heads : 4u,
                                           ohdr.entity_self_attn != 0u);
         }
-        opp_net.init(ctx, obs_dim, opp_H, opp_L, act_spec, B_half, 0u, 0u, cfg.seed + 7777ULL, use_fp16, false, opp_conv, opp_symlog, opp_cobs, opp_arch, true, opp_entity);
+        opp_net.init(ctx, obs_dim, opp_H, opp_L, act_spec, B_half, 0u, 0u, cfg.seed + 7777ULL, use_fp16, false, opp_conv, opp_symlog, opp_cobs, opp_arch, true, opp_entity, opp_R);
         if (!cfg.eval_opp_path.empty()) {
             if (!opp_net.load_checkpoint(cfg.eval_opp_path)) return res;
             if (use_fp16) opp_net.sync_weights_to_fp16(ctx);

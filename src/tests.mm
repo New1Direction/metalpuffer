@@ -44,6 +44,7 @@ static inline double sigmoid_d(double x) {
 struct CpuFp64Net {
     uint32_t   obs_dim, c_obs_dim, enc_in_dim, H, L, O, T, B, N;
     uint32_t   arch_type  = ARCH_MINGRU;
+    uint32_t   loop_depth = 1u;
     ActionSpec act_spec{};
     ConvSpec   conv{};
     EntitySpec entity{};
@@ -54,7 +55,7 @@ struct CpuFp64Net {
     std::vector<double> W_c1, b_c1, W_c2, b_c2;
     std::vector<double> W_ent, b_ent, W_sa_qkv, b_sa_qkv, W_sa_out, b_sa_out, W_q, b_q, W_kv, b_kv;
     std::vector<double> W_enc, b_enc;
-    std::vector<std::vector<double>> W_blk, b_blk;
+    std::vector<std::vector<double>> W_blk, b_blk, b_loop, g_loop;
     std::vector<double> W_actor, b_actor, log_std;
     std::vector<double> W_c_fc1, b_c_fc1, W_c_fc2, b_c_fc2;
     std::vector<double> W_critic, b_critic;
@@ -280,9 +281,25 @@ struct CpuFp64Net {
             }
         }
 
-        // 2. L layers of either MLP (SiLU) or fused [MinGRU + Highway]
+        // 2. L layers of either MLP (1-pass or R-pass Looped Residual SiLU) or fused [MinGRU + Highway]
         for (uint32_t l = 0; l < L; ++l) {
             if (arch_type == ARCH_MLP) {
+                if (loop_depth > 1u) {
+                    for (uint32_t r = 0; r < loop_depth; ++r) {
+                        std::vector<double> x_next(static_cast<size_t>(N) * H, 0.0);
+                        for (uint32_t n = 0; n < N; ++n) {
+                            for (uint32_t h = 0; h < H; ++h) {
+                                double bias_h = (r == 0u) ? b_blk[l][h] : b_loop[l][(r - 1u) * H + h];
+                                double gate_h = g_loop[l][r * H + h];
+                                double acc = bias_h;
+                                for (uint32_t k = 0; k < H; ++k) acc += x[n * H + k] * W_blk[l][h * H + k];
+                                x_next[n * H + h] = x[n * H + h] + gate_h * (acc * sigmoid_d(acc));
+                            }
+                        }
+                        x.swap(x_next);
+                    }
+                    continue;
+                }
                 std::vector<double> x_next(static_cast<size_t>(N) * H, 0.0);
                 for (uint32_t n = 0; n < N; ++n) {
                     for (uint32_t h = 0; h < H; ++h) {
@@ -531,7 +548,8 @@ static bool run_single_gradcheck(
     bool use_fp16,
     double rel_thresh,
     uint32_t arch_type = ARCH_MINGRU,
-    const EntitySpec& entity_spec = EntitySpec{}
+    const EntitySpec& entity_spec = EntitySpec{},
+    uint32_t loop_depth = 1u
 ) {
     std::printf("\n====================================================================\n");
     std::printf("  GRADCHECK [%s | %s]\n", label, use_fp16 ? "FP16 Mixed" : "FP32 Full");
@@ -540,8 +558,8 @@ static bool run_single_gradcheck(
     const uint32_t obs_dim    = conv_spec.enabled()
         ? (conv_spec.c_in * conv_spec.h_in * conv_spec.w_in + conv_spec.flat_dim)
         : (entity_spec.enabled() ? (entity_spec.ego_dim + entity_spec.max_entities * entity_spec.ent_dim) : 8u);
-    const uint32_t H          = (conv_spec.enabled() || entity_spec.enabled()) ? 8u : 16u;
-    const uint32_t L          = (conv_spec.enabled() || entity_spec.enabled()) ? 1u : 2u;
+    const uint32_t H          = (loop_depth > 1u && use_fp16) ? 64u : ((conv_spec.enabled() || entity_spec.enabled()) ? 8u : 16u);
+    const uint32_t L          = (loop_depth > 1u || conv_spec.enabled() || entity_spec.enabled()) ? 1u : 2u;
     const uint32_t O          = act_spec.actor_out_dim;
     const uint32_t act_stride = act_spec.action_stride();
     const uint32_t T          = (conv_spec.enabled() || entity_spec.enabled()) ? 4u : 16u;
@@ -551,7 +569,7 @@ static bool run_single_gradcheck(
     const bool     is_tanh    = (act_spec.action_type == ACT_CONTINUOUS_TANH);
 
     PufferNet net;
-    net.init(ctx, obs_dim, H, L, act_spec, 0u, T, B, 2026ULL, use_fp16, !use_fp16, conv_spec, use_symlog, critic_obs_dim, arch_type, false, entity_spec);
+    net.init(ctx, obs_dim, H, L, act_spec, 0u, T, B, 2026ULL, use_fp16, !use_fp16, conv_spec, use_symlog, critic_obs_dim, arch_type, false, entity_spec, loop_depth);
 
     Arena aux;
     Tensor t_obs_f32, t_cobs_f32, t_h0_f32, t_act, t_masks, t_old_lp, t_old_val, t_dones, t_adv, t_ret;
@@ -621,6 +639,10 @@ static bool run_single_gradcheck(
     }
     for (uint32_t l = 0; l < L; ++l) {
         for (size_t i = 0; i < net.layers[l].b_blk.numel; ++i) net.layers[l].b_blk.host_ptr[i] = rand_sym() * 0.25f;
+        if (net.is_looped_mlp()) {
+            for (size_t i = 0; i < net.layers[l].b_loop.numel; ++i) net.layers[l].b_loop.host_ptr[i] = rand_sym() * 0.25f;
+            for (size_t i = 0; i < net.layers[l].g_loop.numel; ++i) net.layers[l].g_loop.host_ptr[i] = 0.45f + 0.35f * rand_sym();
+        }
     }
 
     if (use_fp16) {
@@ -698,6 +720,7 @@ static bool run_single_gradcheck(
     ref.arch_type = arch_type;
     ref.act_spec = act_spec; ref.conv = conv_spec; ref.entity = entity_spec;
     ref.use_mask = use_mask; ref.use_symlog = use_symlog; ref.bc_mode = bc_mode;
+    ref.loop_depth = net.loop_depth;
     ref.clip_coef = 0.2; ref.vf_coef = 0.5; ref.ent_coef = 0.02; ref.kl_coef = static_cast<double>(kl_coef);
 
     auto copy_f32_to_f64 = [](const Tensor& t) {
@@ -746,9 +769,14 @@ static bool run_single_gradcheck(
     }
     ref.b_enc = copy_f32_to_f64(net.b_enc);
     ref.W_blk.resize(L); ref.b_blk.resize(L);
+    ref.b_loop.resize(L); ref.g_loop.resize(L);
     for (uint32_t l = 0; l < L; ++l) {
         ref.W_blk[l] = copy_f32_to_f64(net.layers[l].W_blk);
         ref.b_blk[l] = copy_f32_to_f64(net.layers[l].b_blk);
+        if (net.is_looped_mlp()) {
+            ref.b_loop[l] = copy_f32_to_f64(net.layers[l].b_loop);
+            ref.g_loop[l] = copy_f32_to_f64(net.layers[l].g_loop);
+        }
     }
     ref.W_actor  = copy_f32_to_f64(net.W_actor);
     ref.b_actor  = copy_f32_to_f64(net.b_actor);
@@ -938,6 +966,13 @@ static bool run_single_gradcheck(
         std::snprintf(n2, sizeof(n2), "L%u.b_blk(%s)", l, arch_type == ARCH_MLP ? "MLP" : "MG+HW");
         rows.push_back(check_tensor_fd(n1, net.d_layers[l].W_blk.host_ptr, ref.W_blk[l], ref));
         rows.push_back(check_tensor_fd(n2, net.d_layers[l].b_blk.host_ptr, ref.b_blk[l], ref));
+        if (net.is_looped_mlp()) {
+            char nb[32], ng[32];
+            std::snprintf(nb, sizeof(nb), "L%u.b_loop(R=%u)", l, net.loop_depth);
+            std::snprintf(ng, sizeof(ng), "L%u.g_loop(R=%u)", l, net.loop_depth);
+            rows.push_back(check_tensor_fd(nb, net.d_layers[l].b_loop.host_ptr, ref.b_loop[l], ref));
+            rows.push_back(check_tensor_fd(ng, net.d_layers[l].g_loop.host_ptr, ref.g_loop[l], ref));
+        }
     }
     rows.push_back(check_tensor_fd("W_actor",  net.dW_actor.host_ptr,  ref.W_actor,  ref));
     rows.push_back(check_tensor_fd("b_actor",  net.db_actor.host_ptr,  ref.b_actor,  ref));
@@ -1221,27 +1256,52 @@ static void randomize_biases(const MetalCtx& ctx, PufferNet& net, uint64_t seed)
         for (size_t i = 0; i < t.numel; ++i) t.host_ptr[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.25f;
     };
     fill(net.b_enc);
-    for (uint32_t l = 0; l < net.num_layers; ++l) fill(net.layers[l].b_blk);
+    for (uint32_t l = 0; l < net.num_layers; ++l) {
+        fill(net.layers[l].b_blk);
+        if (net.is_looped_mlp()) {
+            fill(net.layers[l].b_loop);
+            for (size_t i = 0; i < net.layers[l].g_loop.numel; ++i)
+                net.layers[l].g_loop.host_ptr[i] = 0.35f + 0.5f * pcg32_uniform(&rng);
+        }
+    }
     fill(net.b_actor);
     fill(net.b_critic);
     net.sync_weights_to_fp16(ctx);
 }
 
 static bool verify_fused_mlp_rollout(const MetalCtx& ctx) {
-    // Verify SRAM-Pinned Zero-DRAM Fused Rollout (H=64 & H=128, L=2, obs_rms=ON, symlog=ON, discrete & cont_tanh, + boot)
+    // Verify SRAM-Pinned Zero-DRAM Fused Rollout (H=64 & H=128, L=2 R=1 AND L=1 R=3 looped-depth, obs_rms=ON, symlog=ON)
     // directly against unfused norm_obs + encode_rollout_mlp_in_enc + encode_rollout_heads_sample / boot!
     bool all_ok = true;
-    for (int cfg_i = 0; cfg_i < 2; ++cfg_i) {
-        const uint32_t H       = (cfg_i == 0) ? 64u : 128u;
-        const uint32_t B       = (cfg_i == 0) ? 131u : 73u; // deliberately non-multiple of tile size!
-        const uint32_t obs_dim = (cfg_i == 0) ? 37u : 45u;
-        const ActionSpec as    = (cfg_i == 0) ? ActionSpec::discrete(5u) : ActionSpec::continuous_tanh(3u);
+    for (int cfg_i = 0; cfg_i < 4; ++cfg_i) {
+        const uint32_t H       = ((cfg_i & 1) == 0) ? 64u : 128u;
+        const uint32_t L       = (cfg_i < 2) ? 2u : 1u;
+        const uint32_t R_loop  = (cfg_i < 2) ? 1u : 3u;
+        const uint32_t B       = ((cfg_i & 1) == 0) ? 131u : 73u; // deliberately non-multiple of tile size!
+        const uint32_t obs_dim = ((cfg_i & 1) == 0) ? 37u : 45u;
+        const ActionSpec as    = ((cfg_i & 1) == 0) ? ActionSpec::discrete(5u) : ActionSpec::continuous_tanh(3u);
         const uint32_t act_str = as.action_stride();
 
         PufferNet net;
-        net.init(ctx, obs_dim, H, 2u, as, B, 0u, 0u, 7777ULL + cfg_i, true, false, ConvSpec{}, true, 0u, ARCH_MLP, false);
+        net.init(ctx, obs_dim, H, L, as, B, 0u, 0u, 7777ULL + cfg_i, true, false, ConvSpec{}, true, 0u, ARCH_MLP, false, EntitySpec{}, R_loop);
         net.has_obs_rms = true;
         randomize_biases(ctx, net, 31337ULL + cfg_i);
+
+        if (cfg_i == 2) {
+            // Also verify v10 checkpoint round-trip for looped-depth R=3!
+            const std::string ckpt_tmp = "/tmp/mp_loop_v10_roundtrip.ckpt";
+            CheckpointHeader phdr{};
+            PufferNet net_ld;
+            net_ld.init(ctx, obs_dim, H, L, as, 0u, 0u, 0u, 111ULL, false, false, ConvSpec{}, true, 0u, ARCH_MLP, false, EntitySpec{}, R_loop);
+            bool ck_ok = net.save_checkpoint(ckpt_tmp) &&
+                         PufferNet::peek_checkpoint(ckpt_tmp, phdr) &&
+                         phdr.version == 10u && phdr.loop_depth == R_loop &&
+                         net_ld.load_checkpoint(ckpt_tmp) &&
+                         std::memcmp(net.weights_arena.buf.contents, net_ld.weights_arena.buf.contents, net.weights_arena.total_bytes) == 0;
+            std::remove(ckpt_tmp.c_str());
+            all_ok &= ck_ok;
+            std::printf("  CHECKPOINT V10 ROUNDTRIP [H=%u L=%u R=%u]: %s\n", H, L, R_loop, ck_ok ? "PASS" : "FAIL");
+        }
 
         Pcg32 rng;
         pcg32_seed(&rng, 55555ULL + cfg_i, 1111ULL);
@@ -1325,8 +1385,8 @@ static bool verify_fused_mlp_rollout(const MetalCtx& ctx) {
         }
         bool ok = (max_val < 2e-3 && max_boot < 2e-3 && max_lp < 3e-3 && max_act < 2e-3 && mismatches == 0u);
         all_ok &= ok;
-        std::printf("  SRAM FUSED ROLLOUT [H=%u L=2 B=%u %s+rms+symlog]: val=%.2e | boot=%.2e | lp=%.2e | act=%.2e | mis=%u | %s\n",
-                    H, B, as.describe().c_str(), max_val, max_boot, max_lp, max_act, mismatches, ok ? "PASS" : "FAIL");
+        std::printf("  SRAM FUSED ROLLOUT [H=%u L=%u R=%u B=%u %s+rms+symlog]: val=%.2e | boot=%.2e | lp=%.2e | act=%.2e | mis=%u | %s\n",
+                    H, L, R_loop, B, as.describe().c_str(), max_val, max_boot, max_lp, max_act, mismatches, ok ? "PASS" : "FAIL");
     }
     return all_ok;
 }
@@ -1339,6 +1399,7 @@ struct FlashParityCase {
     bool        use_mask, use_rms, use_symlog, contiguous;
     bool        specialized = false;  // H=64 only: the trainer's pipeline with the case's shape as function constants
     uint32_t    seed        = 0;      // weights and data; a specialized case shares its generic twin's
+    uint32_t    loop_depth  = 1u;
 };
 
 static std::vector<FlashParityCase> flash_parity_cases() {
@@ -1361,6 +1422,15 @@ static std::vector<FlashParityCase> flash_parity_cases() {
     static constexpr uint32_t kTwoBranches[2] = {3u, 4u};
     cases.push_back({"2 branches perm+mask", 64u, 16u, 9u, 11u, 3u, 18u, 5u, ActionSpec::multi_discrete(kTwoBranches, 2u),
                      true, true, true, false});
+    // Looped-depth SRAM residual MLP (R=3) across H=64 & H=128, discrete+mask & continuous_tanh (also gets specialized!).
+    for (int cfg_i = 0; cfg_i < 4; ++cfg_i) {
+        const bool disc = (cfg_i % 2 == 0);
+        FlashParityCase lc{"loop_R3+rms+symlog", (cfg_i < 2) ? 64u : 128u, 16u, disc ? 8u : 9u, disc ? 9u : 11u, 3u,
+                           disc ? 37u : 18u, disc ? 4u : 5u,
+                           disc ? ActionSpec::discrete(5u) : ActionSpec::continuous_tanh(3u), disc, true, true, false};
+        lc.loop_depth = 3u;
+        cases.push_back(lc);
+    }
     // Seeds are fixed per case, so adding a case leaves the others' data unchanged. That matters: the clipped
     // PPO losses are discontinuous, and an input with a sample right at a clip boundary can flip its branch between
     // FlashPPO's fp16 activations and the fp32 reference, which this tolerance does not cover.
@@ -1399,8 +1469,8 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
         const uint32_t num_slices = c.num_slices;
 
         PufferNet net_ref, net_fl;
-        net_ref.init(ctx, obs_dim, HID, 1u, as, 0u, T, MB, 4242ULL + c.seed, true, false, ConvSpec{}, c.use_symlog, 0u, ARCH_MLP, false);
-        net_fl.init (ctx, obs_dim, HID, 1u, as, 0u, T, MB, 4242ULL + c.seed, true, false, ConvSpec{}, c.use_symlog, 0u, ARCH_MLP, false);
+        net_ref.init(ctx, obs_dim, HID, 1u, as, 0u, T, MB, 4242ULL + c.seed, true, false, ConvSpec{}, c.use_symlog, 0u, ARCH_MLP, false, EntitySpec{}, c.loop_depth);
+        net_fl.init (ctx, obs_dim, HID, 1u, as, 0u, T, MB, 4242ULL + c.seed, true, false, ConvSpec{}, c.use_symlog, 0u, ARCH_MLP, false, EntitySpec{}, c.loop_depth);
         net_ref.has_obs_rms = c.use_rms;
         net_fl.has_obs_rms  = c.use_rms;
         randomize_biases(ctx, net_ref, 31337ULL + c.seed);
@@ -1425,6 +1495,7 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
             spec.obs_dim_pad     = obs_pad;
             spec.actor_out_dim   = O;
             spec.minibatch       = MB;
+            spec.loop_depth      = c.loop_depth;
             spec.contiguous      = c.contiguous;
             spec.use_obs_rms     = c.use_rms;
             spec.use_symlog      = c.use_symlog;
@@ -1533,11 +1604,14 @@ static bool verify_flash_ppo_gradcheck(const MetalCtx& ctx) {
             fp.b_enc_off     = static_cast<uint32_t>(net_fl.b_enc.offset_bytes           >> 2u);
             fp.w_blk_off     = static_cast<uint32_t>(net_fl.layers[0].W_blk.offset_bytes >> 2u);
             fp.b_blk_off     = static_cast<uint32_t>(net_fl.layers[0].b_blk.offset_bytes >> 2u);
+            fp.b_loop_off    = net_fl.is_looped_mlp() ? static_cast<uint32_t>(net_fl.layers[0].b_loop.offset_bytes >> 2u) : 0u;
+            fp.g_loop_off    = net_fl.is_looped_mlp() ? static_cast<uint32_t>(net_fl.layers[0].g_loop.offset_bytes >> 2u) : 0u;
             fp.w_act_off     = static_cast<uint32_t>(net_fl.W_actor.offset_bytes         >> 2u);
             fp.b_act_off     = static_cast<uint32_t>(net_fl.b_actor.offset_bytes         >> 2u);
             fp.w_crt_off     = static_cast<uint32_t>(net_fl.W_critic.offset_bytes        >> 2u);
             fp.b_crt_off     = static_cast<uint32_t>(net_fl.b_critic.offset_bytes        >> 2u);
             fp.log_std_off   = static_cast<uint32_t>(net_fl.log_std.offset_bytes         >> 2u);
+            fp.loop_depth    = net_fl.loop_depth;
 
         @autoreleasepool {
             id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
@@ -2225,12 +2299,14 @@ int run_grad_tests(const MetalCtx& ctx) {
     ok &= run_single_gradcheck(ctx, "bc_loss+cont_tanh(3)",      ActionSpec::continuous_tanh(3u),    no_conv,   false, false,  0u, 0.0f,  true,  true,  5e-3);
     ok &= run_single_gradcheck(ctx, "mlp(L=2,H=16)+symlog",      ActionSpec::discrete(4u),           no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP);
     ok &= run_single_gradcheck(ctx, "mlp(L=2,H=16)+symlog+sgm",  ActionSpec::discrete(4u),           no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP);
+    ok &= run_single_gradcheck(ctx, "mlp_loop(L=1,R=3)+symlog",  ActionSpec::discrete(4u),           no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP, EntitySpec{}, 3u);
+    ok &= run_single_gradcheck(ctx, "mlp_loop(L=1,R=3,H=64)+sgm",ActionSpec::discrete(4u),           no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, EntitySpec{}, 3u);
     ok &= run_single_gradcheck(ctx, "entity_attn(4,4x4,d8,h2)",  ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP, tiny_ent);
     ok &= run_single_gradcheck(ctx, "entity_attn(4,4x4,d8,h2)",  ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, tiny_ent);
     ok &= run_single_gradcheck(ctx, "entity_self_attn(4,4x4,h2)",ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP, tiny_sa);
     ok &= run_single_gradcheck(ctx, "entity_self_attn(4,4x4,h2)",ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, tiny_sa);
 
-    std::printf("\n=== ALL GRADCHECKS (26/26 + SGM + SRAM ROLLOUT + FLASHPPO + ENTITY+SA INVARIANCE): %s ===\n\n", ok ? "PASS" : "FAIL");
+    std::printf("\n=== ALL GRADCHECKS (28/28 + SGM + SRAM ROLLOUT + FLASHPPO + LOOPED-DEPTH R=3 + ENTITY+SA): %s ===\n\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }
 

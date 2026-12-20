@@ -1509,6 +1509,90 @@ kernel void bias_silu_bwd_f16(
     du[idx] = half4(float4(dy[idx]) * s * (1.0f + u * (1.0f - s)));
 }
 
+// Looped-Depth Residual MLP Elementwise Forward & Backward (FP32 & half4 Vectorized FP16)
+// Forward:  out = h_in + gate * SiLU(pre + bias)
+// Backward: du = dy * gate * SiLU'(pre + bias), dg_elem = dy * SiLU(pre + bias), dx_skip = dy
+kernel void loop_res_silu_fwd(
+    device const float*     h_in [[buffer(0)]],
+    device const float*     pre  [[buffer(1)]],
+    device const float*     bias [[buffer(2)]],
+    device const float*     gate [[buffer(3)]],
+    device float*           out  [[buffer(4)]],
+    constant BiasActParams& p    [[buffer(5)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= p.D || gid.y >= p.N) return;
+    uint idx = gid.y * p.D + gid.x;
+    float u = pre[idx] + bias[gid.x];
+    float s = mp_sigmoid(u);
+    out[idx] = h_in[idx] + gate[gid.x] * (u * s);
+}
+
+kernel void loop_res_silu_bwd(
+    device const float*     dy      [[buffer(0)]],
+    device const float*     pre     [[buffer(1)]],
+    device const float*     bias    [[buffer(2)]],
+    device const float*     gate    [[buffer(3)]],
+    device float*           du      [[buffer(4)]],
+    device float*           dg_elem [[buffer(5)]],
+    device float*           dx_skip [[buffer(6)]],
+    constant BiasActParams& p       [[buffer(7)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= p.D || gid.y >= p.N) return;
+    uint idx = gid.y * p.D + gid.x;
+    float g_dy = dy[idx];
+    float u = pre[idx] + bias[gid.x];
+    float s = mp_sigmoid(u);
+    float silu_u = u * s;
+    float dsilu  = s * (1.0f + u * (1.0f - s));
+    du[idx]      = g_dy * gate[gid.x] * dsilu;
+    dg_elem[idx] = g_dy * silu_u;
+    dx_skip[idx] = g_dy;
+}
+
+kernel void loop_res_silu_fwd_f16(
+    device const half4*     h_in [[buffer(0)]],
+    device const half4*     pre  [[buffer(1)]],
+    device const float4*    bias [[buffer(2)]],
+    device const float4*    gate [[buffer(3)]],
+    device half4*           out  [[buffer(4)]],
+    constant BiasActParams& p    [[buffer(5)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    uint D4 = p.D >> 2u;
+    if (gid.x >= D4 || gid.y >= p.N) return;
+    uint idx = gid.y * D4 + gid.x;
+    float4 u = float4(pre[idx]) + bias[gid.x];
+    float4 s = mp_sigmoid4(u);
+    out[idx] = half4(float4(h_in[idx]) + gate[gid.x] * (u * s));
+}
+
+kernel void loop_res_silu_bwd_f16(
+    device const half4*     dy      [[buffer(0)]],
+    device const half4*     pre     [[buffer(1)]],
+    device const float4*    bias    [[buffer(2)]],
+    device const float4*    gate    [[buffer(3)]],
+    device half4*           du      [[buffer(4)]],
+    device half4*           dg_elem [[buffer(5)]],
+    device half4*           dx_skip [[buffer(6)]],
+    constant BiasActParams& p       [[buffer(7)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    uint D4 = p.D >> 2u;
+    if (gid.x >= D4 || gid.y >= p.N) return;
+    uint idx = gid.y * D4 + gid.x;
+    half4  dy_h = dy[idx];
+    float4 g_dy = float4(dy_h);
+    float4 u = float4(pre[idx]) + bias[gid.x];
+    float4 s = mp_sigmoid4(u);
+    float4 silu_u = u * s;
+    float4 dsilu  = s * (1.0f + u * (1.0f - s));
+    du[idx]      = half4(g_dy * gate[gid.x] * dsilu);
+    dg_elem[idx] = half4(g_dy * silu_u);
+    dx_skip[idx] = dy_h;
+}
+
 // ============================================================================
 // Fused 64x64 8-Simdgroup Hardware Matrix GEMM + Bias + SiLU (FP16 I/O, FP32 Accum)
 // Computes C[M, N] = SiLU(A[M, K] @ B[N, K]^T + bias[N]) with optional Pre[M, N] = A @ B^T.
@@ -1961,6 +2045,7 @@ kernel void sgm_splitk_dw_db_f16(
 
     size_t w_base = (size_t)s_id * (size_t)M * (size_t)N;
     float sc = (sk == 1u) ? p.scale : 1.0f;
+    bool acc_dw = (sk == 1u && p.accum_dw != 0u);
     for (uint idx = lid; idx < 256u; idx += 128u) {
         uint r  = idx >> 3;
         uint c4 = idx & 7u;
@@ -1968,7 +2053,8 @@ kernel void sgm_splitk_dw_db_f16(
         uint gn = n0 + c4 * 4u;
         if (gm < M && gn < N) {
             float4 v = (*(threadgroup float4*)(sEp + r * 36u + c4 * 4u)) * sc;
-            *(device float4*)(dW_out + w_base + (size_t)gm * N + gn) = v;
+            device float4* dst = (device float4*)(dW_out + w_base + (size_t)gm * N + gn);
+            *dst = acc_dw ? (*dst + v) : v;
         }
     }
 
@@ -2057,6 +2143,7 @@ kernel void sgm_64x64_dw_db_f16(
 
     size_t w_base = (size_t)s_id * (size_t)M * (size_t)N;
     float sc = (sk == 1u) ? p.scale : 1.0f;
+    bool acc_dw = (sk == 1u && p.accum_dw != 0u);
     for (uint half_i = 0u; half_i < 2u; ++half_i) {
         if ((sg_m >> 1) == half_i) {
             uint local_m = (sg_m & 1u) * 16u;
@@ -2073,7 +2160,8 @@ kernel void sgm_64x64_dw_db_f16(
             uint gn = n0 + c4 * 4u;
             if (gm < M && gn < N) {
                 float4 v = (*(threadgroup float4*)(sEp + r * 68u + c4 * 4u)) * sc;
-                *(device float4*)(dW_out + w_base + (size_t)gm * N + gn) = v;
+                device float4* dst = (device float4*)(dW_out + w_base + (size_t)gm * N + gn);
+                *dst = acc_dw ? (*dst + v) : v;
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -2188,7 +2276,9 @@ kernel void sgm_splitk_dw_reduce(
     if (tid < wn) {
         float sum = 0.0f;
         for (uint s = 0u; s < sk; ++s) sum += dW_part[(size_t)s * wn + tid];
-        dW_out[tid] = sum * p.scale;
+        float v = sum * p.scale;
+        if (p.accum_dw != 0u) dW_out[tid] += v;
+        else                  dW_out[tid]  = v;
     } else {
         uint m = tid - wn;
         float sum = 0.0f;
@@ -3888,46 +3978,66 @@ kernel void sgm_mlp_fused_rollout_h64_f16(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    // 2. Stacked MLP Layers (L = 0..8): sX stays pinned in SRAM!
+    // 2. Stacked / Looped-Depth MLP Layers (L = 0..8, R = 1..4): sX stays pinned in SRAM!
+    const uint R_loop = max(1u, fp.loop_depth);
     for (uint l = 0u; l < fp.num_layers; ++l) {
-        simdgroup_float8x8 acc[2][4];
-        for (uint i = 0u; i < 2u; ++i)
-            for (uint j = 0u; j < 4u; ++j)
-                acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-
         device const half* W_blk = weights_f16 + fp.w_blk_off[l];
-        for (uint k0 = 0u; k0 < 64u; k0 += 32u) {
-            for (uint idx = lid; idx < 512u; idx += 256u) {
-                uint r  = idx >> 3;
-                uint c4 = idx & 7u;
-                *(threadgroup half4*)(sW + r * 36u + c4 * 4u) =
-                    *(device const half4*)(W_blk + (size_t)r * 64u + k0 + c4 * 4u);
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint r = 0u; r < R_loop; ++r) {
+            simdgroup_float8x8 acc[2][4];
+            for (uint i = 0u; i < 2u; ++i)
+                for (uint j = 0u; j < 4u; ++j)
+                    acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
 
-            #pragma unroll
-            for (uint kk = 0u; kk < 32u; kk += 8u) {
-                simdgroup_half8x8 af[2], bf[4];
-                for (uint i = 0u; i < 2u; ++i) simdgroup_load(af[i], sX + (sg_m * 16u + i * 8u) * 68u + k0 + kk, 68u);
-                for (uint j = 0u; j < 4u; ++j) simdgroup_load(bf[j], sW + (sg_n * 32u + j * 8u) * 36u + kk, 36u, 0, true);
-                for (uint i = 0u; i < 2u; ++i)
-                    for (uint j = 0u; j < 4u; ++j)
-                        simdgroup_multiply_accumulate(acc[i][j], af[i], bf[j], acc[i][j]);
+            for (uint k0 = 0u; k0 < 64u; k0 += 32u) {
+                for (uint idx = lid; idx < 512u; idx += 256u) {
+                    uint wr = idx >> 3;
+                    uint c4 = idx & 7u;
+                    *(threadgroup half4*)(sW + wr * 36u + c4 * 4u) =
+                        *(device const half4*)(W_blk + (size_t)wr * 64u + k0 + c4 * 4u);
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+
+                #pragma unroll
+                for (uint kk = 0u; kk < 32u; kk += 8u) {
+                    simdgroup_half8x8 af[2], bf[4];
+                    for (uint i = 0u; i < 2u; ++i) simdgroup_load(af[i], sX + (sg_m * 16u + i * 8u) * 68u + k0 + kk, 68u);
+                    for (uint j = 0u; j < 4u; ++j) simdgroup_load(bf[j], sW + (sg_n * 32u + j * 8u) * 36u + kk, 36u, 0, true);
+                    for (uint i = 0u; i < 2u; ++i)
+                        for (uint j = 0u; j < 4u; ++j)
+                            simdgroup_multiply_accumulate(acc[i][j], af[i], bf[j], acc[i][j]);
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+
+            device const float* b_blk = (r == 0u)
+                ? (weights_f32 + fp.b_blk_off[l])
+                : (weights_f32 + fp.b_loop_off[l] + (r - 1u) * 64u);
+            if (R_loop == 1u) {
+                // The k-loop's last barrier means every read of sX is done: write SiLU(acc + bias) in place.
+                for (uint j = 0u; j < 4u; ++j) {
+                    const uint   c  = sg_n * 32u + j * 8u + fr_c;
+                    const float2 bv = float2(b_blk[c], b_blk[c + 1u]);
+                    for (uint i = 0u; i < 2u; ++i) {
+                        float2 u = reinterpret_cast<thread float2&>(acc[i][j].thread_elements()) + bv;
+                        *(threadgroup half2*)(sX + (sg_m * 16u + i * 8u + fr_r) * 68u + c) = half2(u * mp_sigmoid2(u));
+                    }
+                }
+            } else {
+                device const float* g_blk = weights_f32 + fp.g_loop_off[l] + r * 64u;
+                for (uint j = 0u; j < 4u; ++j) {
+                    const uint   c  = sg_n * 32u + j * 8u + fr_c;
+                    const float2 bv = float2(b_blk[c], b_blk[c + 1u]);
+                    const float2 gv = float2(g_blk[c], g_blk[c + 1u]);
+                    for (uint i = 0u; i < 2u; ++i) {
+                        uint x_off = (sg_m * 16u + i * 8u + fr_r) * 68u + c;
+                        float2 u  = float2(half2(reinterpret_cast<thread float2&>(acc[i][j].thread_elements()))) + bv;
+                        float2 hp = float2(*(threadgroup const half2*)(sX + x_off));
+                        *(threadgroup half2*)(sX + x_off) = half2(hp + gv * (u * mp_sigmoid2(u)));
+                    }
+                }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
-
-        device const float* b_blk = weights_f32 + fp.b_blk_off[l];
-        // The k-loop's last barrier means every read of sX is done: write SiLU(acc + bias) in place.
-        for (uint j = 0u; j < 4u; ++j) {
-            const uint   c  = sg_n * 32u + j * 8u + fr_c;
-            const float2 bv = float2(b_blk[c], b_blk[c + 1u]);
-            for (uint i = 0u; i < 2u; ++i) {
-                float2 u = reinterpret_cast<thread float2&>(acc[i][j].thread_elements()) + bv;
-                *(threadgroup half2*)(sX + (sg_m * 16u + i * 8u + fr_r) * 68u + c) = half2(u * mp_sigmoid2(u));
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
     // 3. Fused Actor + Critic Heads + PCG32 Sample (or Bootstrap) directly out of SRAM sX!
@@ -4071,49 +4181,73 @@ kernel void sgm_mlp_fused_rollout_h128_f16(
         }
     }
 
-    // 2. Stacked MLP Layers (L = 0..8): sX stays pinned in SRAM!
+    // 2. Stacked / Looped-Depth MLP Layers (L = 0..8, R = 1..4): sX stays pinned in SRAM!
+    const uint R_loop = max(1u, fp.loop_depth);
     for (uint l = 0u; l < fp.num_layers; ++l) {
-        simdgroup_float8x8 acc[2][4];
-        for (uint i = 0u; i < 2u; ++i)
-            for (uint j = 0u; j < 4u; ++j)
-                acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-
         device const half* W_blk = weights_f16 + fp.w_blk_off[l];
-        for (uint k0 = 0u; k0 < 128u; k0 += 16u) {
-            for (uint idx = lid; idx < 512u; idx += 256u) {
-                uint br = idx >> 2; // 0..127
-                uint c4 = idx & 3u; // 0..3
-                *(threadgroup half4*)(sW + br * 20u + c4 * 4u) =
-                    *(device const half4*)(W_blk + (size_t)br * 128u + k0 + c4 * 4u);
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-
-            for (uint kk = 0u; kk < 16u; kk += 8u) {
-                simdgroup_half8x8 af[2], bf[4];
-                for (uint i = 0u; i < 2u; ++i) simdgroup_load(af[i], sX + (sg_m * 16u + i * 8u) * 132u + k0 + kk, 132u);
-                for (uint j = 0u; j < 4u; ++j) simdgroup_load(bf[j], sW + (sg_n * 32u + j * 8u) * 20u + kk, 20u, 0, true);
-                for (uint i = 0u; i < 2u; ++i)
-                    for (uint j = 0u; j < 4u; ++j)
-                        simdgroup_multiply_accumulate(acc[i][j], af[i], bf[j], acc[i][j]);
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-        }
-
-        device const float* b_blk = weights_f32 + fp.b_blk_off[l];
-        uint er  = lid >> 5;
-        uint ec4 = lid & 31u;
-        float4 bv = *(device const float4*)(b_blk + ec4 * 4u);
-        for (uint q = 0u; q < 4u; ++q) {
-            uint target_m = q >> 1;
-            uint target_i = q & 1u;
-            if (sg_m == target_m) {
+        for (uint r = 0u; r < R_loop; ++r) {
+            simdgroup_float8x8 acc[2][4];
+            for (uint i = 0u; i < 2u; ++i)
                 for (uint j = 0u; j < 4u; ++j)
-                    simdgroup_store(acc[target_i][j], sEp + (sg_n * 32u + j * 8u), 132u);
+                    acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+
+            for (uint k0 = 0u; k0 < 128u; k0 += 16u) {
+                for (uint idx = lid; idx < 512u; idx += 256u) {
+                    uint br = idx >> 2; // 0..127
+                    uint c4 = idx & 3u; // 0..3
+                    *(threadgroup half4*)(sW + br * 20u + c4 * 4u) =
+                        *(device const half4*)(W_blk + (size_t)br * 128u + k0 + c4 * 4u);
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+
+                for (uint kk = 0u; kk < 16u; kk += 8u) {
+                    simdgroup_half8x8 af[2], bf[4];
+                    for (uint i = 0u; i < 2u; ++i) simdgroup_load(af[i], sX + (sg_m * 16u + i * 8u) * 132u + k0 + kk, 132u);
+                    for (uint j = 0u; j < 4u; ++j) simdgroup_load(bf[j], sW + (sg_n * 32u + j * 8u) * 20u + kk, 20u, 0, true);
+                    for (uint i = 0u; i < 2u; ++i)
+                        for (uint j = 0u; j < 4u; ++j)
+                            simdgroup_multiply_accumulate(acc[i][j], af[i], bf[j], acc[i][j]);
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
             }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            float4 u = *(threadgroup float4*)(sEp + er * 132u + ec4 * 4u) + bv;
-            *(threadgroup half4*)(sX + (q * 8u + er) * 132u + ec4 * 4u) = half4(u * mp_sigmoid4(u));
-            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            device const float* b_blk = (r == 0u)
+                ? (weights_f32 + fp.b_blk_off[l])
+                : (weights_f32 + fp.b_loop_off[l] + (r - 1u) * 128u);
+            uint er  = lid >> 5;
+            uint ec4 = lid & 31u;
+            float4 bv = *(device const float4*)(b_blk + ec4 * 4u);
+            if (R_loop == 1u) {
+                for (uint q = 0u; q < 4u; ++q) {
+                    uint target_m = q >> 1;
+                    uint target_i = q & 1u;
+                    if (sg_m == target_m) {
+                        for (uint j = 0u; j < 4u; ++j)
+                            simdgroup_store(acc[target_i][j], sEp + (sg_n * 32u + j * 8u), 132u);
+                    }
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                    float4 u = *(threadgroup float4*)(sEp + er * 132u + ec4 * 4u) + bv;
+                    *(threadgroup half4*)(sX + (q * 8u + er) * 132u + ec4 * 4u) = half4(u * mp_sigmoid4(u));
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                }
+            } else {
+                device const float* g_blk = weights_f32 + fp.g_loop_off[l] + r * 128u;
+                float4 gv = *(device const float4*)(g_blk + ec4 * 4u);
+                for (uint q = 0u; q < 4u; ++q) {
+                    uint target_m = q >> 1;
+                    uint target_i = q & 1u;
+                    if (sg_m == target_m) {
+                        for (uint j = 0u; j < 4u; ++j)
+                            simdgroup_store(acc[target_i][j], sEp + (sg_n * 32u + j * 8u), 132u);
+                    }
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                    uint x_off = (q * 8u + er) * 132u + ec4 * 4u;
+                    float4 u  = float4(half4(*(threadgroup float4*)(sEp + er * 132u + ec4 * 4u))) + bv;
+                    float4 hp = float4(*(threadgroup const half4*)(sX + x_off));
+                    *(threadgroup half4*)(sX + x_off) = half4(hp + gv * (u * mp_sigmoid4(u)));
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                }
+            }
         }
     }
 
