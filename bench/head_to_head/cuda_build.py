@@ -33,6 +33,19 @@ def diagnostic(folder):
         shutil.copy2(f, folder / "src")
 
 
+def update(folder):
+    src = folder / "src/pufferl.cu"
+    point = "TrainResult run_train(Ini* ini, TrainContext* ctx) {"
+    text = replace(
+        src.read_text(),
+        point,
+        '#include <initializer_list>\n#include "cuda_update.cuh"\n' + point,
+    )
+    point = "    PuffeRL* pufferl = create_pufferl(ini, ctx);"
+    src.write_text(replace(text, point, point + "\n    h2h_update(pufferl);"))
+    shutil.copy2(HERE / "native/cuda_update.cuh", folder / "src")
+
+
 def build(up, source_only=False):
     source_check("cuda")
     cuda(up)
@@ -42,13 +55,18 @@ def build(up, source_only=False):
     stock = (up / "src/pufferl.cu").read_bytes()
     manifest = {}
     try:
-        for group in ("stock", "puffer", "trace"):
+        for group in ("stock", "puffer", "trace", "update"):
             if group == "trace":
                 diagnostic(folder)
+            elif group == "update":
+                src.write_bytes(instrumented)
+                update(folder)
             else:
                 src.write_bytes(stock if group == "stock" else instrumented)
             manifest[group] = {"sha256": sha(src), "builds": []}
             for mode in ("matched", "native"):
+                if group == "update" and mode == "native":
+                    continue
                 name = group + "_" + mode
                 binary = name + ("_impl" if group == "trace" else "")
                 args = ["bash", "build.sh", "breakout", binary, "--cu"]
@@ -56,7 +74,11 @@ def build(up, source_only=False):
                     args.append("--float")
                 details = {"command": args}
                 if not source_only:
+                    import time
+
+                    t = time.monotonic()
                     subprocess.run(args, check=True, cwd=folder)
+                    details["seconds"] = time.monotonic() - t
                     details["binary"] = sha(folder / binary)
                 manifest[group]["builds"].append(details)
                 if group == "trace":
