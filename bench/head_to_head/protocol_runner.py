@@ -52,6 +52,11 @@ def prepare_environment(engine):
     # Save no inherited run, profiler, compiler or training overrides.
     excluded = {
         "NVCC_EXTRA",
+        "NVCC",
+        "MODE",
+        "PRECISION",
+        "NVCC_PREPEND_FLAGS",
+        "NVCC_APPEND_FLAGS",
         "CFLAGS",
         "CXXFLAGS",
         "LDFLAGS",
@@ -69,6 +74,20 @@ def prepare_environment(engine):
         checkout()
         os.environ.update(NVCC_ARCH="native", CCACHE_DISABLE="1")
     source_check(engine)
+    if engine == "cuda":
+        clean_tree = capture(
+            "git",
+            "ls-files",
+            "--others",
+            "--",
+            "config",
+            "src",
+            "vendor",
+            "ocean",
+            "resources",
+            cwd=Path(os.environ["PUFFERLIB"]),
+        )
+        require(not clean_tree, "unexpected untracked PufferLib build inputs")
 
 
 def preflight(engine):

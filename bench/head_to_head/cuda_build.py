@@ -8,6 +8,7 @@ import subprocess
 from common import HERE, XP, BUILD, source_check, sha, dump
 from overlay import replace
 from prepare import cuda
+from portable import provision
 
 
 def diagnostic(folder):
@@ -67,6 +68,8 @@ def build(up, source_only=False):
     instrumented = src.read_bytes()
     stock = (up / "src/pufferl.cu").read_bytes()
     manifest = {}
+    if not source_only:
+        manifest["raylib"] = provision(folder)
     try:
         for group in ("stock", "puffer", "trace", "update", "profile"):
             if group == "trace":
