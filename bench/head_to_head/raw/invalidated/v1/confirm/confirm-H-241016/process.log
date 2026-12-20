@@ -1,0 +1,18 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'puffer_breakout': arch=mingru(L=2,H=32) | obs=118 (mlp) | action=discrete(3) | agents/env=1 | obs_rms=off | symlog=off
+[metalpuffer] CPU+SME2 share: 6 CPU threads co-train part of each MinGRU minibatch (auto-balanced, 1-lag + 0-lag UMA)
+[    1/  419] steps=  131072 | sps= 10965195 (r=3.09 g=0.00 t=7.29 s=1.54 ms) | ret=  0.000 len=  0.0 | pg=-0.0261 vf= 0.0040 ent=1.098 kl=0.0010 cf=0.000 gn=0.27 lr=1.0e-01 | perf=0.000 | frames=0.000
+[metalpuffer] Rollout autotune: JIT megakernel 2.868 ms vs single-encoder 2.420 ms -> single-encoder
+[   49/  419] steps= 6422528 | sps= 12407723 (r=2.01 g=0.00 t=5.53 s=1.43 ms) | ret=  4.424 len=334.7 | pg= 0.0042 vf= 0.0082 ent=0.990 kl=0.0222 cf=0.009 gn=0.05 lr=9.7e-02 | perf=0.005 | frames=1004.045
+[  103/  419] steps=13500416 | sps= 13177984 (r=2.14 g=0.00 t=5.71 s=0.18 ms) | ret= 35.949 len=808.5 | pg=-0.0012 vf= 0.0188 ent=0.432 kl=0.1717 cf=0.076 gn=0.23 lr=8.6e-02 | perf=0.042 | frames=2425.383
+[  152/  419] steps=19922944 | sps= 12617854 (r=2.15 g=0.00 t=5.74 s=13.35 ms) | ret=123.549 len=1252.9 | pg= 0.0018 vf= 0.0215 ent=0.463 kl=0.1173 cf=0.046 gn=0.38 lr=7.1e-02 | perf=0.143 | frames=3758.746
+[  204/  419] steps=26738688 | sps= 12820645 (r=2.15 g=0.00 t=5.44 s=1.55 ms) | ret=314.037 len=2040.3 | pg= 0.0049 vf= 0.0386 ent=0.407 kl=0.1246 cf=0.054 gn=0.57 lr=5.2e-02 | perf=0.363 | frames=6120.818
+[  258/  419] steps=33816576 | sps= 13053963 (r=2.18 g=0.00 t=5.33 s=0.15 ms) | ret=370.994 len=2368.6 | pg= 0.0023 vf= 0.0349 ent=0.485 kl=0.0618 cf=0.027 gn=0.49 lr=3.3e-02 | perf=0.429 | frames=7105.592
+[  299/  419] steps=39190528 | sps= 12668908 (r=2.18 g=0.00 t=5.36 s=0.17 ms) | ret=414.129 len=2810.4 | pg= 0.0011 vf= 0.0358 ent=0.465 kl=0.0300 cf=0.013 gn=0.52 lr=1.9e-02 | perf=0.479 | frames=8431.309
+[  334/  419] steps=43778048 | sps= 12175312 (r=2.09 g=0.00 t=5.63 s=0.32 ms) | ret=480.258 len=3399.2 | pg= 0.0027 vf= 0.0269 ent=0.510 kl=0.0073 cf=0.003 gn=0.26 lr=1.0e-02 | perf=0.556 | frames=10197.482
+[  370/  419] steps=48496640 | sps= 11820775 (r=2.15 g=0.00 t=5.40 s=0.45 ms) | ret=755.865 len=4721.1 | pg=-0.0001 vf= 0.0326 ent=0.520 kl=0.0018 cf=0.000 gn=0.36 lr=3.5e-03 | perf=0.875 | frames=14163.322
+[  414/  419] steps=54263808 | sps= 11784790 (r=2.23 g=0.00 t=5.39 s=0.12 ms) | ret=850.000 len=5470.6 | pg= 0.0054 vf= 0.0269 ent=0.553 kl=0.0000 cf=0.000 gn=0.30 lr=5.1e-05 | perf=0.984 | frames=16411.830
+[  419/  419] steps=54919168 | sps= 11826909 (r=2.21 g=0.00 t=5.53 s=0.10 ms) | ret=852.781 len=5491.7 | pg= 0.0038 vf= 0.0287 ent=0.557 kl=0.0000 cf=0.000 gn=0.22 lr=1.4e-06 | perf=0.987 | frames=16474.910
+[metalpuffer] Wrote structured JSONL metrics to $RUN/train.jsonl
+
+[metalpuffer] Finished puffer_breakout (gpu-fp16): steps=54919168 | time=4.64s | Total SPS=11826909 | Trained SPS=11826909 | final_ep_return=852.781 (peak=852.781) | ep_len=5491.7 | approx_kl=0.00000 | NaNs=NO | perf=0.987 | frames=16474.910
