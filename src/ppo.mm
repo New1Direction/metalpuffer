@@ -999,7 +999,8 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     id<MTLComputePipelineState> pso_adv_p2      = ctx.pso("adv_stats_p2");
     // A FlashPPO minibatch is the whole batch in rollout order when one learner trains on a single minibatch.
     const bool flash_contiguous = (cfg.num_minibatches == 1u && !self_play && !multi_pol);
-    id<MTLComputePipelineState> pso_flash_ppo     = ctx.pso(net.flash_ppo_kernel());
+    const char* flash_kernel = net.flash_ppo_kernel();
+    id<MTLComputePipelineState> pso_flash_ppo     = ctx.pso(flash_kernel);
     id<MTLComputePipelineState> pso_flash_val_fwd = ctx.pso("flash_ppo_val_fwd_h64_f16");
     // Specialize when every policy trains with the same flags (the pipeline is shared across policies).
     bool flash_symlog_uniform = true;
@@ -1018,7 +1019,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         spec.adv_contiguous  = cfg.gae_recompute;
         spec.use_w_trans     = (net.w_enc_t_f16_off != 0u) && ((obs_dim_pad > 64u) || (std::getenv("MP_FLASH_2TG") != nullptr));
         spec.pin_wblk_k128   = (std::getenv("MP_FLASH_2TG") == nullptr);
-        if (id<MTLComputePipelineState> specialized = flash_ppo_h64_specialized(ctx, spec)) pso_flash_ppo = specialized;
+        if (auto specialized = flash_ppo_h64_specialized(ctx, spec, &flash_kernel)) pso_flash_ppo = specialized;
         if (id<MTLComputePipelineState> val_spec = flash_val_fwd_h64_specialized(ctx, spec)) pso_flash_val_fwd = val_spec;
     }
     if (use_fp16 && net.hidden_size == 64u && net.can_fused_mlp_rollout() && flash_symlog_uniform) {
@@ -1145,6 +1146,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         }
     }
     const bool prof_on = kprof.enabled();
+    bool reported_flash_dispatch = false;
     // The networks time their own fp16 rollout body and training passes with the same profiler.
     if (prof_on) for (uint32_t p = 0; p < num_pols; ++p) nets[p].kprof = &kprof;
     auto prof_switch = [&](__strong id<MTLComputeCommandEncoder>& enc, id<MTLCommandBuffer> cmd, const char* label) {
@@ -2265,7 +2267,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             for (uint32_t i = 0; i < MAX_ACT_BRANCHES; ++i) pp.branch_sizes[i] = act_spec.branch_sizes[i];
 
             // "FlashPPO" SRAM-Fused Training Mega-Kernel Fast Path (H=64 K<=128 / H=128 K<=64, L=1, R=1..4, O<=12)
-            // Runs ALL epochs x minibatches + AdamW/Muon + obs_rms in ONE single encoder with ZERO activation DRAM!
+            // Looped blocks cache their half activations in the slice workspace for the backward pass.
             if (gpu_obs_f16 && pnet.can_flash_ppo() && flash_tg_ok && !apply_kl &&
                 (!cfg.gae_recompute || pnet.hidden_size == 64u)) {
                 const uint32_t slice_stride = padded_params + 8u;
@@ -2416,7 +2418,17 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                         [enc setBuffer:pnet.t_dw_partials.buf     offset:pnet.t_dw_partials.offset_bytes    atIndex:13];
                         [enc setBytes:&fp_gpu length:sizeof(fp_gpu) atIndex:14];
                         [enc setBytes:&pp_gpu length:sizeof(pp_gpu) atIndex:15];
-                        if (fp_gpu.num_slices > 0u) dispatch_groups(enc, pso_flash_ppo, fp_gpu.num_slices, flash_threads);
+                        if (fp_gpu.num_slices > 0u) {
+                            if (prof_on && !reported_flash_dispatch) {
+                                std::printf("[profile] dispatch %s depth=%u obs_pad=%u threads=%u simd_width=%lu "
+                                            "static_tg_bytes=%lu max_threads=%lu\n", flash_kernel, fp_gpu.loop_depth,
+                                            obs_dim_pad, flash_threads, (unsigned long)pso_flash_ppo.threadExecutionWidth,
+                                            (unsigned long)pso_flash_ppo.staticThreadgroupMemoryLength,
+                                            (unsigned long)pso_flash_ppo.maxTotalThreadsPerThreadgroup);
+                                reported_flash_dispatch = true;
+                            }
+                            dispatch_groups(enc, pso_flash_ppo, fp_gpu.num_slices, flash_threads);
+                        }
                         if (cpu_v != 0u) {
                             [enc endEncoding];
                             enc = nil;
@@ -3532,6 +3544,9 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 if (!contiguous_mb) fill_permutations(buf_idx);
                 if (prof_on) kprof.begin_iteration(it);
 
+                // Include command creation, encoding and the handoff to any CPU share worker.
+                // Deferred commits and the wait for the previous iteration are outside this interval.
+                const double submit_start = prof_on ? now_sec() : 0.0;
                 if (measure_split) {
                     curRoll = [ctx.queue commandBufferWithUnretainedReferences];
                     encode_gpu_rollout(curRoll, slot, prev_slot, next_slot, it > 0u);
@@ -3559,6 +3574,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     cur_after_v = commit_cmd(curTrain);
                 }
 
+                if (prof_on) kprof.record_submission((now_sec() - submit_start) * 1000.0);
                 inflight_after_v = cur_after_v;
                 finish_prev_gpu(false, curTrain);
             }
@@ -3603,6 +3619,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 if (self_play && cfg.backend == BackendType::GPU) {
                     // Reached only with --async: GPU self-play otherwise runs in the pipelined loop above.
                     if (prof_on) kprof.begin_iteration(it);
+                    const double submit_start = prof_on ? now_sec() : 0.0;
                     id<MTLCommandBuffer> cmdRoll = [ctx.queue commandBufferWithUnretainedReferences];
                     encode_gpu_rollout(cmdRoll, 0u, 0u, 0u, it > 0u);
                     [cmdRoll commit];
@@ -3614,6 +3631,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     id<MTLCommandBuffer> cmdTrain = [ctx.queue commandBufferWithUnretainedReferences];
                     encode_ppo_train(cmdTrain, 0u, buf_idx, cur_lr);
                     [cmdTrain commit];
+                    if (prof_on) kprof.record_submission((now_sec() - submit_start) * 1000.0);
 
                     [cmdTrain waitUntilCompleted];
                     double wall_ms = (now_sec() - t_iter_start) * 1000.0;

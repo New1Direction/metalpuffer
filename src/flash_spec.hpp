@@ -34,33 +34,37 @@ inline uint32_t flash_spec_flags(const FlashSpec& s) {
 }
 
 // nil when the specialization is unavailable: the caller keeps the generic pipeline.
-inline id<MTLComputePipelineState> flash_ppo_h64_specialized(const MetalCtx& ctx, const FlashSpec& s) {
+inline id<MTLComputePipelineState> flash_ppo_h64_specialized(const MetalCtx& ctx, const FlashSpec& s,
+                                                          const char** selected_kernel = nullptr) {
     if (s.obs_dim_pad == 0u || s.obs_dim_pad > 128u || s.actor_out_dim == 0u || s.minibatch == 0u) return nil;
     const uint32_t ld = (s.loop_depth >= 1u && s.loop_depth <= MAX_LOOP_DEPTH) ? s.loop_depth : 1u;
     const std::initializer_list<std::pair<uint32_t, uint32_t>> fcs = {
         {FLASH_FC_K_OBS, s.obs_dim_pad}, {FLASH_FC_O, s.actor_out_dim}, {FLASH_FC_MB, s.minibatch},
         {FLASH_FC_FLAGS, flash_spec_flags(s)}, {FLASH_FC_LOOP_DEPTH, ld}};
+    // Metal does not guarantee a useful label on a pipeline built directly from a function.
+    auto pipeline = [&](const char* name, uint32_t min_threads = 0u) -> id<MTLComputePipelineState> {
+        id<MTLComputePipelineState> pso = ctx.pso_with_uint_constants(name, fcs);
+        if (!pso || pso.maxTotalThreadsPerThreadgroup < min_threads) return nil;
+        if (selected_kernel) *selected_kernel = name;
+        return pso;
+    };
     if (s.obs_dim_pad > 64u) {
         if (s.lane_loss && s.actor_out_dim < 8u) {
             const char* kname = s.pin_wblk_k128 ? "flash_ppo_train_h64_k128_1tg_f16"
                                                 : "flash_ppo_train_h64_k128_2tg_f16";
-            id<MTLComputePipelineState> pso_k128 = ctx.pso_with_uint_constants(kname, fcs);
-            if (pso_k128 && pso_k128.maxTotalThreadsPerThreadgroup >= 256u) return pso_k128;
+            if (auto pso = pipeline(kname, 256u)) return pso;
         }
-        id<MTLComputePipelineState> pso_gen = ctx.pso_with_uint_constants("flash_ppo_train_h64_k128_gen_f16", fcs);
-        if (pso_gen && pso_gen.maxTotalThreadsPerThreadgroup >= 256u) return pso_gen;
-        return ctx.pso_with_uint_constants("flash_ppo_train_h64_f16", fcs);
+        if (auto pso = pipeline("flash_ppo_train_h64_k128_gen_f16", 256u)) return pso;
+        return pipeline("flash_ppo_train_h64_f16");
     }
     const bool compact = s.lane_loss && (s.actor_out_dim < 8u) && (s.obs_dim_pad <= 40u);
     if (compact) {
         if (ld == 1u && s.use_w_trans) {
-            id<MTLComputePipelineState> pso_2tg = ctx.pso_with_uint_constants("flash_ppo_train_h64_2tg_f16", fcs);
-            if (pso_2tg && pso_2tg.maxTotalThreadsPerThreadgroup >= 256u) return pso_2tg;
+            if (auto pso = pipeline("flash_ppo_train_h64_2tg_f16", 256u)) return pso;
         }
-        id<MTLComputePipelineState> fast_pso = ctx.pso_with_uint_constants("flash_ppo_train_h64_fast_f16", fcs);
-        if (fast_pso && fast_pso.maxTotalThreadsPerThreadgroup >= 256u) return fast_pso;
+        if (auto pso = pipeline("flash_ppo_train_h64_fast_f16", 256u)) return pso;
     }
-    return ctx.pso_with_uint_constants("flash_ppo_train_h64_f16", fcs);
+    return pipeline("flash_ppo_train_h64_f16");
 }
 
 inline id<MTLComputePipelineState> flash_val_fwd_h64_specialized(const MetalCtx& ctx, const FlashSpec& s) {

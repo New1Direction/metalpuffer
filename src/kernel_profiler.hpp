@@ -55,7 +55,11 @@ public:
     void begin_iteration(uint32_t slot) {
         cur_slot_ = slot % kSlots;
         records_[cur_slot_].clear();
+        host_ms_[cur_slot_] = 0.0;
     }
+
+    // The host submits iteration i before collecting timestamps for i-1.
+    void record_submission(double elapsed_ms) { host_ms_[cur_slot_] = elapsed_ms; }
 
     // A new compute encoder on `cmd` whose GPU time counts toward `label` (must outlive the profiler).
     id<MTLComputeCommandEncoder> encoder(id<MTLCommandBuffer> cmd, const char* label) {
@@ -110,6 +114,7 @@ public:
         }
         encoders_per_iter_ = static_cast<uint32_t>(recs.size());
         cmdbuf_ms_sum_ += cmdbuf_gpu_ms;
+        host_ms_sum_ += host_ms_[slot];
         ++profiled_iters_;
     }
 
@@ -134,6 +139,8 @@ public:
                         (sum_ms > 0.0) ? (100.0 * ms / sum_ms) : 0.0);
         }
         const double cb_ms = cmdbuf_ms_sum_ / profiled_iters_;
+        std::printf("[profile] host encode + submit %.4f ms/iter (overlaps GPU execution)\n",
+                    host_ms_sum_ / profiled_iters_);
         std::printf("[profile] sum %8.3f ms/iter | command buffers %8.3f ms/iter | coverage %5.1f%%\n",
                     sum_ms, cb_ms, (cb_ms > 0.0) ? (100.0 * sum_ms / cb_ms) : 0.0);
         if (bad_samples_ || failed_iters_ || overflow_encoders_) {
@@ -166,6 +173,7 @@ private:
     std::vector<std::pair<std::string, uint64_t>> totals_;
     MTLTimestamp                                  cpu_t0_ = 0, gpu_t0_ = 0;
     double                                        cmdbuf_ms_sum_ = 0.0;
+    double                                        host_ms_[kSlots] = {}, host_ms_sum_ = 0.0;
     uint32_t                                      seen_iters_ = 0u, profiled_iters_ = 0u, failed_iters_ = 0u;
     uint32_t                                      encoders_per_iter_ = 0u;
     uint64_t                                      bad_samples_ = 0u, overflow_encoders_ = 0u;
