@@ -1,0 +1,16 @@
+2026-12-20 19:01:00 UTC
+ProductName:		macOS
+ProductVersion:		26.5.1
+BuildVersion:		25F80
+Apple M4
+17179869184
+vm.swapusage: total = 1024.00M  used = 177.62M  free = 846.38M  (encrypted)
+kern.memorystatus_vm_pressure_level: 1
+Pageins:                                    76255808.
+Pageouts:                                      48694.
+Swapins:                                     1863952.
+Swapouts:                                    5773370.
+ lowpowermode         0
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded

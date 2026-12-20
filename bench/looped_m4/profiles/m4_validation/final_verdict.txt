@@ -1,0 +1,93 @@
+{
+  "row": "final_main",
+  "n": 12,
+  "reached_700_count": 12,
+  "median_sps": 11914483.3,
+  "median_warm_sps": 11915773.042309616,
+  "max_peak_sps": 12247295.6,
+  "median_steps_700": 50462720.0,
+  "median_t700_s": 4.228199999999999,
+  "mean_t700_s": 4.227633333333333,
+  "p90_t700_s": 4.44225,
+  "best_t700_s": 3.9893,
+  "hit_median_s": 4.228199999999999,
+  "median_warm_t700_s": 4.21635,
+  "median_cold_wall_s": 4.67185,
+  "median_engine_s": 4.609450000000001,
+  "median_warmup_s": 0.0117,
+  "mean_train_return": 824.0276708333334,
+  "mean_eval_score": 818.3816733333333,
+  "rollout_ms": 3.6964976076555023,
+  "gae_ms": 0.0,
+  "train_ms": 7.293821770334928,
+  "sync_ms": 0.023998803827751193,
+  "peak_rss_mb": 172.555
+}
+{
+  "row": "final_candidate",
+  "n": 12,
+  "reached_700_count": 12,
+  "median_sps": 17403827.6,
+  "median_warm_sps": 17413237.863990486,
+  "max_peak_sps": 17554375.3,
+  "median_steps_700": 47316992.0,
+  "median_t700_s": 2.7495,
+  "mean_t700_s": 2.7226250000000003,
+  "p90_t700_s": 2.8414699999999997,
+  "best_t700_s": 2.5405,
+  "hit_median_s": 2.7495,
+  "median_warm_t700_s": 2.74045,
+  "median_cold_wall_s": 3.21625,
+  "median_engine_s": 3.1555999999999997,
+  "median_warmup_s": 0.0092,
+  "mean_train_return": 838.5393875,
+  "mean_eval_score": 833.771647,
+  "rollout_ms": 2.1303444976076555,
+  "gae_ms": 0.0,
+  "train_ms": 5.437545454545455,
+  "sync_ms": 0.02530023923444976,
+  "peak_rss_mb": 169.115
+}
+{
+  "eval_score": {
+    "mean_diff": 15.389973666666668,
+    "bootstrap_ci": [
+      -7.721915141600063,
+      34.351704893250094
+    ],
+    "signflip_p": 0.1943359375,
+    "paired_t_ci": [
+      -9.400148482342006,
+      40.180095815675344
+    ]
+  },
+  "learning_kept": true,
+  "learning_reason": "no difference detected (p = 0.194, needs > 0.1)",
+  "margin": -16.367633466666668,
+  "noninferior": true,
+  "train_700_s": {
+    "mean_diff": -1.5050083333333335,
+    "bootstrap_ci": [
+      -1.6257819864286767,
+      -1.4068997163975376
+    ],
+    "signflip_p": 0.00048828125,
+    "paired_t_ci": [
+      -1.6329624483627403,
+      -1.3770542183039267
+    ]
+  },
+  "median_s": 2.7495,
+  "median_ci": [
+    2.6700999999999997,
+    2.7849000000000004
+  ],
+  "median_diff": -1.4786999999999995,
+  "median_diff_ci": [
+    -1.6155000000000004,
+    -1.3633499999999996
+  ]
+}
+TARGET PASS | 12/12 paired seeds, 12,288 CPU episodes per build, median < 4s, quality retained
+STRETCH PASS | median < 3.50s
+THROUGHPUT PASS | median sustained rate at least 13M SPS

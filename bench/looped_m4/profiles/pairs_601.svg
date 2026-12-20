@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="910" height="441" viewBox="0 0 910 441" role="img" aria-labelledby="title desc">
+<title id="title">Breakout on the M4  /  Final fresh trial</title>
+<desc id="desc">Candidate median time 2.749 seconds, median difference -1.479 seconds, mean CPU score difference +15.39 points.</desc>
+<style>
+svg { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+.title { font-size: 15px; font-weight: 600; }
+.sub, .label { font-size: 12px; }
+.tick, .note { font-size: 11px; }
+.tick { font-variant-numeric: tabular-nums; }
+.grid, .axis { stroke-width: 1; }
+.ref { stroke-width: 1.5; stroke-dasharray: 6 4; fill: none; }
+.mean { stroke-width: 2; stroke-linecap: round; }
+.line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.band { fill-opacity: 0.12; stroke: none; }
+.bar { fill-opacity: 0.28; stroke: none; }
+.dot, .open { stroke-width: 2; }
+.faint { fill-opacity: 0.55; }
+.bg { fill: #ffffff; }
+.title, .label { fill: #191919; }
+.sub, .tick, .note { fill: #666666; }
+.grid { stroke: #e7e7e7; }
+.axis { stroke: #c2c2c2; }
+.ref { stroke: #666666; }
+.mean { stroke: #191919; }
+.dot { stroke: #ffffff; }
+.open { fill: #ffffff; }
+.line.s1, .open.s1 { stroke: #257de0; }
+.band.s1, .bar.s1, .dot.s1 { fill: #257de0; }
+.line.s2, .open.s2 { stroke: #f47230; }
+.band.s2, .bar.s2, .dot.s2 { fill: #f47230; }
+.line.neutral, .open.neutral { stroke: #666666; }
+.band.neutral, .bar.neutral, .dot.neutral { fill: #666666; }
+@media (prefers-color-scheme: dark) {
+.bg { fill: #191919; }
+.title, .label { fill: #efefef; }
+.sub, .tick, .note { fill: #9c9c9c; }
+.grid { stroke: #303030; }
+.axis { stroke: #474747; }
+.ref { stroke: #9c9c9c; }
+.mean { stroke: #efefef; }
+.dot { stroke: #191919; }
+.open { fill: #191919; }
+.line.s1, .open.s1 { stroke: #338ced; }
+.band.s1, .bar.s1, .dot.s1 { fill: #338ced; }
+.line.s2, .open.s2 { stroke: #e76624; }
+.band.s2, .bar.s2, .dot.s2 { fill: #e76624; }
+.line.neutral, .open.neutral { stroke: #9c9c9c; }
+.band.neutral, .bar.neutral, .dot.neutral { fill: #9c9c9c; }
+}
+</style>
+<rect class="bg" width="910" height="441"/>
+<text x="24" y="30" class="title" text-anchor="start">Breakout on the M4  /  Final fresh trial</text>
+<text x="24" y="50" class="sub" text-anchor="start">Each row compares two policies trained from scratch with the same seed. Each policy played 1,024 CPU evaluation episodes.</text>
+<rect x="24.5" y="70.5" width="9" height="9" class="dot s2"/>
+<text x="40" y="79" class="label" text-anchor="start">Main</text>
+<circle cx="93.88" cy="75" r="4.5" class="dot s1"/>
+<text x="104.88" y="79" class="label" text-anchor="start">Candidate</text>
+<line x1="249" y1="75" x2="268" y2="75" class="ref"/>
+<text x="276" y="79" class="label" text-anchor="start">4-second target</text>
+<text x="24" y="111" class="sub" text-anchor="start">Seed</text>
+<text x="49" y="139" class="tick" text-anchor="end">601</text>
+<text x="49" y="161" class="tick" text-anchor="end">602</text>
+<text x="49" y="183" class="tick" text-anchor="end">603</text>
+<text x="49" y="205" class="tick" text-anchor="end">604</text>
+<text x="49" y="227" class="tick" text-anchor="end">605</text>
+<text x="49" y="249" class="tick" text-anchor="end">606</text>
+<text x="49" y="271" class="tick" text-anchor="end">607</text>
+<text x="49" y="293" class="tick" text-anchor="end">608</text>
+<text x="49" y="315" class="tick" text-anchor="end">609</text>
+<text x="49" y="337" class="tick" text-anchor="end">610</text>
+<text x="49" y="359" class="tick" text-anchor="end">611</text>
+<text x="49" y="381" class="tick" text-anchor="end">612</text>
+<text x="80" y="111" class="title" text-anchor="start">Time to 700</text>
+<line x1="80" y1="389" x2="448" y2="389" class="axis"/>
+<line x1="80" y1="123" x2="80" y2="389" class="grid"/>
+<text x="80" y="404" class="tick" text-anchor="middle">2.5</text>
+<line x1="172" y1="123" x2="172" y2="389" class="grid"/>
+<text x="172" y="404" class="tick" text-anchor="middle">3</text>
+<line x1="264" y1="123" x2="264" y2="389" class="grid"/>
+<text x="264" y="404" class="tick" text-anchor="middle">3.5</text>
+<line x1="356" y1="123" x2="356" y2="389" class="grid"/>
+<text x="356" y="404" class="tick" text-anchor="middle">4</text>
+<line x1="448" y1="123" x2="448" y2="389" class="grid"/>
+<text x="448" y="404" class="tick" text-anchor="middle">4.5</text>
+<text x="264" y="422" class="note" text-anchor="middle">Seconds  ·  lower is better</text>
+<line x1="356" y1="123" x2="356" y2="389" class="ref"/>
+<line x1="354.03" y1="135" x2="119.63" y2="135" class="axis"/>
+<g><title>Main 601 · 3.989</title><rect x="349.53" y="130.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 601 · 2.715</title><circle cx="119.63" cy="135" r="4.5" class="dot s1"/></g>
+<line x1="400.82" y1="157" x2="124.86" y2="157" class="axis"/>
+<g><title>Main 602 · 4.244</title><rect x="396.32" y="152.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 602 · 2.744</title><circle cx="124.86" cy="157" r="4.5" class="dot s1"/></g>
+<line x1="375.87" y1="179" x2="129.35" y2="179" class="axis"/>
+<g><title>Main 603 · 4.108</title><rect x="371.37" y="174.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 603 · 2.768</title><circle cx="129.35" cy="179" r="4.5" class="dot s1"/></g>
+<line x1="404.72" y1="201" x2="87.45" y2="201" class="axis"/>
+<g><title>Main 604 · 4.265</title><rect x="400.22" y="196.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 604 · 2.541</title><circle cx="87.45" cy="201" r="4.5" class="dot s1"/></g>
+<line x1="392.8" y1="223" x2="135.49" y2="223" class="axis"/>
+<g><title>Main 605 · 4.200</title><rect x="388.3" y="218.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 605 · 2.802</title><circle cx="135.49" cy="223" r="4.5" class="dot s1"/></g>
+<line x1="406.23" y1="245" x2="104.78" y2="245" class="axis"/>
+<g><title>Main 606 · 4.273</title><rect x="401.73" y="240.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 606 · 2.635</title><circle cx="104.78" cy="245" r="4.5" class="dot s1"/></g>
+<line x1="365.37" y1="267" x2="143.65" y2="267" class="axis"/>
+<g><title>Main 607 · 4.051</title><rect x="360.87" y="262.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 607 · 2.846</title><circle cx="143.65" cy="267" r="4.5" class="dot s1"/></g>
+<line x1="439.54" y1="289" x2="87.82" y2="289" class="axis"/>
+<g><title>Main 608 · 4.454</title><rect x="435.04" y="284.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 608 · 2.542</title><circle cx="87.82" cy="289" r="4.5" class="dot s1"/></g>
+<line x1="379.94" y1="311" x2="126.96" y2="311" class="axis"/>
+<g><title>Main 609 · 4.130</title><rect x="375.44" y="306.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 609 · 2.755</title><circle cx="126.96" cy="311" r="4.5" class="dot s1"/></g>
+<line x1="417.92" y1="333" x2="127.14" y2="333" class="axis"/>
+<g><title>Main 610 · 4.337</title><rect x="413.42" y="328.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 610 · 2.756</title><circle cx="127.14" cy="333" r="4.5" class="dot s1"/></g>
+<line x1="442.22" y1="355" x2="146.61" y2="355" class="axis"/>
+<g><title>Main 611 · 4.469</title><rect x="437.72" y="350.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 611 · 2.862</title><circle cx="146.61" cy="355" r="4.5" class="dot s1"/></g>
+<line x1="395.16" y1="377" x2="117.81" y2="377" class="axis"/>
+<g><title>Main 612 · 4.213</title><rect x="390.66" y="372.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 612 · 2.705</title><circle cx="117.81" cy="377" r="4.5" class="dot s1"/></g>
+<text x="508" y="111" class="title" text-anchor="start">Mean CPU evaluation score</text>
+<line x1="508" y1="389" x2="876" y2="389" class="axis"/>
+<line x1="508" y1="123" x2="508" y2="389" class="grid"/>
+<text x="508" y="404" class="tick" text-anchor="middle">760</text>
+<line x1="569.33" y1="123" x2="569.33" y2="389" class="grid"/>
+<text x="569.33" y="404" class="tick" text-anchor="middle">780</text>
+<line x1="630.67" y1="123" x2="630.67" y2="389" class="grid"/>
+<text x="630.67" y="404" class="tick" text-anchor="middle">800</text>
+<line x1="692" y1="123" x2="692" y2="389" class="grid"/>
+<text x="692" y="404" class="tick" text-anchor="middle">820</text>
+<line x1="753.33" y1="123" x2="753.33" y2="389" class="grid"/>
+<text x="753.33" y="404" class="tick" text-anchor="middle">840</text>
+<line x1="814.67" y1="123" x2="814.67" y2="389" class="grid"/>
+<text x="814.67" y="404" class="tick" text-anchor="middle">860</text>
+<line x1="876" y1="123" x2="876" y2="389" class="grid"/>
+<text x="876" y="404" class="tick" text-anchor="middle">880</text>
+<text x="692" y="422" class="note" text-anchor="middle">Points  ·  higher is better</text>
+<line x1="750.9" y1="135" x2="613.01" y2="135" class="axis"/>
+<g><title>Main 601 · 839.206</title><rect x="746.4" y="130.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 601 · 794.243</title><circle cx="613.01" cy="135" r="4.5" class="dot s1"/></g>
+<line x1="731.68" y1="157" x2="752.47" y2="157" class="axis"/>
+<g><title>Main 602 · 832.938</title><rect x="727.18" y="152.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 602 · 839.718</title><circle cx="752.47" cy="157" r="4.5" class="dot s1"/></g>
+<line x1="549.68" y1="179" x2="710.59" y2="179" class="axis"/>
+<g><title>Main 603 · 773.590</title><rect x="545.18" y="174.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 603 · 826.062</title><circle cx="710.59" cy="179" r="4.5" class="dot s1"/></g>
+<line x1="637.78" y1="201" x2="812.51" y2="201" class="axis"/>
+<g><title>Main 604 · 802.319</title><rect x="633.28" y="196.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 604 · 859.296</title><circle cx="812.51" cy="201" r="4.5" class="dot s1"/></g>
+<line x1="698.27" y1="223" x2="747.66" y2="223" class="axis"/>
+<g><title>Main 605 · 822.045</title><rect x="693.77" y="218.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 605 · 838.149</title><circle cx="747.66" cy="223" r="4.5" class="dot s1"/></g>
+<line x1="691.86" y1="245" x2="798.21" y2="245" class="axis"/>
+<g><title>Main 606 · 819.953</title><rect x="687.36" y="240.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 606 · 854.634</title><circle cx="798.21" cy="245" r="4.5" class="dot s1"/></g>
+<line x1="786.33" y1="267" x2="701.92" y2="267" class="axis"/>
+<g><title>Main 607 · 850.759</title><rect x="781.83" y="262.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 607 · 823.234</title><circle cx="701.92" cy="267" r="4.5" class="dot s1"/></g>
+<line x1="537.27" y1="289" x2="734.54" y2="289" class="axis"/>
+<g><title>Main 608 · 769.545</title><rect x="532.77" y="284.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 608 · 833.870</title><circle cx="734.54" cy="289" r="4.5" class="dot s1"/></g>
+<line x1="817.35" y1="311" x2="666.6" y2="311" class="axis"/>
+<g><title>Main 609 · 860.876</title><rect x="812.85" y="306.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 609 · 811.717</title><circle cx="666.6" cy="311" r="4.5" class="dot s1"/></g>
+<line x1="757.96" y1="333" x2="769.54" y2="333" class="axis"/>
+<g><title>Main 610 · 841.509</title><rect x="753.46" y="328.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 610 · 845.283</title><circle cx="769.54" cy="333" r="4.5" class="dot s1"/></g>
+<line x1="675.66" y1="355" x2="754.46" y2="355" class="axis"/>
+<g><title>Main 611 · 814.672</title><rect x="671.16" y="350.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 611 · 840.368</title><circle cx="754.46" cy="355" r="4.5" class="dot s1"/></g>
+<line x1="609.72" y1="377" x2="749.3" y2="377" class="axis"/>
+<g><title>Main 612 · 793.168</title><rect x="605.22" y="372.5" width="9" height="9" class="dot s2"/></g>
+<g><title>Candidate 612 · 838.686</title><circle cx="749.3" cy="377" r="4.5" class="dot s1"/></g>
+</svg>
