@@ -322,13 +322,16 @@ inline uint32_t map_sample(const CpuPpoJob& j, uint32_t n) {
 // the loss's inputs. Rows [R, R4) get neutral inputs, which the loss leaves out.
 void gather(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t n0, uint32_t R, uint32_t R4) {
     const uint32_t K = k.K, O = k.O, K_br = j.pp.action_branches;
-    const bool     use_rms = j.fp.use_obs_rms != 0u;
-    const bool     disc    = !mp_is_continuous(j.pp.action_type);
-    const bool     masked  = disc && j.pp.use_action_mask != 0u;
-    const bool     sl      = j.pp.use_symlog != 0u;
-    const float    adv_mean = j.metrics->adv_mean, adv_inv_std = j.metrics->adv_inv_std;
+    const bool     use_rms    = j.fp.use_obs_rms != 0u;
+    const bool     adv_contig = j.fp.adv_contiguous != 0u;
+    const bool     disc       = !mp_is_continuous(j.pp.action_type);
+    const bool     masked     = disc && j.pp.use_action_mask != 0u;
+    const bool     sl         = j.pp.use_symlog != 0u;
+    const float    adv_mean   = (j.pp.normalize_adv != 0u) ? j.metrics->adv_mean    : 0.0f;
+    const float    adv_inv_std = (j.pp.normalize_adv != 0u) ? j.metrics->adv_inv_std : 1.0f;
     for (uint32_t r = 0; r < R; ++r) {
         const uint32_t src = map_sample(j, n0 + r);
+        const uint32_t adv_src = adv_contig ? (n0 + r) : src;
         ts.src[r] = src;
         const uint16_t* o_u16 = j.obs + static_cast<size_t>(src) * K;
         if (k.use_sme2) {
@@ -361,10 +364,10 @@ void gather(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t n0, uin
                     x[c] = (c < j.fp.obs_dim) ? std::clamp((x[c] - j.rms_mean[c]) * j.rms_inv_std[c], -10.0f, 10.0f) : 0.0f;
             }
         }
-        ts.adv[r]    = (j.advantages[src] - adv_mean) * adv_inv_std;
+        ts.adv[r]    = (j.advantages[adv_src] - adv_mean) * adv_inv_std;
         ts.old_lp[r] = j.old_logprobs[src];
         ts.old_v[r]  = sl ? symlog(j.old_values[src]) : j.old_values[src];
-        ts.ret[r]    = sl ? symlog(j.returns[src]) : j.returns[src];
+        ts.ret[r]    = sl ? symlog(j.returns[adv_src]) : j.returns[adv_src];
         if (disc) {
             const int32_t* act = static_cast<const int32_t*>(j.actions) + static_cast<size_t>(src) * K_br;
             for (uint32_t br = 0; br < K_br; ++br) ts.act[static_cast<size_t>(br) * R4 + r] = act[br];
@@ -398,7 +401,8 @@ void add_head_bias(const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
 // The clipped value loss, 4 samples at a time: its derivative by the value into the head gradient's last row.
 void value_loss(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
     const float32x4_t zero = vdupq_n_f32(0.0f), half = vdupq_n_f32(0.5f);
-    const float32x4_t clip = vdupq_n_f32(j.pp.clip_coef), nclip = vdupq_n_f32(-j.pp.clip_coef);
+    const float       v_clip_c = (j.pp.vf_clip_coef > 0.0f) ? j.pp.vf_clip_coef : j.pp.clip_coef;
+    const float32x4_t clip = vdupq_n_f32(v_clip_c), nclip = vdupq_n_f32(-v_clip_c);
     const float32x4_t vf_c = vdupq_n_f32(j.pp.vf_coef);
     const float* val  = ts.HT.data() + static_cast<size_t>(k.O) * R4;
     float*       dval = ts.dHT.data() + static_cast<size_t>(k.O) * R4;
@@ -561,13 +565,15 @@ void loss_continuous(const CpuPpoJob& j, const float* mu, float* d, float* dls, 
     }
 }
 
-void apply_vtrace_ret(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
-    const float* val = ts.HT.data() + static_cast<size_t>(k.O) * R4;
-    const bool   sl  = j.pp.use_symlog != 0u;
+void apply_vtrace_ret(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t n0, uint32_t R, uint32_t R4) {
+    const float* val        = ts.HT.data() + static_cast<size_t>(k.O) * R4;
+    const bool   sl         = j.pp.use_symlog != 0u;
+    const bool   adv_contig = j.fp.adv_contiguous != 0u;
     for (uint32_t r = 0; r < R; ++r) {
         if (sl) {
+            const uint32_t r_idx = adv_contig ? (n0 + r) : ts.src[r];
             const float v_raw  = symexp(val[r]);
-            const float vt_raw = v_raw + ts.rho_bar[r] * (j.returns[ts.src[r]] - v_raw);
+            const float vt_raw = v_raw + ts.rho_bar[r] * (j.returns[r_idx] - v_raw);
             ts.ret[r] = symlog(vt_raw);
         } else {
             const float v_pred = val[r];
@@ -577,9 +583,8 @@ void apply_vtrace_ret(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32
 }
 
 // Fused register-pinned NEON head forward + bias for H=64, O1 <= 9 (eliminates cblas_sgemm + add_head_bias pass).
-void heads_fwd_bias_h64_neon(const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
+void heads_fwd_bias_h64_neon(const Consts& k, const float* __restrict H1, Workspace& ts, uint32_t R, uint32_t R4) {
     const uint32_t O1 = k.O1;
-    const float* __restrict H1 = ts.H1.data();
     float* __restrict HT       = ts.HT.data();
     for (uint32_t a = 0; a < O1; ++a) {
         const float* __restrict wa = k.Wh.data() + static_cast<size_t>(a) * 64u;
@@ -617,9 +622,8 @@ void heads_fwd_bias_h64_neon(const Consts& k, Workspace& ts, uint32_t R, uint32_
 }
 
 // Fused register-pinned NEON head backward (dWh + dbh + dX -> G) in ONE pass over H1 for H=64, O1 <= 9.
-void heads_bwd_all_h64_neon(const Consts& k, Workspace& ts, uint32_t R, uint32_t R4) {
+void heads_bwd_all_h64_neon(const Consts& k, const float* __restrict H1, Workspace& ts, uint32_t R, uint32_t R4) {
     const uint32_t O1          = k.O1;
-    const float* __restrict H1 = ts.H1.data();
     const float* __restrict dH = ts.dHT.data();
     float* __restrict G        = ts.G.data();
 
@@ -685,7 +689,7 @@ void process_chunk(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t 
             bias_silu(ts.H1.data(), nullptr, ts.D1.data(), k.bb.data(), R, H);
         }
         if (H == 64u && O1 <= 9u && R <= 640u) {
-            heads_fwd_bias_h64_neon(k, ts, R, R4);
+            heads_fwd_bias_h64_neon(k, ts.H1.data(), ts, R, R4);
         } else {
             gemm(false, true, O1, R, H, k.Wh.data(), H, ts.H1.data(), H, 0.0f, ts.HT.data(), R4);
             add_head_bias(k, ts, R, R4);
@@ -710,8 +714,8 @@ void process_chunk(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t 
                 for (uint32_t c = 0u; c < H; c += 4u) {
                     const float32x4_t pre = vcvt_f32_f16(vcvt_f16_f32(vld1q_f32(ts.H1.data() + ro + c)));
                     const float32x4_t u   = vaddq_f32(pre, vld1q_f32(b_cur + c));
-                    const float32x4_t e   = exp4_act(vnegq_f32(u));
-                    const float32x4_t sig = recip4<1>(vaddq_f32(one, e));
+                    const float32x4_t e   = exp4(vnegq_f32(u));
+                    const float32x4_t sig = recip4<2>(vaddq_f32(one, e));
                     const float32x4_t sil = vmulq_f32(u, sig);
                     const float32x4_t dsi = vmulq_f32(sig, vfmaq_f32(one, u, vmulq_f32(e, sig)));
                     const float32x4_t hn  = vfmaq_f32(vld1q_f32(h_cur + ro + c), vld1q_f32(g_cur + c), sil);
@@ -722,8 +726,12 @@ void process_chunk(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t 
             }
         }
         head_in = ts.HL.data() + L_loop * RH;
-        gemm(false, true, O1, R, H, k.Wh.data(), H, head_in, H, 0.0f, ts.HT.data(), R4);
-        add_head_bias(k, ts, R, R4);
+        if (H == 64u && O1 <= 9u && R <= 640u) {
+            heads_fwd_bias_h64_neon(k, head_in, ts, R, R4);
+        } else {
+            gemm(false, true, O1, R, H, k.Wh.data(), H, head_in, H, 0.0f, ts.HT.data(), R4);
+            add_head_bias(k, ts, R, R4);
+        }
     }
     // Loss: d(loss)/d(head outputs) per sample (policy loss first so --vtrace-lag reuses pi/mu ratios at zero cost).
     if (mp_is_continuous(j.pp.action_type)) {
@@ -741,12 +749,12 @@ void process_chunk(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t 
     } else {
         loss_discrete(j, ts, R, R4);
     }
-    if (j.vtrace_lag != 0u) apply_vtrace_ret(j, k, ts, R, R4);
+    if (j.vtrace_lag != 0u) apply_vtrace_ret(j, k, ts, n0, R, R4);
     value_loss(j, k, ts, R, R4);
     // Backward: heads, then the block (1-pass or L_loop-pass residual), then the encoder.
     if (L_loop == 1u) {
         if (H == 64u && O1 <= 9u && R <= 640u) {
-            heads_bwd_all_h64_neon(k, ts, R, R4);
+            heads_bwd_all_h64_neon(k, ts.H1.data(), ts, R, R4);
         } else {
             gemm(false, false, O1, H, R, ts.dHT.data(), R4, ts.H1.data(), H, 1.0f, ts.dWh.data(), H);
             for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(ts.dHT.data() + static_cast<size_t>(a) * R4, R);
@@ -775,9 +783,13 @@ void process_chunk(const CpuPpoJob& j, const Consts& k, Workspace& ts, uint32_t 
             gemm(true, false, H, K, R, ts.G2.data(), H, ts.X.data(), K, 1.0f, ts.dWe.data(), K);
         }
     } else {
-        gemm(false, false, O1, H, R, ts.dHT.data(), R4, head_in, H, 1.0f, ts.dWh.data(), H);
-        for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(ts.dHT.data() + static_cast<size_t>(a) * R4, R);
-        gemm(true, false, R, H, O1, ts.dHT.data(), R4, k.Wh.data(), H, 0.0f, ts.G.data(), H);
+        if (H == 64u && O1 <= 9u && R <= 640u) {
+            heads_bwd_all_h64_neon(k, head_in, ts, R, R4);
+        } else {
+            gemm(false, false, O1, H, R, ts.dHT.data(), R4, head_in, H, 1.0f, ts.dWh.data(), H);
+            for (uint32_t a = 0; a < O1; ++a) ts.dbh[a] += sum_first(ts.dHT.data() + static_cast<size_t>(a) * R4, R);
+            gemm(true, false, R, H, O1, ts.dHT.data(), R4, k.Wh.data(), H, 0.0f, ts.G.data(), H);
+        }
         for (size_t i = 0; i < static_cast<size_t>(R) * H; i += 4u)
             vst1q_f32(ts.G.data() + i, vcvt_f32_f16(vcvt_f16_f32(vld1q_f32(ts.G.data() + i))));
         for (int li = static_cast<int>(L_loop) - 1; li >= 0; --li) {

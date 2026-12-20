@@ -125,9 +125,10 @@ inline float scheduled_lr(float base, LrSchedule schedule, float min_ratio, uint
     return std::max(base * frac, base * 0.02f);
 }
 
-// The fused FlashPPO kernel has its own loss; it stands aside when a v2 option changes the loss.
+// FlashPPO and CpuPpo natively implement --vf-clip-coef, --no-adv-norm, --gae-recompute and --opt muon; only
+// distributional --hl-gauss and --bf16 use the dedicated MinGRU/unfused training kernels.
 inline bool flash_ppo_allowed(const EngineConfig& c) {
-    return !v2_loss_flags_set(c);
+    return !c.hl_gauss && !c.use_bf16;
 }
 
 }  // namespace mp

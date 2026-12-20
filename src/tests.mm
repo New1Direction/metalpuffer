@@ -1450,6 +1450,15 @@ static std::vector<FlashParityCase> flash_parity_cases() {
         lc.loop_depth = 3u;
         cases.push_back(lc);
     }
+    // puffer_breakout obs_dim=118 (K=120 <= 128) across R=1, 2, 4 (40 slices, multi-tile O(R) zero-recompute + CpuPpo split).
+    for (uint32_t ld : {1u, 2u, 4u}) {
+        FlashParityCase kd{"k120_breakout_disc", 64u, 256u, 16u, 128u, 128u, 118u, 40u, ActionSpec::discrete(3u), false, true, false, false};
+        kd.loop_depth = ld;
+        cases.push_back(kd);
+    }
+    FlashParityCase kc{"k120_cont_R2", 64u, 16u, 9u, 11u, 3u, 118u, 5u, ActionSpec::continuous_tanh(3u), false, true, true, false};
+    kc.loop_depth = 2u;
+    cases.push_back(kc);
     // Seeds are fixed per case, so adding a case leaves the others' data unchanged. That matters: the clipped
     // PPO losses are discontinuous, and an input with a sample right at a clip boundary can flip its branch between
     // FlashPPO's fp16 activations and the fp32 reference, which this tolerance does not cover.

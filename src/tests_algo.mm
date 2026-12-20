@@ -1,6 +1,8 @@
 // Checks of the v2 learning options (bench/v2/PLAN.md) against fp64 host references. Run with --test-algo.
 #include "metal_ctx.hpp"
 #include "algo_opts.hpp"
+#include "cpu_ppo.hpp"
+#include "flash_spec.hpp"
 #include "test_util.hpp"
 
 #include <algorithm>
@@ -252,7 +254,7 @@ bool test_flags_refused() {
     rec_symlog.use_symlog = true;
     EngineConfig rec_selfplay = rec;
     rec_selfplay.self_play = true;
-    const bool recompute_ok = v2_flags_set(rec) && v2_flags_supported(rec, &why) && !flash_ppo_allowed(rec) &&
+    const bool recompute_ok = v2_flags_set(rec) && v2_flags_supported(rec, &why) && flash_ppo_allowed(rec) &&
                               !v2_flags_supported(rec_symlog, &why) && !v2_flags_supported(rec_selfplay, &why);
     EngineConfig muon = plain;
     muon.opt = OptKind::Muon;
@@ -262,18 +264,309 @@ bool test_flags_refused() {
     raw_adv.adv_norm = false;
     EngineConfig cosine = plain;
     cosine.lr_schedule = LrSchedule::Cosine;
-    // Muon and raw advantages replace parts of the update FlashPPO does itself; the schedule only sets the rate.
-    const bool update_ok = v2_flags_set(muon) && v2_flags_supported(muon, &why) && !flash_ppo_allowed(muon) &&
+    EngineConfig hlg = plain;
+    hlg.hl_gauss = true;
+    EngineConfig bf16 = plain;
+    bf16.use_bf16 = true;
+    // FlashPPO + CpuPpo natively implement --vf-clip-coef, --gae-recompute, --opt muon, and --no-adv-norm; only
+    // --hl-gauss and --bf16 use the dedicated MinGRU/unfused kernels.
+    const bool update_ok = v2_flags_set(muon) && v2_flags_supported(muon, &why) && flash_ppo_allowed(muon) &&
                            !v2_flags_supported(muon_selfplay, &why) && v2_flags_set(raw_adv) &&
-                           !flash_ppo_allowed(raw_adv) && v2_flags_set(cosine) && flash_ppo_allowed(cosine);
-    // The clamp is in the advantage kernel and the init on the host, both outside FlashPPO: only an option that
-    // changes the loss makes FlashPPO stand aside.
+                           flash_ppo_allowed(raw_adv) && v2_flags_set(cosine) && flash_ppo_allowed(cosine) &&
+                           !flash_ppo_allowed(hlg) && !flash_ppo_allowed(bf16);
     const bool ok = !v2_flags_set(plain) && v2_flags_set(clamp) && v2_flags_set(vfc) && v2_flags_set(uni) &&
                     v2_flags_supported(plain, &why) && v2_flags_supported(clamp, &why) &&
                     !v2_flags_supported(td3, &why) && !why.empty() && !v2_flags_supported(bc, &why) &&
                     flash_ppo_allowed(plain) && flash_ppo_allowed(clamp) && flash_ppo_allowed(uni) &&
-                    !flash_ppo_allowed(vfc) && recompute_ok && update_ok;
+                    flash_ppo_allowed(vfc) && recompute_ok && update_ok;
     return report("algo_flags_refused", ok, why.c_str());
+}
+
+// Verifies FlashPPO + flash_ppo_val_fwd_h64_f16 + CpuPpo parity against unfused PPO on puffer_breakout shape
+// (obs=118, K=120, H=64, R=2) when --gae-recompute, --vf-clip-coef, and --no-adv-norm are all active simultaneously.
+bool test_flash_v2_loss_parity(const MetalCtx& ctx) {
+    constexpr uint32_t obs_dim = 118u, H = 64u, O = 3u, T = 8u, B = 64u, MB = 32u, N_mb = T * MB, mb_off = 32u;
+    const ActionSpec as = ActionSpec::discrete(O);
+    PufferNet net_ref, net_fl;
+    net_ref.init(ctx, obs_dim, H, 1u, as, 0u, T, MB, 20261220ULL, true, false, ConvSpec{}, false, 0u, ARCH_MLP, false,
+                 EntitySpec{}, 2u, false);
+    net_fl.init (ctx, obs_dim, H, 1u, as, 0u, T, MB, 20261220ULL, true, false, ConvSpec{}, false, 0u, ARCH_MLP, false,
+                 EntitySpec{}, 2u, false);
+    const uint32_t obs_pad = net_ref.obs_dim_pad;
+    const uint32_t padded  = net_ref.padded_param_count();
+
+    Arena aux;
+    Tensor obs32, obs16, actions, old_lp, old_val, rewards, dones, perm;
+    Tensor mb_act, mb_lp, mb_val, mb_dones, mb_adv_ref, mb_ret_ref, mb_adv_fl, mb_ret_fl, mb_masks;
+    Tensor ppo_part, met_ref, met_fl, cpu_row;
+    aux.reg(obs32,      {T * B, obs_pad});
+    aux.reg(obs16,      {T * B, obs_pad}, sizeof(uint16_t));
+    aux.reg(actions,    {T * B}, sizeof(uint32_t));
+    aux.reg(old_lp,     {T * B});
+    aux.reg(old_val,    {T * B});
+    aux.reg(rewards,    {T * B});
+    aux.reg(dones,      {(T + 1u) * B});
+    aux.reg(perm,       {B}, sizeof(uint32_t));
+    aux.reg(mb_act,     {N_mb}, sizeof(uint32_t));
+    aux.reg(mb_lp,      {N_mb});
+    aux.reg(mb_val,     {N_mb});
+    aux.reg(mb_dones,   {N_mb});
+    aux.reg(mb_adv_ref, {N_mb});
+    aux.reg(mb_ret_ref, {N_mb});
+    aux.reg(mb_adv_fl,  {N_mb});
+    aux.reg(mb_ret_fl,  {N_mb});
+    aux.reg(mb_masks,   {1u}, sizeof(uint8_t));
+    aux.reg(ppo_part,   {128u * 21u});
+    aux.reg_bytes(met_ref, sizeof(PpoMetricsBuf));
+    aux.reg_bytes(met_fl,  sizeof(PpoMetricsBuf));
+    aux.reg(cpu_row,    {padded + 8u});
+    aux.finalize(ctx.device, "algo_flash_v2");
+
+    Pcg32 rng;
+    pcg32_seed(&rng, 987654321ULL, 19ULL);
+    for (uint32_t b = 0; b < B; ++b) perm.u32_ptr()[b] = (b * 19u + 7u) % B;
+    for (uint32_t i = 0; i < T * B; ++i) {
+        for (uint32_t d = 0; d < obs_dim; ++d) obs32.host_ptr[i * obs_pad + d] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 0.6f;
+        for (uint32_t d = obs_dim; d < obs_pad; ++d) obs32.host_ptr[i * obs_pad + d] = 0.0f;
+        actions.i32_ptr()[i] = static_cast<int32_t>(i % O);
+        old_lp.host_ptr[i]   = -1.1f + 0.2f * pcg32_uniform(&rng);
+        old_val.host_ptr[i]  = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 3.0f;
+        rewards.host_ptr[i]  = (pcg32_uniform(&rng) * 2.0f - 1.0f) * 2.5f;
+        dones.host_ptr[i]    = (pcg32_uniform(&rng) < 0.05f) ? 1.0f : 0.0f;
+    }
+    for (uint32_t b = 0; b < B; ++b) dones.host_ptr[T * B + b] = 0.0f;
+    met_ref.ptr<PpoMetricsBuf>()->adv_mean    = 0.99f;  // deliberately non-zero to verify normalize_adv == 0 ignores it!
+    met_ref.ptr<PpoMetricsBuf>()->adv_inv_std = 9.99f;
+    met_fl.ptr<PpoMetricsBuf>()->adv_mean     = 0.99f;
+    met_fl.ptr<PpoMetricsBuf>()->adv_inv_std  = 9.99f;
+
+    PpoLossParams pp{};
+    pp.N               = N_mb;
+    pp.actor_out_dim   = O;
+    pp.actor_out_pad   = net_ref.actor_out_pad;
+    pp.normalize_adv   = 0u;
+    pp.action_type     = ACT_DISCRETE;
+    pp.action_branches = 1u;
+    pp.branch_sizes[0] = O;
+    pp.clip_coef       = 0.81228894f;
+    pp.vf_clip_coef    = 4.97819614f;
+    pp.vf_coef         = 3.46657705f;
+    pp.ent_coef        = 0.004893647f;
+    pp.grad_scale      = 1.0f;
+
+    FlashPpoParams fp{};
+    fp.T              = T;
+    fp.B_total        = B;
+    fp.MB             = MB;
+    fp.mb_offset      = mb_off;
+    fp.obs_dim        = obs_dim;
+    fp.obs_dim_pad    = obs_pad;
+    fp.num_slices     = 6u;
+    fp.padded_params  = padded;
+    fp.w_enc_off      = static_cast<uint32_t>(net_fl.W_enc.offset_bytes              >> 2u);
+    fp.b_enc_off      = static_cast<uint32_t>(net_fl.b_enc.offset_bytes              >> 2u);
+    fp.w_blk_off      = static_cast<uint32_t>(net_fl.layers[0].W_blk.offset_bytes    >> 2u);
+    fp.b_blk_off      = static_cast<uint32_t>(net_fl.layers[0].b_blk.offset_bytes    >> 2u);
+    fp.b_loop_off     = static_cast<uint32_t>(net_fl.layers[0].b_loop.offset_bytes   >> 2u);
+    fp.g_loop_off     = static_cast<uint32_t>(net_fl.layers[0].g_loop.offset_bytes   >> 2u);
+    fp.w_act_off      = static_cast<uint32_t>(net_fl.W_actor.offset_bytes            >> 2u);
+    fp.b_act_off      = static_cast<uint32_t>(net_fl.b_actor.offset_bytes            >> 2u);
+    fp.w_crt_off      = static_cast<uint32_t>(net_fl.W_critic.offset_bytes           >> 2u);
+    fp.b_crt_off      = static_cast<uint32_t>(net_fl.b_critic.offset_bytes           >> 2u);
+    fp.log_std_off    = static_cast<uint32_t>(net_fl.log_std.offset_bytes            >> 2u);
+    fp.w_enc_t_off    = net_fl.w_enc_t_f16_off;
+    fp.w_blk_t_off    = net_fl.w_blk_t_f16_off;
+    fp.loop_depth     = 2u;
+    fp.adv_contiguous = 1u;
+
+    FlashSpec spec;
+    spec.obs_dim_pad    = obs_pad;
+    spec.actor_out_dim  = O;
+    spec.minibatch      = MB;
+    spec.loop_depth     = 2u;
+    spec.lane_loss      = true;
+    spec.adv_contiguous = true;
+    spec.use_w_trans    = true;
+    id<MTLComputePipelineState> pso_spec = flash_ppo_h64_specialized(ctx, spec);
+    if (!pso_spec) return report("algo_flash_v2_k120", false, "specialized k128 pipeline unavailable");
+
+    const GaeMbParams gmp{T, B, MB, mb_off, 0u, 1u, 0.96761483f, 0.982877254f};
+    const GatherParams gp{T, B, MB, obs_dim, obs_pad, H, 1u, mb_off, 1u, 0u, O, 1u};
+    @autoreleasepool {
+        id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        uint32_t cnt = static_cast<uint32_t>(obs32.numel);
+        [enc setBuffer:obs32.buf offset:obs32.offset_bytes atIndex:0];
+        [enc setBuffer:obs16.buf offset:obs16.offset_bytes atIndex:1];
+        [enc setBytes:&cnt length:sizeof(cnt) atIndex:2];
+        dispatch_1d(enc, ctx.pso("cast_f32_to_f16"), cnt);
+
+        // Reference unfused path: gather -> train_fwd -> gae_minibatch -> ppo_loss -> train_bwd
+        [enc setBuffer:obs16.buf               offset:obs16.offset_bytes               atIndex:0];
+        [enc setBuffer:perm.buf                offset:perm.offset_bytes                atIndex:1];
+        [enc setBuffer:net_ref.t_obs.buf       offset:net_ref.t_obs.offset_bytes       atIndex:2];
+        [enc setBuffer:net_ref.rms_mean.buf    offset:net_ref.rms_mean.offset_bytes    atIndex:3];
+        [enc setBuffer:net_ref.rms_inv_std.buf offset:net_ref.rms_inv_std.offset_bytes atIndex:4];
+        [enc setBytes:&gp length:sizeof(gp) atIndex:5];
+        dispatch_1d(enc, ctx.pso("gather_minibatch_obs_f16"), N_mb * (obs_pad >> 2u));
+
+        [enc setBuffer:actions.buf    offset:actions.offset_bytes    atIndex:0];
+        [enc setBuffer:old_lp.buf     offset:old_lp.offset_bytes     atIndex:1];
+        [enc setBuffer:old_val.buf    offset:old_val.offset_bytes    atIndex:2];
+        [enc setBuffer:dones.buf      offset:dones.offset_bytes      atIndex:3];
+        [enc setBuffer:mb_adv_ref.buf offset:mb_adv_ref.offset_bytes atIndex:4];
+        [enc setBuffer:mb_ret_ref.buf offset:mb_ret_ref.offset_bytes atIndex:5];
+        [enc setBuffer:perm.buf       offset:perm.offset_bytes       atIndex:6];
+        [enc setBuffer:mb_act.buf     offset:mb_act.offset_bytes     atIndex:7];
+        [enc setBuffer:mb_lp.buf      offset:mb_lp.offset_bytes      atIndex:8];
+        [enc setBuffer:mb_val.buf     offset:mb_val.offset_bytes     atIndex:9];
+        [enc setBuffer:mb_dones.buf   offset:mb_dones.offset_bytes   atIndex:10];
+        [enc setBuffer:mb_adv_ref.buf offset:mb_adv_ref.offset_bytes atIndex:11];
+        [enc setBuffer:mb_ret_ref.buf offset:mb_ret_ref.offset_bytes atIndex:12];
+        [enc setBytes:&gp length:sizeof(gp) atIndex:13];
+        dispatch_1d(enc, ctx.pso("gather_minibatch_scalars"), N_mb);
+
+        net_ref.encode_train_forward_in_enc(enc, cmd, mb_dones, false);
+
+        [enc setBuffer:rewards.buf          offset:rewards.offset_bytes          atIndex:0];
+        [enc setBuffer:dones.buf            offset:dones.offset_bytes            atIndex:1];
+        [enc setBuffer:perm.buf             offset:perm.offset_bytes             atIndex:2];
+        [enc setBuffer:net_ref.t_values.buf offset:net_ref.t_values.offset_bytes atIndex:3];
+        [enc setBuffer:mb_adv_ref.buf       offset:mb_adv_ref.offset_bytes       atIndex:4];
+        [enc setBuffer:mb_ret_ref.buf       offset:mb_ret_ref.offset_bytes       atIndex:5];
+        [enc setBytes:&gmp length:sizeof(gmp) atIndex:6];
+        dispatch_1d(enc, ctx.pso("gae_minibatch"), MB);
+
+        [enc setBuffer:net_ref.t_logits.buf   offset:net_ref.t_logits.offset_bytes   atIndex:0];
+        [enc setBuffer:net_ref.t_values.buf   offset:net_ref.t_values.offset_bytes   atIndex:1];
+        [enc setBuffer:mb_act.buf             offset:mb_act.offset_bytes             atIndex:2];
+        [enc setBuffer:mb_lp.buf              offset:mb_lp.offset_bytes              atIndex:3];
+        [enc setBuffer:mb_val.buf             offset:mb_val.offset_bytes             atIndex:4];
+        [enc setBuffer:mb_adv_ref.buf         offset:mb_adv_ref.offset_bytes         atIndex:5];
+        [enc setBuffer:mb_ret_ref.buf         offset:mb_ret_ref.offset_bytes         atIndex:6];
+        [enc setBuffer:met_ref.buf            offset:met_ref.offset_bytes            atIndex:7];
+        [enc setBuffer:net_ref.t_d_logits.buf offset:net_ref.t_d_logits.offset_bytes atIndex:8];
+        [enc setBuffer:net_ref.t_d_values.buf offset:net_ref.t_d_values.offset_bytes atIndex:9];
+        [enc setBuffer:ppo_part.buf           offset:ppo_part.offset_bytes           atIndex:10];
+        [enc setBuffer:net_ref.log_std.buf    offset:net_ref.log_std.offset_bytes    atIndex:11];
+        [enc setBytes:&pp length:sizeof(pp) atIndex:12];
+        [enc setBuffer:mb_masks.buf           offset:mb_masks.offset_bytes           atIndex:13];
+        [enc setBuffer:net_ref.t_logits.buf   offset:net_ref.t_logits.offset_bytes   atIndex:14];
+        [enc setBuffer:net_ref.log_std.buf    offset:net_ref.log_std.offset_bytes    atIndex:15];
+        dispatch_groups(enc, ctx.pso("ppo_loss_grad_p1_f16"), 128u, 256u);
+
+        [enc setBuffer:ppo_part.buf          offset:ppo_part.offset_bytes          atIndex:0];
+        [enc setBuffer:met_ref.buf           offset:met_ref.offset_bytes           atIndex:1];
+        [enc setBuffer:net_ref.d_log_std.buf offset:net_ref.d_log_std.offset_bytes atIndex:2];
+        [enc setBytes:&pp length:sizeof(pp) atIndex:3];
+        dispatch_groups(enc, ctx.pso("ppo_loss_metrics_finalize"), 1u, 128u);
+
+        net_ref.encode_train_backward_in_enc(enc, cmd, mb_dones, false);
+        float inv_n = 1.0f / static_cast<float>(N_mb);
+        // Note: encode_train_backward_in_enc already scales by 1/N_mb via its internal grad_scale!
+
+        // FlashPPO path: flash_ppo_val_fwd_h64_f16 -> gae_minibatch (before GPU+CPU split)
+        [enc setBuffer:obs16.buf                    offset:obs16.offset_bytes                 atIndex:0];
+        [enc setBuffer:perm.buf                     offset:perm.offset_bytes                  atIndex:1];
+        [enc setBuffer:net_fl.weights_f16_arena.buf offset:0                                  atIndex:2];
+        [enc setBuffer:net_fl.weights_arena.buf     offset:0                                  atIndex:3];
+        [enc setBuffer:net_fl.rms_mean.buf          offset:net_fl.rms_mean.offset_bytes       atIndex:4];
+        [enc setBuffer:net_fl.rms_inv_std.buf       offset:net_fl.rms_inv_std.offset_bytes    atIndex:5];
+        [enc setBuffer:net_fl.t_values.buf          offset:net_fl.t_values.offset_bytes       atIndex:6];
+        [enc setBytes:&fp length:sizeof(fp) atIndex:7];
+        dispatch_groups(enc, ctx.pso("flash_ppo_val_fwd_h64_f16"), (N_mb + 31u) / 32u, 256u);
+
+        [enc setBuffer:rewards.buf         offset:rewards.offset_bytes         atIndex:0];
+        [enc setBuffer:dones.buf           offset:dones.offset_bytes           atIndex:1];
+        [enc setBuffer:perm.buf            offset:perm.offset_bytes            atIndex:2];
+        [enc setBuffer:net_fl.t_values.buf offset:net_fl.t_values.offset_bytes atIndex:3];
+        [enc setBuffer:mb_adv_fl.buf       offset:mb_adv_fl.offset_bytes       atIndex:4];
+        [enc setBuffer:mb_ret_fl.buf       offset:mb_ret_fl.offset_bytes       atIndex:5];
+        [enc setBytes:&gmp length:sizeof(gmp) atIndex:6];
+        dispatch_1d(enc, ctx.pso("gae_minibatch"), MB);
+        (void)inv_n;
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+    }
+
+    // Split [0, 160) on GPU FlashPPO and [160, 256) on CpuPpo!
+    constexpr uint32_t n_gpu = 160u;
+    CpuPpo cpu(2u, 48u);
+    CpuPpoJob job{};
+    job.obs          = obs16.ptr<uint16_t>();
+    job.actions      = actions.raw_ptr;
+    job.old_logprobs = old_lp.host_ptr;
+    job.old_values   = old_val.host_ptr;
+    job.advantages   = mb_adv_fl.host_ptr;
+    job.returns      = mb_ret_fl.host_ptr;
+    job.masks        = mb_masks.u8_ptr();
+    job.perm         = perm.u32_ptr();
+    job.weights      = static_cast<const float*>([net_fl.weights_arena.buf contents]);
+    job.rms_mean     = net_fl.rms_mean.host_ptr;
+    job.rms_inv_std  = net_fl.rms_inv_std.host_ptr;
+    job.metrics      = met_fl.ptr<PpoMetricsBuf>();
+    job.fp           = fp;
+    job.pp           = pp;
+    job.hidden       = H;
+    job.n_begin      = n_gpu;
+    job.n_end        = N_mb;
+    job.partial      = cpu_row.host_ptr;
+    cpu.run(job);
+
+    run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
+        PpoLossParams pp_gpu = pp;
+        pp_gpu.N = n_gpu;
+        [enc setBuffer:obs16.buf                    offset:obs16.offset_bytes              atIndex:0];
+        [enc setBuffer:actions.buf                  offset:actions.offset_bytes            atIndex:1];
+        [enc setBuffer:old_lp.buf                   offset:old_lp.offset_bytes             atIndex:2];
+        [enc setBuffer:old_val.buf                  offset:old_val.offset_bytes            atIndex:3];
+        [enc setBuffer:mb_adv_fl.buf                offset:mb_adv_fl.offset_bytes          atIndex:4];
+        [enc setBuffer:mb_ret_fl.buf                offset:mb_ret_fl.offset_bytes          atIndex:5];
+        [enc setBuffer:mb_masks.buf                 offset:mb_masks.offset_bytes           atIndex:6];
+        [enc setBuffer:perm.buf                     offset:perm.offset_bytes               atIndex:7];
+        [enc setBuffer:net_fl.weights_f16_arena.buf offset:0                               atIndex:8];
+        [enc setBuffer:net_fl.weights_arena.buf     offset:0                               atIndex:9];
+        [enc setBuffer:net_fl.rms_mean.buf          offset:net_fl.rms_mean.offset_bytes    atIndex:10];
+        [enc setBuffer:net_fl.rms_inv_std.buf       offset:net_fl.rms_inv_std.offset_bytes atIndex:11];
+        [enc setBuffer:met_fl.buf                   offset:met_fl.offset_bytes             atIndex:12];
+        [enc setBuffer:net_fl.t_dw_partials.buf     offset:net_fl.t_dw_partials.offset_bytes atIndex:13];
+        [enc setBytes:&fp length:sizeof(fp) atIndex:14];
+        [enc setBytes:&pp_gpu length:sizeof(pp_gpu) atIndex:15];
+        dispatch_groups(enc, pso_spec, fp.num_slices, 256u);
+
+        FlashPpoParams fp_red = fp;
+        fp_red.cpu_slices = 1u;
+        [enc setBuffer:net_fl.t_dw_partials.buf offset:net_fl.t_dw_partials.offset_bytes atIndex:0];
+        [enc setBuffer:net_fl.grads_arena.buf   offset:0                                 atIndex:1];
+        [enc setBuffer:met_fl.buf               offset:met_fl.offset_bytes               atIndex:2];
+        [enc setBytes:&fp_red length:sizeof(fp_red) atIndex:3];
+        [enc setBytes:&pp length:sizeof(pp) atIndex:4];
+        [enc setBuffer:cpu_row.buf              offset:cpu_row.offset_bytes              atIndex:5];
+        dispatch_1d(enc, ctx.pso("flash_ppo_reduce"), padded + 1u, 256u);
+    });
+
+    const float* g_ref = static_cast<const float*>([net_ref.grads_arena.buf contents]);
+    const float* g_fl  = static_cast<const float*>([net_fl.grads_arena.buf contents]);
+    double sq_d = 0.0, sq_r = 0.0, val_err = 0.0;
+    for (uint32_t i = 0; i < N_mb; ++i) {
+        val_err = std::max(val_err, std::fabs(static_cast<double>(net_ref.t_values.host_ptr[i]) - net_fl.t_values.host_ptr[i]));
+    }
+    for (uint32_t i = 0; i < padded; ++i) {
+        const double d = static_cast<double>(g_fl[i]) - g_ref[i];
+        sq_d += d * d;
+        sq_r += static_cast<double>(g_ref[i]) * g_ref[i];
+    }
+    const double rel = std::sqrt(sq_d) / std::max(std::sqrt(sq_r), 1e-12);
+    const PpoMetricsBuf* mr = met_ref.ptr<PpoMetricsBuf>();
+    const PpoMetricsBuf* mf = met_fl.ptr<PpoMetricsBuf>();
+    const double met_d = std::max({std::fabs(mr->pg_loss - mf->pg_loss), std::fabs(mr->vf_loss - mf->vf_loss),
+                                   std::fabs(mr->ent_loss - mf->ent_loss), std::fabs(mr->approx_kl - mf->approx_kl),
+                                   std::fabs(mr->clipfrac - mf->clipfrac)});
+    char detail[180];
+    std::snprintf(detail, sizeof(detail), "K=120 R=2 gae_recompute+vf_clip+raw_adv GPU+CPU: val=%.2e grad_rel=%.2e met=%.2e",
+                  val_err, rel, met_d);
+    return report("algo_flash_v2_k120", val_err < 1e-4 && rel < 1e-3 && met_d < 1e-3, detail);
 }
 
 // The largest difference between the Gram matrix of the rows (of the columns, when rows > cols) and gain^2 * I.
@@ -366,6 +659,7 @@ int run_algo_tests(const MetalCtx& ctx) {
         test_gae_clamp(ctx),
         test_vf_clip(ctx),
         test_flags_refused(),
+        test_flash_v2_loss_parity(ctx),
         test_init_orthogonal(ctx),
         test_init_uniform(ctx),
         test_gae_minibatch(ctx),

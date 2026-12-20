@@ -106,6 +106,7 @@ MP_INLINE bool mp_is_continuous(uint32_t t) {
 #define FLASH_SPEC_SYMLOG       4u
 #define FLASH_SPEC_ACTION_MASK  8u
 #define FLASH_SPEC_LANE_LOSS    16u
+#define FLASH_SPEC_ADV_CONTIG   32u
 
 // sgm_mlp_fused_rollout_h64_f16 specialization (shaders/puffernet.metal, src/flash_spec.hpp).
 #define ROLL_FC_K_OBS           20
@@ -507,7 +508,7 @@ typedef struct {
     uint32_t w_enc_t_off;    // half offset in weights_f16_arena for W_enc^T [obs_dim_pad, 64] (0 = disabled)
     uint32_t w_blk_t_off;    // half offset in weights_f16_arena for W_blk^T [64, 64] (0 = disabled)
     uint32_t loop_depth;     // 1 = standard MLP, 2..4 = SRAM looped-depth residual MLP
-    uint32_t pad0;
+    uint32_t adv_contiguous; // 1 = advantages & returns are minibatch-contiguous [0..N_mb) (--gae-recompute)
 } FlashPpoParams;
 
 typedef struct {

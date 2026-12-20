@@ -540,7 +540,7 @@ void PufferNet::init(
     if (use_fp16) {
         Tensor dummy_f16;
         size_t f16_bytes = weights_arena.total_bytes / 2u;
-        if (is_mlp() && num_layers == 1u && hidden_size == 64u && !conv.enabled() && !entity.enabled() && enc_in_pad <= 64u) {
+        if (is_mlp() && num_layers == 1u && hidden_size == 64u && !conv.enabled() && !entity.enabled() && enc_in_pad <= 128u) {
             const uint32_t base_h = static_cast<uint32_t>(weights_arena.total_bytes / sizeof(float));
             const uint32_t k8     = (enc_in_pad + 7u) & ~7u;
             w_enc_t_f16_off = base_h;

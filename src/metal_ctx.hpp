@@ -924,6 +924,8 @@ struct MetalCtx {
             "gather_minibatch_masks", "copy_u8",
             "adv_stats_p1", "adv_stats_perm_p1", "adv_stats_p2",
             "flash_ppo_train_h64_f16", "flash_ppo_train_h64_fast_f16", "flash_ppo_train_h64_2tg_f16",
+            "flash_ppo_train_h64_k128_2tg_f16", "flash_ppo_train_h64_k128_1tg_f16", "flash_ppo_train_h64_k128_gen_f16",
+            "flash_ppo_val_fwd_h64_f16",
             "flash_ppo_train_h128_f16",
             "flash_ppo_reduce", "flash_ppo_reduce_and_norm",
             "rnd_mse_err_and_grad_f16", "rnd_rms_p1", "rnd_rms_p2", "rnd_apply_bonus",
@@ -2015,12 +2017,13 @@ struct PufferNet {
         const PpoLossParams& pp, bool write_logits = false
     ) const;
 
-    // "FlashPPO" SRAM-Fused Training Mega-Kernel eligibility (H=64/128, L=1, R=1..4, obs_dim_pad<=64, O<=12, shared critic)
+    // "FlashPPO" SRAM-Fused Training Mega-Kernel eligibility (H=64 K<=128 / H=128 K<=64, L=1, R=1..4, O<=12, shared critic)
     bool can_flash_ppo() const {
+        const uint32_t max_k = (hidden_size == 64u) ? 128u : 64u;
         return use_fp16 && is_mlp() && !conv.enabled() && !entity.enabled() && !has_critic_obs() &&
                (hidden_size == 64u || hidden_size == 128u) && num_layers == 1u &&
                loop_depth >= 1u && loop_depth <= MAX_LOOP_DEPTH &&
-               obs_dim_pad <= 64u && actor_out_dim <= 12u;
+               obs_dim_pad <= max_k && actor_out_dim <= 12u;
     }
     const char* flash_ppo_kernel() const { return (hidden_size == 128u) ? "flash_ppo_train_h128_f16" : "flash_ppo_train_h64_f16"; }
     uint32_t    flash_ppo_threads() const { return (hidden_size == 128u) ? 512u : 256u; }

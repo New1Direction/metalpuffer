@@ -16,7 +16,9 @@ struct FlashSpec {
     bool     use_symlog      = false;
     bool     use_action_mask = false;
     bool     lane_loss       = false;  // flash_lane_loss(): the loss runs on all 8 lanes of a sample
-    bool     use_w_trans     = false;  // pre-transposed W_enc^T & W_blk^T available -> 15.0 KB 2-TG/core kernel!
+    bool     adv_contiguous  = false;  // FlashPpoParams::adv_contiguous (--gae-recompute)
+    bool     use_w_trans     = false;  // pre-transposed W_enc^T & W_blk^T available
+    bool     pin_wblk_k128   = true;   // 1-TG/core SRAM-pinned W_blk default for K_obs > 64 (measured +5..11% faster on M4!)
 };
 
 // The 8-lane loss covers single-branch discrete actions with at most 8 choices (the kernel's own rule when generic).
@@ -25,19 +27,31 @@ inline bool flash_lane_loss(const ActionSpec& as) {
 }
 
 inline uint32_t flash_spec_flags(const FlashSpec& s) {
-    return (s.contiguous      ? FLASH_SPEC_CONTIGUOUS  : 0u) | (s.use_obs_rms ? FLASH_SPEC_OBS_RMS : 0u) |
+    return (s.contiguous      ? FLASH_SPEC_CONTIGUOUS  : 0u) | (s.use_obs_rms    ? FLASH_SPEC_OBS_RMS     : 0u) |
            (s.use_symlog      ? FLASH_SPEC_SYMLOG      : 0u) |
-           (s.use_action_mask ? FLASH_SPEC_ACTION_MASK : 0u) | (s.lane_loss ? FLASH_SPEC_LANE_LOSS : 0u);
+           (s.use_action_mask ? FLASH_SPEC_ACTION_MASK : 0u) | (s.lane_loss      ? FLASH_SPEC_LANE_LOSS   : 0u) |
+           (s.adv_contiguous  ? FLASH_SPEC_ADV_CONTIG  : 0u);
 }
 
 // nil when the specialization is unavailable: the caller keeps the generic pipeline.
 inline id<MTLComputePipelineState> flash_ppo_h64_specialized(const MetalCtx& ctx, const FlashSpec& s) {
-    if (s.obs_dim_pad == 0u || s.obs_dim_pad > 64u || s.actor_out_dim == 0u || s.minibatch == 0u) return nil;
+    if (s.obs_dim_pad == 0u || s.obs_dim_pad > 128u || s.actor_out_dim == 0u || s.minibatch == 0u) return nil;
     const uint32_t ld = (s.loop_depth >= 1u && s.loop_depth <= MAX_LOOP_DEPTH) ? s.loop_depth : 1u;
-    const bool compact = s.lane_loss && (s.actor_out_dim < 8u) && (s.obs_dim_pad <= 40u);
     const std::initializer_list<std::pair<uint32_t, uint32_t>> fcs = {
         {FLASH_FC_K_OBS, s.obs_dim_pad}, {FLASH_FC_O, s.actor_out_dim}, {FLASH_FC_MB, s.minibatch},
         {FLASH_FC_FLAGS, flash_spec_flags(s)}, {FLASH_FC_LOOP_DEPTH, ld}};
+    if (s.obs_dim_pad > 64u) {
+        if (s.lane_loss && s.actor_out_dim < 8u) {
+            const char* kname = s.pin_wblk_k128 ? "flash_ppo_train_h64_k128_1tg_f16"
+                                                : "flash_ppo_train_h64_k128_2tg_f16";
+            id<MTLComputePipelineState> pso_k128 = ctx.pso_with_uint_constants(kname, fcs);
+            if (pso_k128 && pso_k128.maxTotalThreadsPerThreadgroup >= 256u) return pso_k128;
+        }
+        id<MTLComputePipelineState> pso_gen = ctx.pso_with_uint_constants("flash_ppo_train_h64_k128_gen_f16", fcs);
+        if (pso_gen && pso_gen.maxTotalThreadsPerThreadgroup >= 256u) return pso_gen;
+        return ctx.pso_with_uint_constants("flash_ppo_train_h64_f16", fcs);
+    }
+    const bool compact = s.lane_loss && (s.actor_out_dim < 8u) && (s.obs_dim_pad <= 40u);
     if (compact) {
         if (ld == 1u && s.use_w_trans) {
             id<MTLComputePipelineState> pso_2tg = ctx.pso_with_uint_constants("flash_ppo_train_h64_2tg_f16", fcs);
@@ -47,6 +61,14 @@ inline id<MTLComputePipelineState> flash_ppo_h64_specialized(const MetalCtx& ctx
         if (fast_pso && fast_pso.maxTotalThreadsPerThreadgroup >= 256u) return fast_pso;
     }
     return ctx.pso_with_uint_constants("flash_ppo_train_h64_f16", fcs);
+}
+
+inline id<MTLComputePipelineState> flash_val_fwd_h64_specialized(const MetalCtx& ctx, const FlashSpec& s) {
+    if (s.obs_dim_pad == 0u || s.obs_dim_pad > 128u || s.minibatch == 0u) return nil;
+    const uint32_t ld = (s.loop_depth >= 1u && s.loop_depth <= MAX_LOOP_DEPTH) ? s.loop_depth : 1u;
+    return ctx.pso_with_uint_constants("flash_ppo_val_fwd_h64_f16", {
+        {FLASH_FC_K_OBS, s.obs_dim_pad}, {FLASH_FC_O, s.actor_out_dim}, {FLASH_FC_MB, s.minibatch},
+        {FLASH_FC_FLAGS, flash_spec_flags(s)}, {FLASH_FC_LOOP_DEPTH, ld}});
 }
 
 struct RolloutSpec {
