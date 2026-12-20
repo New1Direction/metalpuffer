@@ -1,0 +1,25 @@
+BEGIN-GUEST
+Linux 6.1.0-50-amd64 x86_64 GNU/Linux
+/usr/bin/ld: error while loading shared libraries: libjansson.so.4: cannot open shared object file: No such file or directory
+collect2: error: ld returned 127 exit status
+ORACLE RESULT 1
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+g++ (Debian 12.2.0-14+deb12u1) 12.2.0
+COMPILE replay
+PASS replay
+COMPILE stock matched
+src/stock.cu:4:10: fatal error: cuda_profiler_api.h: No such file or directory
+    4 | #include <cuda_profiler_api.h>
+      |          ^~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+src/stock.cu:4:10: fatal error: cuda_profiler_api.h: No such file or directory
+    4 | #include <cuda_profiler_api.h>
+      |          ^~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+CUDA OBJECT RESULT 255
+DONE-GUEST
+[   51.934978] reboot: Power down

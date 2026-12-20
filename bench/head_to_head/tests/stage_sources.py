@@ -40,7 +40,13 @@ def stage(dest, up):
     for name in ("audit.hpp", "cuda.cu"):
         shutil.copy2(HERE / "native" / name, dest)
     shutil.copy2(XP / "build/breakout_cu_cut.c", dest)
-    for name in ("host_oracle.cpp", "compile_units.sh", "run_oracle.sh"):
+    for name in (
+        "host_oracle.cpp",
+        "compile_units.sh",
+        "run_oracle.sh",
+        "host_drift.cpp",
+        "diagnose_host.sh",
+    ):
         shutil.copy2(HERE / "tests" / name, dest)
     h = (HERE / "native/audit.hpp").read_text()
     first = h.index("struct Fingerprint {")

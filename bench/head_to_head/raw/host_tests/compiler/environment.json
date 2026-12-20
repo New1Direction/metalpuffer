@@ -1,0 +1,176 @@
+{
+  "conditions": [
+    "Missing libjansson4 prevented linking the initial CPU-only reference. Missing cuda_profiler_api.h prevented compiling the first stock trainer. The replay unit compiled.",
+    "After installing both inputs in the guest filesystem, all 9 training and diagnostic translation units compiled. The CPU-only oracle ran separately. No parity or throughput claim for a physical device."
+  ],
+  "cuda_executed": false,
+  "guest_inputs": {
+    "bash.deb": [
+      "https://deb.debian.org/debian/pool/main/b/bash/bash_5.2.15-2+b13_amd64.deb",
+      "82130bb6a560cd2a7234d8018baf73f188f5dd56413d5aa0accc987b2197a6a1"
+    ],
+    "binutils-common.deb": [
+      "https://deb.debian.org/debian/pool/main/b/binutils/binutils-common_2.40-2_amd64.deb",
+      "ab314134f43a0891a48f69a9bc33d825da748fa5e0ba2bebb7a5c491b026f1a0"
+    ],
+    "binutils-x86-64-linux-gnu.deb": [
+      "https://deb.debian.org/debian/pool/main/b/binutils/binutils-x86-64-linux-gnu_2.40-2_amd64.deb",
+      "2d7ea8a570d768224d7f2424abbe6f373d2154865a1fa7f56c80d43ecf492521"
+    ],
+    "binutils.deb": [
+      "https://deb.debian.org/debian/pool/main/b/binutils/binutils_2.40-2_amd64.deb",
+      "83c3e20b53e1fbd84d764c3ba27d26a0376e361ae5d7fb37120196934dd87424"
+    ],
+    "busybox-static.deb": [
+      "https://deb.debian.org/debian/pool/main/b/busybox/busybox-static_1.35.0-4+deb12u1+b1_amd64.deb",
+      "3d3fdbe91d4660c873e14b092c213fe81c1da6362daa236eb25d0171eb108744"
+    ],
+    "cpp-12.deb": [
+      "https://deb.debian.org/debian/pool/main/g/gcc-12/cpp-12_12.2.0-14+deb12u1_amd64.deb",
+      "fedbb98e877adde83c983c6071537ea25ac52b277ac6e4637d85025949ca1454"
+    ],
+    "cuda_cccl.tar.xz": [
+      "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cccl/linux-x86_64/cuda_cccl-linux-x86_64-12.8.90-archive.tar.xz",
+      "0740e9e01e4f15e17c5ab8d68bba4f8ec0eb6b84edccba4ac45112d2d2174e4b"
+    ],
+    "cuda_cudart.tar.xz": [
+      "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-12.8.90-archive.tar.xz",
+      "8d566b5fe745c46842dc16945cf36686227536decd2302c372be86da37faca68"
+    ],
+    "cuda_nvcc.tar.xz": [
+      "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/linux-x86_64/cuda_nvcc-linux-x86_64-12.8.93-archive.tar.xz",
+      "9961b3484b6b71314063709a4f9529654f96782ad39e72bf1e00f070db8210d3"
+    ],
+    "cuda_nvml_dev.tar.xz": [
+      "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvml_dev/linux-x86_64/cuda_nvml_dev-linux-x86_64-12.8.90-archive.tar.xz",
+      "d68109dcbf59691909c05b01213e5c3d19b4b27f7e7c18e42c6adc0a7f4f6f31"
+    ],
+    "cuda_nvtx.tar.xz": [
+      "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvtx/linux-x86_64/cuda_nvtx-linux-x86_64-12.8.90-archive.tar.xz",
+      "7755524026d30e2c211d793392166517e379724d19eb9e8e352693f7d5fa0c95"
+    ],
+    "cuda_profiler_api.tar.xz": [
+      "https://developer.download.nvidia.com/compute/cuda/redist/cuda_profiler_api/linux-x86_64/cuda_profiler_api-linux-x86_64-12.8.90-archive.tar.xz",
+      "f97b3779e909caa5edf56606432ec1dd3173a5d3d503ef39f367467dbdb006b7"
+    ],
+    "g++-12.deb": [
+      "https://deb.debian.org/debian/pool/main/g/gcc-12/g++-12_12.2.0-14+deb12u1_amd64.deb",
+      "68b182badae4ace7d472f1393c559d3532a95a2d70817498b10bb481d2627251"
+    ],
+    "gcc-12.deb": [
+      "https://deb.debian.org/debian/pool/main/g/gcc-12/gcc-12_12.2.0-14+deb12u1_amd64.deb",
+      "b46f33cc2ec245e435e043807038cecf4b201ef004800e9dfc1455240360e49d"
+    ],
+    "libbinutils.deb": [
+      "https://deb.debian.org/debian/pool/main/b/binutils/libbinutils_2.40-2_amd64.deb",
+      "fcf55b99e5f8a78f3c8ce9b6957f1024f394cf20c196b100d308a57e43547710"
+    ],
+    "libc6-dev.deb": [
+      "https://deb.debian.org/debian/pool/main/g/glibc/libc6-dev_2.36-9+deb12u14_amd64.deb",
+      "0218fc2befcd784c1b0c6292c0a137ce89fad054efaa579ad083bee0f2c01aae"
+    ],
+    "libc6.deb": [
+      "https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.36-9+deb12u14_amd64.deb",
+      "ba4f88f73dbc3ae9055f3c20f4523bfdbaf1ad13ff95e258924f77d20b4fbedf"
+    ],
+    "libctf-nobfd0.deb": [
+      "https://deb.debian.org/debian/pool/main/b/binutils/libctf-nobfd0_2.40-2_amd64.deb",
+      "ef1dfcf22de41ea90ebd3d505447ccccd999e96b85aa777a1d7d981dc3b347aa"
+    ],
+    "libctf0.deb": [
+      "https://deb.debian.org/debian/pool/main/b/binutils/libctf0_2.40-2_amd64.deb",
+      "3fb7b6f326be3fae4a87a3d33b9269bd06c1e4346a24bd737f265067e3b7427f"
+    ],
+    "libcublas-dev-12.8.4.1-0.conda": [
+      "https://conda.anaconda.org/nvidia/linux-64/libcublas-dev-12.8.4.1-0.conda",
+      "bd10eca0ca52067165cf9f79fc412165a8c6a5e4d9e0f2f4112456bcca010fc9"
+    ],
+    "libcurand-dev-10.3.9.90-0.conda": [
+      "https://conda.anaconda.org/nvidia/linux-64/libcurand-dev-10.3.9.90-0.conda",
+      "1d2b78bd3f612521527aacfd68df133b75a3c71ca5c4f06c4ff7ed3a8316facf"
+    ],
+    "libcusolver-dev-11.7.3.90-0.conda": [
+      "https://conda.anaconda.org/nvidia/linux-64/libcusolver-dev-11.7.3.90-0.conda",
+      "d2363546c2dfb6a3ecd1e0906be9c8d8bc5f8e9be19194bf788cf08d5bdad790"
+    ],
+    "libgcc-12-dev.deb": [
+      "https://deb.debian.org/debian/pool/main/g/gcc-12/libgcc-12-dev_12.2.0-14+deb12u1_amd64.deb",
+      "d720259380a84f2ffc6fe516eff5cbe9c8a005138e8d6a5748747ba4b3404a82"
+    ],
+    "libgcc-s1.deb": [
+      "https://deb.debian.org/debian/pool/main/g/gcc-12/libgcc-s1_12.2.0-14+deb12u1_amd64.deb",
+      "3016e62cb4b7cd8038822870601f5ed131befe942774d0f745622cc77d8a88f7"
+    ],
+    "libgmp10.deb": [
+      "https://deb.debian.org/debian/pool/main/g/gmp/libgmp10_6.2.1+dfsg1-1.1_amd64.deb",
+      "187aedef2ed763f425c1e523753b9719677633c7eede660401739e9c893482bd"
+    ],
+    "libgomp1.deb": [
+      "https://deb.debian.org/debian/pool/main/g/gcc-12/libgomp1_12.2.0-14+deb12u1_amd64.deb",
+      "48fec46bda7f5b1638b9e959889bfbc20491247d402d120bb152687eb48143d7"
+    ],
+    "libgprofng0.deb": [
+      "https://deb.debian.org/debian/pool/main/b/binutils/libgprofng0_2.40-2_amd64.deb",
+      "a3c4092d84f19d13caf90f3c96eec53db8819f0e3a5247434944d71ed75fa53d"
+    ],
+    "libisl23.deb": [
+      "https://deb.debian.org/debian/pool/main/i/isl/libisl23_0.25-1.1_amd64.deb",
+      "ebff0b2f8b220c74224197523019366e97ee4770d464bebc48e4865114e4da0e"
+    ],
+    "libjansson4.deb": [
+      "https://deb.debian.org/debian/pool/main/j/jansson/libjansson4_2.14-2_amd64.deb",
+      "3fc9742f9f1a37bcb9931df6074b4d1483419ef832ad5349f47323e75fc27864"
+    ],
+    "libmpc3.deb": [
+      "https://deb.debian.org/debian/pool/main/m/mpclib3/libmpc3_1.3.1-1_amd64.deb",
+      "d7f79544790e44f9b0c8cb9034a18c58d37f8702a15f32539050718679e52f80"
+    ],
+    "libmpfr6.deb": [
+      "https://deb.debian.org/debian/pool/main/m/mpfr4/libmpfr6_4.2.0-1_amd64.deb",
+      "37b7a2b4e78890b6a074777f27b96c84f58e81558ba08410c2b6c0ca4a4ad77b"
+    ],
+    "libstdc++-12-dev.deb": [
+      "https://deb.debian.org/debian/pool/main/g/gcc-12/libstdc++-12-dev_12.2.0-14+deb12u1_amd64.deb",
+      "d28def6c23630432b57cb38a4c2fd67a79d4e0484027386ca6e8d6005c3d7a73"
+    ],
+    "libstdc++6.deb": [
+      "https://deb.debian.org/debian/pool/main/g/gcc-12/libstdc++6_12.2.0-14+deb12u1_amd64.deb",
+      "5cd3171216d4ab0fc911cfe9c35509bf2dd8f47761c43b7f6a4296701551a24d"
+    ],
+    "libtinfo6.deb": [
+      "https://deb.debian.org/debian/pool/main/n/ncurses/libtinfo6_6.4-4_amd64.deb",
+      "072d908f38f51090ca28ca5afa3b46b2957dc61fe35094c0b851426859a49a51"
+    ],
+    "libzstd1.deb": [
+      "https://deb.debian.org/debian/pool/main/libz/libzstd/libzstd1_1.5.4+dfsg2-5_amd64.deb",
+      "6315b5ac38b724a710fb96bf1042019398cb656718b1522279a5185ed39318fa"
+    ],
+    "linux": [
+      "https://deb.debian.org/debian/dists/bookworm/main/installer-amd64/current/images/netboot/debian-installer/amd64/linux",
+      "d8808aa4ca188560da1e6d749dcb930c87a5fd8b11ebff1f3fa6d728af35203d"
+    ],
+    "linux-libc-dev.deb": [
+      "https://deb.debian.org/debian/pool/main/l/linux/linux-libc-dev_6.1.176-1_amd64.deb",
+      "8bb258735b9dffbb111da778ebdd024750878e435ffd9dfcadcb6762ede6b4cf"
+    ],
+    "zlib1g.deb": [
+      "https://deb.debian.org/debian/pool/main/z/zlib/zlib1g_1.2.13.dfsg-1_amd64.deb",
+      "d7dd1d1411fedf27f5e27650a6eff20ef294077b568f4c8c5e51466dc7c08ce4"
+    ]
+  },
+  "kind": "compile only and CPU portability controls",
+  "nccl_header": "f0ba68d4a1c7992454f4ef5dbc2f6fe8401da0b6a87e92b1e00f329d70aa1da6",
+  "normalization": "CRLF to LF in archived guest logs",
+  "original_serial_output": {
+    "guest-objects.txt": "8cdef0612fe99513c0adfb997c97a21f37b4d6d7878fe2a4468a010e2246ce17",
+    "guest-prerequisites.txt": "8a66eeb33324b6f011cdb73ade5af909d60b1b14dacf3e94dba018c5028e77f2"
+  },
+  "systems": {
+    "cuda": "nvcc 12.8.93, -arch=sm_120 -c, no GPU or CUDA runtime invocation",
+    "debian": "bookworm 12, gcc 12.2.0-14+deb12u1, glibc 2.36-9+deb12u14",
+    "flags": "tests/compile_units.sh and tests/run_oracle.sh",
+    "guest": "QEMU 11.1.2 TCG CPU max, x86-64 Linux 6.1.0-50, 2 vCPU, 4096 MiB RAM, no network, no shared storage",
+    "host": "M4 arm64 macOS 26.5.1",
+    "nccl": "headers from NVIDIA/nccl v2.26.2-1, API 22602"
+  }
+}
