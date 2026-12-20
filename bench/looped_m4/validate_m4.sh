@@ -18,15 +18,18 @@ for var in $(compgen -e); do
 done
 make -j4 metalpuffer
 ./metalpuffer --compile-shaders
-make -C bench/cross-platform eval
+make -C bench/cross-platform build/breakout_parity_fma eval
 for test in grad algo env; do
     ./metalpuffer "--test-$test" 2>&1 | tee "$out/$test.log"
 done
 bash bench/v2/identity.sh | tee "$out/identity.log"
 python3 -m unittest bench.test_cpu_share bench.test_instrumentation bench.test_selfplay_pipeline
-python3 bench/cross-platform/tests/test_eval.py
+for check in eval native_eval_metal save_every mps_gemm check_evaluator learning_check learning_compare breakout_battery; do
+    python3 "bench/cross-platform/tests/test_$check.py" 2>&1 | tee "$out/$check.log"
+done
 make -C bench/cross-platform test-admiral-metal squared
 python3 bench/cross-platform/tests/test_squared_parity.py
+python3 "$benchdir/test_slots.py" | tee "$out/lagged_mlp.log"
 python3 "$benchdir/run_bench.py" profile --output "$out/profiles" | tee "$out/profiles.log"
 if [[ "$trial" == final ]]; then
     python3 "$benchdir/run_bench.py" profile --selected --output "$out/selected" | tee "$out/selected.log"

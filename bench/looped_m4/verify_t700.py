@@ -161,8 +161,8 @@ def audit(root, logs):
                 stalls += int(r["stalled"])
     require(legacy == [49, 237, 101232, 199680], "incomplete development archive")
     print(f"Recorded data verified | {rows} arms, {runs} runs, {iters} iterations, {episodes} CPU episodes")
-    print(f"Reached 700 on {reached}/{runs} development runs | stalled runs {stalls} | runs with errors {failures}")
-    print("Development data only. Use --holdout for the first trial and --final for final validation.")
+    print(f"Reached 700 on {reached}/{runs} runs | stalled runs {stalls} | runs with errors {failures}")
+    print("Development and MLP controls. Use --holdout for the first trial and --final for final validation.")
 
 
 def paired_results(base, candidate):

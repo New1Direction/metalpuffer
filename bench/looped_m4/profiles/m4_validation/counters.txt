@@ -1,0 +1,5 @@
+Apple M4 | max threadgroup memory 32768 bytes
+Sampling at stage boundary: yes
+Sampling at dispatch boundary: no
+timestamp
+  GPUTimestamp
