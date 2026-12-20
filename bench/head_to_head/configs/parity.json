@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "action_seed": 2026122001,
+  "free": {"envs": 12288, "steps": 1024, "policy": "mixed"},
+  "long": {"envs": 128, "steps": 36000, "policy": "tracker"},
+  "lockstep": {"envs": 12288, "steps": 1024, "policy": "mixed"},
+  "edge": {"envs": 2048, "steps": 16, "sets": ["brick_corner","walls","paddle","lose_ball","last_brick","random","two_bricks","max_speed"]},
+  "float_state_absolute_max": 0.0001220703125,
+  "observation_absolute_max": 0.0000000298023223876953125,
+  "observation_storage": "exact bf16 or exact IEEE binary16 rounding of that bf16",
+  "discrete_mismatches": 0,
+  "max_nonfinite": 0
+}

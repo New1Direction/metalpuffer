@@ -1,0 +1,37 @@
+{
+  "checked_utc": "2026-12-20T20:49:23Z",
+  "metalpuffer": {
+    "repository": "https://github.com/New1Direction/metalpuffer.git",
+    "branch": "main",
+    "head": "d079611c09025e0af35f1e301c3ae16b7a8cae8e",
+    "releases": [],
+    "tags": []
+  },
+  "pufferlib": {
+    "repository": "https://github.com/PufferAI/PufferLib.git",
+    "branch": "5.0",
+    "head": "64e45702080a4fd60873ba0fbd0de6f08a16520b",
+    "releases": [
+      {"tag": "5.0-experiments", "published": "2026-09-13T00:26:10Z", "ref": "89414204ce8509c3fecede41f5dc432e33e35908"},
+      {"tag": "experiments", "published": "2026-04-05T15:38:08Z", "ref": "e87175a8db0c21c81f932f1b4e0867361812dc0f"}
+    ],
+    "vendored_hashes": "../../cross-platform/reference/MANIFEST.sha256",
+    "verified_files": 13
+  },
+  "historical_control": {
+    "pufferlib_commit": "64e45702080a4fd60873ba0fbd0de6f08a16520b",
+    "metalpuffer_short": "b07d140",
+    "session": "cuda-20261217T212322Z",
+    "results": "../../cross-platform/RESULTS.md",
+    "included_in_estimates": false
+  },
+  "host_query": {
+    "provider": "Vast.ai",
+    "command": "vastai show instances-v1 --raw",
+    "success": true,
+    "total_instances": 0,
+    "instances_found": 0,
+    "fresh_cuda_available": false,
+    "billing_actions": 0
+  }
+}
