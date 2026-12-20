@@ -1,0 +1,497 @@
+{
+  "host": {
+    "arch": "arm64",
+    "clang": [
+      "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+      "Target: arm64-apple-darwin25.5.0"
+    ],
+    "cpu_cores_by_level": [
+      "4",
+      "6"
+    ],
+    "driver": [
+      "com.apple.iokit.IOGPUFamily (130.13)",
+      "com.apple.AGXG16G (351.2)",
+      "com.apple.AGXFirmwareKextRTBuddy64 (351.2)",
+      "com.apple.AGXFirmwareKextG16GRTBuddy (1)"
+    ],
+    "free_bytes": 2350268416,
+    "gpu": [
+      "Chipset Model: Apple M4",
+      "Total Number of Cores: 10",
+      "Metal Support: Metal 4"
+    ],
+    "inactive_bytes": 5345247232,
+    "kernel": "25.5.0",
+    "logical_cpus": 10,
+    "model": "Mac16,10",
+    "os": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80",
+    "physical_bytes": 17179869184,
+    "power_modes": [
+      "lowpowermode         0"
+    ],
+    "python": "3.15.3 (main, Dec  8 2026, 12:07:03) [Clang 21.0.0 (clang-2100.4.1.1)]",
+    "sdk": "26.5",
+    "soc": "Apple M4",
+    "speculative_bytes": 818511872,
+    "swap": "total = 1024.00M  used = 161.62M  free = 862.38M  (encrypted)",
+    "system_power": [
+      "Now drawing from 'AC Power'"
+    ],
+    "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "utc": "2026-12-20T22:22:16+00:00"
+  },
+  "plan_sha256": "34b297e728ae36f640dfc66009a6c3e7327c2b86b8f3438ea9f51b12001ce915",
+  "runs": {
+    "confirm-A-241031": {
+      "complete": true,
+      "inference": true,
+      "sha256": "afe66a11f978a1d2f180b858e1e5ba4bb8111dd5e6817bab1a12aafb305b8ee5"
+    },
+    "confirm-A-241032": {
+      "complete": true,
+      "inference": true,
+      "sha256": "12acf420bc06e1ddf0d4cc9c1be02a5a27e868539130f81b2f953a4f06075469"
+    },
+    "confirm-A-241033": {
+      "complete": true,
+      "inference": true,
+      "sha256": "3b2c8aca3b7ccb9342244b551c0f2b454cabae85870775cdf874f5e282688774"
+    },
+    "confirm-A-241034": {
+      "complete": true,
+      "inference": true,
+      "sha256": "f2f80c0b685740f8b0c6ad61ef9a4b18e642517cce2d464116049c28863d500a"
+    },
+    "confirm-A-241035": {
+      "complete": true,
+      "inference": true,
+      "sha256": "2e1bab7860a0043f27bd0b007b3fab13c42b87d2ea311a74370349d764ec0baf"
+    },
+    "confirm-A-241036": {
+      "complete": true,
+      "inference": true,
+      "sha256": "65b4876794030e22376053128b14ab7dcdb6274ad4d6424da539793ab8f478ab"
+    },
+    "confirm-A-241037": {
+      "complete": true,
+      "inference": true,
+      "sha256": "c49ae725ad085ea3ecee365b711944d4865098be81e44541344de28d9a1cb5a0"
+    },
+    "confirm-A-241038": {
+      "complete": true,
+      "inference": true,
+      "sha256": "6ab903585c7d3a158d3351e813017583ba74dd03ece747746468066e688a12eb"
+    },
+    "confirm-A-241039": {
+      "complete": true,
+      "inference": true,
+      "sha256": "e37e067ab99320b4aa23f8e798bb200a74c705b3b1e3e032945a25baa914b437"
+    },
+    "confirm-A-241040": {
+      "complete": true,
+      "inference": true,
+      "sha256": "30b1852807d58cc24a6164e7f0c90e75ab76310528844cb572063a9d115ae1fa"
+    },
+    "confirm-A-241041": {
+      "complete": true,
+      "inference": true,
+      "sha256": "d6947e1af0e010cdb3437fce832bdba6dd93447199e79fa172e942c8b847e3a7"
+    },
+    "confirm-A-241042": {
+      "complete": true,
+      "inference": true,
+      "sha256": "5c5cc1ca18fa910da4aeffe574e439be62dc2f938c6f025addc4d16a9e3f2b30"
+    },
+    "confirm-A-241043": {
+      "complete": true,
+      "inference": true,
+      "sha256": "ae641c1e3ffc554e51c08a990fa561ca73104285832d24edd4c76fb232f3b63e"
+    },
+    "confirm-A-241044": {
+      "complete": true,
+      "inference": true,
+      "sha256": "c698769fb64a3ddad0a4ccced99aff1fc4449508f322d593c55516b9b4b06324"
+    },
+    "confirm-A-241045": {
+      "complete": true,
+      "inference": true,
+      "sha256": "b58c1b4282c25d3f78f891c007f41d8388a5b0da9a1ece6b3f912b9d2c654247"
+    },
+    "confirm-A-241046": {
+      "complete": true,
+      "inference": true,
+      "sha256": "50bbdc33a20cbefe04f8dfd3760cc1500b99a8e4e42546585c7b4160d19efd5f"
+    },
+    "confirm-A-241047": {
+      "complete": true,
+      "inference": true,
+      "sha256": "f02930434b345b4e5b02fcd12ebf5099db0331aef4effd78c8dba424dbd86fc0"
+    },
+    "confirm-A-241048": {
+      "complete": true,
+      "inference": true,
+      "sha256": "f2fbd6bcd495fa112be20fa53d7816324d0cc5dd22818994a396cb68a5385c71"
+    },
+    "confirm-A-241049": {
+      "complete": true,
+      "inference": true,
+      "sha256": "62dcad5b51956a19d18c464aadde63e93973f1bba22162238310f710b84f32fa"
+    },
+    "confirm-A-241050": {
+      "complete": true,
+      "inference": true,
+      "sha256": "70b9183ab0793cafc74614b653a94865197db2c31075b8675232e0ab0cc1011d"
+    },
+    "confirm-A-241051": {
+      "complete": true,
+      "inference": true,
+      "sha256": "3a398a9038af4df81c9732afda699a2966038ced3ae5e78564065b99db939a8c"
+    },
+    "confirm-A-241052": {
+      "complete": true,
+      "inference": true,
+      "sha256": "405ce28ad1387318d7c23e36fb93260052a66a7bf70fc8d7b8b923c32e3e8927"
+    },
+    "confirm-A-241053": {
+      "complete": true,
+      "inference": true,
+      "sha256": "fd26675ee3928fc5cac71612f7822cefdc56f52cbd15c494269bbcc20ba0fae5"
+    },
+    "confirm-A-241054": {
+      "complete": true,
+      "inference": true,
+      "sha256": "b47fe87ae54ce0c87aa754d8bba663284770434914f3fa3db2618216b5471000"
+    },
+    "confirm-A-241055": {
+      "complete": true,
+      "inference": true,
+      "sha256": "258e28cfa6d825e97073066dd52a6cbf08ee72ddba1af5cf6f33dda66764a3e5"
+    },
+    "confirm-A-241056": {
+      "complete": true,
+      "inference": true,
+      "sha256": "b2e9d6ff18cd88129e1c9aac65850aef2747c476daf2d0b08f6b878af340423c"
+    },
+    "confirm-A-241057": {
+      "complete": true,
+      "inference": true,
+      "sha256": "3023ed91c8d26e6c5695ffbb3015957979554ba223c82797c333f3f058b1731e"
+    },
+    "confirm-A-241058": {
+      "complete": true,
+      "inference": true,
+      "sha256": "7e34f6ac5d66dc8aec092425fe8324938145588e608ebcc53e965407704e8128"
+    },
+    "confirm-A-241059": {
+      "complete": true,
+      "inference": true,
+      "sha256": "a1f5d352cb5beb94d8c31551e591ae0f3d1497de81cc3da1445992903fb6e4f9"
+    },
+    "confirm-A-241060": {
+      "complete": true,
+      "inference": true,
+      "sha256": "32f1b47c6ee5f4ea8fd9e97ea0a695a081862c4837adefdcd9853da99aa30a7f"
+    },
+    "confirm-B-241031": {
+      "complete": true,
+      "inference": true,
+      "sha256": "71bb51911a93515edfaa3128c24e3ead3a6b3e90c55b790f357e1c96e998af97"
+    },
+    "confirm-B-241032": {
+      "complete": true,
+      "inference": true,
+      "sha256": "32a6d37335a28ba414f42c93f01c9afc51053bbc99745367e06e7fe31a95e413"
+    },
+    "confirm-B-241033": {
+      "complete": true,
+      "inference": true,
+      "sha256": "7ca72b625ef5ea55647a6a478d52bc2609aa54af745aefda7747ae0e49a37156"
+    },
+    "confirm-B-241034": {
+      "complete": true,
+      "inference": true,
+      "sha256": "0015d42c12a82ac971111d72d8f749b97ecc7556a3605e714695380639ee2b20"
+    },
+    "confirm-B-241035": {
+      "complete": true,
+      "inference": true,
+      "sha256": "ff082cce7c1a74edf47a4a951a5ff2ced1a60d95463ed0761fc980981ef3b309"
+    },
+    "confirm-B-241036": {
+      "complete": true,
+      "inference": true,
+      "sha256": "98aaf345ecc831b8ec1c057019da6c15f6b70d61f66fb435bc1ab5722fcb1c05"
+    },
+    "confirm-B-241037": {
+      "complete": true,
+      "inference": true,
+      "sha256": "aae5b1c82a5fcb7229bf90ec243df8b354ce200691e9195bab1850de4bb1a7ab"
+    },
+    "confirm-B-241038": {
+      "complete": true,
+      "inference": true,
+      "sha256": "e6c9faafb8252943f82418785a3bfb8250c49b01781b1eae53f7b4cd543c959a"
+    },
+    "confirm-B-241039": {
+      "complete": true,
+      "inference": true,
+      "sha256": "25018462b27e2e95003e5b47195fd9bc63894034c07605a9b33090569fcbd2fe"
+    },
+    "confirm-B-241040": {
+      "complete": true,
+      "inference": true,
+      "sha256": "c49bca1203f5657c2c2445b6205050157d5ccde54f7c6b177f250602b6616128"
+    },
+    "confirm-B-241041": {
+      "complete": true,
+      "inference": true,
+      "sha256": "d4017942fd892e42db83c1253ba9f74395e436f6082acc944d4059d4810e58e6"
+    },
+    "confirm-B-241042": {
+      "complete": true,
+      "inference": true,
+      "sha256": "bab6cf99198ba7eaa63ea76d844aa18a0d06fe83055415c5693a10143ceac5d7"
+    },
+    "confirm-B-241043": {
+      "complete": true,
+      "inference": true,
+      "sha256": "c66e6914794884bfc6134fa55781a3e0fb77a6858fd2d2a64925eb5f677bb230"
+    },
+    "confirm-B-241044": {
+      "complete": true,
+      "inference": true,
+      "sha256": "430909ba01f82174374ad61d0ac23ec762afd1af4fb58c3849d2e5f1060a06a0"
+    },
+    "confirm-B-241045": {
+      "complete": true,
+      "inference": true,
+      "sha256": "262534b172253b8d6fe65527fdb4bcd8e2b22c15051a8b8817b8be5525a2018b"
+    },
+    "confirm-B-241046": {
+      "complete": true,
+      "inference": true,
+      "sha256": "24555d76d9159296285796614aa31b7791e8dd9d0ca8d363f568055b39868007"
+    },
+    "confirm-B-241047": {
+      "complete": true,
+      "inference": true,
+      "sha256": "30429d896d9a0811107cc1f5a48adc760f01fc28eff2cb07774413cc62abeb5e"
+    },
+    "confirm-B-241048": {
+      "complete": true,
+      "inference": true,
+      "sha256": "f06077298aebe965ed0fb30dfc4d9667a6cb2ed8f746ef4791b0c315eb647675"
+    },
+    "confirm-B-241049": {
+      "complete": true,
+      "inference": true,
+      "sha256": "407bb0010034031fa4addc5ba9e43b254616d586c097562b466becd86db1e59f"
+    },
+    "confirm-B-241050": {
+      "complete": true,
+      "inference": true,
+      "sha256": "c3a0fcc8f7e584a70a109e84104c9128d27bea2bd45e0176c09271af27788634"
+    },
+    "confirm-B-241051": {
+      "complete": true,
+      "inference": true,
+      "sha256": "a152ce83555b40b0c628d42594c453b6ea2f1c04169cd4b5beb0dc3112de4c6e"
+    },
+    "confirm-B-241052": {
+      "complete": true,
+      "inference": true,
+      "sha256": "3b9cf206abf50f81bedd0d9ff92e7db62b63e5332bfda0673d6638bf5e733293"
+    },
+    "confirm-B-241053": {
+      "complete": true,
+      "inference": true,
+      "sha256": "d9304cc60b76dfdca75491b30691d541ef5c7ec12e3565320d0ebefe3eea6cde"
+    },
+    "confirm-B-241054": {
+      "complete": true,
+      "inference": true,
+      "sha256": "2540ea5ff0111413afa27d9ead2b303cb65308baeec6cca353f0a866791a445e"
+    },
+    "confirm-B-241055": {
+      "complete": true,
+      "inference": true,
+      "sha256": "1bcf5ce012132644c04a0491180b11d278a915173f756bbae6c83fea85499194"
+    },
+    "confirm-B-241056": {
+      "complete": true,
+      "inference": true,
+      "sha256": "15c2c20d81d90200360d73aa230d7bc29d30108dff911f5518ad39e8f7646b8b"
+    },
+    "confirm-B-241057": {
+      "complete": true,
+      "inference": true,
+      "sha256": "b7297987fff887887e51375e70d9b1ecf87a2d00271e89bd91ab8f147b644a1d"
+    },
+    "confirm-B-241058": {
+      "complete": true,
+      "inference": true,
+      "sha256": "6c1b0b7c15ec28a586af75facdac3eae174769e90e8c601e97c36da6fb57fe2e"
+    },
+    "confirm-B-241059": {
+      "complete": true,
+      "inference": true,
+      "sha256": "8aa1f165e6072900d7a08095138f13c77793f40fcbe8c8f47c3fdc74b7a76c62"
+    },
+    "confirm-B-241060": {
+      "complete": true,
+      "inference": true,
+      "sha256": "5665ab224a57af5a28bdecae8be71fd06673905ac8fa1a4f42a70dc85636d75f"
+    },
+    "confirm-H-241031": {
+      "complete": true,
+      "inference": true,
+      "sha256": "ae8d04a23912501dba8e18984df3a578624b76daee41e63fdfc73b886df81c21"
+    },
+    "confirm-H-241032": {
+      "complete": true,
+      "inference": true,
+      "sha256": "d0e07b4fb322a5e1345bd86620945f34e7f83e7cf0a7d830221a54d80657275b"
+    },
+    "confirm-H-241033": {
+      "complete": true,
+      "inference": true,
+      "sha256": "d326550300444cdf8a0e08dcd439063b2352f6ef3968f1dcb362604ebb64793b"
+    },
+    "confirm-H-241034": {
+      "complete": true,
+      "inference": true,
+      "sha256": "7be151a63d1d4964cf079d8af27c4733144bd13fbf6530f42bdfbcf754bbbd43"
+    },
+    "confirm-H-241035": {
+      "complete": true,
+      "inference": true,
+      "sha256": "cd2ed09fbd4c372e42c64e845f82fff9c2d5d0f94f45f70444e2925c47a93bf0"
+    },
+    "confirm-H-241036": {
+      "complete": true,
+      "inference": true,
+      "sha256": "0356be1e8ee2b5d2a18dfd5a49da8d28916934f3acb8913b992b8037b4354ea6"
+    },
+    "confirm-H-241037": {
+      "complete": true,
+      "inference": true,
+      "sha256": "71b8c26188ff058933b54313f1f5b1594381f535ac7d93d9cf029277ad65e0bf"
+    },
+    "confirm-H-241038": {
+      "complete": true,
+      "inference": true,
+      "sha256": "8120144e01731472281f217bac95032faefde3314771ac476c9e7598d9eb90ca"
+    },
+    "confirm-H-241039": {
+      "complete": true,
+      "inference": true,
+      "sha256": "69bf301f1323bca983c621d7d44b1cd3c9139370770fcc3e83636ebc0217fb62"
+    },
+    "confirm-H-241040": {
+      "complete": true,
+      "inference": true,
+      "sha256": "a6a679f5331d1453246000700236d29d005f94b65dc7eab3b9088ab45f77450f"
+    },
+    "confirm-H-241041": {
+      "complete": true,
+      "inference": true,
+      "sha256": "6f066d19fac1b565eae0685254302358a13a892014210d93c17a507fd7168143"
+    },
+    "confirm-H-241042": {
+      "complete": true,
+      "inference": true,
+      "sha256": "28152e36883655a9132be3e24472ebc3f63214729aea661f7ec11720a31cdc29"
+    },
+    "confirm-H-241043": {
+      "complete": true,
+      "inference": true,
+      "sha256": "f4a01cf896fc49463a30d1ed7bb36108d55710131701647374745bc5f5eb5844"
+    },
+    "confirm-H-241044": {
+      "complete": true,
+      "inference": true,
+      "sha256": "f33bdbcbf14169ca4dccd2892305300ff910a9ec2ef6501ea2fc56464e892e43"
+    },
+    "confirm-H-241045": {
+      "complete": true,
+      "inference": true,
+      "sha256": "8483be28a02d71946da774aeca48240f82ca002b8f030e858756ea357b519cd6"
+    },
+    "confirm-H-241046": {
+      "complete": true,
+      "inference": true,
+      "sha256": "1b549b2a9fb295b8d9444142b3ebd7c2428a92f63c6a7293f4c2b008dd195ebd"
+    },
+    "confirm-H-241047": {
+      "complete": true,
+      "inference": true,
+      "sha256": "c78841d02e52883c1482127edaa6af81d08d979e9d4b6f25842fba6676193da0"
+    },
+    "confirm-H-241048": {
+      "complete": true,
+      "inference": true,
+      "sha256": "08f6361a7d6689a01da84eb763dfff2d0e9abac8f0028262f7c10cdbc241e5ac"
+    },
+    "confirm-H-241049": {
+      "complete": true,
+      "inference": true,
+      "sha256": "a153828c622de3e3ba22ec7cefd62ea3db060fff280dbf363939ff932e9d3a76"
+    },
+    "confirm-H-241050": {
+      "complete": true,
+      "inference": true,
+      "sha256": "e78d513ea72ed56e19845b86328cf4089c596bdd775c073d503f8980f301b54e"
+    },
+    "confirm-H-241051": {
+      "complete": true,
+      "inference": true,
+      "sha256": "4fb3ad2b843e41d03850ff05130546c1c98e364e12d3e513b28673fc9e1cb260"
+    },
+    "confirm-H-241052": {
+      "complete": true,
+      "inference": true,
+      "sha256": "30a11932d57e9cb0d4927fdc90052bf660fef8a0a7dc84040a983e4c033e0314"
+    },
+    "confirm-H-241053": {
+      "complete": true,
+      "inference": true,
+      "sha256": "585d05200acdf4e9487e5894e50489a89f467cd902af2dd231261a4d9012057e"
+    },
+    "confirm-H-241054": {
+      "complete": true,
+      "inference": true,
+      "sha256": "366635a89ef52f2f6c9465bfc39386da4f188a09cffabf5cf6b733d015f1a226"
+    },
+    "confirm-H-241055": {
+      "complete": true,
+      "inference": true,
+      "sha256": "9152a7a9bb629b231948efcc6f73e52e0a67fcaa6875efca7a584fc3875d264b"
+    },
+    "confirm-H-241056": {
+      "complete": true,
+      "inference": true,
+      "sha256": "c76ee5e0f20827e4bd76d2e134288901baf7451f585bbe46cb207d4140c29af7"
+    },
+    "confirm-H-241057": {
+      "complete": true,
+      "inference": true,
+      "sha256": "c76082e18f300bdcf7e5f62c4d45e4398bd8b738c39acec9b82322e7b803a774"
+    },
+    "confirm-H-241058": {
+      "complete": true,
+      "inference": true,
+      "sha256": "c4d85535a35097a242e28fb628e93cae9a31f9f126af1ca1e1ace70b6256a0ab"
+    },
+    "confirm-H-241059": {
+      "complete": true,
+      "inference": true,
+      "sha256": "db5cc2e8eb83a5762c15da6449f6b3571ba1879984027f507d6e0675d431d492"
+    },
+    "confirm-H-241060": {
+      "complete": true,
+      "inference": true,
+      "sha256": "acfd650ce6d799c736bc37bedda9f000f5404375313934ee51f220b92dca8185"
+    }
+  }
+}

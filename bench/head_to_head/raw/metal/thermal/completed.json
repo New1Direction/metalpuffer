@@ -1,0 +1,197 @@
+{
+  "host": {
+    "arch": "arm64",
+    "clang": [
+      "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+      "Target: arm64-apple-darwin25.5.0"
+    ],
+    "cpu_cores_by_level": [
+      "4",
+      "6"
+    ],
+    "driver": [
+      "com.apple.iokit.IOGPUFamily (130.13)",
+      "com.apple.AGXG16G (351.2)",
+      "com.apple.AGXFirmwareKextRTBuddy64 (351.2)",
+      "com.apple.AGXFirmwareKextG16GRTBuddy (1)"
+    ],
+    "free_bytes": 2203041792,
+    "gpu": [
+      "Chipset Model: Apple M4",
+      "Total Number of Cores: 10",
+      "Metal Support: Metal 4"
+    ],
+    "inactive_bytes": 5350572032,
+    "kernel": "25.5.0",
+    "logical_cpus": 10,
+    "model": "Mac16,10",
+    "os": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80",
+    "physical_bytes": 17179869184,
+    "power_modes": [
+      "lowpowermode         0"
+    ],
+    "python": "3.15.3 (main, Dec  8 2026, 12:07:03) [Clang 21.0.0 (clang-2100.4.1.1)]",
+    "sdk": "26.5",
+    "soc": "Apple M4",
+    "speculative_bytes": 851116032,
+    "swap": "total = 1024.00M  used = 161.62M  free = 862.38M  (encrypted)",
+    "system_power": [
+      "Now drawing from 'AC Power'"
+    ],
+    "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "utc": "2026-12-20T22:31:42+00:00"
+  },
+  "plan_sha256": "d8d626d9e649889dd10608545394f3f267e7486c69890a7484f387eb628c33c2",
+  "runs": {
+    "thermal-A-242001": {
+      "complete": true,
+      "inference": true,
+      "sha256": "d040054f6d164952e0f7ea75c04141c7274922b87e41b9d2d1b30157cf84efa8"
+    },
+    "thermal-A-242002": {
+      "complete": true,
+      "inference": true,
+      "sha256": "e1d3302d68b156441fc1eab6889d0711e06260acf10f4936c0c1415ae448fbd4"
+    },
+    "thermal-A-242003": {
+      "complete": true,
+      "inference": true,
+      "sha256": "81ef22df43f22fd1752ac45e65719a81458970730b8f4c3eea4846f65d0a7715"
+    },
+    "thermal-A-242004": {
+      "complete": true,
+      "inference": true,
+      "sha256": "8b023adace5cdde60bee4ef511f9c00ca8680f19c96d28dd24e743935231decc"
+    },
+    "thermal-A-242005": {
+      "complete": true,
+      "inference": true,
+      "sha256": "83fb253e152dd7a6f392f926fb2966110bda1e81d767cc171ac19389e15275a6"
+    },
+    "thermal-A-242006": {
+      "complete": true,
+      "inference": true,
+      "sha256": "e1d6aed4012e3f059c46623138f42dec7443a282c3c2b5e7108019154f701bc5"
+    },
+    "thermal-A-242007": {
+      "complete": true,
+      "inference": true,
+      "sha256": "2bad4d0596ef9d86817f05d133939977c56a97d8740dd27d974955640ec95123"
+    },
+    "thermal-A-242008": {
+      "complete": true,
+      "inference": true,
+      "sha256": "039003d3a43468f6a31a22e19c3e3eb08cb5c6beea752a2c1ff3a981dfe4a521"
+    },
+    "thermal-A-242009": {
+      "complete": true,
+      "inference": true,
+      "sha256": "06937fbd752d81c9369fe32259c763a210e83ba83172c88da728b42036e452d9"
+    },
+    "thermal-A-242010": {
+      "complete": true,
+      "inference": true,
+      "sha256": "0f3e6d2b7b1dc598422f7def358258e4093ac03a6127769948746e79f42e051f"
+    },
+    "thermal-B-242001": {
+      "complete": true,
+      "inference": true,
+      "sha256": "f30f41ca090b62803f1d2274bd3f1f626909cdfc9c0e2691f02ac79e0f8cc0b7"
+    },
+    "thermal-B-242002": {
+      "complete": true,
+      "inference": true,
+      "sha256": "401b1619b61e9c3f3e5993fae916394605297f49be746410ac323f2e372e630d"
+    },
+    "thermal-B-242003": {
+      "complete": true,
+      "inference": true,
+      "sha256": "f081e86f1e1772053c5f738eb8d1e7118051255fb235f44ff555f24f48186318"
+    },
+    "thermal-B-242004": {
+      "complete": true,
+      "inference": true,
+      "sha256": "b25b9074aed9c76bc56726ff91434b4380e66107e3d54b353efb23ef937ce7b5"
+    },
+    "thermal-B-242005": {
+      "complete": true,
+      "inference": true,
+      "sha256": "cbf177abb4174fb78379f86a433f520e231204a411cd76e91969c24270aee796"
+    },
+    "thermal-B-242006": {
+      "complete": true,
+      "inference": true,
+      "sha256": "620e72bc7e98e93925f8b882903276a6fe305b18ecb9617ae3aa92275b473ff8"
+    },
+    "thermal-B-242007": {
+      "complete": true,
+      "inference": true,
+      "sha256": "e1cc98455e766800f9ff5ac31dcf3f73f2cb596cfdf1f62704257921b89cedc5"
+    },
+    "thermal-B-242008": {
+      "complete": true,
+      "inference": true,
+      "sha256": "c980816dc6fd79a908b2e2b951f0069def0d47b9e261e3c431acb90f2c89380c"
+    },
+    "thermal-B-242009": {
+      "complete": true,
+      "inference": true,
+      "sha256": "334ac9c6c4ec854caa539e980984b0feb3f20f6a2d556f73792d207c51c5ea13"
+    },
+    "thermal-B-242010": {
+      "complete": true,
+      "inference": true,
+      "sha256": "b08634dd6a0b5f8a0d3c0a8df06d732d10105ffbdcca9a50cc41c0c8a44b0c1b"
+    },
+    "thermal-H-242001": {
+      "complete": true,
+      "inference": true,
+      "sha256": "9a1555550a16fea925a41075c3a23d3740fcf1ec63bbe9f5ea467bd2de8dd3fc"
+    },
+    "thermal-H-242002": {
+      "complete": true,
+      "inference": true,
+      "sha256": "f8653d86cd416b26dddc6ce0b7a841661e35abbbdb1b4721ec461d1751bae8e0"
+    },
+    "thermal-H-242003": {
+      "complete": true,
+      "inference": true,
+      "sha256": "84654d80a2726d260347cd03f86b817e93867e6f7e03835169e62eaa29df08f3"
+    },
+    "thermal-H-242004": {
+      "complete": true,
+      "inference": true,
+      "sha256": "837621598a3fefc5d8bddd1fce9fbded36521ca581fc6594616525ae989df05e"
+    },
+    "thermal-H-242005": {
+      "complete": true,
+      "inference": true,
+      "sha256": "476c41d8300df137701da0ef19ea8bb8ce0a3cf757661693dfce2e5d3ccee486"
+    },
+    "thermal-H-242006": {
+      "complete": true,
+      "inference": true,
+      "sha256": "bf568504e2ab4627e4add1b0de7f8a368b5f779940bbc004cc70332049feffac"
+    },
+    "thermal-H-242007": {
+      "complete": true,
+      "inference": true,
+      "sha256": "914bd90ffe5c6805fb319b7e5d1488c20d6238e5951dbf1173a3f40f8e19770d"
+    },
+    "thermal-H-242008": {
+      "complete": true,
+      "inference": true,
+      "sha256": "0918c4d502922d75caa21294ada77dbedc55bbc4e545f6a276c1aa22c3d53ea3"
+    },
+    "thermal-H-242009": {
+      "complete": true,
+      "inference": true,
+      "sha256": "7220dda5ba0c591745ee891da0d54ec3edfd79ff3cc42518e3bcf40d7f9588a5"
+    },
+    "thermal-H-242010": {
+      "complete": true,
+      "inference": true,
+      "sha256": "8cbfad37f858ba1017badacb932b6e13872013c09f4cec674bc8e3eb6b55a27c"
+    }
+  }
+}

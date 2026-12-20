@@ -1,0 +1,23 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+[metalpuffer] Env 'puffer_breakout': arch=mingru(L=2,H=32) | obs=118 (mlp) | action=discrete(3) | agents/env=1 | obs_rms=off | symlog=off
+[metalpuffer] CPU+SME2 share: 6 CPU threads co-train part of each MinGRU minibatch (auto-balanced, 1-lag + 0-lag UMA)
+[    1/  762] steps=  131072 | sps=  8959967 (r=4.53 g=0.00 t=8.70 s=1.39 ms) | ret=  0.000 len=  0.0 | pg= 0.0747 vf= 0.0070 ent=1.097 kl=0.0017 cf=0.000 gn=0.34 lr=1.0e-01 | perf=0.000 | frames=0.000
+[metalpuffer] Rollout autotune: JIT megakernel 3.336 ms vs single-encoder 2.268 ms -> single-encoder
+[   57/  762] steps= 7471104 | sps= 14480859 (r=2.07 g=0.00 t=4.59 s=0.42 ms) | ret=  4.240 len=320.9 | pg=-0.0073 vf= 0.0068 ent=0.989 kl=0.0034 cf=0.000 gn=0.09 lr=9.9e-02 | perf=0.005 | frames=962.678
+[  114/  762] steps=14942208 | sps= 14616451 (r=2.09 g=0.00 t=4.56 s=9.99 ms) | ret= 17.057 len=652.9 | pg= 0.0144 vf= 0.0218 ent=0.614 kl=0.0662 cf=0.028 gn=0.27 lr=9.5e-02 | perf=0.020 | frames=1958.727
+[  179/  762] steps=23461888 | sps= 15365194 (r=2.11 g=0.00 t=4.54 s=0.14 ms) | ret= 53.496 len=904.3 | pg=-0.0000 vf= 0.0188 ent=0.472 kl=0.1022 cf=0.054 gn=0.31 lr=8.7e-02 | perf=0.062 | frames=2712.979
+[  229/  762] steps=30015488 | sps= 14781091 (r=2.16 g=0.00 t=4.52 s=11.92 ms) | ret= 78.072 len=1076.2 | pg= 0.0002 vf= 0.0169 ent=0.455 kl=0.0953 cf=0.042 gn=0.44 lr=7.9e-02 | perf=0.090 | frames=3228.508
+[  291/  762] steps=38141952 | sps= 15044008 (r=2.15 g=0.00 t=4.58 s=0.28 ms) | ret=250.375 len=1699.9 | pg= 0.0231 vf= 0.0310 ent=0.509 kl=0.1049 cf=0.048 gn=0.47 lr=6.8e-02 | perf=0.290 | frames=5099.502
+[  343/  762] steps=44957696 | sps= 14341015 (r=2.19 g=0.00 t=4.52 s=23.97 ms) | ret=348.328 len=2195.4 | pg=-0.0065 vf= 0.0358 ent=0.480 kl=0.0331 cf=0.013 gn=0.67 lr=5.8e-02 | perf=0.404 | frames=6586.156
+[  401/  762] steps=52559872 | sps= 14446340 (r=2.20 g=0.00 t=4.54 s=0.67 ms) | ret=372.783 len=2422.7 | pg=-0.0100 vf= 0.0383 ent=0.510 kl=0.0497 cf=0.021 gn=0.41 lr=4.6e-02 | perf=0.431 | frames=7268.189
+[  453/  762] steps=59375616 | sps= 14333996 (r=2.19 g=0.00 t=4.58 s=0.10 ms) | ret=412.686 len=2794.7 | pg= 0.0019 vf= 0.0321 ent=0.596 kl=0.0309 cf=0.013 gn=0.29 lr=3.6e-02 | perf=0.478 | frames=8384.094
+[  495/  762] steps=64880640 | sps= 13519348 (r=2.17 g=0.00 t=4.56 s=32.66 ms) | ret=463.910 len=3232.4 | pg= 0.0026 vf= 0.0283 ent=0.645 kl=0.0392 cf=0.017 gn=0.31 lr=2.8e-02 | perf=0.537 | frames=9697.184
+[  540/  762] steps=70778880 | sps= 13348493 (r=2.17 g=0.00 t=4.53 s=11.37 ms) | ret=670.014 len=4471.3 | pg=-0.0082 vf= 0.0405 ent=0.617 kl=0.0100 cf=0.004 gn=0.59 lr=2.0e-02 | perf=0.775 | frames=13413.824
+[  586/  762] steps=76808192 | sps= 13236728 (r=2.17 g=0.00 t=4.90 s=2.76 ms) | ret=770.941 len=5036.4 | pg= 0.0077 vf= 0.0347 ent=0.689 kl=0.0128 cf=0.005 gn=0.28 lr=1.3e-02 | perf=0.892 | frames=15109.195
+[  632/  762] steps=82837504 | sps= 13131829 (r=2.23 g=0.00 t=4.67 s=0.78 ms) | ret=835.014 len=5519.7 | pg=-0.0015 vf= 0.0301 ent=0.689 kl=0.0022 cf=0.001 gn=0.29 lr=7.1e-03 | perf=0.963 | frames=16559.104
+[  675/  762] steps=88473600 | sps= 12988858 (r=2.18 g=0.00 t=4.58 s=0.41 ms) | ret=840.662 len=5467.1 | pg=-0.0044 vf= 0.0341 ent=0.687 kl=0.0003 cf=0.000 gn=0.18 lr=3.3e-03 | perf=0.973 | frames=16401.311
+[  717/  762] steps=93978624 | sps= 12849553 (r=2.20 g=0.00 t=4.55 s=0.22 ms) | ret=850.646 len=5411.6 | pg=-0.0023 vf= 0.0269 ent=0.701 kl=0.0001 cf=0.000 gn=0.14 lr=9.0e-04 | perf=0.985 | frames=16234.646
+[  762/  762] steps=99876864 | sps= 12822805 (r=2.16 g=0.00 t=4.87 s=0.08 ms) | ret=851.660 len=5472.3 | pg= 0.0009 vf= 0.0289 ent=0.701 kl=0.0000 cf=0.000 gn=0.14 lr=4.3e-07 | perf=0.986 | frames=16416.936
+[metalpuffer] Wrote structured JSONL metrics to $RUN/train.jsonl
+
+[metalpuffer] Finished puffer_breakout (gpu-fp16): steps=99876864 | time=7.79s | Total SPS=12822805 | Trained SPS=12822805 | final_ep_return=851.660 (peak=855.807) | ep_len=5472.3 | approx_kl=0.00000 | NaNs=NO | perf=0.986 | frames=16416.936
