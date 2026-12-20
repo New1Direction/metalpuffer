@@ -46,6 +46,19 @@ def update(folder):
     shutil.copy2(HERE / "native/cuda_update.cuh", folder / "src")
 
 
+def profile(folder):
+    src = folder / "src/pufferl.cu"
+    point = "        pufferl->profile.accum[PROF_TRAIN_MISC] +="
+    text = replace(
+        src.read_text(),
+        point,
+        r"""        printf("device_split %d 0 0 %.10g 0\n", (int)pufferl->epoch, (double)(h[TE_E]-h[TE_S])*1e-6);
+"""
+        + point,
+    )
+    src.write_text(text)
+
+
 def build(up, source_only=False):
     source_check("cuda")
     cuda(up)
@@ -55,12 +68,15 @@ def build(up, source_only=False):
     stock = (up / "src/pufferl.cu").read_bytes()
     manifest = {}
     try:
-        for group in ("stock", "puffer", "trace", "update"):
+        for group in ("stock", "puffer", "trace", "update", "profile"):
             if group == "trace":
                 diagnostic(folder)
             elif group == "update":
                 src.write_bytes(instrumented)
                 update(folder)
+            elif group == "profile":
+                src.write_bytes(instrumented)
+                profile(folder)
             else:
                 src.write_bytes(stock if group == "stock" else instrumented)
             manifest[group] = {"sha256": sha(src), "builds": []}

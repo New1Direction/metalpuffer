@@ -20,7 +20,7 @@ from design import P
 from evaluate import score, convert_matched
 from machine import machine
 from session import choose
-from verify import PHASES, archive_names, digest, read_episodes, session
+from evidence import PHASES, archive_names, digest, read_episodes, session
 
 KEYS = (
     "episodes",
