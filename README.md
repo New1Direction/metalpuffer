@@ -41,6 +41,8 @@ FlashPPO splits each minibatch between the CPU and GPU. These measurements compa
 
 Squared and Breakout show medians of three interleaved runs. Duel Arena shows medians across 48 matched seeds. Its step count includes the frozen opponent, so the learner trains on half the steps. The final summary and JSONL logs report both rates.
 
+For built-in Breakout, the [tuned FlashPPO command](bench/BREAKOUT_UNDER_1S.md#reproduction) cut median training time from 4.89 s to **0.881 s**. All ten cold runs finished above 20 return, with a worst time of 0.8945 s. The ten warm runs also passed, with a median of 0.905 s. The table above keeps the original 240M-step throughput comparison.
+
 Self-play applies CPU gradients in the same iteration by default. Setting `MP_CPU_LAG=1` lets the CPU finish part of the first minibatch one iteration later. That mode reached **76.39M steps/s** (38.20M learner samples/s), but scored 46.93% against the previous trainer in paired games, compared with 49.67% for the default. Draws count as half a point. The study could not rule out a loss of playing strength.
 
 Use `MP_CPU_LAG=0` to keep all updates in the same iteration for single-agent tasks. Use `MP_CPU_SHARE=0` for GPU-only training. Set `MP_CPU_THREADS` to change the number of CPU training threads. Automatic work sharing adapts to timing, so identical seeds can produce different weights. See the [commands, measurements and limitations](bench/RESULTS.md).
@@ -482,13 +484,13 @@ Cross-runtime JS (`.json` vs `.mpw` v4) parity: `1.40e-08` (`Entity-Attn`, `perm
 - `xpbd.h` (3-link torque-driven chain, hinges + limits + friction contacts, 600 substeps): `max_diff = 0.000e+00` — **PASS**
 
 ### 5. End-to-End RL Convergence, Throughput, Off-Policy FastTD3, Distributed & `--eval` Benchmarks (Apple M4)
-For the first three rows, see the [M4 measurements](#flashppo-on-the-base-m4) and [self-play study](bench/logs/h2h-b48/README.md). Other rows report earlier measurements with their original settings.
+For the first three rows, see the [M4 measurements](#flashppo-on-the-base-m4), [self-play study](bench/logs/h2h-b48/README.md) and [Breakout training study](bench/BREAKOUT_UNDER_1S.md). Each Breakout run scores the mean return of its last 512 completed episodes. The table reports the median of those ten means. Other rows report earlier measurements with their original settings.
 
 | Benchmark | Arch / Mode / Features | Wall Time | Total SPS | Train Metric | Eval / Notes | NaNs |
 |---|---|---:|---:|---|---|---:|
 | Duel Arena self-play | FlashPPO, 8192 × 16, 300M, 2 minibatches | 4.49 s | **66.80M** | Mean Elo 1766 | 33.40M trained/s, 48 seeds | 0 |
 | Squared | FlashPPO, 16384 × 16, 400M, 1 minibatch | 6.28 s | **63.71M** | Return 0.925 | 3 runs | 0 |
-| Breakout | FlashPPO, 8192 × 32, 240M, 2 minibatches | 4.89 s | **49.06M** | Return 20.164 | 3 runs | 0 |
+| Breakout | FlashPPO, 3840 × 24, 44M, 1 minibatch | **0.881 s** | **50.01M** | Return 20.572 | [10 cold runs](bench/BREAKOUT_UNDER_1S.md#cold-confirmation), min 20.201 | 0 |
 | **`squared` + GPU RND Curiosity (`H=64`)** | **FlashPPO + Native GPU RND**, `rnd=0.002, 8192×16, 20M` | **1.06 s** | **18,849,756** | **0.925** (pk `0.926`) | Zero-MPS FP16 RND predictor + running Welford RMS | 0 |
 | **`gpu_quadrotor.metal` (FlashPPO, `H=64`)** | **FlashPPO + Squashed Tanh + RMS + Symlog**, `8192×16, ep=2` | **0.65 s** | **18,710,222** | **38.57**, **`100.0%` alive**, **`5.15` wp** | **+40%** faster than unfused (`13.40M → 18.71M`) | 0 |
 | **`squared` (GPU MLP-1, `H=128`)** | **SRAM-Pinned Rollout + Zero-MPS**, `8192×16, 16M, ep=1` | **1.63 s** | **9,911,232** | **0.925** (pk `0.926`, `len 7.5`) | `r=2.61ms`, `t=10.56ms` (**+29%** vs unfused) | 0 |
