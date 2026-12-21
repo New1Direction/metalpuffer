@@ -1,4 +1,5 @@
 #include "metal_ctx.hpp"
+#include "protein_selection.hpp"
 #include <sys/stat.h>
 #include <algorithm>
 #include <cmath>
@@ -33,28 +34,6 @@ static double rand_normal(Pcg32* rng) {
     return std::sqrt(-2.0 * std::log(u1)) * std::cos(2.0 * M_PI * u2);
 }
 
-static void update_pareto_frontier(std::vector<SweepTrial>& trials) {
-    for (size_t i = 0; i < trials.size(); ++i) {
-        if (trials[i].had_nan) {
-            trials[i].pareto = false;
-            continue;
-        }
-        bool dominated = false;
-        for (size_t j = 0; j < trials.size(); ++j) {
-            if (i == j || trials[j].had_nan) continue;
-            bool better_or_eq_ret  = trials[j].ep_return >= trials[i].ep_return;
-            bool faster_or_eq_time = trials[j].wall_sec  <= trials[i].wall_sec;
-            bool strictly_better   = (trials[j].ep_return > trials[i].ep_return) ||
-                                     (trials[j].wall_sec  < trials[i].wall_sec);
-            if (better_or_eq_ret && faster_or_eq_time && strictly_better) {
-                dominated = true;
-                break;
-            }
-        }
-        trials[i].pareto = !dominated;
-    }
-}
-
 static SweepTrial propose_next(
     std::vector<SweepTrial>& history,
     const EngineConfig& base_cfg,
@@ -86,37 +65,7 @@ static SweepTrial propose_next(
         return next;
     }
 
-    // UCB selection biased toward the Pareto frontier (maximize return, minimize wall time)
-    float min_ret = 1e9f, max_ret = -1e9f;
-    double min_t = 1e9, max_t = 0.0;
-    for (const auto& tr : history) {
-        if (tr.had_nan) continue;
-        min_ret = std::min(min_ret, tr.ep_return);
-        max_ret = std::max(max_ret, tr.ep_return);
-        min_t   = std::min(min_t,   tr.wall_sec);
-        max_t   = std::max(max_t,   tr.wall_sec);
-    }
-    double ret_span = std::max(1e-4, static_cast<double>(max_ret - min_ret));
-    double t_span   = std::max(1e-4, max_t - min_t);
-
-    size_t best_idx = 0;
-    double best_ucb = -1e18;
-    double log_n = std::log(static_cast<double>(history.size()) + 1.0);
-    for (size_t i = 0; i < history.size(); ++i) {
-        const auto& tr = history[i];
-        if (tr.had_nan) continue;
-        double norm_ret  = (static_cast<double>(tr.ep_return) - min_ret) / ret_span;
-        double norm_time = (tr.wall_sec - min_t) / t_span;
-        double bonus     = tr.pareto ? 0.25 : 0.0;
-        double explore   = 0.45 * std::sqrt(log_n / static_cast<double>(tr.selections + 1u));
-        double ucb       = norm_ret - 0.15 * norm_time + bonus + explore;
-        if (ucb > best_ucb) {
-            best_ucb = ucb;
-            best_idx = i;
-        }
-    }
-
-    history[best_idx].selections += 1u;
+    size_t best_idx = protein::select_parent(history);
     const SweepTrial& parent = history[best_idx];
     next.lr              = parent.lr;
     next.ent_coef        = parent.ent_coef;
@@ -201,7 +150,7 @@ int run_protein_sweep(const MetalCtx& ctx, const EngineConfig& base_cfg, uint32_
                     cand.had_nan ? " [NaN]" : "");
 
         history.push_back(cand);
-        update_pareto_frontier(history);
+        protein::update_pareto_frontier(history);
 
         // Append JSONL record
         std::ofstream jf(log_path, std::ios::app);

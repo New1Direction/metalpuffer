@@ -1,0 +1,32 @@
+compile 0.0027 setup 0.0020 train 0.3227 sps 2.479M eval 0.0063
+l 0 steps 100000 updates 196 ep 7689 won 7668 norm 0.00203375 entropy 0.00315616 fail 0 eval 100
+l 1 steps 100000 updates 196 ep 7316 won 7289 norm 0.00209148 entropy 0.00410154 fail 0 eval 100
+l 2 steps 100000 updates 196 ep 7275 won 7237 norm 0.000850689 entropy 0.00591962 fail 0 eval 100
+l 3 steps 100000 updates 196 ep 385 won 4 norm 0.157067 entropy 1.52824 fail 0 eval 0
+l 4 steps 100000 updates 196 ep 7614 won 7593 norm 0.00106743 entropy 0.00615893 fail 0 eval 100
+l 5 steps 100000 updates 196 ep 5842 won 5743 norm 0.0293179 entropy 0.01267 fail 0 eval 100
+l 6 steps 100000 updates 196 ep 7684 won 7667 norm 0.00183239 entropy 0.0047054 fail 0 eval 100
+l 7 steps 100000 updates 196 ep 5728 won 5620 norm 0.0358933 entropy 0.012782 fail 0 eval 100
+initialize 2 0.000000
+rollout 98 0.000000
+rescore 98 0.000000
+advantages 98 0.000000
+ppo_loss 196 0.000000
+weight_backward 588 0.000000
+activation_backward 392 0.000000
+adamw 196 0.000000
+evaluate 1 0.000000
+compile 0.8823 setup 0.0021 train 0.0622 sps 0.322M eval 0.0112
+l 0 steps 10003 updates 80 ep 39 won 19 norm 0.220568 entropy 1.90533 fail 0 eval 28
+l 1 steps 10003 updates 80 ep 37 won 15 norm 0.467589 entropy 1.84105 fail 0 eval 31
+initialize 2 0.000000
+rollout 10 0.000000
+rescore 70 0.000000
+advantages 10 0.000000
+ppo_loss 80 0.000000
+weight_backward 320 0.000000
+activation_backward 240 0.000000
+temporal_backward 160 0.000000
+adamw 80 0.000000
+muon 80 0.000000
+evaluate 1 0.000000

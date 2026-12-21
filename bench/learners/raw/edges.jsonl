@@ -1,0 +1,40 @@
+{"task": 0, "env": "MiniGrid-Empty-5x5-v0", "rgb_frames": 32}
+{"task": 1, "env": "MiniGrid-Empty-8x8-v0", "rgb_frames": 32}
+{"task": 2, "env": "MiniGrid-Empty-16x16-v0", "rgb_frames": 32}
+{"task": 3, "env": "MiniGrid-DoorKey-8x8-v0", "rgb_frames": 32}
+{"task": 4, "env": "MiniGrid-FourRooms-v0", "rgb_frames": 32}
+{"task": 5, "env": "MiniGrid-KeyCorridorS3R3-v0", "rgb_frames": 32}
+{"task": 6, "env": "MiniGrid-SimpleCrossingS9N1-v0", "rgb_frames": 32}
+{"task": 7, "env": "MiniGrid-LavaGapS7-v0", "rgb_frames": 32}
+{"task": 8, "env": "MiniGrid-Dynamic-Obstacles-8x8-v0", "rgb_frames": 32}
+{"task": 9, "env": "MiniGrid-MultiRoom-N2-S4-v0", "rgb_frames": 32}
+{"task": 10, "env": "MiniGrid-MemoryS9-v0", "rgb_frames": 32}
+{"task": 11, "env": "MiniGrid-Unlock-v0", "rgb_frames": 32}
+{"task": 12, "env": "MiniGrid-Fetch-8x8-N3-v0", "rgb_frames": 32}
+{"task": 13, "env": "MiniGrid-PutNear-6x6-N2-v0", "rgb_frames": 32}
+{"task": 14, "env": "MiniGrid-RedBlueDoors-8x8-v0", "rgb_frames": 32}
+{"task": 15, "env": "MiniGrid-ObstructedMaze-1Dlhb-v0", "rgb_frames": 32}
+{"task": 0, "case": "terminal", "seed": 55, "actions": [2, 2, 1, 2, 2], "result": [1, 0, 2], "rgb_frames": 2}
+{"task": 0, "case": "truncate", "seed": 55, "actions": [6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6], "result": [0, 1, 1], "rgb_frames": 2}
+{"task": 0, "case": "last-move", "seed": 55, "actions": [6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 2, 2, 1, 2, 2], "result": [1, 1, 2], "rgb_frames": 2}
+{"task": 8, "case": "walk-into-wall", "seed": 55, "actions": [0, 2], "result": [1, 0, 0], "rgb_frames": 2}
+{"task": 7, "case": "lava", "seed": 55, "actions": [2, 2, 2], "result": [1, 0, 1], "rgb_frames": 2}
+{"task": 10, "case": "wrong-cue", "seed": 55, "actions": [3, 2, 0, 2], "result": [1, 0, 1], "rgb_frames": 2}
+{"task": 10, "case": "matching-cue", "seed": 55, "actions": [2, 1, 2], "result": [1, 0, 2], "rgb_frames": 2}
+{"task": 9, "case": "multiroom-door", "seed": 55, "actions": [0, 5, 2, 2], "result": [1, 0, 2], "rgb_frames": 2}
+{"task": 3, "case": "locked-without-key", "seed": 55, "actions": [2, 2, 2, 1, 5, 2], "result": [0, 0, 1], "rgb_frames": 2}
+{"task": 3, "case": "pick-unlock-reclose", "seed": 55, "actions": [0, 2, 2, 2, 0, 3, 1, 1, 2, 2, 2, 1, 2, 2, 2, 5, 5, 5], "result": [0, 0, 1], "rgb_frames": 2}
+{"task": 3, "case": "doorkey-solve", "seed": 55, "actions": [0, 2, 2, 2, 0, 3, 1, 1, 2, 2, 2, 1, 2, 2, 2, 5, 2, 2, 1, 2, 2, 2, 2], "result": [1, 0, 2], "rgb_frames": 2}
+{"task": 11, "case": "unlock", "seed": 55, "actions": [2, 2, 3, 0, 2, 2, 2, 0, 2, 2, 5], "result": [1, 0, 2], "rgb_frames": 2}
+{"task": 14, "case": "blue-first", "seed": 55, "actions": [0, 2, 1, 2, 5], "result": [1, 0, 1], "rgb_frames": 2}
+{"task": 14, "case": "red-then-blue", "seed": 55, "actions": [0, 2, 2, 2, 2, 0, 2, 2, 2, 2, 5, 0, 2, 2, 2, 0, 2, 2, 2, 2, 2, 5], "result": [1, 0, 2], "rgb_frames": 2}
+{"task": 15, "case": "box-inventory", "seed": 55, "actions": [0, 2, 2, 0, 3], "result": [0, 0, 1], "rgb_frames": 2}
+{"task": 15, "case": "box-reveal", "seed": 55, "actions": [0, 2, 2, 0, 5, 3], "result": [0, 0, 1], "rgb_frames": 2}
+{"task": 15, "case": "obstructed", "seed": 55, "actions": [2, 2, 0, 2, 3, 1, 1, 2, 4, 1, 2, 2, 2, 1, 2, 5, 3, 1, 2, 2, 2, 0, 2, 5, 0, 2, 2, 2, 0, 2, 2, 4, 0, 2, 2, 2, 0, 2, 2, 2, 2, 3], "result": [1, 0, 2], "rgb_frames": 2}
+{"task": 5, "case": "corridor", "seed": 55, "actions": [1, 1, 5, 2, 2, 0, 5, 2, 3, 1, 1, 2, 1, 2, 2, 1, 2, 2, 0, 5, 0, 4, 1, 2, 3], "result": [1, 0, 2], "rgb_frames": 2}
+{"task": 12, "case": "fetch", "seed": 55, "actions": [1, 2, 1, 2, 3], "result": [1, 0, 2], "rgb_frames": 2}
+{"task": 13, "case": "pick-wrong-box", "seed": 55, "actions": [2, 1, 2, 2, 3], "result": [1, 0, 1], "rgb_frames": 2}
+{"task": 13, "case": "put-near", "seed": 55, "actions": [1, 2, 2, 1, 3, 0, 4], "result": [1, 0, 2], "rgb_frames": 2}
+{"task": 13, "case": "occupied-drop", "seed": 55, "actions": [1, 2, 2, 1, 3, 0, 2, 0, 4], "result": [1, 0, 1], "rgb_frames": 2}
+{"task": 12, "case": "wrong-fetch", "seed": 55, "actions": [2, 2, 0, 2, 2, 2, 3], "result": [1, 0, 1], "rgb_frames": 2}
+{"task": 13, "case": "destroy-box", "seed": 55, "actions": [2, 1, 2, 2, 5], "result": [0, 0, 1], "rgb_frames": 2}

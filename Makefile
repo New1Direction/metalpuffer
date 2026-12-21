@@ -3,7 +3,7 @@ CXX      := clang++
 CXXFLAGS := -O3 -std=c++20 -fobjc-arc -Wall -Wextra -fno-exceptions
 LDFLAGS  := -framework Metal -framework MetalPerformanceShaders -framework Foundation -framework Accelerate -framework Cocoa -framework QuartzCore
 
-SRCS     := src/main.mm src/network.mm src/ppo.mm src/td3.mm src/protein.mm src/dashboard.mm src/live_view.mm src/tests.mm src/tests_algo.mm src/tests_muon.mm src/tests_fused.mm src/cpu_ppo.mm src/cpu_share.mm src/cpu_mingru.mm
+SRCS     := src/main.mm src/network.mm src/ppo.mm src/td3.mm src/protein.mm src/dashboard.mm src/live_view.mm src/tests.mm src/tests_algo.mm src/tests_muon.mm src/tests_fused.mm src/cpu_ppo.mm src/cpu_share.mm src/cpu_mingru.mm src/learners/train.mm src/learners/display.mm
 HDRS     := src/arena.hpp src/algo_flags.hpp src/algo_opts.hpp src/muon.hpp src/test_util.hpp src/sme2_gemm.hpp src/cpu_ppo.hpp src/cpu_share.hpp src/cpu_mingru.hpp src/live_view.hpp src/jit_megakernel.hpp src/metal_ctx.hpp src/kernel_profiler.hpp src/flash_spec.hpp src/dist.hpp src/rnd.hpp src/td3.hpp src/replay_inspector.hpp shaders/common.h shaders/physics2d.h shaders/xpbd.h envs/puffer_env.h envs/plugin_abi.h envs/squared.h envs/snake.h envs/breakout.h
 SHADERS  := shaders/puffernet.metal shaders/ppo.metal shaders/envs.metal shaders/opt.metal shaders/fused.metal
 OBJS     := $(SRCS:.mm=.o)
@@ -17,6 +17,10 @@ all: metalpuffer shaders
 
 metalpuffer: $(OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $(OBJS) $(LDFLAGS)
+
+src/main.o: src/learners/entry.hpp
+src/protein.o src/learners/train.o: src/protein_selection.hpp
+src/learners/train.o src/learners/display.o: $(wildcard src/learners/*.h src/learners/*.hpp envs/minigrid/*.h)
 
 src/%.o: src/%.mm $(HDRS)
 	$(CXX) $(CXXFLAGS) -c $< -o $@

@@ -2,6 +2,7 @@
 #include "algo_flags.hpp"
 #include "algo_opts.hpp"
 #include "td3.hpp"
+#include "learners/entry.hpp"
 
 #include <sys/sysctl.h>
 #include <cstdio>
@@ -433,6 +434,7 @@ static int convert_checkpoint_to_infer(const mp::MetalCtx& ctx, const std::strin
 } // namespace
 
 int main(int argc, char** argv) {
+    if (learners::requested(argc,argv)) return learners::run(argc,argv);
     mp::EngineConfig cfg{};
     bool test_grad = false;
     bool test_env = false;
