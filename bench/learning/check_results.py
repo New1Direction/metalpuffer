@@ -15,6 +15,7 @@ from zipfile import ZipFile
 from run_one import ROOT, command, require
 
 HERE = Path(__file__).resolve().parent
+ENGINE = "2f416582bbbc2fb97e7577a619ef599a8506b1ba"
 TIP = "1152c7c2b2dc8c345a9c324f2cfcad61ee863277"
 
 
@@ -121,6 +122,19 @@ def reconcile(root):
         git("rev-parse", "HEAD").decode().strip() == TIP and not git("status", "--porcelain"),
         "use a clean, restored study checkout",
     )
+    inputs = [
+        "Makefile",
+        "src",
+        "shaders",
+        "envs",
+        "runtime",
+        "examples",
+        "bench/head_to_head",
+        "bench/cross-platform",
+    ]
+    original = git("ls-tree", "-rz", TIP, "--", *inputs)
+    release = subprocess.check_output(["git", "ls-tree", "-rz", ENGINE, "--", *inputs], cwd=ROOT)
+    require(original and original == release, "released engine or reference differs from the study")
     src = root / "bench/learning"
     with (src / "derived/efficiency.csv").open() as full:
         saved = [
@@ -147,7 +161,7 @@ def reconcile(root):
             and steps == run["job"]["steps"],
             "preset drift " + name,
         )
-    print("PASS release tables, charts and four preset commands match the archived study")
+    print("PASS pinned engine, references, tables, charts and four presets match the archived study")
 
 
 if __name__ == "__main__":
