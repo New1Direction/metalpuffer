@@ -1,6 +1,7 @@
 """Generate, replay and verify the separately specified CPU portability probe."""
 
 import argparse
+from decimal import Decimal, localcontext
 import gzip
 import io
 import json
@@ -12,9 +13,23 @@ import zipfile
 from common import HERE, BUILD, RAW, CONFIG, ROOT, read, require, dump
 from cuda_control import load_math
 from evidence import archive_names, digest
-from evaluate import parse, summarize
+from evaluate import parse, summarize as check_games
 
 SCORES = RAW / "host_tests/scores"
+
+
+def summarize(rows, n):
+    """Make the auxiliary SD stable on CPython before and after 3.11."""
+    result = check_games(rows, n)
+    scores = [row[2] for row in rows]
+    # These are small integers. Avoid rounding the variance to binary64
+    # before taking its square root. No change to the scoring function.
+    numerator = n * sum(x * x for x in scores) - sum(scores) ** 2
+    with localcontext() as ctx:
+        ctx.prec = 80
+        variance = Decimal(numerator) / (n * (n - 1))
+        result["score_sd"] = float(variance.sqrt())
+    return result
 
 
 def probes():

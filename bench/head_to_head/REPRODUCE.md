@@ -67,6 +67,7 @@ It has no role in training, analysis, SVG charts or verification. Separate guide
 
 ```bash
 python3 verify.py
+python3 independent_check.py
 python3 -m unittest discover -s tests
 mkdir -p work
 python3 analyze.py --metal raw/metal --metal-rescore raw/rescored \

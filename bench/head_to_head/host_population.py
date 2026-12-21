@@ -9,8 +9,8 @@ from pathlib import Path
 from common import HERE, require, read, sha, dump
 from cuda_control import load_math
 from evidence import digest
-from evaluate import parse, summarize
-from host_scores import SCORES, probes
+from evaluate import parse
+from host_scores import SCORES, probes, summarize
 
 
 def previous(folder, arm, mode):
