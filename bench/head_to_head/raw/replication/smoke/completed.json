@@ -1,0 +1,122 @@
+{
+  "host": {
+    "arch": "arm64",
+    "clang": [
+      "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+      "Target: arm64-apple-darwin25.5.0"
+    ],
+    "cpu_cores_by_level": [
+      "4",
+      "6"
+    ],
+    "driver": [
+      "com.apple.iokit.IOGPUFamily (130.13)",
+      "com.apple.AGXG16G (351.2)",
+      "com.apple.AGXFirmwareKextRTBuddy64 (351.2)",
+      "com.apple.AGXFirmwareKextG16GRTBuddy (1)"
+    ],
+    "free_bytes": 810336256,
+    "gpu": [
+      "Chipset Model: Apple M4",
+      "Total Number of Cores: 10",
+      "Metal Support: Metal 4"
+    ],
+    "inactive_bytes": 5237194752,
+    "kernel": "25.5.0",
+    "logical_cpus": 10,
+    "model": "Mac16,10",
+    "os": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80",
+    "physical_bytes": 17179869184,
+    "power_modes": [
+      "lowpowermode         0"
+    ],
+    "python": "3.15.3 (main, Dec  8 2026, 12:07:03) [Clang 21.0.0 (clang-2100.4.1.1)]",
+    "sdk": "26.5",
+    "soc": "Apple M4",
+    "speculative_bytes": 17285120,
+    "swap": "total = 1024.00M  used = 153.62M  free = 870.38M  (encrypted)",
+    "system_power": [
+      "Now drawing from 'AC Power'"
+    ],
+    "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "utc": "2026-12-21T00:03:28+00:00"
+  },
+  "plan_sha256": "68a9bee71405825dd3fd95c0de276e28dfcafc5da5c63c0e6bc132b4f902588f",
+  "runs": {
+    "smoke-A-240101": {
+      "complete": true,
+      "inference": true,
+      "sha256": "7c4a2b8d793ae2e7b58d0cbb3f135c0f0815b032667e6e3ed800d8b0d3fbb0f4"
+    },
+    "smoke-A-240102": {
+      "complete": true,
+      "inference": true,
+      "sha256": "42f9852e47b71693d09963aa68be10b21891e361cd85db1c59d2333c205bb4d1"
+    },
+    "smoke-A-240103": {
+      "complete": true,
+      "inference": true,
+      "sha256": "0c68335a1a9f99519c424e0ddb2021ba40ce8c304ea35d009f6cc9c53dff71c9"
+    },
+    "smoke-deep-240101": {
+      "complete": true,
+      "inference": true,
+      "sha256": "59fe65cba76b603cce508dddeb72d04aaa437d8c7aaf64517e8c50326580e818"
+    },
+    "smoke-deep-240102": {
+      "complete": true,
+      "inference": true,
+      "sha256": "d506e7d01bef2cb9beeacc81144594d9903c1a045b4d267d8bfe35fb1ba025b3"
+    },
+    "smoke-deep-240103": {
+      "complete": true,
+      "inference": true,
+      "sha256": "f333bf6d3dbc24f65d5fa43f01574ed8b3ceff7adf0f53889ed8719ffb629add"
+    },
+    "smoke-prior-240101": {
+      "complete": true,
+      "inference": true,
+      "sha256": "f5632cde68688e8a0876d246060e700bc7c7be059548095ec32a6950ead06767"
+    },
+    "smoke-prior-240102": {
+      "complete": true,
+      "inference": true,
+      "sha256": "9c128bb491738523af5d7a7474da6aa1be6529a7e253c4a582d3f98bd392ffaf"
+    },
+    "smoke-prior-240103": {
+      "complete": true,
+      "inference": true,
+      "sha256": "4ba90306098216bb4e211034a46053b4e40c0518964ddcddc34fea6288b3f5ed"
+    },
+    "smoke-three-240101": {
+      "complete": true,
+      "inference": true,
+      "sha256": "fecf18412b5e3aa9c78a406bb4944544d5323c43a5605fe883ce2c8ab5e50763"
+    },
+    "smoke-three-240102": {
+      "complete": true,
+      "inference": true,
+      "sha256": "0d61f72ad8f2fe81435f630a9c141de0f198d0f115194430ebd006bdaa2b4841"
+    },
+    "smoke-three-240103": {
+      "complete": true,
+      "inference": true,
+      "sha256": "4196fa33188e2d111a79200caa8d6072646ef227686a67d7e2e475700c36b527"
+    },
+    "smoke-two_large-240101": {
+      "complete": true,
+      "inference": true,
+      "sha256": "e20ab21b66823e395f2aad91c1b50eddcab47c5d4ff0fa94ff00488fccdd6206"
+    },
+    "smoke-two_large-240102": {
+      "complete": true,
+      "inference": true,
+      "sha256": "c3c3dd7613a73deb6df1397a217974d75deac0d1850a0e33f54b3003c558e495"
+    },
+    "smoke-two_large-240103": {
+      "complete": true,
+      "inference": true,
+      "sha256": "29456460f92b74faae4017ad82bd89f03de2fda3d528e5eeb09309e88cb37dd0"
+    }
+  }
+}

@@ -1,0 +1,1487 @@
+{
+  "backend": "metal",
+  "binary": "17a674c5fefce4595504baf86390724f72a11754e66bc8334aff7a371049e4cf",
+  "jit_inliner": false,
+  "obs": "fp16",
+  "pass": true,
+  "plugin": "9a50101116e0176ccb5d64fb2f387b98546c251718b0d84ec09e8bb79d1b5ae1",
+  "protocol": "abdd0be668e1b6b3e40d2fa0ed11a107498b0706d676ed39a9b71214a8b8b824",
+  "reference": "a38d8d05a983928ffdc58790396137d7ce458b71b023e3c19113caeb0b144b07",
+  "runs": {
+    "brick_corner": {
+      "coverage": {
+        "ball_lost": 131,
+        "board_refill": 0,
+        "brick_hit": 7859,
+        "launch": 195,
+        "max_score": 0,
+        "max_speed": 25363,
+        "multi_brick_step": 1198,
+        "paddle_hit": 183,
+        "paddle_shrink": 474,
+        "reset_mid_frameskip": 14,
+        "speed_up": 1158,
+        "terminal": 23
+      },
+      "device": "Apple M4",
+      "device_discrete": "9ad665dcc1636d261816d7bcd5f1c225",
+      "discrete_fields": {
+        "balls_fired": 0,
+        "brick_mask0": 0,
+        "brick_mask1": 0,
+        "brick_mask2": 0,
+        "brick_mask3": 0,
+        "hits": 0,
+        "num_balls": 0,
+        "reward": 0,
+        "rng": 0,
+        "score": 0,
+        "terminal": 0,
+        "tick": 0
+      },
+      "discrete_mismatch_steps": 0,
+      "episodes": 23,
+      "final_state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 16384,
+        "sum_abs": 0
+      },
+      "first_difference": {
+        "action": 1,
+        "device": 0,
+        "field": "obs_0",
+        "lane": 1928,
+        "reference": 1.6825651982799172e-10,
+        "step": 3
+      },
+      "first_discrete": null,
+      "first_violation": null,
+      "initial_states": 2048,
+      "lanes_different": 76,
+      "lanes_violating": 0,
+      "log_mismatch_batches": 0,
+      "native_episodes": 23,
+      "obs": "fp16",
+      "obs_violations": 0,
+      "observations": {
+        "different": 166,
+        "max_abs": 7.450580596923828e-09,
+        "mean_abs": 3.271604766204484e-14,
+        "n": 4108288,
+        "sum_abs": 1.3440694601740688e-07
+      },
+      "ref_discrete": "9ad665dcc1636d261816d7bcd5f1c225",
+      "ref_float": "a1c41426d5868a7ece6894e8992383de",
+      "reset_fail": 0,
+      "state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 278528,
+        "sum_abs": 0
+      },
+      "state_fields": {
+        "ball_speed": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vx": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vy": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_width": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        }
+      },
+      "transitions": 32768
+    },
+    "free": {
+      "coverage": {
+        "ball_lost": 198307,
+        "board_refill": 0,
+        "brick_hit": 269693,
+        "launch": 321328,
+        "max_score": 0,
+        "max_speed": 2928001,
+        "multi_brick_step": 1474,
+        "paddle_hit": 266052,
+        "paddle_shrink": 1136,
+        "reset_mid_frameskip": 17286,
+        "speed_up": 14457,
+        "terminal": 35377
+      },
+      "device": "Apple M4",
+      "device_discrete": "bfd61b0819db8cd5635e06b8570d0bc2",
+      "discrete_fields": {
+        "balls_fired": 0,
+        "brick_mask0": 0,
+        "brick_mask1": 0,
+        "brick_mask2": 0,
+        "brick_mask3": 0,
+        "hits": 0,
+        "num_balls": 0,
+        "reward": 0,
+        "rng": 0,
+        "score": 0,
+        "terminal": 0,
+        "tick": 0
+      },
+      "discrete_mismatch_steps": 0,
+      "episodes": 35377,
+      "final_state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 98304,
+        "sum_abs": 0
+      },
+      "first_difference": {
+        "action": 1,
+        "device": 0,
+        "field": "obs_0",
+        "lane": 1786,
+        "reference": 1.6825651982799172e-10,
+        "step": 13
+      },
+      "first_discrete": null,
+      "first_violation": null,
+      "initial_states": 12288,
+      "lanes_different": 9883,
+      "lanes_violating": 0,
+      "log_mismatch_batches": 0,
+      "native_episodes": 35377,
+      "obs": "fp16",
+      "obs_violations": 0,
+      "observations": {
+        "different": 120756,
+        "max_abs": 2.9802322387695312e-08,
+        "mean_abs": 1.7755495235245624e-13,
+        "n": 1486233600,
+        "sum_abs": 0.0002638881360326195
+      },
+      "ref_discrete": "bfd61b0819db8cd5635e06b8570d0bc2",
+      "ref_float": "a0f4a104fd492319b5fa5b88493c9c47",
+      "reset_fail": 0,
+      "state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 100761600,
+        "sum_abs": 0
+      },
+      "state_fields": {
+        "ball_speed": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        },
+        "ball_vx": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        },
+        "ball_vy": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        },
+        "ball_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        },
+        "ball_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        },
+        "paddle_width": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        },
+        "paddle_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        },
+        "paddle_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        }
+      },
+      "transitions": 12582912
+    },
+    "last_brick": {
+      "coverage": {
+        "ball_lost": 293,
+        "board_refill": 333,
+        "brick_hit": 2066,
+        "launch": 1525,
+        "max_score": 1036,
+        "max_speed": 9330,
+        "multi_brick_step": 0,
+        "paddle_hit": 333,
+        "paddle_shrink": 0,
+        "reset_mid_frameskip": 1077,
+        "speed_up": 421,
+        "terminal": 1107
+      },
+      "device": "Apple M4",
+      "device_discrete": "a77371bb9488ccf80489b758d3f6f28b",
+      "discrete_fields": {
+        "balls_fired": 0,
+        "brick_mask0": 0,
+        "brick_mask1": 0,
+        "brick_mask2": 0,
+        "brick_mask3": 0,
+        "hits": 0,
+        "num_balls": 0,
+        "reward": 0,
+        "rng": 0,
+        "score": 0,
+        "terminal": 0,
+        "tick": 0
+      },
+      "discrete_mismatch_steps": 0,
+      "episodes": 1107,
+      "final_state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 16384,
+        "sum_abs": 0
+      },
+      "first_difference": {
+        "action": 1,
+        "device": 0,
+        "field": "obs_0",
+        "lane": 587,
+        "reference": 1.6825651982799172e-10,
+        "step": 4
+      },
+      "first_discrete": null,
+      "first_violation": null,
+      "initial_states": 2048,
+      "lanes_different": 36,
+      "lanes_violating": 0,
+      "log_mismatch_batches": 0,
+      "native_episodes": 1107,
+      "obs": "fp16",
+      "obs_violations": 0,
+      "observations": {
+        "different": 69,
+        "max_abs": 1.4901161193847656e-08,
+        "mean_abs": 2.199946218327025e-14,
+        "n": 4108288,
+        "sum_abs": 9.038012649398297e-08
+      },
+      "ref_discrete": "a77371bb9488ccf80489b758d3f6f28b",
+      "ref_float": "b1eacaeefeb3950a4c07b85f4d3e8570",
+      "reset_fail": 0,
+      "state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 278528,
+        "sum_abs": 0
+      },
+      "state_fields": {
+        "ball_speed": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vx": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vy": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_width": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        }
+      },
+      "transitions": 32768
+    },
+    "lockstep": {
+      "coverage": {
+        "ball_lost": 198307,
+        "board_refill": 0,
+        "brick_hit": 269693,
+        "launch": 321328,
+        "max_score": 0,
+        "max_speed": 2928001,
+        "multi_brick_step": 1474,
+        "paddle_hit": 266052,
+        "paddle_shrink": 1136,
+        "reset_mid_frameskip": 17286,
+        "speed_up": 14457,
+        "terminal": 35377
+      },
+      "device": "Apple M4",
+      "device_discrete": "bfd61b0819db8cd5635e06b8570d0bc2",
+      "discrete_fields": {
+        "balls_fired": 0,
+        "brick_mask0": 0,
+        "brick_mask1": 0,
+        "brick_mask2": 0,
+        "brick_mask3": 0,
+        "hits": 0,
+        "num_balls": 0,
+        "reward": 0,
+        "rng": 0,
+        "score": 0,
+        "terminal": 0,
+        "tick": 0
+      },
+      "discrete_mismatch_steps": 0,
+      "episodes": 35377,
+      "final_state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 98304,
+        "sum_abs": 0
+      },
+      "first_difference": {
+        "action": 1,
+        "device": 0,
+        "field": "obs_0",
+        "lane": 1786,
+        "reference": 1.6825651982799172e-10,
+        "step": 13
+      },
+      "first_discrete": null,
+      "first_violation": null,
+      "initial_states": 12288,
+      "lanes_different": 9883,
+      "lanes_violating": 0,
+      "log_mismatch_batches": 0,
+      "native_episodes": 35377,
+      "obs": "fp16",
+      "obs_violations": 0,
+      "observations": {
+        "different": 120756,
+        "max_abs": 2.9802322387695312e-08,
+        "mean_abs": 1.7755495235245624e-13,
+        "n": 1486233600,
+        "sum_abs": 0.0002638881360326195
+      },
+      "ref_discrete": "bfd61b0819db8cd5635e06b8570d0bc2",
+      "ref_float": "a0f4a104fd492319b5fa5b88493c9c47",
+      "reset_fail": 0,
+      "state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 100761600,
+        "sum_abs": 0
+      },
+      "state_fields": {
+        "ball_speed": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        },
+        "ball_vx": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        },
+        "ball_vy": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        },
+        "ball_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        },
+        "ball_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        },
+        "paddle_width": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        },
+        "paddle_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        },
+        "paddle_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 12595200,
+          "sum_abs": 0
+        }
+      },
+      "transitions": 12582912
+    },
+    "long": {
+      "coverage": {
+        "ball_lost": 4127,
+        "board_refill": 765,
+        "brick_hit": 159921,
+        "launch": 6748,
+        "max_score": 225,
+        "max_speed": 3733873,
+        "multi_brick_step": 1936,
+        "paddle_hit": 173480,
+        "paddle_shrink": 4425,
+        "reset_mid_frameskip": 540,
+        "speed_up": 9229,
+        "terminal": 808
+      },
+      "device": "Apple M4",
+      "device_discrete": "2dca521302d5cd7cbb3367f4e2882c64",
+      "discrete_fields": {
+        "balls_fired": 0,
+        "brick_mask0": 0,
+        "brick_mask1": 0,
+        "brick_mask2": 0,
+        "brick_mask3": 0,
+        "hits": 0,
+        "num_balls": 0,
+        "reward": 0,
+        "rng": 0,
+        "score": 0,
+        "terminal": 0,
+        "tick": 0
+      },
+      "discrete_mismatch_steps": 0,
+      "episodes": 808,
+      "final_state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 1024,
+        "sum_abs": 0
+      },
+      "first_difference": {
+        "action": 1,
+        "device": 0,
+        "field": "obs_0",
+        "lane": 26,
+        "reference": 1.6825651982799172e-10,
+        "step": 31
+      },
+      "first_discrete": null,
+      "first_violation": null,
+      "initial_states": 128,
+      "lanes_different": 128,
+      "lanes_violating": 0,
+      "log_mismatch_batches": 0,
+      "native_episodes": 808,
+      "obs": "fp16",
+      "obs_violations": 0,
+      "observations": {
+        "different": 80014,
+        "max_abs": 2.9802322387695312e-08,
+        "mean_abs": 3.372100254523523e-13,
+        "n": 543759104,
+        "sum_abs": 0.00018336102129978826
+      },
+      "ref_discrete": "2dca521302d5cd7cbb3367f4e2882c64",
+      "ref_float": "21feebadb7d9c857420285d2ba61783a",
+      "reset_fail": 0,
+      "state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 36865024,
+        "sum_abs": 0
+      },
+      "state_fields": {
+        "ball_speed": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 4608128,
+          "sum_abs": 0
+        },
+        "ball_vx": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 4608128,
+          "sum_abs": 0
+        },
+        "ball_vy": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 4608128,
+          "sum_abs": 0
+        },
+        "ball_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 4608128,
+          "sum_abs": 0
+        },
+        "ball_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 4608128,
+          "sum_abs": 0
+        },
+        "paddle_width": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 4608128,
+          "sum_abs": 0
+        },
+        "paddle_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 4608128,
+          "sum_abs": 0
+        },
+        "paddle_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 4608128,
+          "sum_abs": 0
+        }
+      },
+      "transitions": 4608000
+    },
+    "lose_ball": {
+      "coverage": {
+        "ball_lost": 1002,
+        "board_refill": 0,
+        "brick_hit": 0,
+        "launch": 2690,
+        "max_score": 0,
+        "max_speed": 26,
+        "multi_brick_step": 0,
+        "paddle_hit": 0,
+        "paddle_shrink": 0,
+        "reset_mid_frameskip": 743,
+        "speed_up": 0,
+        "terminal": 1046
+      },
+      "device": "Apple M4",
+      "device_discrete": "1072eb2dc61f119818873c6f54153f7d",
+      "discrete_fields": {
+        "balls_fired": 0,
+        "brick_mask0": 0,
+        "brick_mask1": 0,
+        "brick_mask2": 0,
+        "brick_mask3": 0,
+        "hits": 0,
+        "num_balls": 0,
+        "reward": 0,
+        "rng": 0,
+        "score": 0,
+        "terminal": 0,
+        "tick": 0
+      },
+      "discrete_mismatch_steps": 0,
+      "episodes": 1046,
+      "final_state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 16384,
+        "sum_abs": 0
+      },
+      "first_difference": {
+        "action": 1,
+        "device": 0,
+        "field": "obs_0",
+        "lane": 463,
+        "reference": 1.6825651982799172e-10,
+        "step": 16
+      },
+      "first_discrete": null,
+      "first_violation": null,
+      "initial_states": 2048,
+      "lanes_different": 3,
+      "lanes_violating": 0,
+      "log_mismatch_batches": 0,
+      "native_episodes": 1046,
+      "obs": "fp16",
+      "obs_violations": 0,
+      "observations": {
+        "different": 3,
+        "max_abs": 1.6825651982799172e-10,
+        "mean_abs": 1.2286615726160756e-16,
+        "n": 4108288,
+        "sum_abs": 5.047695594839752e-10
+      },
+      "ref_discrete": "1072eb2dc61f119818873c6f54153f7d",
+      "ref_float": "09b02c9261782d9442bf39f16c474c26",
+      "reset_fail": 0,
+      "state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 278528,
+        "sum_abs": 0
+      },
+      "state_fields": {
+        "ball_speed": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vx": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vy": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_width": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        }
+      },
+      "transitions": 32768
+    },
+    "max_speed": {
+      "coverage": {
+        "ball_lost": 0,
+        "board_refill": 0,
+        "brick_hit": 0,
+        "launch": 0,
+        "max_score": 0,
+        "max_speed": 32768,
+        "multi_brick_step": 0,
+        "paddle_hit": 0,
+        "paddle_shrink": 0,
+        "reset_mid_frameskip": 0,
+        "speed_up": 0,
+        "terminal": 0
+      },
+      "device": "Apple M4",
+      "device_discrete": "e65e8e96dc63e6335a815599eafd3a9e",
+      "discrete_fields": {
+        "balls_fired": 0,
+        "brick_mask0": 0,
+        "brick_mask1": 0,
+        "brick_mask2": 0,
+        "brick_mask3": 0,
+        "hits": 0,
+        "num_balls": 0,
+        "reward": 0,
+        "rng": 0,
+        "score": 0,
+        "terminal": 0,
+        "tick": 0
+      },
+      "discrete_mismatch_steps": 0,
+      "episodes": 0,
+      "final_state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 16384,
+        "sum_abs": 0
+      },
+      "first_difference": {
+        "action": 1,
+        "device": 0,
+        "field": "obs_0",
+        "lane": 1616,
+        "reference": 1.6825651982799172e-10,
+        "step": 3
+      },
+      "first_discrete": null,
+      "first_violation": null,
+      "initial_states": 2048,
+      "lanes_different": 63,
+      "lanes_violating": 0,
+      "log_mismatch_batches": 0,
+      "native_episodes": 0,
+      "obs": "fp16",
+      "obs_violations": 0,
+      "observations": {
+        "different": 129,
+        "max_abs": 6.781192496418953e-09,
+        "mean_abs": 1.4941188864402082e-14,
+        "n": 4108288,
+        "sum_abs": 6.13827069173567e-08
+      },
+      "ref_discrete": "e65e8e96dc63e6335a815599eafd3a9e",
+      "ref_float": "0cff6335a8f68ccd6af12a3a90debfe5",
+      "reset_fail": 0,
+      "state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 278528,
+        "sum_abs": 0
+      },
+      "state_fields": {
+        "ball_speed": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vx": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vy": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_width": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        }
+      },
+      "transitions": 32768
+    },
+    "paddle": {
+      "coverage": {
+        "ball_lost": 1007,
+        "board_refill": 379,
+        "brick_hit": 545,
+        "launch": 1605,
+        "max_score": 0,
+        "max_speed": 5983,
+        "multi_brick_step": 0,
+        "paddle_hit": 802,
+        "paddle_shrink": 0,
+        "reset_mid_frameskip": 134,
+        "speed_up": 339,
+        "terminal": 210
+      },
+      "device": "Apple M4",
+      "device_discrete": "9cea0ec063864e6bcfd82cfd0ce47365",
+      "discrete_fields": {
+        "balls_fired": 0,
+        "brick_mask0": 0,
+        "brick_mask1": 0,
+        "brick_mask2": 0,
+        "brick_mask3": 0,
+        "hits": 0,
+        "num_balls": 0,
+        "reward": 0,
+        "rng": 0,
+        "score": 0,
+        "terminal": 0,
+        "tick": 0
+      },
+      "discrete_mismatch_steps": 0,
+      "episodes": 210,
+      "final_state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 16384,
+        "sum_abs": 0
+      },
+      "first_difference": {
+        "action": 0,
+        "device": 0,
+        "field": "obs_4",
+        "lane": 4,
+        "reference": -1.949956640601158e-09,
+        "step": 1
+      },
+      "first_discrete": null,
+      "first_violation": null,
+      "initial_states": 2048,
+      "lanes_different": 142,
+      "lanes_violating": 0,
+      "log_mismatch_batches": 0,
+      "native_episodes": 210,
+      "obs": "fp16",
+      "obs_violations": 0,
+      "observations": {
+        "different": 522,
+        "max_abs": 2.3283064365386963e-08,
+        "mean_abs": 5.383195827730284e-13,
+        "n": 4108288,
+        "sum_abs": 2.211571882071439e-06
+      },
+      "ref_discrete": "9cea0ec063864e6bcfd82cfd0ce47365",
+      "ref_float": "6253fb4adc6aeeffe699a40de6515fbe",
+      "reset_fail": 0,
+      "state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 278528,
+        "sum_abs": 0
+      },
+      "state_fields": {
+        "ball_speed": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vx": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vy": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_width": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        }
+      },
+      "transitions": 32768
+    },
+    "random": {
+      "coverage": {
+        "ball_lost": 563,
+        "board_refill": 0,
+        "brick_hit": 2898,
+        "launch": 1801,
+        "max_score": 7,
+        "max_speed": 12288,
+        "multi_brick_step": 266,
+        "paddle_hit": 215,
+        "paddle_shrink": 193,
+        "reset_mid_frameskip": 87,
+        "speed_up": 433,
+        "terminal": 124
+      },
+      "device": "Apple M4",
+      "device_discrete": "7e9e5292e94388e489fdf58ba9dc1936",
+      "discrete_fields": {
+        "balls_fired": 0,
+        "brick_mask0": 0,
+        "brick_mask1": 0,
+        "brick_mask2": 0,
+        "brick_mask3": 0,
+        "hits": 0,
+        "num_balls": 0,
+        "reward": 0,
+        "rng": 0,
+        "score": 0,
+        "terminal": 0,
+        "tick": 0
+      },
+      "discrete_mismatch_steps": 0,
+      "episodes": 124,
+      "final_state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 16384,
+        "sum_abs": 0
+      },
+      "first_difference": {
+        "action": 1,
+        "device": -4.172325134277344e-07,
+        "field": "obs_5",
+        "lane": 736,
+        "reference": -4.3213367462158203e-07,
+        "step": 1
+      },
+      "first_discrete": null,
+      "first_violation": null,
+      "initial_states": 2048,
+      "lanes_different": 56,
+      "lanes_violating": 0,
+      "log_mismatch_batches": 0,
+      "native_episodes": 124,
+      "obs": "fp16",
+      "obs_violations": 0,
+      "observations": {
+        "different": 113,
+        "max_abs": 2.9802322387695312e-08,
+        "mean_abs": 7.72677590460308e-14,
+        "n": 4108288,
+        "sum_abs": 3.174382072756998e-07
+      },
+      "ref_discrete": "7e9e5292e94388e489fdf58ba9dc1936",
+      "ref_float": "71853ad3e914baa5df0dfd7d30ed98af",
+      "reset_fail": 0,
+      "state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 278528,
+        "sum_abs": 0
+      },
+      "state_fields": {
+        "ball_speed": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vx": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vy": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_width": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        }
+      },
+      "transitions": 32768
+    },
+    "two_bricks": {
+      "coverage": {
+        "ball_lost": 1138,
+        "board_refill": 0,
+        "brick_hit": 2549,
+        "launch": 1377,
+        "max_score": 0,
+        "max_speed": 23129,
+        "multi_brick_step": 0,
+        "paddle_hit": 671,
+        "paddle_shrink": 0,
+        "reset_mid_frameskip": 239,
+        "speed_up": 0,
+        "terminal": 239
+      },
+      "device": "Apple M4",
+      "device_discrete": "35a07f8f30e85fb8d220b88a0c3f3d2c",
+      "discrete_fields": {
+        "balls_fired": 0,
+        "brick_mask0": 0,
+        "brick_mask1": 0,
+        "brick_mask2": 0,
+        "brick_mask3": 0,
+        "hits": 0,
+        "num_balls": 0,
+        "reward": 0,
+        "rng": 0,
+        "score": 0,
+        "terminal": 0,
+        "tick": 0
+      },
+      "discrete_mismatch_steps": 0,
+      "episodes": 239,
+      "final_state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 16384,
+        "sum_abs": 0
+      },
+      "first_difference": {
+        "action": 1,
+        "device": 0,
+        "field": "obs_0",
+        "lane": 1179,
+        "reference": 1.6825651982799172e-10,
+        "step": 3
+      },
+      "first_discrete": null,
+      "first_violation": null,
+      "initial_states": 2048,
+      "lanes_different": 45,
+      "lanes_violating": 0,
+      "log_mismatch_batches": 0,
+      "native_episodes": 239,
+      "obs": "fp16",
+      "obs_violations": 0,
+      "observations": {
+        "different": 95,
+        "max_abs": 1.6825651982799172e-10,
+        "mean_abs": 3.8907616466175725e-15,
+        "n": 4108288,
+        "sum_abs": 1.5984369383659214e-08
+      },
+      "ref_discrete": "35a07f8f30e85fb8d220b88a0c3f3d2c",
+      "ref_float": "d490340f228d97a55364d25ab9f99255",
+      "reset_fail": 0,
+      "state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 278528,
+        "sum_abs": 0
+      },
+      "state_fields": {
+        "ball_speed": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vx": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vy": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_width": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        }
+      },
+      "transitions": 32768
+    },
+    "walls": {
+      "coverage": {
+        "ball_lost": 487,
+        "board_refill": 0,
+        "brick_hit": 3194,
+        "launch": 793,
+        "max_score": 0,
+        "max_speed": 14833,
+        "multi_brick_step": 171,
+        "paddle_hit": 246,
+        "paddle_shrink": 364,
+        "reset_mid_frameskip": 75,
+        "speed_up": 641,
+        "terminal": 108
+      },
+      "device": "Apple M4",
+      "device_discrete": "49ced31cea856e95abe9ea4a72b946e4",
+      "discrete_fields": {
+        "balls_fired": 0,
+        "brick_mask0": 0,
+        "brick_mask1": 0,
+        "brick_mask2": 0,
+        "brick_mask3": 0,
+        "hits": 0,
+        "num_balls": 0,
+        "reward": 0,
+        "rng": 0,
+        "score": 0,
+        "terminal": 0,
+        "tick": 0
+      },
+      "discrete_mismatch_steps": 0,
+      "episodes": 108,
+      "final_state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 16384,
+        "sum_abs": 0
+      },
+      "first_difference": {
+        "action": 1,
+        "device": -4.291534423828125e-06,
+        "field": "obs_4",
+        "lane": 47,
+        "reference": -4.26173210144043e-06,
+        "step": 1
+      },
+      "first_discrete": null,
+      "first_violation": null,
+      "initial_states": 2048,
+      "lanes_different": 116,
+      "lanes_violating": 0,
+      "log_mismatch_batches": 0,
+      "native_episodes": 108,
+      "obs": "fp16",
+      "obs_violations": 0,
+      "observations": {
+        "different": 296,
+        "max_abs": 2.9802322387695312e-08,
+        "mean_abs": 1.7392999636092226e-13,
+        "n": 4108288,
+        "sum_abs": 7.145545168896206e-07
+      },
+      "ref_discrete": "49ced31cea856e95abe9ea4a72b946e4",
+      "ref_float": "03560b26c09c3408a41ed07c5d1d1ade",
+      "reset_fail": 0,
+      "state": {
+        "different": 0,
+        "max_abs": 0,
+        "mean_abs": 0,
+        "n": 278528,
+        "sum_abs": 0
+      },
+      "state_fields": {
+        "ball_speed": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vx": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_vy": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "ball_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_width": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_x": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        },
+        "paddle_y": {
+          "different": 0,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "n": 34816,
+          "sum_abs": 0
+        }
+      },
+      "transitions": 32768
+    }
+  },
+  "tapes": "9a1a7b019bcb9744cd4927a1a37186c1652da488038a35c3cc9084aba960ad61"
+}
