@@ -14,6 +14,7 @@ from tools.metalswarm.faults import monitor_drill
 from tools.metalswarm.recipes import BASE, PACKED
 from tools.metalswarm.research import (
     check_contribution,
+    original_explanation,
     rerank,
     substantive,
     tool_sheet,
@@ -88,9 +89,17 @@ class EngineTests(unittest.TestCase):
             {"observation": "Evaluation took 45 ms."},
             {"falsifier": "..."},
             {"risk": "literal JSON schema text"},
+            {"saving_ms": 637.56},
         ):
             with self.assertRaises(Invalid):
                 substantive(entry | change, "analysis", context)
+        original_explanation("A new hypothesis about CPU evaluation.", "analysis", entry)
+        with self.assertRaises(Invalid):
+            original_explanation(
+                "Example. Reject if median frame time increases or pixel hashes differ.",
+                "analysis",
+                entry | {"falsifier": "Reject if median frame time increases or pixel hashes differ."},
+            )
         with self.j.tx():
             self.j.remember(PILOT[0], "analysis", entry)
         with self.assertRaises(Invalid):

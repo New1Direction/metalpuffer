@@ -90,3 +90,79 @@ class GuardTests(unittest.TestCase):
             with self.assertRaises(Blocked):
                 cache_shard(self.root, meta, reserve=12)
             self.assertEqual(list(self.root.iterdir()), [file])
+
+    def test_factor_balance(self):
+        from tools.metalswarm.attribution import ARMS, contrasts, order_for
+        from tools.metalswarm.common import PIN
+
+        archive = dict(
+            kind="archive audit only",
+            release=PIN,
+            rows=[dict(seed=k, policy=str(k), games=str(k)) for k in range(263201, 263231)],
+        )
+        plan = order_for(archive, 8)
+        self.assertEqual(order_for(archive, 8), plan)
+        for start in (0, 4):
+            seq = [row["arms"] for row in plan[start : start + 4]]
+            self.assertTrue(all(set(s) == set(ARMS) for s in seq))
+            self.assertTrue(all(set(c) == set(ARMS) for c in zip(*seq, strict=True)))
+            self.assertEqual(len({pair for row in seq for pair in zip(row, row[1:])}), 12)
+        with self.assertRaises(Invalid):
+            order_for(archive, 6)
+        effects = contrasts(dict(packed_ms=10, dense_ms=13, generic_ms=15, both_ms=18))
+        self.assertEqual(effects["mean_sparse_effect_ms"], 3)
+        self.assertEqual(effects["mean_projection_effect_ms"], 5)
+        self.assertEqual(effects["combined_ms"], 8)
+        self.assertEqual(effects["interaction_ms"], 0)
+
+    def test_shared_proof_uses_raw_files(self):
+        from tools.metalswarm.common import inventory
+        from tools.metalswarm.trials import verify_regression
+
+        rev = "1" * 40
+        folder = self.root / "regression" / rev
+        sample = folder / "evidence/shipping/file"
+        seal(sample, dict(run=1))
+        log = folder.with_suffix(".log")
+        seal(log, b"test")
+        reports = {
+            k: dict(
+                pass_return=True,
+                pass_sps=True,
+                sps=dict(before=100, after=98),
+                logged_return=dict(before=82, after=82),
+            )
+            for k in ("A", "B")
+        }
+        seal(folder / "summary.json", reports)
+        data = dict(
+            files=inventory(folder / "evidence"),
+            log=sha(log),
+            passed=True,
+            results=reports,
+            summary=sha(folder / "summary.json"),
+            shared_changes=["src/ppo.mm"],
+        )
+        with (
+            Journal(self.root, create=True) as j,
+            patch("tools.metalswarm.trials.touched_shared_sources", return_value=["src/ppo.mm"]),
+        ):
+            j.set("regression:" + rev, data)
+            self.assertEqual(verify_regression(j, {"revision": rev}), data)
+            atomic(sample, dict(run=2))
+            with self.assertRaises(Invalid):
+                verify_regression(j, {"revision": rev})
+
+    def test_lab_index_rejects_foreign_path(self):
+        from tools.metalswarm.receipts import check_files
+
+        seal(self.root / "proof", b"reference")
+        evidence = {"proof": sha(self.root / "proof")}
+        self.assertEqual(check_files(self.root, evidence), 1)
+        sub = self.root / "sub"
+        sub.mkdir()
+        with self.assertRaises(Invalid):
+            check_files(sub, {"../proof": evidence["proof"]})
+        atomic(self.root / "proof", b"changed")
+        with self.assertRaises(Invalid):
+            check_files(self.root, evidence)

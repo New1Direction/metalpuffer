@@ -82,9 +82,17 @@ def wait_for_idle(root, until, observations):
     raise Blocked("diagnostic expired before the host was idle")
 
 
-def score_once(ref, scorer, src, seed, folder, arm, handle):
+def score_once(ref, scorer, src, seed, folder, arm, handle, *, config=None):
     """Clock the scorer through CSV compression, writing and hashing. Omit no work."""
     cfg = {"packed": PACKED, "queue": BASE}[arm]
+    if config is not None:
+        from .recipes import validate
+
+        cfg = validate(config)
+        require(
+            arm == cfg["scorer"] and cfg["workers"] == 10,
+            "diagnostic needs ten workers and matching scorer",
+        )
     trial = folder / (arm + ".csv.gz")
     request = dict(
         reference=str(ref),

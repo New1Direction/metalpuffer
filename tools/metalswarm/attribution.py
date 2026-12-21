@@ -1,0 +1,313 @@
+"""Measure the behavior of the existing CPU scorer on fixed, archived policies.
+
+This module cannot start a trainer, propose or promote a revision, or unseal a
+holdout. It reverses two existing mechanisms in the previously tested scorer.
+"""
+
+from __future__ import annotations
+
+import random
+import secrets
+import time
+from pathlib import Path
+
+from .bench import independent, lockstep_rows
+from .common import (
+    MACHINE,
+    MEASURING,
+    PIN,
+    REPO,
+    atomic,
+    git,
+    lock,
+    read,
+    require,
+    seal,
+    sha,
+)
+from .cpu_study import score_once, wait_for_idle
+from .monitor import sample
+from .recipes import PACKED, SCORER, edit, prepare_sources
+from .report import export_table
+from .score_audit import median_interval, resource_check
+from .statistics import summary
+from .validate import OFFSET, audit_games, episode_bytes, episodes, policy, reconcile
+from .workspace import build_cpu, discard_tree, source_check, verify_manifest, worktree
+
+# The same application and GPU training records for every arm. No tuning.
+ARMS = {
+    "packed": PACKED,
+    "dense": edit(PACKED, {"encoder": "dense"}),
+    "generic": edit(PACKED, {"projection": "runtime"}),
+    "both": edit(PACKED, {"encoder": "dense", "projection": "runtime"}),
+}
+
+
+def order_for(archive, count):
+    require(
+        count in (4, 8, 12, 16, 20, 24, 28)
+        and archive["release"] == PIN
+        and archive["kind"] == "archive audit only"
+        and sorted(r["seed"] for r in archive["rows"]) == list(range(263201, 263231)),
+        "need a published four-policy block",
+    )
+    rng = random.Random(391744)
+    schedule = []
+    for block in range(0, count, 4):
+        labels = list(ARMS)
+        rng.shuffle(labels)
+        orders = [[labels[(i + k) % 4] for k in (0, 1, 3, 2)] for i in range(4)]
+        rng.shuffle(orders)
+        for sequence, r in zip(orders, archive["rows"][block : block + 4], strict=True):
+            schedule.append(dict(seed=r["seed"], policy=r["policy"], games=r["games"], arms=sequence))
+    return schedule
+
+
+def contrasts(row):
+    """Positive savings favor the sparse encoder and specialized projection."""
+    packed, dense, generic, both = (row[k + "_ms"] for k in ARMS)
+    return dict(
+        sparse_ordered_ms=dense - packed,
+        sparse_runtime_ms=both - generic,
+        projection_sparse_ms=generic - packed,
+        projection_dense_ms=both - dense,
+        mean_sparse_effect_ms=((dense - packed) + (both - generic)) / 2,
+        mean_projection_effect_ms=((generic - packed) + (both - dense)) / 2,
+        combined_ms=both - packed,
+        interaction_ms=(dense - packed) - (both - generic),
+    )
+
+
+def build_block(root, frozen, engine):
+    require(not git(REPO, "status", "--porcelain", "--", "tools/metalswarm"), "dirty engine")
+    uid = secrets.token_hex(5)
+    (root / "trees").mkdir()
+    builds = {}
+    for name, cfg in ARMS.items():
+        branch = f"metalswarm/diagnostics/{uid}/{name}"
+        tree = worktree(root / "trees" / name, engine, branch)
+        files = prepare_sources(tree, cfg)
+        require(
+            set(files) <= {"bench/metalswarm/candidate.json", str(SCORER / "policy.h")},
+            "changed application",
+        )
+        git(tree, "add", "--", *files)
+        git(tree, "commit", "-q", "-m", "Characterize existing archival CPU mechanism " + name)
+        revision = git(tree, "rev-parse", "HEAD")
+        require(git(tree, "diff", "--name-only", engine, revision).splitlines() == files, "unexpected diff")
+        folder = root / "builds" / name
+        folder.mkdir(parents=True)
+        seal(folder / "source.patch", git(tree, "format-patch", "-1", "--stdout", revision, binary=True))
+        files = build_cpu(frozen, folder / "scorer", cfg, source=tree / SCORER)
+        builds[name] = dict(
+            revision=revision,
+            branch=branch,
+            release=files["release"][0],
+            check=files["check"][0],
+            patch=sha(folder / "source.patch"),
+        )
+        discard_tree(root, tree)
+    return builds
+
+
+def check_arm(folder, name, seed, source, receipt):
+    folder = Path(folder)
+    src = Path(source) / str(seed)
+    probe = folder / "builds" / name / "scorer" / "check"
+    binary = probe.with_name("release")
+    base = folder / str(seed) / name
+    scored = base / "packed.csv.gz"
+    params = read(base / "packed.json")
+    result = read(base / "packed-result.json")
+    original = src / "episodes.csv.gz"
+    actual = audit_games(scored, original)
+    reconcile(actual, result)
+    require(
+        params["config"] == ARMS[name]
+        and params["seed"] == seed
+        and params["scorer_path"] == str(binary)
+        and params["archived_policy"] == str(src / "net.mpw")
+        and sha(binary) == receipt["release"]
+        and sha(probe) == receipt["check"]
+        and result["seed"] == seed + OFFSET
+        and result["episode_sha256"] == sha(scored)
+        and 0 < result["cpu_seconds"] * 1e9 <= result["archive_eval_ns"],
+        "arm drift",
+    )
+    ua = base / "audit"
+    review = read(ua / "audit.json")
+    ref = read(ua / "reference.json")
+    checked = audit_games(ua / "reference.csv.gz", original)
+    reconcile(checked, ref)
+    trace = review["lockstep"]
+    require(
+        review["probe"] is True
+        and review["audit"] is True
+        and trace["identical"] is True
+        and review["ordered_games"] == actual["games"]
+        and ref["original_identical"] is True
+        and ref["seed"] == seed + OFFSET
+        and review["decisions_checked"] == actual["decisions"]
+        and review["reference_sha256"] == ref["episode_sha256"] == sha(ua / "reference.csv.gz")
+        and trace["probe_sha256"] == receipt["check"]
+        and trace["file_sha256"] == sha(ua / "lockstep.bin")
+        and lockstep_rows(ua / "lockstep.bin") == episode_bytes(original),
+        "probe mismatch",
+    )
+    return result["archive_eval_ns"] / 1e6
+
+
+def audit_block(ref, source, out):
+    out = Path(out).resolve()
+    source = Path(source).resolve()
+    plan = read(out / "plan.json")
+    runs = plan["schedule"]
+    require(
+        runs == order_for(read(source / "historical.json"), len(runs))
+        and plan["arms"] == ARMS
+        and plan["archive"] == sha(source / "historical.json")
+        and plan["reference"] == ref["digest"]
+        and plan["eligible"] is False,
+        "wrong diagnostic design",
+    )
+    verify_manifest(ref, full=True)
+    for name, data in plan["builds"].items():
+        require(
+            sha(out / "builds" / name / "source.patch") == data["patch"]
+            and git(REPO, "rev-parse", data["revision"] + "^") == plan["engine"],
+            "CPU diagnostic sources changed",
+        )
+    readings = read(out / "resources.json")
+    requested = [(r["seed"], k) for r in runs for k in r["arms"]]
+    sensors = resource_check(readings, [], expected=requested)
+    original = read(out / "attempt.json")
+    require(
+        original["issue"] is None
+        and original["eligible"] is False
+        and [(r["seed"], r["variant"]) for r in original["launches"]] == requested,
+        "recorded launch order",
+    )
+    observed = {(entry["seed"], entry["variant"]): entry for entry in original["launches"]}
+    results = []
+    for item in runs:
+        seed = item["seed"]
+        src = source / str(seed)
+        episode = src / "episodes.csv.gz"
+        actual = episodes(episode)
+        require(
+            policy(src / "net.mpw") == item["policy"] and actual["games"] == item["games"], "archive drift"
+        )
+        row = dict(
+            seed=seed,
+            sequence=" ".join(item["arms"]),
+            score=actual["score"],
+            decisions=actual["decisions"],
+            policy=item["policy"],
+            games=actual["games"],
+        )
+        for name in ARMS:
+            row[name + "_ms"] = check_arm(out, name, seed, source, plan["builds"][name])
+            require(
+                row[name + "_ms"] == observed[seed, name]["ms"]
+                and observed[seed, name]["games"] == item["games"],
+                "recorded launch changed",
+            )
+        results.append(row | contrasts(row))
+    measures = {}
+    for k in results[0]:
+        if k.endswith("_ms"):
+            values = [r[k] for r in results]
+            measures[k] = summary(values) | dict(
+                positive=sum(v > 0 for v in values), median_interval=median_interval(values)
+            )
+    return dict(
+        kind=plan["kind"],
+        eligible=False,
+        seeds=len(runs),
+        timed=len(requested),
+        plan_sha256=sha(out / "plan.json"),
+        resources=sensors,
+        statistics=measures,
+    ), results
+
+
+def characterize(ref, source, out, *, count=8, timeout=7200):
+    """Run only this preregistered, counterbalanced, CPU-only characterization."""
+    require(timeout > 0, "positive time allowance")
+    out = Path(out).expanduser().resolve()
+    out.mkdir(mode=0o700, parents=True, exist_ok=False)
+    src = Path(source).resolve()
+    schedule = order_for(read(src / "historical.json"), count)
+    frozen = verify_manifest(ref, full=True)
+    engine = source_check()
+    with lock(MACHINE):
+        builds = build_block(out, frozen, engine)
+        seal(
+            out / "plan.json",
+            dict(
+                kind="CPU attribution on unchanged archived Breakout policies",
+                eligible=False,
+                reference=ref["digest"],
+                archive=sha(src / "historical.json"),
+                engine=engine,
+                arms=ARMS,
+                schedule=schedule,
+                builds=builds,
+                timeout=timeout,
+                hypothesis="Removing sparse encoding and ordered projection specialization increases CPU evaluation cost.",
+                risk="Different reduction order or recurrent state could change gameplay.",
+                falsifier="Reject on any probe or episode mismatch. Report weak effects when the paired interval includes zero.",
+            ),
+        )
+    end = time.monotonic() + timeout
+    readings = []
+    launches = []
+    issue = None
+    try:
+        for item in schedule:
+            seed = item["seed"]
+            policy_dir = src / str(seed)
+            for name in item["arms"]:
+                folder = out / str(seed) / name
+                binary = out / "builds" / name / "scorer" / "release"
+                with lock(MACHINE, wait=True) as handle:
+                    wait_for_idle(out, end, readings)
+                    require(
+                        sha(binary) == builds[name]["release"]
+                        and policy(policy_dir / "net.mpw") == item["policy"],
+                        "policy or binary changed",
+                    )
+                    verify_manifest(ref)
+                    folder.mkdir(parents=True, exist_ok=False)
+                    with lock(MEASURING, wait=True):
+                        info = score_once(
+                            frozen, binary, policy_dir, seed, folder, "packed", handle, config=ARMS[name]
+                        )
+                    readings.append(sample(out, 0.35, pressure=False) | dict(step=name, seed=seed))
+                    require(info["games"] == item["games"], "episode drift")
+                    launches.append(dict(seed=seed, variant=name, ms=info["ms"], games=info["games"]))
+                    atomic(out / "progress.json", dict(readings=readings, launches=launches))
+            # Audit independently on the archived export, after all clocks in the block.
+            for name in item["arms"]:
+                probe = out / "builds" / name / "scorer" / "check"
+                with lock(MACHINE, wait=True) as handle:
+                    require(sha(probe) == builds[name]["check"], "probe drift")
+                    independent(
+                        frozen,
+                        policy_dir,
+                        seed,
+                        out / str(seed) / name / "audit",
+                        probe,
+                        pass_fds=(handle.fileno(),),
+                    )
+            print("independently verified archived CPU block", seed, flush=True)
+    except Exception as exc:
+        issue = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        seal(out / "resources.json", readings)
+        seal(out / "attempt.json", dict(eligible=False, issue=issue, launches=launches))
+    data, rows = audit_block(ref, src, out)
+    seal(out / "analysis.json", data)
+    export_table(out / "effects.csv", rows)
+    return data

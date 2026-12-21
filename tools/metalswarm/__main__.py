@@ -95,6 +95,17 @@ def parser():
     pr.add_argument("paired", type=Path)
     pr.add_argument("out", type=Path)
     pr.add_argument("--timeout", type=int, default=1800)
+    at = command(
+        "cpu-attribution",
+        "recheck the existing packed scorer's encoder and projection on archived policies",
+    )
+    at.add_argument("study", type=Path)
+    at.add_argument("out", type=Path)
+    at.add_argument("--count", type=int, default=8)
+    at.add_argument("--timeout", type=int, default=7200)
+    at.add_argument("--audit-only", action="store_true")
+    vm = command("verify-lab", "verify the local archive evidence and frozen CPU reference")
+    vm.add_argument("lab", type=Path, nargs="?", default=Path.home() / "MetalSwarm-lab")
     t = command("drill", "isolate and test invalid data and process interruption")
     t.add_argument("source", type=Path)
     t.add_argument("out", type=Path)
@@ -266,6 +277,23 @@ def dispatch(a):
             profile=not a.scorers_only,
         )
         print(json.dumps(result["summary"], indent=2))
+        return 0
+    if command == "verify-lab":
+        from .receipts import verify_lab
+
+        print(json.dumps(verify_lab(a.lab.expanduser()), indent=2))
+        return 0
+    if command == "cpu-attribution":
+        from .attribution import audit_block, characterize
+
+        study = a.study.expanduser().resolve()
+        args = (read(study / "build/reference.json"), study / "published", a.out.expanduser())
+        if a.audit_only:
+            response, _ = audit_block(*args)
+            require(response == read(a.out.expanduser() / "analysis.json"), "saved analysis drift")
+        else:
+            response = characterize(*args, count=a.count, timeout=a.timeout)
+        print(json.dumps(response, indent=2))
         return 0
     if command == "drill":
         print(json.dumps(drill(a.source, a.out), indent=2))

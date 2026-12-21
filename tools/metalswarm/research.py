@@ -68,15 +68,44 @@ def substantive(data, task, observations):
     if task == "analysis":
         numbers = [float(x) for x in re.findall(r"(?<![a-zA-Z])\d+(?:\.\d+)?", values[0].replace(",", ""))]
         measured = [
-            abs(float(v["median"]))
-            for v in observations.values()
+            (k, abs(float(v["median"])))
+            for k, v in observations.items()
             if isinstance(v, dict) and v.get("median") is not None
         ]
-        require(
-            any(y > 0 and abs(x - y) <= max(0.005 * y, 0.05) for x in numbers for y in measured),
-            "observation must cite a measured median",
-        )
+        cited = [
+            (name, y)
+            for name, y in measured
+            if y > 0 and any(abs(x - y) <= max(0.005 * y, 0.05) for x in numbers)
+        ]
+        require(cited, "observation must cite a measured median")
+        if "saving_ms" in data:
+            claimed = finite(data["saving_ms"], "time estimate")
+            costs = [y for k, y in cited if k.endswith("_ms") and k != "audit_ms"]
+            if costs:
+                require(0 <= claimed <= max(costs), "forecast exceeds the cited interval")
     return data
+
+
+def original_explanation(prompt, task, data):
+    """A benchmark detail may be quoted. Copied examples and assignment text earn no credit."""
+    if task not in ("analysis", "proposal"):
+        return
+
+    def normalize(value):
+        return " ".join(re.findall(r"[a-z0-9_]+", value.lower()))
+
+    source = normalize(prompt)
+    for k in ("hypothesis", "risk", "falsifier"):
+        sentence = normalize(data[k])
+        n = len(sentence.split())
+        require(n < 5 or sentence not in source, f"{k} copies the prompt")
+        # Reject long passages lifted from examples even with a fresh introductory phrase.
+        if n >= 10:
+            parts = sentence.split()
+            require(
+                not any(" ".join(parts[i : i + 10]) in source for i in range(n - 9)),
+                f"{k} repeats ten prompt words",
+            )
 
 
 def check_contribution(j, agent, task, data):
@@ -256,7 +285,7 @@ def completion_prompt(context, task, evidence):
     if task == "analysis":
         request = (
             "Write one concrete new research note for this worker grounded in these actual numbers. "
-            "Use concise sentences. Quote one measured median in the observation. The five fields are observation, hypothesis, falsifier, risk "
+            "Use concise sentences. Quote a median latency for the work you plan to optimize. Never claim savings larger than that latency. The five fields are observation, hypothesis, falsifier, risk "
             "and numeric saving_ms. Do not repeat an example or introduce new measurements."
         )
         prefix = '{"observation":"The '
@@ -358,6 +387,8 @@ def think(j, model, agent, task, request, payload, apply, *, heartbeat=None):
     try:
         with j.tx():
             substantive(response, task, j.get("bottlenecks", {}))
+            prompt = j.one("SELECT prompt FROM inference WHERE id=?", cid)["prompt"]
+            original_explanation(prompt, task, response)
             check_contribution(j, agent, task, response)
             result, detail, shared = apply(response)
             record(j, agent, cid, task, detail, shared=shared)
@@ -374,7 +405,7 @@ def analyze(j, model, agent, *, heartbeat=None):
         "coord": "Identify a conflict or next integration step, justifying it from the evidence.",
     }.get(
         family,
-        "Diagnose a bottleneck quoting a measured median in observation and propose a falsifiable test.",
+        "Cite a median latency in observation. Identify its cause and a falsifying test. Estimate at most the cited cost.",
     )
     request = (
         subject

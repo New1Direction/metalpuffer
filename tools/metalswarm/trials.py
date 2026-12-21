@@ -29,6 +29,7 @@ from .common import (
     canonical,
     digest,
     git,
+    inventory,
     lock,
     read,
     require,
@@ -509,13 +510,8 @@ def rebuild_pairs(j, exp, reference, probe):
     return outputs
 
 
-def regression(j, exp, reference):
-    """Run the unchanged benchmark's shared-trainer control for a touched trainer."""
-    key = "regression:" + exp["revision"]
-    saved = j.get(key)
-    if saved:
-        return saved
-    changed = git(
+def touched_shared_sources(exp):
+    return git(
         REPO,
         "diff",
         "--name-only",
@@ -527,7 +523,48 @@ def regression(j, exp, reference):
         "envs",
         "runtime",
         "Makefile",
+    ).splitlines()
+
+
+def verify_regression(j, exp):
+    revision = exp["revision"]
+    result = j.get("regression:" + revision)
+    changed = touched_shared_sources(exp)
+    require(
+        result and result["passed"] is True and result["shared_changes"] == changed,
+        "shared regression scope drift",
     )
+    if changed:
+        out = j.root / "regression" / revision
+        require(
+            sha(out.with_suffix(".log")) == result["log"]
+            and sha(out / "summary.json") == result["summary"]
+            and inventory(out / "evidence") == result["files"]
+            and bool(result["files"]),
+            "shared regression files changed",
+        )
+        reports = read(out / "summary.json")
+        require(
+            reports == result["results"]
+            and set(reports) == {"A", "B"}
+            and all(
+                r["pass_return"] is True
+                and r["pass_sps"] is True
+                and r["sps"]["after"] >= 0.98 * r["sps"]["before"]
+                and r["logged_return"]["after"] >= r["logged_return"]["before"]
+                for r in reports.values()
+            ),
+            "shared regression failed",
+        )
+    return result
+
+
+def regression(j, exp, reference):
+    """Run the unchanged benchmark's shared-trainer control for a touched trainer."""
+    key = "regression:" + exp["revision"]
+    if j.get(key):
+        return verify_regression(j, exp)
+    changed = touched_shared_sources(exp)
     if not changed:
         result = dict(
             passed=True,
@@ -557,6 +594,13 @@ def regression(j, exp, reference):
                 heartbeat=j.beat,
                 pass_fds=(m.fileno(), h.fileno()),
             )
-        result = dict(passed=True, shared_changes=changed.splitlines(), results=read(out / "summary.json"))
+        result = dict(
+            passed=True,
+            shared_changes=changed,
+            results=read(out / "summary.json"),
+            files=inventory(out / "evidence"),
+            log=sha(log),
+            summary=sha(out / "summary.json"),
+        )
     j.set(key, result)
-    return result
+    return verify_regression(j, exp)

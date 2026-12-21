@@ -272,6 +272,8 @@ def recheck_final(j):
 
     if not j.get("freeze"):
         return False
+    from .common import digest
+    from .trials import verify_regression
     from .workspace import verify_engine
 
     verify_engine(j)
@@ -312,6 +314,20 @@ def recheck_final(j):
         and sha(finalist["patch"]) == freeze["patch"]
         and finalist["owner"] != finalist["reviewer"],
         "changed candidate patch or roles",
+    )
+    shared = verify_regression(j, finalist)
+    require(
+        digest(shared) == freeze["regression"]
+        and (not j.get("final_complete") or j.get("final_complete")["regression"] == shared),
+        "shared gate receipt drift",
+    )
+    model = read(j.get("model"))
+    require(
+        digest(model) == j.get("model_hash") == freeze["model"]
+        and model.get("local") is True
+        and model["concurrency"] == 1
+        and sha(model["runtime"]["binary"]) == model["runtime"]["hash"],
+        "local model evidence drift",
     )
     if not freeze["control_only"]:
         require(

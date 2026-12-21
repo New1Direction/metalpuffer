@@ -42,14 +42,17 @@ def median_interval(values):
     )
 
 
-def resource_check(readings, plan):
+def resource_check(readings, plan, *, expected=None):
     post = [(i, s) for i, s in enumerate(readings) if "step" in s]
     order = []
     for item in plan:
         first = item["first"]
         require(first in ("queue", "packed"), "unknown scorer")
         order.extend([(item["seed"], first), (item["seed"], "queue" if first == "packed" else "packed")])
-    require([(x["seed"], x["step"]) for _, x in post] == order, "score-only order differs")
+    if expected is not None:
+        require(not plan, "specify only one order")
+        order = expected
+    require(order and [(x["seed"], x["step"]) for _, x in post] == order, "score-only order differs")
     last = -1
     warnings = []
     for i, row in post:
