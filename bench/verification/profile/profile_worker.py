@@ -52,9 +52,10 @@ def compile_probe(out, exe):
     new = '#include "policy.h"' in s
     if new:
         h = (src / "policy.h").read_text()
+        projection = "projection(" if "        projection(" in h else "mp_infer_gemm4_neon(n->W_blk"
         for before, seg in [
             ("        float x[4*32]", "BEGIN_P;"),
-            ("        mp_infer_gemm4_neon(n->W_blk", "SEG_P(ENC);"),
+            ("        " + projection, "SEG_P(ENC);"),
             ("        for (int j = 0; j < 4; ++j)", "SEG_P(PROJ);"),
             ("        mp_infer_gemm4_neon(n->W_actor", "SEG_P(REC);"),
             ("\n    }\n}\n", "SEG_P(HEAD);"),
@@ -63,6 +64,7 @@ def compile_probe(out, exe):
         (out / "policy.h").write_text(h)
     fwd = "forward(&net," if new else "eval_policy_forward(net,"
     release = "close_scorer(&net);" if new else "eval_policy_close(net);"
+    finish = "}\n#ifdef CHECK_BITS\n    check_free" if "check_free" in s else "}\n    " + release
     for before, seg in [
         ("const char* conf", "BEGIN_P;"),
         ("char err[1024]", "SEG_P(INIT);"),
@@ -72,7 +74,7 @@ def compile_probe(out, exe):
         ("for (int i = 0; i < LANES; ++i) {\n            actions[i]", "SEG_P(FORWARD);"),
         ("step_slots(actions, obs);", "SEG_P(SAMPLE);"),
         ("const float* terminal = bref_terminals();", "SEG_P(ENV);"),
-        ("}\n    " + release, "SEG_P(FINISH);"),
+        (finish, "SEG_P(FINISH);"),
         ("bref_destroy();\n    return 0;", "SEG_P(RELEASE);"),
     ]:
         s = replace(s, before, seg + "\n    " + before)

@@ -11,7 +11,7 @@ case "${2:-}" in
 esac
 mkdir -p "$out"
 make -C "$xp" ref-objs eval
-cc -std=c11 -O2 -Wall -Wno-unused-function -Wno-unknown-pragmas \
+cc $extra -std=c11 -O2 -Wall -Wno-unused-function -Wno-unknown-pragmas \
   -Dpuf_log=bref_upstream_puf_log -I"$xp/reference/shim" -I"$xp/reference/pufferlib/src" \
   -I"$xp/reference" -I"$xp/build" -ffp-contract=fast -c direct.c -o "$out/direct.o"
 cc $extra -std=c11 -O2 -Wall -Wextra -I"$xp/reference" -I"$xp/eval" -I../../runtime worker.c \

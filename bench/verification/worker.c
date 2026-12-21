@@ -26,6 +26,10 @@ typedef struct {
 void reset_slot(unsigned i, uint32_t rng, float* obs);
 void step_slots(const float* actions, float* obs);
 
+#ifdef CHECK_BITS
+#include "check.h"
+#endif
+
 static int take(Shared* s, uint64_t seed, unsigned slot, unsigned* game, float* obs) {
     *game = atomic_fetch_add_explicit(&s->next, 1u, memory_order_relaxed);
     if (*game >= GAMES) return 0;
@@ -51,12 +55,18 @@ static int work(Shared* s, const char* spec, uint64_t seed) {
     unsigned game[LANES];
     unsigned steps[LANES] = {0};
     unsigned left = 0;
+#ifdef CHECK_BITS
+    check_init(&net);
+#endif
     for (int i=0; i<LANES; ++i) {
         first[i] = 1;
         left += take(s, seed, i, &game[i], obs);
     }
     while (left) {
         forward(&net, obs, first, logits);
+#ifdef CHECK_BITS
+        check_policy(&net, obs, first, logits);
+#endif
         for (int i = 0; i < LANES; ++i) {
             actions[i] = 0;
             if (game[i] >= GAMES) continue;
@@ -86,6 +96,9 @@ static int work(Shared* s, const char* spec, uint64_t seed) {
             if (!take(s, seed, i, &game[i], obs)) --left;
         }
     }
+#ifdef CHECK_BITS
+    check_free(&net);
+#endif
     close_scorer(&net);
     bref_destroy();
     return 0;

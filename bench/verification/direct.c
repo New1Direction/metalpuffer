@@ -64,6 +64,26 @@ void reset_slot(unsigned i, uint32_t rng, float* observations) {
     float* out = observations + (size_t)i * OBS_SIZE;
     out[8] = out[9] = 0;
     write_obs(e, out, 1);
+#ifdef CHECK_BITS
+    // Use independent buffers so that one reset never clears a different
+    // slot's pending terminal flag.
+    Env fresh = {.rng=rng, .num_balls=-1, .num_agents=1};
+    obs_t bits[OBS_SIZE] = {0};
+    float reward = 0, terminal = 0;
+    blockDim.x = BREAKOUT_BLOCK;
+    blockIdx.x = 0;
+    for (int t=0; t<BREAKOUT_BLOCK; ++t) {
+        threadIdx.x = t;
+        gpu_breakout_reset_kernel(&fresh, bits, &reward, &terminal, 1);
+    }
+    if (memcmp(e,&fresh,sizeof(fresh)) || reward || terminal) abort();
+    for (int k=0; k<OBS_SIZE; ++k) {
+        uint16_t b;
+        memcpy(&b,bits+k,sizeof(b));
+        uint32_t x = (uint32_t)b << 16;
+        if (memcmp(out+k,&x,sizeof(x))) abort();
+    }
+#endif
 }
 
 const unsigned* slot_bricks(int lane) {

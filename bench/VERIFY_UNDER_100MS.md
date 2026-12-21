@@ -279,3 +279,12 @@ contains over 100 stack-referencing instructions in this build.
    13.871 ms, 8/10 faster. Launch to score 727.432 → 702.917 ms.
    The diagnostic matched encoder and projection bits for the full
    corpus. The projection loop has no stack accesses in this build.
+
+An additional untimed build with `--check-bits` compared every step
+after trial 11. It checks the encoder, MinGRU projection, recurrent
+state and logits of the optimized network against the stock runtime.
+For every policy, the full upstream launch checks all simulation fields,
+the log, terminal and reward bits, and all 118 observation slots after
+each step. Separate buffers check resets. All 41 files matched,
+including the capped and short episodes. The regular scorer does not
+consult the oracle.
