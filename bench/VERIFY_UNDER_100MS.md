@@ -244,3 +244,17 @@ worker 418 ns. No new model was trained during profiling.
    311.958 → 293.197 ms. Paired saving 25.549 ms, noise
    7.379 ms, 8/10 faster. Launch to score 716.294 → 702.378 ms.
    The separate all-step encoder check also passed the corpus.
+
+10. Project sixteen agents together with the M4 CPU's FP32 SME
+    instructions. Assign one ZA tile per k mod 4 and preserve the
+    runtime reduction and bias order. The 16-row tile needs larger
+    batches. Predict a net saving of 10–25 ms from the ~75 ms
+    projection, after allowing for extra tail work and the streaming
+    mode switch. No activation change.
+
+   Reverted. All 41 files matched. Verification median
+   316.160 → 429.867 ms. Paired saving -115.407 ms, noise
+   15.873 ms, 0/10 faster. Launch to score 723.018 → 827.650 ms.
+   Larger batches with separate streaming calls were slower for all pairs.
+   A second build checked encoder and projection vectors at every step,
+   as well as the gzip bytes, on the corpus. All matched.
