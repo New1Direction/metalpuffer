@@ -172,3 +172,12 @@ must give identical exported policies and episode files.
    4.199 ms, 7/10 faster. Launch to score 807.578 → 786.290 ms.
    This includes the fixed-size controller handling the result buffer.
    The measurement cannot isolate filesystem time alone.
+
+4. Move per-group setup and teardown to worker lifetime, calling the
+   same reset and explicitly clearing episode logs. No schedule change.
+   Expect 6–8 ms from configuration, policy parsing and allocation.
+
+   Kept. All 41 files matched. Verification median
+   410.965 → 399.970 ms. Paired saving 5.320 ms, noise
+   4.814 ms, 7/10 faster. Launch to score 805.533 → 789.828 ms.
+   Narrow pass by the preset rule. One slow candidate took 634.768 ms.

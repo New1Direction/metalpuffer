@@ -22,18 +22,9 @@ typedef struct {
     Row rows[GAMES];
 } Shared;
 
-static int group(Shared* shared, const char* spec, uint64_t seed, unsigned base) {
-    const char* conf = "bench/cross-platform/reference/pufferlib/config/default.ini";
-    const char* env = "bench/cross-platform/reference/pufferlib/config/breakout.ini";
-    if (bref_create(LANES, conf, env)) return 2;
-    char err[1024] = {0};
-    EvalPolicyOptions opt = {32, 1};
-    EvalPolicy* net = eval_policy_open(spec, LANES, &opt, err, sizeof(err));
-    if (!net) {
-        fprintf(stderr, "cannot load policy: %s\n", err);
-        return 2;
-    }
+static int group(Shared* shared, EvalPolicy* net, uint64_t seed, unsigned base) {
     for (int i = 0; i < LANES; ++i) {
+        bref_set_log(i, &(BrefLog){0});
         BrefState s;
         bref_get_state(i, &s);
         s.rng = eval_env_rng(seed, base+i);
@@ -75,18 +66,29 @@ static int group(Shared* shared, const char* spec, uint64_t seed, unsigned base)
             left--;
         }
     }
-    eval_policy_close(net);
-    bref_destroy();
     return left ? 4 : 0;
 }
 
 static int work(Shared* s, const char* spec, uint64_t seed) {
+    const char* conf = "bench/cross-platform/reference/pufferlib/config/default.ini";
+    const char* env = "bench/cross-platform/reference/pufferlib/config/breakout.ini";
+    if (bref_create(LANES, conf, env)) return 2;
+    char err[1024] = {0};
+    EvalPolicyOptions opt = {32, 1};
+    EvalPolicy* net = eval_policy_open(spec, LANES, &opt, err, sizeof(err));
+    if (!net) {
+        fprintf(stderr, "cannot load policy: %s\n", err);
+        return 2;
+    }
     for (;;) {
         unsigned base = atomic_fetch_add_explicit(&s->next, LANES, memory_order_relaxed);
-        if (base >= GAMES) return 0;
-        int rc = group(s, spec, seed, base);
+        if (base >= GAMES) break;
+        int rc = group(s, net, seed, base);
         if (rc) return rc;
     }
+    eval_policy_close(net);
+    bref_destroy();
+    return 0;
 }
 
 int main(int argc, char** argv) {
