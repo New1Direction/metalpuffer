@@ -225,6 +225,10 @@ struct Arena {
             buf[i] = make(bytes[i]);
             eval[i] = extra[i] ? make(extra[i]) : buf[i];
         }
+        // Pose features depend only on the cohort shape. The scheduler
+        // builds them once per arena, so zero padding here and preserve
+        // the populated table when evolution resets the learner state.
+        if (bytes[Poses]) std::memset(buf[Poses].contents,0,bytes[Poses]);
         dev.memory.sample(dev.gpu);
     }
     template<class T> T* get(int id) const { return static_cast<T*>(buf[id].contents); }
@@ -259,7 +263,7 @@ struct Arena {
     void init(const Config& c, const Shape& s) {
         // Initialize every persistent slot on both fresh and reused arenas.
         // This includes biases, optimizer state and unused snapshot padding.
-        for (int b : {State,Master,Momentum,Variance,Worlds,Streams,Hidden,Contexts,Items,Evaluation,Poses})
+        for (int b : {State,Master,Momentum,Variance,Worlds,Streams,Hidden,Contexts,Items,Evaluation})
             if (bytes[b]) std::memset(buf[b].contents,0,bytes[b]);
         // Only unreachable feature columns are skipped in the folded
         // derivative. No other kernel writes to this gradient buffer.
