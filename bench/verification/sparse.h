@@ -9,6 +9,9 @@ typedef struct {
     uint32_t mask[4];
     uint8_t count[4];
     uint8_t index[4][27];
+    uint8_t valid[2];
+    float first[2], second[2];
+    float32x4_t sums[2][8];
 } BrickColumns;
 
 typedef struct {
@@ -32,6 +35,7 @@ static inline void encode(Encoder* a, int lane, const float* input, const float*
     const uint32_t* mask = slot_bricks(lane);
     if (memcmp(cached->mask, mask, sizeof(cached->mask))) {
         memcpy(cached->mask, mask, sizeof(cached->mask));
+        memset(cached->valid,0,sizeof(cached->valid));
         memset(cached->count,0,sizeof(cached->count));
         for (int k=10; k<116; ++k) {
             if (input[k]) {
@@ -43,6 +47,12 @@ static inline void encode(Encoder* a, int lane, const float* input, const float*
 
     float32x4_t partial[4][8];
     for (int r=0; r<4; ++r) {
+        if (r < 2 && cached->valid[r] &&
+            !memcmp(input+r,cached->first+r,sizeof(float)) &&
+            !memcmp(input+r+4,cached->second+r,sizeof(float))) {
+            memcpy(partial[r],cached->sums[r],sizeof(partial[r]));
+            continue;
+        }
         float32x4_t v[8];
         #pragma clang loop unroll(full)
         for (int h=0; h<8; ++h) {
@@ -53,6 +63,12 @@ static inline void encode(Encoder* a, int lane, const float* input, const float*
             const float* col=a->w[cached->index[r][k]];
             #pragma clang loop unroll(full)
             for(int h=0;h<8;h++) v[h]=vaddq_f32(v[h], vld1q_f32(col+4*h));
+        }
+        if (r < 2) {
+            cached->valid[r]=1;
+            cached->first[r]=input[r];
+            cached->second[r]=input[r+4];
+            memcpy(cached->sums[r],v,sizeof(v));
         }
         for(int h=0;h<8;h++) partial[r][h]=v[h];
     }

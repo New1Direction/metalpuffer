@@ -233,3 +233,14 @@ worker 418 ns. No new model was trained during profiling.
    vector against the stock four-lane function on the full study corpus
    and reproduced all 41 files. The first attempt to compile this
    diagnostic had a misquoted shell expansion. Corrected before use.
+
+9. Cache each of the first two dot product chains in a slot. The
+   paddle height and vertical velocity change infrequently. Compare
+   the full brick mask and the two FP32 inputs bitwise before reuse.
+   The ball position chains still run each step. Expect 12–22 ms
+   saved if roughly a third of the sparse adds can be removed.
+
+   Kept. All 41 files matched. Verification median
+   311.958 → 293.197 ms. Paired saving 25.549 ms, noise
+   7.379 ms, 8/10 faster. Launch to score 716.294 → 702.378 ms.
+   The separate all-step encoder check also passed the corpus.
