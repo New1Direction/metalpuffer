@@ -29,6 +29,7 @@ button,select{border:1px solid #364353;border-radius:8px;padding:8px 13px;font:i
 <div class="right"><div class="label">Campaign clock</div><div class="time" id="timer">—</div><small id="timeNote"></small></div></section>
 <div id="banner" hidden></div>
 <div class="grid" id="metrics"></div>
+<div id="progressPanel" hidden class="card wide"><div class="row"><h2 id="progressLabel">Measurement progress</h2><span id="progressValue" class="mono"></span></div><div class="line"><i id="progressLine"></i></div><small id="progressNote"></small></div>
 <div id="benchmarks" class="section"><h2>Benchmark history</h2><span id="source" class="muted"></span></div>
 <div id="archive" class="archive" hidden></div>
 <div class="grid">
@@ -39,9 +40,9 @@ button,select{border:1px solid #364353;border-radius:8px;padding:8px 13px;font:i
 <section class="card third"><h2>Local inference</h2><div id="inference"></div></section>
 </div>
 <div class="section" id="workers"><h2>Research agents</h2><span id="workerInfo" class="muted"></span></div>
-<section class="card wide"><div id="agents"></div></section>
-<div class="section" id="research"><h2>Experiment ledger</h2><div class="row"><span id="totals" class="muted"></span><select id="filter" aria-label="Experiment status"><option value="">All outcomes</option><option>accepted</option><option>review</option><option>rejected</option><option>inconclusive</option><option>failed</option></select></div></div>
-<section class="card wide"><div id="experiments"></div></section>
+<section class="card wide"><div id="pending"></div><div id="agents"></div><div id="contributions"></div></section>
+<div class="section" id="research"><h2>Experiment ledger</h2><div class="row"><span id="totals" class="muted"></span><select id="filter" aria-label="Experiment status"><option value="">All outcomes</option><option>proposed</option><option>approved</option><option>building</option><option>screening</option><option>replicating</option><option>accepted</option><option>review</option><option>rejected</option><option>inconclusive</option><option>failed</option><option>disqualified</option></select></div></div>
+<section class="card wide"><div id="experiments"></div><div id="lineage"></div></section>
 <div class="section" id="checks"><h2>Independent verification</h2><span id="holdout" class="muted"></span></div>
 <div class="grid"><section class="card"><h2>Acceptance checks</h2><div id="accept"></div></section>
 <section class="card"><h2>Evidence and discoveries</h2><div id="knowledge"></div></section>
@@ -98,13 +99,37 @@ function render(){
  set("host",[v.host.chip,v.host.memory].filter(Boolean).join(" · ")||"Local lab");
  set("state",v.state[0].toUpperCase()+v.state.slice(1));$("state").className="pill "+v.state;
  set("phase",v.phase_name.replaceAll("_"," ")+" · "+(live?"Live journal":"Saved snapshot")+" · "+new Date(v.now*1000).toLocaleString());
- const message=[v.stale?"Revision changed. Recorded results are stale.":"",v.reason||"",!live?"This saved view is read-only.":"",v.finished?.reason||""].filter(Boolean).join(" ");
+ const message=[v.timing?"Benchmark lane occupied. Showing the latest completed observations.":"",v.stale?"Revision changed. Recorded results are stale.":"",v.reason||"",!live?"This saved view is read-only.":"",v.finished?.reason||""].filter(Boolean).join(" ");
  $("banner").hidden=!message;set("banner",message);
- $("metrics").innerHTML=[
+ $("metrics").innerHTML=hasArchive?[
+ stat("Published median",num(hist.aggregate.wall_ms,2),"ms","Archived training and evaluation"),
+ stat("CPU replays",num(d.replay?.completed,0),"/ "+hist.rows.length,num(d.replay?.games,0)+" ordered game records"),
+ stat("Published mean",num(hist.aggregate.mean_points,2),"points",hist.aggregate.passed+" / "+hist.rows.length+" policies reached 700"),
+ stat("Campaign agents",v.agents.credited,"/ 32","Pilot required before launch")].join(""):[
  stat(complete?"Final median":"Best reviewed median",num(display,2),display!=null?"ms":"",good?"Verified at 100 pairs":complete?"See final acceptance checks":dev?"Development pairs only":"No eligible result yet"),
  stat("Fresh control",num(ctl,2),ctl!=null?"ms":"",ctl!=null?v.controls.successes+"/"+v.controls.count+" policies reached 700":"Awaiting fresh training"),
  stat("500 ms target",display==null?"—":num(Math.abs(display-500),2),display==null?"":"ms",display==null?"Requires upper 95% bound below 500":display<500?"Below target by median":"Remaining median gap"),
  stat("Credited agents",v.agents.credited,"/ 32",v.agents.credited?"Independent decisions recorded":"No campaign decisions recorded")].join("");
+ const progress=$("progressPanel"),done=v.final_count||0;
+ progress.hidden=!(hasArchive||v.coverage.start||v.pilot||display!=null);
+ let fraction=0;
+ if(hasArchive){
+   fraction=(d.replay?.completed||0)/hist.rows.length;
+   set("progressLabel","Independent CPU replay · historical collection");
+   set("progressValue",num(d.replay?.decisions,0)+" decisions");
+   set("progressNote","No fresh training. The 500 ms target and learning quality remain unverified.");
+ } else if(v.revision){
+   fraction=done/200;set("progressLabel","Frozen comparison");set("progressValue",done+" / 200 verified launches");
+   set("progressNote",complete?"Median upper 95% bound "+unit(v.holdout.bootstrap.upper95_ms,"ms",2)+" · quality "+v.holdout.quality_label+" · under 500 ms and at least 700 in "+num(v.holdout.targets["500"].joint*100,1)+"% of pairs":"Both arms must finish for all 100 pairs.");
+ } else if(ctl!=null&&display!=null&&ctl>500){
+   fraction=Math.max(0,Math.min(1,(ctl-display)/(ctl-500)));
+   set("progressLabel","Development progress toward 500 ms");set("progressValue",unit(ctl-display,"ms",2)+" saved");
+   set("progressNote","Fresh baseline compared with the leading reviewed candidate. Final decision pending.");
+ } else {
+   fraction=v.agents.credited/32;set("progressLabel","Agent readiness");set("progressValue",v.agents.credited+" / 32");
+   set("progressNote","Only attributable decisions qualify. Registration alone earns no credit.");
+ }
+ $("progressLine").style.width=(100*fraction)+"%";
  timer();
  set("source",hasArchive?"Published archive · "+rows.length+" seeds":rows.length?"Latest "+rows.length+" verified launches":"No eligible campaign measurements");
  $("archive").hidden=!hasArchive;if(hasArchive){const a=hist.aggregate;set("archive","Historical comparison only. Median "+unit(a.wall_ms,"ms",2)+" · "+num(a.mean_points,2)+" mean points · "+a.passed+"/"+a.launches+" cleared 700.")}
@@ -114,17 +139,30 @@ function render(){
  const b=v.budgets||{}, a=hist.aggregate||{}, archived=!b.wall_ms&&a.wall_ms;
  const stage=[["Logged learning",b.engine_ms?.median??a.engine_ms],["Trainer exit",b.exit_ms?.median??a.exit_ms],["CPU evaluation",b.eval_ms?.median??a.eval_ms],["End to end",b.wall_ms?.median??a.wall_ms]];
  let peak=stage[3][1];
- $("stages").innerHTML=peak?'<div class="bars">'+stage.map(([k,x])=>'<p>'+k+'<span class="mono">'+unit(x,"ms",2)+'</span></p><div class="line"><i style="width:'+Math.min(100,x/peak*100)+'%"></i></div>').join("")+'</div><small>'+(archived?"Archived":"Fresh control")+' medians. Intervals overlap.</small>':empty("No timing breakdown yet");
+ $("stages").innerHTML=peak?'<div class="bars">'+stage.map(([k,x])=>'<p>'+k+'<span class="mono">'+unit(x,"ms",2)+'</span></p><div class="line"><i style="width:'+Math.min(100,x/peak*100)+'%"></i></div>').join("")+'</div><small>'+(archived?"Archived":esc(v.budget_source||"Fresh control"))+' medians. Intervals overlap.</small>':empty("No timing breakdown yet");
  list("machine",[["CPU",unit(readings.cpu,"%")],["GPU",unit(readings.gpu,"%",0)],["Thermal state",readings.thermal],["Available memory",unit(readings.available_mb,"MiB",0)],["Pressure",readings.pressure||"Unavailable"],["New swapouts",num(readings.swapout_delta,0)],["Disk free",unit(readings.disk_gb,"GiB")],["Energy",unit(readings.energy_j,"J")]]);
+ if(v.profile&&!hasArchive){
+   const stages=[["Startup",v.profile.startup_ms],["Checkpoint",v.profile.checkpoint_ms],["Export",v.profile.export_ms]];
+   $("stages").innerHTML+=expand("Profiling","Startup and serialization",stages.map(([label,value])=>label+"  "+unit(value,"ms",3)).join("\n"));
+ }
  const m=v.inference,probe=d.model;
  list("inference",[["Model",m.name||probe?.name||"Unconfirmed"],["Active requests",num(m.active||0,0)+" / 1"],["Calls",num(m.calls,0)],["Decisions",num(m.decisions||0,0)],["Failed or invalid",num(m.failures||0,0)],["Output tokens",num(m.tokens,0)],["Tokens per second",m.seconds&&m.tokens?num(m.tokens/m.seconds,2):"—"],["Local probe",probe?unit(probe.time_s,"s",2):"—"]]);
- set("workerInfo",v.workers.length+" registered · "+v.agents.credited+" credited");
+ if(d.rehearsal)$("inference").innerHTML+=expand("Diagnostic",d.rehearsal.calls+" local model attempts outside the campaign",JSON.stringify(d.rehearsal,null,2));
+ if(v.model_budget&&m.calls)$("inference").innerHTML+=expand("Budget","Recorded and reserved tokens",num(v.model_budget.used,0)+" / "+num(v.model_budget.limit,0));
+ set("workerInfo",v.workers.length+" registered · "+v.agents.credited+" credited · "+(v.participation?.total||0)+" active during campaign");
+ $("pending").innerHTML=(v.pending||[]).map(x=>expand(x.state,x.agent+" · "+x.kind,x.name+" · attempt "+x.attempts)).join("");
  $("agents").innerHTML=v.workers.length?table(["Agent","Area","State","Responsibility","Current hypothesis","Decisions","Last seen"],v.workers.map(a=>[a.id,a.family+(a.protected?" · explorer":""),a.phase,a.brief,a.hypothesis||"—",a.decisions,time(a.last_seen)])):empty("Workers have not registered");
+ $("contributions").innerHTML=v.workers.filter(x=>x.recent).map(x=>expand(x.id,x.recent.topic+" · "+time(x.recent.at),JSON.stringify(x.recent.detail,null,2))).join("");
+ $("lineage").innerHTML=(v.ablations||[]).map(x=>expand("Ablation",x.group,JSON.stringify(x.measurement,null,2))).join("");
  set("totals",Object.entries(v.counts).map(([k,n])=>n+" "+k).join(" · ")||"No research trials yet");ledger();
  set("holdout",v.final_count+" / 200 final launches verified");
  list("accept",Object.entries(v.gates).map(([k,ok])=>[k,ok?"Passed":"Unverified",ok?"yes":""]));
  let notes=v.memory.map(m=>expand(m.agent,m.topic,JSON.stringify(m.detail,null,2)));
  if(d.replay)notes.push(expand("CPU replay",d.replay.completed+" archived policies checked",JSON.stringify(d.replay,null,2)));
+ if(d.cold_archive){const r=d.cold_archive;notes.push(expand("Archived builds",r.identical_pairs+" matched first and second launch pairs","First median "+unit(r.medians.first_wall_ms,"ms",2)+" · second median "+unit(r.medians.second_wall_ms,"ms",2)+". Both are historical controls."))}
+ if(d.workload)notes.push(expand("Queue",num(d.workload.inactive_percent,2)+"% inactive lane slots",num(d.workload.inactive_slots,0)+" of "+num(d.workload.lane_slots,0)+" slots waited for longer games. This is a count, with no implied speedup."));
+ if(d.builds)notes.push(expand("Builds","Independent binary comparison",JSON.stringify(d.builds,null,2)));
+ if(d.scorer)notes.push(expand("CPU only","Archived evaluation timing",JSON.stringify(d.scorer,null,2)));
  if(d.faults)notes.push(expand("Fault drill","Invalid outcomes and restart checks",JSON.stringify(d.faults,null,2)));
  if(d.challenger)notes.push(expand("Historical",d.challenger.title,JSON.stringify(d.challenger,null,2)));
  $("knowledge").innerHTML=notes.join("")||empty("No shared findings yet");
@@ -135,8 +173,10 @@ function render(){
 async function refresh(){
  if(!live||busy)return;
  try{const res=await fetch("/api/status",{cache:"no-store"});if(!res.ok)throw Error();const next=await res.json();received=Date.now();
- if($("experiments").querySelector("details[open]")||$("events").querySelector("details[open]")||$("knowledge").querySelector("details[open]")){v.coverage=next.coverage;return}
- v=next;render();set("notify","")}
+ const opened=new Set(Array.from(document.querySelectorAll("details[open] summary"),node=>node.textContent));
+ v=next;render();
+ for(const node of document.querySelectorAll("details summary"))if(opened.has(node.textContent))node.parentElement.open=true;
+ set("notify","")}
  catch{set("notify","Live connection lost. Last received records are shown.");set("state","Offline");$("state").className="pill blocked"}
 }
 async function control(which){

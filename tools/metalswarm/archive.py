@@ -2,13 +2,14 @@
 
 This is a data audit, never a fresh training launch or evidence of a speedup.
 """
+
 from __future__ import annotations
 
 import csv
 import gzip
 import io
-from pathlib import Path
 import statistics
+from pathlib import Path
 from zipfile import ZipFile
 
 from .common import PIN, REPO, digest, git, require, seal, sha, strict_loads
@@ -30,61 +31,104 @@ def unpack_one(out, row):
     with ZipFile(io.BytesIO(blob)) as z:
         r = strict_loads(z.read("run.json"))
         j = r["job"]
-        require(r["complete"] is True and r["nonfinite"] is False and r["returncode"] == 0,
-                "study failure")
-        require(j["seed"] == seed and j["eval_seed"] == seed+OFFSET and j["updates"] == 688
-                and j["steps"] == 2818048 and j["workers"] == 10 and j["dynamic"] is True,
-                "study training contract")
-        require(r["environment"] == {"MP_NO_PSO_CACHE":"1", "MP_CPU_SHARE":"0", "MP_ROLLOUT_PATH":"mega"},
-                "unexpected training configuration")
+        require(r["complete"] is True and r["nonfinite"] is False and r["returncode"] == 0, "study failure")
+        require(
+            j["seed"] == seed
+            and j["eval_seed"] == seed + OFFSET
+            and j["updates"] == 688
+            and j["steps"] == 2818048
+            and j["workers"] == 10
+            and j["dynamic"] is True,
+            "study training contract",
+        )
+        require(
+            r["environment"] == {"MP_NO_PSO_CACHE": "1", "MP_CPU_SHARE": "0", "MP_ROLLOUT_PATH": "mega"},
+            "unexpected training configuration",
+        )
         logs = gzip.decompress(z.read("train.jsonl.gz"))
         train = metrics([strict_loads(line) for line in logs.splitlines()])
         evidence = z.read("evidence.zip")
         require(digest(evidence) == r["archive_sha256"], "corrupt archive")
         with ZipFile(io.BytesIO(evidence)) as files:
-            seal(target/"net.mpw", files.read("2818048.mpw"))
-            seal(target/"episodes.csv.gz", files.read("2818048.csv.gz"))
+            seal(target / "net.mpw", files.read("2818048.mpw"))
+            seal(target / "episodes.csv.gz", files.read("2818048.csv.gz"))
             ck = digest(files.read("native.ck"))
-    record, = r["checkpoints"]
-    require(record["seed"] == seed+OFFSET and record["steps"] == 2818048 and
-            ck == record["native_sha256"], "checkpoint")
-    mpw = policy(target/"net.mpw")
+    (record,) = r["checkpoints"]
+    require(
+        record["seed"] == seed + OFFSET and record["steps"] == 2818048 and ck == record["native_sha256"],
+        "checkpoint",
+    )
+    mpw = policy(target / "net.mpw")
     require(mpw == row["mpw_sha256"] == record["sha256"], "archived MPW")
-    require(sha(target/"episodes.csv.gz") == record["episode_sha256"], "archived episodes")
-    stats = episodes(target/"episodes.csv.gz")
+    require(sha(target / "episodes.csv.gz") == record["episode_sha256"], "archived episodes")
+    stats = episodes(target / "episodes.csv.gz")
     reconcile(stats, record)
     a, b, c = r["launch_ns"], r["exit_ns"], record["verified_ns"]
-    require(a < b < c and (b-a)/1e9 == float(row["process_s"]) and
-            (c-a)/1e9 == float(row["startup_to_verified_s"]) and (c-b)/1e9 == float(row["evaluation_s"])
-            and train["engine_ms"] == float(row["native_log_s"])*1000
-            and stats["score"] == float(row["raw_score"]), "raw timing or score differs from table")
-    return dict(seed=seed, **train, **stats, policy=mpw, archive=digest(blob), wall_ms=(c-a)/1e6,
-                exit_ms=(b-a)/1e6, eval_ms=(c-b)/1e6, source=row["archive"])
+    require(
+        a < b < c
+        and (b - a) / 1e9 == float(row["process_s"])
+        and (c - a) / 1e9 == float(row["startup_to_verified_s"])
+        and (c - b) / 1e9 == float(row["evaluation_s"])
+        and train["engine_ms"] == float(row["native_log_s"]) * 1000
+        and stats["score"] == float(row["raw_score"]),
+        "raw timing or score differs from table",
+    )
+    return dict(
+        seed=seed,
+        **train,
+        **stats,
+        policy=mpw,
+        archive=digest(blob),
+        wall_ms=(c - a) / 1e6,
+        exit_ms=(b - a) / 1e6,
+        eval_ms=(c - b) / 1e6,
+        source=row["archive"],
+    )
 
 
 def audit(out):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     data = git(REPO, "show", f"{PIN}:{PREFIX}heldout.csv", binary=True)
-    rows = [r for r in csv.DictReader(io.StringIO(data.decode()))
-            if r["phase"] == "axis_pairs" and r["arm"] == "p3v2"]
+    rows = [
+        r
+        for r in csv.DictReader(io.StringIO(data.decode()))
+        if r["phase"] == "axis_pairs" and r["arm"] == "p3v2"
+    ]
     require(sorted(int(r["seed"]) for r in rows) == list(range(263201, 263231)), "incomplete table")
     results = [unpack_one(out, r) for r in rows]
     demo = out / "42"
     demo.mkdir()
     with ZipFile(io.BytesIO(from_git("tests/readme42.zip"))) as z:
-        for name in ("net.mpw","episodes.csv.gz","result.json","replayed.csv.gz","train.jsonl"):
-            seal(demo/name, z.read("short/"+name))
-    sample = audit_games(demo/"episodes.csv.gz", demo/"replayed.csv.gz")
-    result = strict_loads((demo/"result.json").read_bytes())
+        for name in ("net.mpw", "episodes.csv.gz", "result.json", "replayed.csv.gz", "train.jsonl"):
+            seal(demo / name, z.read("short/" + name))
+    sample = audit_games(demo / "episodes.csv.gz", demo / "replayed.csv.gz")
+    result = strict_loads((demo / "result.json").read_bytes())
     reconcile(sample, result)
-    require(policy(demo/"net.mpw") == result["mpw_sha256"] and result["seed"] == 7000042,
-            "example network or seed differs")
-    stats = {key:statistics.median(r[key] for r in results)
-             for key in ("engine_ms", "exit_ms", "eval_ms", "wall_ms", "decisions")}
-    stats.update(mean_points=statistics.fmean(r["score"] for r in results),
-                 passed=sum(r["score"] >= 700 for r in results),
-                 episodes=sum(r["episodes"] for r in results), launches=len(results))
-    seal(out/"historical.json", dict(kind="archive audit only", revision=STUDY, release=PIN,
-                                    table=digest(data), aggregate=stats, rows=results, example=sample))
+    require(
+        policy(demo / "net.mpw") == result["mpw_sha256"] and result["seed"] == 7000042,
+        "example network or seed differs",
+    )
+    stats = {
+        key: statistics.median(r[key] for r in results)
+        for key in ("engine_ms", "exit_ms", "eval_ms", "wall_ms", "decisions")
+    }
+    stats.update(
+        mean_points=statistics.fmean(r["score"] for r in results),
+        passed=sum(r["score"] >= 700 for r in results),
+        episodes=sum(r["episodes"] for r in results),
+        launches=len(results),
+    )
+    seal(
+        out / "historical.json",
+        dict(
+            kind="archive audit only",
+            revision=STUDY,
+            release=PIN,
+            table=digest(data),
+            aggregate=stats,
+            rows=results,
+            example=sample,
+        ),
+    )
     return stats

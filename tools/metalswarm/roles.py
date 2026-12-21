@@ -51,8 +51,11 @@ GROUPS = {
 
 PROTECTED = frozenset({"cpu-06", "metal-06", "ppo-04", "sample-02"})
 PILOT = ("cpu-01", "startup-03", "coord-01", "review-01")
-ROLES = {f"{family}-{i:02}":(family, brief) for family, group in GROUPS.items()
-         for i,brief in enumerate(group,1)}
+ROLES = {
+    f"{family}-{i:02}": (family, brief)
+    for family, group in GROUPS.items()
+    for i, brief in enumerate(group, 1)
+}
 
 BRIEF = (
     "Own one measurable bottleneck. Read the last three relevant experiments before editing. "

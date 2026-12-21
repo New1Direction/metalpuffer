@@ -1,18 +1,17 @@
 """Time score-only replays and collect native stage samples without editing the evaluator."""
 
 import argparse
-from pathlib import Path
-import subprocess
 import gzip
 import json
+import subprocess
 import sys
 import tempfile
 import time
-import statistics as st
+from pathlib import Path
 
 ROOT = Path.cwd()
 sys.path.insert(0, str(ROOT / "bench/head_to_head"))
-import evaluate
+import evaluate  # noqa: E402  # This program is launched from the frozen source tree.
 
 SLOTS = "parse init load reset obs forward sample env finish report csv release enc proj rec head exp_time exp_n padded active expf tanhf".split()
 clock = time.monotonic_ns
@@ -86,9 +85,7 @@ def replay(exe, d, dest, seed, trace):
     if trace:
         head, *lines = [list(map(int, line.split())) for line in err.decode().splitlines()]
         main, init, fork, fork_end, done, cost = head
-        workers = [
-            dict(zip(["start", "stop", "groups", *SLOTS], vals, strict=True)) for vals in lines
-        ]
+        workers = [dict(zip(["start", "stop", "groups", *SLOTS], vals, strict=True)) for vals in lines]
         assert len(workers) == 10 and sum(r["groups"] for r in workers) == 256
         assert sum(x["active"] for x in workers) == result["decisions"]
         assert (
@@ -120,7 +117,10 @@ def replay(exe, d, dest, seed, trace):
 def partition(c, t):
     # Estimate native costs from the trace and apportion uninstrumented wall time.
     w = t["workers"]
-    n = lambda k: sum(x[k] for x in w)
+
+    def n(k):
+        return sum(x[k] for x in w)
+
     dur = n("duration")
     ticks = t["clock_ns"]
     perstep = n("padded") / 4
@@ -171,10 +171,10 @@ if __name__ == "__main__":
     p.add_argument("seed", type=int)
     p.add_argument("out", type=Path)
     a = p.parse_args()
-    a.out.mkdir(parents=True,exist_ok=False)
+    a.out.mkdir(parents=True, exist_ok=False)
     data = {}
-    for name in ("trace","clean") if a.seed%2 else ("clean","trace"):
-        exe = a.probe if name=="trace" else ROOT/"bench/learning/build/queue"
-        data[name] = replay(exe.resolve(), a.trial, a.out/(name+".csv.gz"), a.seed, name=="trace")
-    data["partition"] = partition(data["clean"],data["trace"])
-    (a.out/"profile.json").write_text(json.dumps(data,allow_nan=False,indent=2)+"\n")
+    for name in ("trace", "clean") if a.seed % 2 else ("clean", "trace"):
+        exe = a.probe if name == "trace" else ROOT / "bench/learning/build/queue"
+        data[name] = replay(exe.resolve(), a.trial, a.out / (name + ".csv.gz"), a.seed, name == "trace")
+    data["partition"] = partition(data["clean"], data["trace"])
+    (a.out / "profile.json").write_text(json.dumps(data, allow_nan=False, indent=2) + "\n")

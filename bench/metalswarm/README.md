@@ -1,0 +1,116 @@
+# MetalSwarm on the base M4
+
+MetalSwarm coordinates local Breakout research outside the native trainer. The [execution report](REPORT.md) distinguishes the evidence already collected from the work that still needs an accessible M4 GPU. The [contract](../../tools/metalswarm/contract.json) specifies the trial, timing endpoints and statistical gates.
+
+## Launch from this worktree
+
+Use a macOS login session with a base M4, Metal access, Python 3.11 or later, Apple command line tools and a local model. The dashboard binds only to loopback. The launcher uses the existing Git object database and performs no downloads, pushes, merges or changes to OS protections. The working tree must contain the committed engine and unmodified reference sources.
+
+```bash
+cd ~/metalpuffer-metalswarm
+./bench/metalswarm/Launch\ MetalSwarm.command
+```
+
+This is equivalent to the following command.
+
+```bash
+python3 -B -m tools.metalswarm start --agents 32 --hours 24
+```
+
+The default lab is `~/MetalSwarm-lab/campaign`. The live address is [127.0.0.1 on port 8765](http://127.0.0.1:8765/) after the service binds. Startup reports supervisor readiness separately from fleet readiness. Look for actual decisions, completed jobs, reviewed experiments and a recorded start time. Neither a process ID nor registration counts as a running campaign.
+
+The default backend tries the local macOS Foundation Models framework and then the installed met4L CPU runtime. Generation must work. A framework availability flag is insufficient. For a locally installed instruction-tuned coding model in GGUF format, set `MODEL` to its existing absolute path and use the direct llama.cpp adapter.
+
+```bash
+./bench/metalswarm/Launch\ MetalSwarm.command --backend gguf --model "$MODEL"
+```
+
+The GGUF adapter expects llama.cpp headers and libraries in `/opt/homebrew`. The met4L adapter expects a local checkout at `~/met4L`, the strip-resident DeepSeek-V2-Lite Q4 weights and expert shard under `/Volumes/Untitled/met4l_streaming`, and a local tokenizer. Override those locations with `--backend met4l --met4l "$CHECKOUT" --model "$WEIGHT_DIR" --tokenizer "$TOKENIZER_JSON" --tokenizer-python "$PYTHON_WITH_TOKENIZERS"`. No model endpoint or remote provider is supported. The met4L adapter streams the original expert file. A slow drive can make this impractical. The measured decoder tests in the report do not establish agent competence.
+
+For another independent study use a new private directory via `--root` and, if necessary, another loopback `--port`. Use the same root on subsequent commands. Resume preserves the existing model and deadline.
+
+## Inspect and control
+
+Run commands from this checkout.
+
+```bash
+python3 -m tools.metalswarm doctor
+python3 -m tools.metalswarm status
+python3 -m tools.metalswarm status --json
+python3 -m tools.metalswarm pause
+python3 -m tools.metalswarm resume
+python3 -m tools.metalswarm report
+python3 -m tools.metalswarm done
+```
+
+To end a campaign permanently, use `python3 -m tools.metalswarm stop`. Pause takes effect at a safe boundary. Stop cannot be undone. Neither action resets the original wall-clock deadline. If this login session or computer is interrupted, use `resume` after it is available again. A detached outer monitor replaces a crashed watchdog. Only the worker it owns can renew a job lease. The supervisor uses a process-scoped sleep assertion when available. It does not install a login item or a boot service.
+
+For the evidence from this execution, use the following commands. This lab is deliberately separate from the live campaign.
+
+```bash
+python3 -m tools.metalswarm status --root ~/MetalSwarm-lab/inspection
+python3 -m tools.metalswarm report --root ~/MetalSwarm-lab/inspection
+```
+
+The saved browser view at `~/MetalSwarm-lab/inspection/dashboard.html` is read-only. The live view also supports pause, resume and terminal stop. It uses the same SQLite journal as the CLI. Snapshot cards and historical charts retain their provenance. Never use the historical chart as evidence of new training.
+
+## Reproduction and audit
+
+The engine checks out `76994db9dfac494f68de962498444a833a1a05c3` and verifies tree `0582f584342bf54aaf8e202389a5173210f25e51`. For manual reproduction only, run the following from a separate clean baseline checkout on an idle Mac while MetalSwarm is stopped. Builds precede timing. Seed 42 is for development only.
+
+```bash
+set -euo pipefail
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/metalswarm.XXXXXXXX")
+bash bench/learning/check_m4.sh "$scratch/baseline"
+python3 bench/learning/run_one.py 42 "$scratch/replay" --preset gpu-short
+```
+
+From the engine checkout, reproduce the historical audit and CPU comparisons with a fresh output path. The study needs the existing research object `1152c7c2b2dc8c345a9c324f2cfcad61ee863277`. The earlier CPU contrasts require local object `4ab252af0f919161a65938949ba0d90431fb90c9`. The score-archive command is optional for historical correctness and requires an idle machine. It uses the first six published rows, fixes arm order before any scoring, and keeps all failures.
+
+```bash
+work=$(mktemp -d "$HOME/MetalSwarm-cpu.XXXXXXXX")
+python3 -m tools.metalswarm audit-cold "$work/old-first-launches"
+python3 -m tools.metalswarm audit-prior "$work/old-cpu-study"
+python3 -m tools.metalswarm cpu-study "$work/study"
+python3 -m tools.metalswarm score-archive "$work/study" "$work/scorers" --count 6 --timeout 900
+python3 -m tools.metalswarm drill "$work/study/published/42" "$work/drill"
+```
+
+For archive integrity alone, run `python3 -m tools.metalswarm audit-archive "$work/archive"`. To reproduce a real development experiment after it exists, set `ID` to its ledger ID and use `python3 -m tools.metalswarm replay --experiment "$ID"`. Replays require a clean checkout of the recorded candidate commit and a known development seed. They have a separate journal and cannot repair failed launches.
+
+To independently audit a final export, set `TRIAL` to its absolute trial directory, `SEED` to its training seed and `AUDIT` to a new absolute output folder. Work in the frozen reference checkout with its original CPU build. Keep the audit outside the primary timer.
+
+```bash
+set -euo pipefail
+mkdir "$AUDIT"
+python3 bench/head_to_head/evaluate.py --policy "mpw:$TRIAL/net.mpw" \
+  --hidden 32 --layers 1 --episodes 1024 --seed "$((7000000 + SEED))" \
+  --crosscheck --out "$AUDIT/reference.csv.gz" > "$AUDIT/reference.json"
+python3 - "$TRIAL/episodes.csv.gz" "$AUDIT/reference.csv.gz" <<'PY'
+import gzip, pathlib, sys
+a, b = [gzip.decompress(pathlib.Path(p).read_bytes()) for p in sys.argv[1:]]
+if a != b or len(a.splitlines()) != 1025:
+    raise SystemExit("Episode audit failed")
+PY
+```
+
+## Research and acceptance
+
+1. The release check, seed-42 replay, 30 new controls, resource readings and separate profiling builds precede research. The four roles investigate one mechanism, implement a scoped change, integrate it and review the evidence. Each pilot includes invalid-data and interruption drills, the four trainer/scorer combinations, new paired controls and an independent clean rebuild.
+2. Only after a passed pilot can the engine register the full roster. The 32 agents have independent responsibilities, memories, model calls and histories. The shared decoder services one short context at a time. It resets context between decisions. The completion budget is 1,200,000 tokens, with at most 512 per decision. Reviewer identities cannot author changes. Duplicate or invalid submissions earn no credit.
+3. The initial allocation is eight CPU, six Metal, five PPO, four sample efficiency, three startup, four review and two integration agents. Four protected explorers retain their roles. Hourly reassessment considers measured stage cost and verified gains. Rejected and inconclusive evidence stays searchable. Compatible parent suggestions, controlled mutation, ranked turns and fresh comparison of reduced variants support integration.
+4. Executable changes use bounded recipe edits, approved loop annotations and model-written scalar Metal expressions. The expression compiler checks the polynomial and source inputs before generating shader code. This is only a source-level check. Each patch still needs numerical, learning and independent replay tests. Ideas beyond the available editing tools are stored for design review. Raw model text cannot execute shell commands, edit the evaluator or read seeds.
+5. All owned builds, inference and timed trials share a machine lock. A second lock serializes builds. Two idle samples must pass CPU, GPU, swap, thermal and memory checks before timing. External processes remain under the owner's control. If they are busy the launch waits. Each fresh trainer has PSO caching disabled. The original parent clock includes the export, exit, 1,024 stochastic CPU games, output and hash. Every export is independently rescored and its ordered rows and deterministic probes are compared. The additional audit has its own clock.
+6. A private, read-only 100-pair order is committed by hash before the fleet clock. Search agents have no file or database tools. The final seed domain is disjoint from all development seeds. Within each ten pairs exactly five controls run first. The planned phases are 0–2 hours for controls, 2–16 for search and 16–20 for integration. Audit cost measured in the pilot can bring the freeze forward. Once the finalist is fixed, the schedule opens, search stops and no selection changes are allowed.
+7. Every candidate must reach 700. Only complete pairs count. Exact identity of policy and game bytes qualifies for playing strength. Otherwise the one-sided lower 95% bound on paired mean score change must be nonnegative, with no drop in observed p10 or success rate. Both median latency and its upper one-sided 95% bound must fall strictly below the target. The final bootstrap uses 20,000 resamples of training seeds. Ten independent rebuilds with first and second launches are reported separately.
+8. A planned slot can be reserved once. The WAL journal retains every interrupted, invalid or missing launch. Raw evidence is kept outside Git. The final report includes the launch ledger, one row per pair, cold launches, experiment histories, review records, patches, hashes, coverage, uncertainty and downtime. A stale engine blocks certification.
+
+## Checks
+
+```bash
+./bench/metalswarm/Launch\ MetalSwarm.command --validate-only
+python3 -B -m unittest discover -s tools/metalswarm/tests -v
+python3 -m tools.metalswarm done
+```
+
+The first command validates arguments and pins without starting the watchdog. The unit tests use disposable directories. They never populate a campaign or a dashboard with simulated work. Only a completed, fully rechecked winning run can print `PASS 32 agents, 24 h, 100 pairs, quality, parity and verified sub-500 ms`. Otherwise `done` exits with an error.

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Generate disposable probes. Run at the root, passing an empty destination path."""
 
+import subprocess
+import sys
 from pathlib import Path
-import sys, subprocess
 
 
 def replace(s, orig, new):
@@ -90,9 +91,7 @@ int main(int argc, char** argv) {
     unsigned long long elapsed=stamp()-k0;
     unsigned long long alloc=stamp();""",
     )
-    s = replace(
-        s, "int started = 0, rc = 0;", "int started = 0, rc = 0; unsigned long long spawn=stamp();"
-    )
+    s = replace(s, "int started = 0, rc = 0;", "int started = 0, rc = 0; unsigned long long spawn=stamp();")
     s = replace(s, "int r = work(", "pm.begin=stamp(); int r = work(")
     s = replace(s, "_exit(r);", "pm.end=stamp();data[i]=pm; _exit(r);")
     s = replace(s, "while (started) {", "unsigned long long forks=stamp(); while (started) {")
@@ -120,9 +119,7 @@ int main(int argc, char** argv) {
         "-I" + str(xp / "eval"),
     ]
     subprocess.run(flags + ["-c", out / "policy.c", "-o", out / "policy.o"], check=True)
-    objs = [
-        xp / "build" / f"{x}.o" for x in ["breakout_ref_fma", "eval_policy", "eval_policy_puffer"]
-    ]
+    objs = [xp / "build" / f"{x}.o" for x in ["breakout_ref_fma", "eval_policy", "eval_policy_puffer"]]
     subprocess.run(
         flags + [out / "probe.c", out / "policy.o", *objs, "-lm", "-o", out / "probe"], check=True
     )

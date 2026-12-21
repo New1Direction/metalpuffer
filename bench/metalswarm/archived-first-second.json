@@ -1,0 +1,31 @@
+{
+  "archives": 10,
+  "binaries": {
+    "bench/head_to_head/build/shard": "9d8994df6928f908d8b78cf2586edaed388ea5ffd14dc2e357574a3c392d0283",
+    "bench/learning/build/queue": "a4d2f6a8494a7ed4fdd7989664127d570883d76d4957aae26a3f609dc0f5e55b",
+    "metalpuffer": "6d337722ca2fff8c836c16b36482e2b8f4d8645054f6ffec1d280833c7953448"
+  },
+  "eligible": false,
+  "first_under_1000": 0,
+  "games": 20480,
+  "identical_pairs": 10,
+  "kind": "previous first and second releases only",
+  "medians": {
+    "build_ms": 10148.701354,
+    "first_engine_ms": 353.4,
+    "first_eval_ms": 717.877375,
+    "first_exit_ms": 585.224521,
+    "first_minus_second_ms": 400.70456250000007,
+    "first_overhead_ms": 234.48354149999994,
+    "first_wall_ms": 1309.5882499999998,
+    "second_engine_ms": 350.95,
+    "second_eval_ms": 505.5344795,
+    "second_exit_ms": 394.670021,
+    "second_overhead_ms": 46.082228999999984,
+    "second_wall_ms": 898.3699375
+  },
+  "minimum_score": 789.505859375,
+  "prior_source_commit": "a89fdcdd2b6f0b521319e1c46631c458a6e9bf55",
+  "second_under_1000": 10,
+  "source": "1152c7c2b2dc8c345a9c324f2cfcad61ee863277"
+}
