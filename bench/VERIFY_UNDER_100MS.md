@@ -147,3 +147,7 @@ must give identical exported policies and episode files.
    frame and cooperative observation functions on live slots. Keep the
    scoring loop and policy intact. Expect 25–50 ms from the 129 ms
    environment cost.
+
+   Kept. All 41 files matched. Verification median
+   499.225 → 461.590 ms. Paired saving 37.682 ms, noise
+   5.609 ms, 10/10 faster. Launch to score 878.275 → 860.674 ms.
