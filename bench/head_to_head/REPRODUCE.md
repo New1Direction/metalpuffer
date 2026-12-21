@@ -63,7 +63,9 @@ The optional [typesetting script](output/pdf/render.py) for the static
 [review PDF](output/pdf/breakout-m4.pdf) uses ReportLab 5.1.3 in an
 isolated Python 3.13 environment. It reads the committed estimates.
 It has no role in training, analysis, SVG charts or verification. Separate guides cover the
-[historical controls](HISTORY.md) and [host arithmetic and offline CUDA builds](PORTABILITY.md). These commands do not train or tune.
+[historical controls](HISTORY.md), [repeatability](REPLICATION.md) and
+[host arithmetic and offline CUDA builds](PORTABILITY.md). The following
+commands do not train or tune.
 
 ```bash
 python3 verify.py

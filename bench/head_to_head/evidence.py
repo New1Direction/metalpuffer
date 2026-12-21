@@ -556,6 +556,7 @@ def main():
         headline.check()
         result["historical_control"] = controls.history()
         result["host_control"] = controls.host_controls()
+        result["post_study"] = controls.post_study()
         result["rescoring"] = check_archive()
     print(json.dumps(result, indent=2))
     if args.output:

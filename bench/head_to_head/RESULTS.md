@@ -263,6 +263,29 @@ reached 700. The 16 valid checkpoints remain in the archive. Its final
 score is missing. No failed job was retried or replaced. The shorter H
 schedule used different confirmation seeds.
 
+## What was reproducible?
+
+A [separate calculation](independent_check.py) reconstructed the 45 survival
+curves and median intervals, the final score intervals and the steady
+rates directly from raw episode rows and clock events. A [clean M4
+rebuild](REPLICATION.md) reproduced all 31 training artifacts and the
+replay outcomes. All three FP32 smoke policies repeated byte for byte.
+All twelve hybrid smoke policies changed despite identical seeds. In
+separate development tests both a fixed CPU share and fixed assignment
+of chunks to workers were needed for identical hybrid weights. We kept
+the adaptive trainer for all measured jobs. The estimates describe the
+observed distribution over 30 launches per configuration.
+
+A [CPU portability check](PORTABILITY.md#complete-final-game-populations)
+used the three final policies for seed 241031 on Linux x86-64 under
+emulation. Native host libraries changed 63 of 3,072 game records,
+including 27 scores. Changing only the environment trig functions in
+a diagnostic recovered all records. This supports using one common CPU
+for scoring and withholding a comparison until both native gates pass.
+The [historical reconstruction](HISTORY.md#rebuilding-and-separating-the-earlier-gpu-evaluation)
+separates episode selection, actions and inference for the prior failed
+evaluator check. All these controls are excluded from the primary estimates.
+
 ## Resources, cost and sustained operation
 
 The [host record](raw/metal/confirm/plan.json) identifies a Mac mini

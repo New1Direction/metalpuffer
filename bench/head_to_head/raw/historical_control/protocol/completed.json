@@ -1,0 +1,60 @@
+{
+  "trial-08-common": {
+    "complete": true,
+    "exit": 0,
+    "games_sha256": "bec695f0a0d83c30df65a2f3f7356a78448b97562ab8fcdf64e74a2ed8f72f39",
+    "log_sha256": "00210a04cb68a2314a169ec7d387a2b1c35e90c0e4bf5e5db85f49e0d9d0e04b"
+  },
+  "trial-08-first": {
+    "complete": true,
+    "exit": 0,
+    "games_sha256": "2176a41f159ec636d1c3289bb53e8165d1f3b81488e4edd1ab44c88511483d96",
+    "log_sha256": "39ab2e4d3a1e2210ca227719ba76787f971d358c33d4ea62ce080b872c363e7c"
+  },
+  "trial-08-held": {
+    "complete": true,
+    "exit": 0,
+    "games_sha256": "8ef71368bc7bb17929b4cb78e7c15594c3eb95334bd6db52fe8caab18e952e91",
+    "log_sha256": "30568657abf9f1ec50bc063c7fd1c6378497341ee7157797eb7ea0fd22fd76bc"
+  },
+  "trial-08-sequential": {
+    "complete": true,
+    "exit": 0,
+    "games_sha256": "62928840a7717601ea27341afdb923c8c17710f3c15b74d552e71c4cb3f2b651",
+    "log_sha256": "fcff615889a8ca9f7b82ba1ea55163b948018520fd095c57e98943592b8acf0c"
+  },
+  "trial-08-stock": {
+    "complete": true,
+    "exit": 0,
+    "log_sha256": "f4e3f430238215b7bdf0a0ddedd55456a4e6fa05ce7b8d03baa48e1793362ade"
+  },
+  "trial-10-common": {
+    "complete": true,
+    "exit": 0,
+    "games_sha256": "1130f69125d2e8ad523fcc4f536d4d77dc1dc243b7a0ae4c4330a1d83a5c642a",
+    "log_sha256": "addd189d17ebbfc74c385c10bc7663203d08280cfe2a034ee467928c4767f672"
+  },
+  "trial-10-first": {
+    "complete": true,
+    "exit": 0,
+    "games_sha256": "e3994600e13baf297c07886ab4a92bea6b0b65cb35c814a63d1a3f05e6805de0",
+    "log_sha256": "c8bf6e9c8f1dc8ce5a7041f06c3dd9f914cf5f474a127b29bf3a210b1868e439"
+  },
+  "trial-10-held": {
+    "complete": true,
+    "exit": 0,
+    "games_sha256": "97c9cefbc63776be0af5ffa8d0a2b91e1805d9476badef9213260609cc7f867d",
+    "log_sha256": "d079bfe0def5b3fae82bd72653df5663288bc120c2753a603a2f01bf202786aa"
+  },
+  "trial-10-sequential": {
+    "complete": true,
+    "exit": 0,
+    "games_sha256": "7c3640023ff50a19997792dcf316ce5d64144548cd52cbaa6ff99e174aabe126",
+    "log_sha256": "6dff5c302023f8bd708c470bd9e5ffda419882ab26b85fa61a48dde42779ebbc"
+  },
+  "trial-10-stock": {
+    "complete": true,
+    "exit": 0,
+    "log_sha256": "1d1febd759bff9d6f1e0cf9fc444a555ef83c9c55940b3448b1e65bf8862c498"
+  }
+}

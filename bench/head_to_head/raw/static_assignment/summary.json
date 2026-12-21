@@ -1,0 +1,744 @@
+{
+  "archive": "9c4dfd8424151265b21a6a65cc997fc21e6fa348e11e583a10fad61121e37507",
+  "by_share": {
+    "0": {
+      "pairs": 12,
+      "same_after_16": 12,
+      "same_after_7": 12
+    },
+    "0.25": {
+      "pairs": 12,
+      "same_after_16": 12,
+      "same_after_7": 12
+    },
+    "auto": {
+      "pairs": 12,
+      "same_after_16": 0,
+      "same_after_7": 0
+    }
+  },
+  "diagnostic_only": true,
+  "incomplete": [],
+  "pairs": {
+    "deep-240001-0": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {},
+        {}
+      ]
+    },
+    "deep-240001-0.25": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        },
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        }
+      ]
+    },
+    "deep-240001-auto": {
+      "16": {
+        "different_values": 14148,
+        "identical": false,
+        "max_absolute": 0.06973024271428585
+      },
+      "7": {
+        "different_values": 13922,
+        "identical": false,
+        "max_absolute": 0.03144162893295288
+      },
+      "reported_shares": [
+        {
+          "lag": "0.454",
+          "sync": "0.285"
+        },
+        {
+          "lag": "0.473",
+          "sync": "0.295"
+        }
+      ]
+    },
+    "deep-240002-0": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {},
+        {}
+      ]
+    },
+    "deep-240002-0.25": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        },
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        }
+      ]
+    },
+    "deep-240002-auto": {
+      "16": {
+        "different_values": 14052,
+        "identical": false,
+        "max_absolute": 0.04072815179824829
+      },
+      "7": {
+        "different_values": 13827,
+        "identical": false,
+        "max_absolute": 0.019318729639053345
+      },
+      "reported_shares": [
+        {
+          "lag": "0.466",
+          "sync": "0.294"
+        },
+        {
+          "lag": "0.476",
+          "sync": "0.294"
+        }
+      ]
+    },
+    "deep-240003-0": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {},
+        {}
+      ]
+    },
+    "deep-240003-0.25": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        },
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        }
+      ]
+    },
+    "deep-240003-auto": {
+      "16": {
+        "different_values": 14052,
+        "identical": false,
+        "max_absolute": 0.01755761750973761
+      },
+      "7": {
+        "different_values": 13794,
+        "identical": false,
+        "max_absolute": 0.01131659746170044
+      },
+      "reported_shares": [
+        {
+          "lag": "0.481",
+          "sync": "0.300"
+        },
+        {
+          "lag": "0.473",
+          "sync": "0.294"
+        }
+      ]
+    },
+    "prior-240001-0": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {},
+        {}
+      ]
+    },
+    "prior-240001-0.25": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        },
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        }
+      ]
+    },
+    "prior-240001-auto": {
+      "16": {
+        "different_values": 7876,
+        "identical": false,
+        "max_absolute": 0.10573722422122955
+      },
+      "7": {
+        "different_values": 7492,
+        "identical": false,
+        "max_absolute": 0.05232689157128334
+      },
+      "reported_shares": [
+        {
+          "lag": "0.597",
+          "sync": "0.271"
+        },
+        {
+          "lag": "0.610",
+          "sync": "0.280"
+        }
+      ]
+    },
+    "prior-240002-0": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {},
+        {}
+      ]
+    },
+    "prior-240002-0.25": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        },
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        }
+      ]
+    },
+    "prior-240002-auto": {
+      "16": {
+        "different_values": 7684,
+        "identical": false,
+        "max_absolute": 0.02639526128768921
+      },
+      "7": {
+        "different_values": 7492,
+        "identical": false,
+        "max_absolute": 0.005535917356610298
+      },
+      "reported_shares": [
+        {
+          "lag": "0.609",
+          "sync": "0.275"
+        },
+        {
+          "lag": "0.613",
+          "sync": "0.293"
+        }
+      ]
+    },
+    "prior-240003-0": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {},
+        {}
+      ]
+    },
+    "prior-240003-0.25": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        },
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        }
+      ]
+    },
+    "prior-240003-auto": {
+      "16": {
+        "different_values": 7812,
+        "identical": false,
+        "max_absolute": 0.031172215938568115
+      },
+      "7": {
+        "different_values": 7489,
+        "identical": false,
+        "max_absolute": 0.005912914872169495
+      },
+      "reported_shares": [
+        {
+          "lag": "0.618",
+          "sync": "0.290"
+        },
+        {
+          "lag": "0.609",
+          "sync": "0.291"
+        }
+      ]
+    },
+    "three-240001-0": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {},
+        {}
+      ]
+    },
+    "three-240001-0.25": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        },
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        }
+      ]
+    },
+    "three-240001-auto": {
+      "16": {
+        "different_values": 10980,
+        "identical": false,
+        "max_absolute": 0.026218444108963013
+      },
+      "7": {
+        "different_values": 10688,
+        "identical": false,
+        "max_absolute": 0.005490809679031372
+      },
+      "reported_shares": [
+        {
+          "lag": "0.594",
+          "sync": "0.286"
+        },
+        {
+          "lag": "0.596",
+          "sync": "0.298"
+        }
+      ]
+    },
+    "three-240002-0": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {},
+        {}
+      ]
+    },
+    "three-240002-0.25": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        },
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        }
+      ]
+    },
+    "three-240002-auto": {
+      "16": {
+        "different_values": 10942,
+        "identical": false,
+        "max_absolute": 0.022233515977859497
+      },
+      "7": {
+        "different_values": 10691,
+        "identical": false,
+        "max_absolute": 0.009879380464553833
+      },
+      "reported_shares": [
+        {
+          "lag": "0.595",
+          "sync": "0.285"
+        },
+        {
+          "lag": "0.590",
+          "sync": "0.280"
+        }
+      ]
+    },
+    "three-240003-0": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {},
+        {}
+      ]
+    },
+    "three-240003-0.25": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        },
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        }
+      ]
+    },
+    "three-240003-auto": {
+      "16": {
+        "different_values": 10852,
+        "identical": false,
+        "max_absolute": 0.03353937715291977
+      },
+      "7": {
+        "different_values": 10596,
+        "identical": false,
+        "max_absolute": 0.00803329050540924
+      },
+      "reported_shares": [
+        {
+          "lag": "0.594",
+          "sync": "0.291"
+        },
+        {
+          "lag": "0.600",
+          "sync": "0.281"
+        }
+      ]
+    },
+    "two_large-240001-0": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {},
+        {}
+      ]
+    },
+    "two_large-240001-0.25": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        },
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        }
+      ]
+    },
+    "two_large-240001-auto": {
+      "16": {
+        "different_values": 7812,
+        "identical": false,
+        "max_absolute": 0.012803472578525543
+      },
+      "7": {
+        "different_values": 7620,
+        "identical": false,
+        "max_absolute": 0.0045937299728393555
+      },
+      "reported_shares": [
+        {
+          "lag": "0.492",
+          "sync": "0.290"
+        },
+        {
+          "lag": "0.492",
+          "sync": "0.289"
+        }
+      ]
+    },
+    "two_large-240002-0": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {},
+        {}
+      ]
+    },
+    "two_large-240002-0.25": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        },
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        }
+      ]
+    },
+    "two_large-240002-auto": {
+      "16": {
+        "different_values": 7747,
+        "identical": false,
+        "max_absolute": 0.020548641681671143
+      },
+      "7": {
+        "different_values": 7460,
+        "identical": false,
+        "max_absolute": 0.010330379009246826
+      },
+      "reported_shares": [
+        {
+          "lag": "0.492",
+          "sync": "0.284"
+        },
+        {
+          "lag": "0.490",
+          "sync": "0.286"
+        }
+      ]
+    },
+    "two_large-240003-0": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {},
+        {}
+      ]
+    },
+    "two_large-240003-0.25": {
+      "16": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "7": {
+        "different_values": 0,
+        "identical": true,
+        "max_absolute": 0
+      },
+      "reported_shares": [
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        },
+        {
+          "lag": "0.250",
+          "sync": "0.250"
+        }
+      ]
+    },
+    "two_large-240003-auto": {
+      "16": {
+        "different_values": 7747,
+        "identical": false,
+        "max_absolute": 0.02958536148071289
+      },
+      "7": {
+        "different_values": 7459,
+        "identical": false,
+        "max_absolute": 0.027824997901916504
+      },
+      "reported_shares": [
+        {
+          "lag": "0.491",
+          "sync": "0.288"
+        },
+        {
+          "lag": "0.494",
+          "sync": "0.290"
+        }
+      ]
+    }
+  }
+}

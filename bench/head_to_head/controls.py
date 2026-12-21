@@ -219,3 +219,105 @@ def host_controls():
         math_control_matches=len(observed),
         cuda_executed=False,
     )
+
+
+def post_study():
+    """All checks are on the archived post-study controls, never training."""
+    import host_population
+    import host_scores
+    import legacy_eval
+    import repeatability
+    import static_chunks
+
+    scores = host_scores.SCORES
+    prefix = host_scores.report(scores)
+    require(prefix == read(scores / "summary.json"), "host scoring probe")
+    expanded = host_population.population(scores)
+    require(expanded == read(scores / "population.json"), "host scoring population")
+    modes = expanded["policies"].values()
+    for arm in modes:
+        require(
+            all(arm[k]["same_first_32_as_unsplit"] for k in ("local", "control"))
+            and arm["mac"]["episodes"] == 1024
+            and arm["control"]["rows_different"] == 0,
+            "host population or trig control",
+        )
+    original = repeatability.restored()
+    require(
+        original == read(RAW / "replication/comparison.json")
+        and original["artifacts"] == original["identical_artifacts"] == 31
+        and original["same_update"]
+        and all(r["all_cases_equal"] for r in original["parity"].values()),
+        "clean build evidence",
+    )
+    plans = read(RAW / "metal/smoke/plan.json")
+    control = read(repeatability.OUT / "plan.json")
+    require(
+        control["artifacts"] == plans["artifacts"] and control["gate"] == plans["gate"],
+        "changed split experiment inputs",
+    )
+    same = static_chunks.cross()
+    require(
+        same["identical"] == same["negative_controls"] == 24,
+        "different disabled controls",
+    )
+    repeats = {}
+    for name, folder in (
+        ("original", repeatability.OUT),
+        ("cyclic", static_chunks.ARCHIVE),
+    ):
+        data = read(folder / "summary.json")
+        require(
+            not data["incomplete"] and len(data["pairs"]) == 36, "split check coverage"
+        )
+        repeats[name] = data["by_share"]
+        for key, row in data["pairs"].items():
+            fraction = key.split("-")[-1]
+            for actual in row["reported_shares"]:
+                if fraction == "0":
+                    require(actual == {}, "unexpected CPU work")
+                else:
+                    require(set(actual) == {"lag", "sync"}, "missing share report")
+                    if fraction == "0.25":
+                        require(
+                            all(x == "0.250" for x in actual.values()),
+                            "fixed fraction differed",
+                        )
+
+    previous = legacy_eval.analyze(legacy_eval.OUT)
+    require(
+        previous == read(legacy_eval.OUT / "summary.json"),
+        "historical protocol controls",
+    )
+    provenance = read(legacy_eval.OUT / "plan.json")["inputs"]
+    require(
+        provenance["same_stock_binary"]
+        and provenance["stock"]["metalpuffer"]
+        == read(legacy_eval.ORIGINAL)["binaries"]["metalpuffer_sha256"],
+        "different historical build",
+    )
+    for v in previous["trials"].values():
+        require(
+            v["stock_reproduced"]
+            and v["traced_stock_match"]
+            and v["matched_first_64"] == 64,
+            "unexpected historical observation",
+        )
+    return dict(
+        diagnostic_only=True,
+        host_prefix_decisions=sum(
+            v["trace"]["decisions"] for v in prefix["linux"].values()
+        ),
+        final_games=sum(v["mac"]["episodes"] for v in modes),
+        different_rows=sum(v["local"]["rows_different"] for v in modes),
+        changed_scores=sum(v["local"]["scores_different"] for v in modes),
+        unchanged_after_trig=sum(
+            v["mac"]["episodes"] - v["control"]["rows_different"] for v in modes
+        ),
+        identical_artifacts=original["identical_artifacts"],
+        repeated_smoke=original["smoke"]["complete"],
+        disabled_checks=same,
+        within_condition=repeats,
+        historical_gpu_rebuilt=provenance["same_stock_binary"],
+        legacy_policies=len(previous["trials"]),
+    )

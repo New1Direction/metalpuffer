@@ -126,13 +126,17 @@ def schedule():
     return tasks
 
 
-def measure(folder, gate):
+def measure(folder, gate, cyclic=False):
     source_check("metal")
     plan = artifacts("metal")
+    from static_chunks import BINARY, snapshot
+
+    smoke = read(gate / "smoke/plan.json")
     require(
-        plan == read(RAW / "metal/smoke/plan.json")["artifacts"],
-        "different training inputs",
+        plan == smoke["artifacts"] and environment_gate("metal", gate) == smoke["gate"],
+        "different inputs from the local smoke block",
     )
+    extra = {"cyclic": snapshot()} if cyclic else {}
     jobs = schedule()
     folder.mkdir(parents=True, exist_ok=False)
     dump(
@@ -142,6 +146,7 @@ def measure(folder, gate):
             artifacts=plan,
             jobs=jobs,
             gate=environment_gate("metal", gate),
+            **extra,
         ),
     )
     archive = folder / "data.zip"
@@ -154,6 +159,8 @@ def measure(folder, gate):
             with tempfile.TemporaryDirectory() as temp:
                 d = Path(temp)
                 args, cwd = cmd(j, d)
+                if cyclic:
+                    args[0] = str(BINARY)
                 params = dict(
                     MP_ROLLOUT_PATH="single",
                     MP_NO_PSO_CACHE="1",
@@ -201,7 +208,7 @@ def measure(folder, gate):
                         )
                 dump(folder / "runs.json", rows)
                 print(key, record["complete"], record.get("failure", ""), flush=True)
-    dump(folder / "summary.json", compare(folder))
+    dump(folder / "summary.json", compare(folder, plan))
 
 
 def differences(a, b):
@@ -219,14 +226,16 @@ def differences(a, b):
     return dict(identical=a == b, different_values=count, max_absolute=maximum)
 
 
-def compare(folder):
+def compare(folder, expected=None):
+    if expected is None:
+        expected = read(RAW / "metal/confirm/plan.json")["artifacts"]
     runs = read(folder / "runs.json")
     plan = read(folder / "plan.json")
     tasks = schedule()
     require(
         plan["diagnostic_only"]
         and plan["jobs"] == tasks
-        and plan["artifacts"] == read(RAW / "metal/confirm/plan.json")["artifacts"]
+        and plan["artifacts"] == expected
         and set(runs) == {j["id"] for j in tasks},
         "different repeatability jobs",
     )
@@ -298,13 +307,19 @@ if __name__ == "__main__":
     ap.add_argument("action", choices=("record", "verify", "restored"))
     ap.add_argument("--out", type=Path)
     ap.add_argument("--gate", type=Path)
+    ap.add_argument(
+        "--cyclic",
+        action="store_true",
+        help="record the separately built static worker diagnostic",
+    )
     args = ap.parse_args()
+    require(not args.cyclic or args.action == "record", "only record accepts --cyclic")
     if args.action == "record":
         require(
             args.out and args.gate,
             "pass --out for new folder and --gate for environment check folder",
         )
-        measure(args.out.resolve(), args.gate.resolve())
+        measure(args.out.resolve(), args.gate.resolve(), args.cyclic)
     elif args.action == "restored":
         report = restored()
         if args.out:
@@ -312,6 +327,9 @@ if __name__ == "__main__":
         print(report["smoke"], report["identical_artifacts"])
     else:
         where = args.out or OUT
-        report = compare(where)
+        expected = (
+            read(args.gate / "smoke/plan.json")["artifacts"] if args.gate else None
+        )
+        report = compare(where, expected)
         require(report == read(where / "summary.json"), "different repeat control")
         print(report["by_share"], report["incomplete"])

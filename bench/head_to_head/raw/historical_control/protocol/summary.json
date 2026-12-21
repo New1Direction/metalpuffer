@@ -1,0 +1,312 @@
+{
+  "eligible": false,
+  "historical_control_only": true,
+  "trials": {
+    "trial-08": {
+      "archived_csv": "5de442e2edd6e492f17f57bfc3397f1340e9f8e99fb01b63ca765eb990b62e3f",
+      "archived_minus_common": {
+        "equal": 4040,
+        "higher": 29,
+        "lower": 27,
+        "max_delta": 21,
+        "mean": -0.0048828125,
+        "min_delta": -28,
+        "points": -20,
+        "same_outcome": 4032
+      },
+      "by_initial_tick": {
+        "0": {
+          "n": 4592,
+          "points": 75626,
+          "score_max": 71,
+          "score_mean": 16.469076655052266,
+          "score_min": 0,
+          "steps_mean": 406.8497386759582,
+          "truncated": 0
+        },
+        "1": {
+          "n": 4246,
+          "points": 67776,
+          "score_max": 134,
+          "score_mean": 15.962317475270844,
+          "score_min": 0,
+          "steps_mean": 401.5226095148375,
+          "truncated": 0
+        },
+        "2": {
+          "n": 3962,
+          "points": 61240,
+          "score_max": 64,
+          "score_mean": 15.456839979808178,
+          "score_min": 0,
+          "steps_mean": 409.02044422009084,
+          "truncated": 0
+        }
+      },
+      "common_minus_held": {
+        "equal": 653,
+        "higher": 1766,
+        "lower": 1677,
+        "max_delta": 50,
+        "mean": 0.189208984375,
+        "min_delta": -51,
+        "points": 775,
+        "same_outcome": 370
+      },
+      "first_12800": {
+        "n": 12800,
+        "points": 204493,
+        "score_max": 134,
+        "score_mean": 15.976015625,
+        "score_min": 0,
+        "steps_mean": 405.613515625,
+        "truncated": 0
+      },
+      "first_64": {
+        "n": 64,
+        "points": 1060,
+        "score_max": 71,
+        "score_mean": 16.5625,
+        "score_min": 0,
+        "steps_mean": 408.734375,
+        "truncated": 0
+      },
+      "first_game": {
+        "archived": {
+          "n": 4096,
+          "points": 67606,
+          "score_max": 71,
+          "score_mean": 16.50537109375,
+          "score_min": 0,
+          "steps_mean": 407.6376953125,
+          "truncated": 0
+        },
+        "common": {
+          "n": 4096,
+          "points": 67626,
+          "score_max": 71,
+          "score_mean": 16.51025390625,
+          "score_min": 0,
+          "steps_mean": 407.61181640625,
+          "truncated": 0
+        },
+        "first": {
+          "n": 4096,
+          "points": 66633,
+          "score_max": 71,
+          "score_mean": 16.267822265625,
+          "score_min": 0,
+          "steps_mean": 405.13134765625,
+          "truncated": 0
+        },
+        "held": {
+          "n": 4096,
+          "points": 66851,
+          "score_max": 66,
+          "score_mean": 16.321044921875,
+          "score_min": 0,
+          "steps_mean": 406.186767578125,
+          "truncated": 0
+        }
+      },
+      "fixed_200": {
+        "n": 12800,
+        "points": 204642,
+        "score_max": 134,
+        "score_mean": 15.98765625,
+        "score_min": 0,
+        "steps_mean": 405.75453125,
+        "truncated": 0
+      },
+      "held_minus_first": {
+        "equal": 240,
+        "higher": 1921,
+        "lower": 1935,
+        "max_delta": 57,
+        "mean": 0.05322265625,
+        "min_delta": -61,
+        "points": 218,
+        "same_outcome": 110
+      },
+      "matched_first_64": 64,
+      "observed": {
+        "n": 13530,
+        "points": 216122,
+        "score_max": 134,
+        "score_mean": 15.973540280857353,
+        "score_min": 0,
+        "steps_mean": 405.4887657058389,
+        "truncated": 0
+      },
+      "residual_gpu_minus_cpu": -0.5293554687499995,
+      "stock": {
+        "score_max": 134.0,
+        "score_mean": 15.976,
+        "score_min": 0.0,
+        "steps_mean": 405.6
+      },
+      "stock_reproduced": true,
+      "successive_deltas": [
+        0.011640625000000071,
+        0.28016601562499943,
+        0.05322265625,
+        0.189208984375,
+        -0.0048828125
+      ],
+      "traced_stock_match": true
+    },
+    "trial-10": {
+      "archived_csv": "7ec490595193a32181af54e4be3c13097952c64261b2024075d4a31976adf9be",
+      "archived_minus_common": {
+        "equal": 3811,
+        "higher": 169,
+        "lower": 116,
+        "max_delta": 98,
+        "mean": 0.30419921875,
+        "min_delta": -135,
+        "points": 1246,
+        "same_outcome": 3804
+      },
+      "by_initial_tick": {
+        "0": {
+          "n": 4232,
+          "points": 320277,
+          "score_max": 320,
+          "score_mean": 75.67982041587902,
+          "score_min": 14,
+          "steps_mean": 947.194706994329,
+          "truncated": 0
+        },
+        "1": {
+          "n": 4243,
+          "points": 322056,
+          "score_max": 337,
+          "score_mean": 75.9028988922932,
+          "score_min": 12,
+          "steps_mean": 949.0862597218949,
+          "truncated": 0
+        },
+        "2": {
+          "n": 4325,
+          "points": 319563,
+          "score_max": 375,
+          "score_mean": 73.88739884393064,
+          "score_min": 12,
+          "steps_mean": 940.215260115607,
+          "truncated": 0
+        }
+      },
+      "common_minus_held": {
+        "equal": 54,
+        "higher": 2004,
+        "lower": 2038,
+        "max_delta": 310,
+        "mean": 0.928955078125,
+        "min_delta": -232,
+        "points": 3805,
+        "same_outcome": 0
+      },
+      "first_12800": {
+        "n": 12800,
+        "points": 962078,
+        "score_max": 375,
+        "score_mean": 75.16234375,
+        "score_min": 12,
+        "steps_mean": 945.486171875,
+        "truncated": 0
+      },
+      "first_64": {
+        "n": 64,
+        "points": 4595,
+        "score_max": 248,
+        "score_mean": 71.796875,
+        "score_min": 17,
+        "steps_mean": 921.921875,
+        "truncated": 0
+      },
+      "first_game": {
+        "archived": {
+          "n": 4096,
+          "points": 315618,
+          "score_max": 395,
+          "score_mean": 77.05517578125,
+          "score_min": 16,
+          "steps_mean": 948.8154296875,
+          "truncated": 0
+        },
+        "common": {
+          "n": 4096,
+          "points": 314372,
+          "score_max": 395,
+          "score_mean": 76.7509765625,
+          "score_min": 16,
+          "steps_mean": 948.048095703125,
+          "truncated": 0
+        },
+        "first": {
+          "n": 4096,
+          "points": 311184,
+          "score_max": 370,
+          "score_mean": 75.97265625,
+          "score_min": 15,
+          "steps_mean": 946.15576171875,
+          "truncated": 0
+        },
+        "held": {
+          "n": 4096,
+          "points": 310567,
+          "score_max": 302,
+          "score_mean": 75.822021484375,
+          "score_min": 13,
+          "steps_mean": 949.06396484375,
+          "truncated": 0
+        }
+      },
+      "fixed_200": {
+        "n": 12800,
+        "points": 961896,
+        "score_max": 375,
+        "score_mean": 75.148125,
+        "score_min": 12,
+        "steps_mean": 945.4634375,
+        "truncated": 0
+      },
+      "held_minus_first": {
+        "equal": 146,
+        "higher": 1970,
+        "lower": 1980,
+        "max_delta": 230,
+        "mean": -0.150634765625,
+        "min_delta": -320,
+        "points": -617,
+        "same_outcome": 95
+      },
+      "matched_first_64": 64,
+      "observed": {
+        "n": 13204,
+        "points": 992393,
+        "score_max": 375,
+        "score_mean": 75.1585125719479,
+        "score_min": 12,
+        "steps_mean": 945.5695243865496,
+        "truncated": 0
+      },
+      "residual_gpu_minus_cpu": -1.8928320312499949,
+      "stock": {
+        "score_max": 375.0,
+        "score_mean": 75.162,
+        "score_min": 12.0,
+        "steps_mean": 945.5
+      },
+      "stock_reproduced": true,
+      "successive_deltas": [
+        -0.014218750000011937,
+        0.8245312500000068,
+        -0.150634765625,
+        0.928955078125,
+        0.30419921875
+      ],
+      "traced_stock_match": true
+    }
+  }
+}

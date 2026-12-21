@@ -14,6 +14,7 @@ The built-in MetalPuffer Breakout is excluded.
 | Which sources and devices? | [Pins and provider check](manifests/sources.json), [M4 build record](manifests/build_v2.json), [track definitions](TRACKS.md) |
 | Are the games the same? | [Source differences and replay findings](ENVIRONMENT_PARITY.md), [generated diffs](SOURCE_DIFFS.md), [manifest](manifests/environment.json), [portable inputs](configs/replay/) |
 | Do the host references agree? | [Linux CPU and build investigation](PORTABILITY.md), [offline controls](raw/host_tests/), [earlier evaluator checks](HISTORY.md) |
+| Can others reproduce the result? | [Clean rebuild and repeated training](REPLICATION.md), [independent calculations](independent_check.py), [legacy GPU evaluator reconstruction](HISTORY.md#rebuilding-and-separating-the-earlier-gpu-evaluation) |
 | How are weights scored? | [CPU evaluator](evaluate.py), [native inference validation](policy_trace.py), [second pass over archived policies](rescore.py) |
 | How comparable is training? | [Matched update diagnostic](raw/metal/diagnostic/update.json), [workloads](configs/arms.json), [CUDA build generator](cuda_build.py) |
 | Which runs count? | [Schedule rules](configs/protocol.json), [native selection](raw/metal/selection.json), [raw records](raw/metal/), [withdrawn attempt](raw/invalidated/v1/) |
