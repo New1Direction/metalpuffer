@@ -180,4 +180,16 @@ In the restored checkout, open `bench/learning/RESULTS.md` for all outcomes
 and `bench/learning/REPRODUCE.md` for the original commands. The standalone
 runner here defaults to `gpu-short`. The historical runner defaults to
 `hybrid`. Use explicit presets when comparing. The checker reconciles all
-four command lines and the published tables with the restored archive.
+four command lines, the pinned engine and evaluator trees, and the
+published tables with the restored archive.
+
+For an integrated M4 check on a clean checkout, run the commands below.
+The optional second argument to the first script adds a byte comparison
+with the archived seed 42 policy and checks all 1,024 episode records.
+Omit that argument on another machine to check the current scorers
+against one another without requiring the same compiler and GPU output.
+
+```bash
+bash bench/learning/check_m4.sh "$scratch/m4" "$scratch/study"
+bash bench/head_to_head/tests/check_repository.sh
+```
