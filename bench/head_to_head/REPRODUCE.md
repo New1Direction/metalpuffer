@@ -8,9 +8,9 @@ here provisions a machine or submits results.
 
 ## 1. Get the exact experiment
 
-The benchmark lives on the local branch `bench/head-to-head`. The study
-preserves the [two engine pins](manifests/sources.json) and their history.
-A checkout of the engine's public main branch alone lacks the new scripts.
+The published study is in `bench/head_to_head` on `main`. The
+[two engine pins](manifests/sources.json) identify the revisions used for
+the measurements. The original MetalPuffer pin predates the study scripts.
 
 For the portable archive, verify the companion checksum on receipt. On macOS
 use `shasum -a 256 -c` in place of `sha256sum -c`.
@@ -35,12 +35,15 @@ host. It contains no private cloud credentials. For the primary M4 run, use
 the same source tree, Python 3.10+ and the macOS command-line tools. The
 [recorded build](manifests/build_v2.json) used Python 3.15.3.
 
-To assemble this package from the local committed branch and a clean
-PufferLib checkout, start at the MetalPuffer repository root. The example
-fetches the exact upstream object, even if upstream has moved since.
+To rebuild the review kit, start in a fresh directory. The packager bundles
+a local branch named `bench/head-to-head`. These commands create it at the
+archived study revision from the history of `main` and fetch the exact
+PufferLib commit. Archive bytes can vary with Git version and creation time.
 
 ```bash
-git switch bench/head-to-head
+git clone --single-branch --branch main https://github.com/New1Direction/metalpuffer.git metalpuffer-study
+cd metalpuffer-study
+git switch -c bench/head-to-head 5deef4c8d9a59b2b1376eeb7f46730a8acc53827
 mkdir -p bench/head_to_head/work
 cd bench/head_to_head
 git init -q work/PufferLib
