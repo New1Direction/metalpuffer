@@ -131,3 +131,19 @@ policy, with identical CSV serialization and gzip settings. The 30 seeds
 runs after the candidate file and its final timing tick. It never
 contributes work to the candidate. No previous policy or episode data
 may enter a production score.
+
+## Search log
+
+The corpus has 41 references from the unmodified single-process
+`breakout_eval`: 265001–265010, six seeds apiece at 1, 8, 40, 100 and
+140 rollouts (265011–265040), and uniform at evaluation seed 7265041.
+It covers 41,984 games, 144,455,707 decisions, 154 to 36,000 decisions
+per game and 39 truncations. Each scored pair uses 10 new seeds starting
+at 8,100,001 + 10 × (trial number − 1). The same seed in the two arms
+must give identical exported policies and episode files.
+
+1. Direct CPU dispatch. The reference emulates a 256-thread block for
+   four environments, only 32 lanes doing work. Invoke the same upstream
+   frame and cooperative observation functions on live slots. Keep the
+   scoring loop and policy intact. Expect 25–50 ms from the 129 ms
+   environment cost.
