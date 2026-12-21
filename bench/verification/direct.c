@@ -49,3 +49,16 @@ void bref_step_all(const float* actions) {
         write_obs(e, R.observations + (size_t)i * OBS_SIZE);
     }
 }
+
+// Refill just one slot. Reset both the RNG and log: subsequent games
+// belong to distinct upstream environment IDs and each plays episode 0.
+void reset_slot(unsigned i, uint32_t rng) {
+    Env* e = R.envs+i;
+    memset(e, 0, sizeof(*e));
+    e->rng = rng;
+    e->num_agents = 1;
+    e->num_balls = -1;
+    gpu_breakout_reset_state(e);
+    R.rewards[i] = R.terminals[i] = 0;
+    write_obs(e, R.observations + (size_t)i * OBS_SIZE);
+}

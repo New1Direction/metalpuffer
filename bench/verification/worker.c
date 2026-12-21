@@ -22,57 +22,22 @@ typedef struct {
     Row rows[GAMES];
 } Shared;
 
-static int group(Shared* shared, EvalPolicy* net, uint64_t seed, unsigned base) {
-    for (int i = 0; i < LANES; ++i) {
-        bref_set_log(i, &(BrefLog){0});
-        BrefState s;
-        bref_get_state(i, &s);
-        s.rng = eval_env_rng(seed, base+i);
-        bref_set_state(i, &s);
-    }
-    bref_reset_all();
-    float obs[LANES*EVAL_OBS], logits[LANES*EVAL_ACTIONS], actions[LANES];
-    uint8_t first[LANES], active[LANES];
-    memset(first, 1, sizeof(first));
-    memset(active, 1, sizeof(active));
-    unsigned left = LANES;
-    for (int t = 0; left && t < EVAL_DEFAULT_MAX_STEPS; ++t) {
-        const uint16_t* bits = bref_obs_bits();
-        for (int j = 0; j < LANES*EVAL_OBS; j++) {
-            uint32_t v = (uint32_t)bits[j] << 16;
-            memcpy(obs+j, &v, sizeof(v));
-        }
-        eval_policy_forward(net, obs, first, logits);
-        for (int i = 0; i < LANES; ++i) {
-            const float* l = logits + EVAL_ACTIONS*i;
-            if (active[i] && !eval_logits_finite(l)) return 3;
-            actions[i] = active[i] ? (float)eval_sample_action(l, eval_unit_draw(seed, base+i, t)) : 0;
-        }
-        bref_step_all(actions);
-        const float* terminal = bref_terminals();
-        for (int i = 0; i < LANES; ++i) {
-            first[i] = terminal[i] > 0.5f;
-            if (!active[i]) continue;
-            BrefLog log;
-            bref_get_log(i, &log);
-            if (log.n > 0) {
-                shared->rows[base+i] = (Row){base+i, (int)log.score, (int)log.episode_length, t+1, 0};
-            } else if (t+1 == EVAL_DEFAULT_MAX_STEPS) {
-                BrefState s;
-                bref_get_state(i, &s);
-                shared->rows[base+i] = (Row){base+i, s.score, s.tick, t+1, 1};
-            } else continue;
-            active[i] = 0;
-            left--;
-        }
-    }
-    return left ? 4 : 0;
+void reset_slot(unsigned i, uint32_t rng);
+
+static int take(Shared* s, uint64_t seed, unsigned slot, unsigned* game) {
+    *game = atomic_fetch_add_explicit(&s->next, 1u, memory_order_relaxed);
+    if (*game >= GAMES) return 0;
+    reset_slot(slot, eval_env_rng(seed, *game));
+    return 1;
 }
 
 static int work(Shared* s, const char* spec, uint64_t seed) {
     const char* conf = "bench/cross-platform/reference/pufferlib/config/default.ini";
     const char* env = "bench/cross-platform/reference/pufferlib/config/breakout.ini";
     if (bref_create(LANES, conf, env)) return 2;
+    BrefConfig cfg;
+    bref_get_config(&cfg);
+    if (cfg.num_bricks != 108 || cfg.frameskip != 3) return 2;
     char err[1024] = {0};
     EvalPolicyOptions opt = {32, 1};
     EvalPolicy* net = eval_policy_open(spec, LANES, &opt, err, sizeof(err));
@@ -80,11 +45,50 @@ static int work(Shared* s, const char* spec, uint64_t seed) {
         fprintf(stderr, "cannot load policy: %s\n", err);
         return 2;
     }
-    for (;;) {
-        unsigned base = atomic_fetch_add_explicit(&s->next, LANES, memory_order_relaxed);
-        if (base >= GAMES) break;
-        int rc = group(s, net, seed, base);
-        if (rc) return rc;
+    float obs[LANES*EVAL_OBS], logits[LANES*EVAL_ACTIONS], actions[LANES];
+    uint8_t first[LANES];
+    unsigned game[LANES];
+    unsigned steps[LANES] = {0};
+    unsigned left = 0;
+    for (int i=0; i<LANES; ++i) {
+        first[i] = 1;
+        left += take(s, seed, i, &game[i]);
+    }
+    while (left) {
+        const uint16_t* bits = bref_obs_bits();
+        for (int j = 0; j < LANES*EVAL_OBS; j++) {
+            uint32_t v = (uint32_t)bits[j] << 16;
+            memcpy(obs+j, &v, sizeof(v));
+        }
+        eval_policy_forward(net, obs, first, logits);
+        for (int i = 0; i < LANES; ++i) {
+            actions[i] = 0;
+            if (game[i] >= GAMES) continue;
+            const float* l = logits + EVAL_ACTIONS*i;
+            if (!eval_logits_finite(l)) return 3;
+            actions[i] = (float)eval_sample_action(l, eval_unit_draw(seed, game[i], steps[i]));
+        }
+        bref_step_all(actions);
+        const float* terminal = bref_terminals();
+        for (int i = 0; i < LANES; ++i) {
+            unsigned lane = game[i];
+            if (lane >= GAMES) continue;
+            first[i] = 0;
+            ++steps[i];
+            if (terminal[i] > 0.5f) {
+                BrefLog log;
+                bref_get_log(i, &log);
+                if (log.n != 1) return 4;
+                s->rows[lane] = (Row){lane, (int)log.score, (int)log.episode_length, steps[i], 0};
+            } else if (steps[i] == EVAL_DEFAULT_MAX_STEPS) {
+                BrefState state;
+                bref_get_state(i, &state);
+                s->rows[lane] = (Row){lane, state.score, state.tick, steps[i], 1};
+            } else continue;
+            steps[i] = 0;
+            first[i] = 1;
+            if (!take(s, seed, i, &game[i])) --left;
+        }
     }
     eval_policy_close(net);
     bref_destroy();

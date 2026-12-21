@@ -181,3 +181,12 @@ must give identical exported policies and episode files.
    410.965 → 399.970 ms. Paired saving 5.320 ms, noise
    4.814 ms, 7/10 faster. Launch to score 805.533 → 789.828 ms.
    Narrow pass by the preset rule. One slow candidate took 634.768 ms.
+
+5. Refill a finished lane immediately with the next independent game.
+   Keep each global ID's keyed action draws and reset recurrent state
+   on its first decision. Eliminating most of the 20% surplus lane work
+   should save 45–60 ms, allowing for worker tails.
+
+   Kept. All 41 files matched. Verification median
+   406.263 → 346.207 ms. Paired saving 56.999 ms, noise
+   10.303 ms, 10/10 faster. Launch to score 798.844 → 744.430 ms.
