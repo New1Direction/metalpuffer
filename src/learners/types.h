@@ -20,6 +20,7 @@ inline constexpr int fitTile(int dim, int requested) {
 }
 
 enum Mode { Train, Evaluate, Environments, Inference };
+enum { ReplaySpan = 4 };
 enum ViewMode { Full, Ego, RGB, EgoRGB };
 enum Encoding { Compact, Relative, Objects };
 enum Opt { AdamW, Muon };
@@ -27,7 +28,7 @@ enum Buffers {
     Arguments, Hyperparameters, State, Worlds, Streams, Hidden,
     Actors, Master, Momentum, Variance, Gradient,
     Activations, Derivatives, Recurrent, Heads, Records, Rewards,
-    Evaluation, Atlas, MatrixTemp, MatrixGram, Residual, Poses, PoseWorlds, PoseAct, PoseIDs, Contexts, Items, BufferCount
+    Evaluation, Atlas, MatrixTemp, MatrixGram, Residual, Poses, PoseWorlds, PoseAct, PoseIDs, Contexts, Items, EvalActions, BufferCount
 };
 
 struct Hyper {

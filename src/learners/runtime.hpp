@@ -77,16 +77,29 @@ struct Device {
                                "#define LP_REC %d\n#define LP_HALF %d\n#define LP_OBS %d\n"
                                "#define LP_ENC %d\n#define LP_ROLL_GROUPS %d\n",
                                s.h,s.d,s.n,s.a,c.envs,c.horizon,int(c.recurrent),int(c.half),
-                               c.obs,c.encoding,c.groups];
+                               c.obs,c.encoding,c.rollGroups()];
             [src appendFormat:@"#define LP_WM %d\n#define LP_WN %d\n#define LP_DN %d\n",
                               c.tileRows,c.tileColumns,c.backColumns];
             [src appendFormat:@"#define LP_CACHE %d\n",int(c.cachePoses())];
+            [src appendFormat:@"#define LP_MEMORY_CAMERA %d\n",int(c.memoryCamera())];
+            [src appendFormat:@"#define LP_PAD %d\n",int(c.paddedColumns())];
+            [src appendFormat:@"#define LP_HEAD_BLOCK %d\n",c.headBlock()];
+            [src appendFormat:@"#define LP_OBS_LANES %d\n",c.observationLanes()];
+            [src appendFormat:@"#define LP_LIVE_D %d\n",c.denseInputs(s.d)];
             [src appendFormat:@"#define LP_FUSE %d\n",int(c.batches == 1)];
             [src appendFormat:@"#define LP_REFRESH %d\n",int(c.refresh)];
             [src appendFormat:@"#define LP_ITEMS %d\n",int(c.items)];
+            [src appendFormat:@"#define LP_TRACE %d\n",int(c.traceEval)];
             [src appendFormat:@"#define LP_HISTORY %d\n",int(c.history)];
             [src appendFormat:@"#define LP_JOIN %d\n",int(c.joinTemporal())];
             [src appendFormat:@"#define LP_TAB %d\n",int(c.projectPoses())];
+            [src appendFormat:@"#define LP_FOLD %d\n#define LP_DUMP %d\n#define LP_SPLIT %d\n",
+                              c.foldedGroups(),int(!c.dump.empty()),int(c.splitReplay())];
+            if (c.task == mg::DynamicObstacles || c.foldedGroups()) {
+                auto g = c.game();
+                [src appendFormat:@"#define LP_FIXED_GAME {%d,%d,%d,%d,%d,%d}\n",
+                                  g.task,g.w,g.h,g.limit,g.actions,g.transparent];
+            }
             for (NSString* f in @[@"layout",@"observe",@"rollout",@"ppo",@"update"]) {
                 auto file = [NSString stringWithFormat:@"shaders/learners/%@.metal",f];
                 if (!appendFile(src,root,file)) fail("Missing Metal training source");
@@ -95,9 +108,9 @@ struct Device {
             if (!lib) fail("Metal compilation failed");
             for (int i = 0; i < StageCount; ++i) {
                 if (i == Temporal && !c.recurrent) continue;
-                if (i == Activation && c.joinTemporal()) continue;
+                if (i == Activation && (c.joinTemporal() || c.foldedGroups() || c.headBlock())) continue;
                 if (i == Orthogonal && !c.hasMuon()) continue;
-                if ((i == Loss || i == Replay) && c.batches*c.epochs == 1) continue;
+                if ((i == Loss || i == Replay) && !c.usesReplay()) continue;
                 if (i == Eval && !c.episodes) continue;
                 if (i == Loss && c.refresh) continue;
                 if (i == Pose && !c.cachePoses()) continue;
@@ -119,7 +132,7 @@ using Buffer = id<MTLBuffer>;
 inline constexpr const char* bufferNames[BufferCount] = {
     "args","hyper","stats","worlds","streams","hidden","actors","weights","m","v",
     "grad","x","delta","gates","heads","records","rewards","scores","atlas","matrix",
-    "gram","residual","poses","geometry","poseact","poseids","context","items"
+    "gram","residual","poses","geometry","poseact","poseids","context","items","eval_actions"
 };
 
 struct Arena {
@@ -155,6 +168,7 @@ struct Arena {
         bytes[Rewards] = (c.game().limit+1)*4;
         bytes[Atlas] = c.obs >= RGB ? mg::AtlasRows*mg::TileBytes : 0;
         bytes[Evaluation] = std::max(n,e)*sizeof(Score);
+        if (c.traceEval) bytes[EvalActions] = e*c.game().limit;
         if (train || !c.resume.empty() || !c.save.empty())
             bytes[Momentum] = bytes[Variance] = params*4;
         if (train) {
@@ -243,6 +257,22 @@ struct Arena {
         for (int j = 0; j < 4; ++j) head[(mg::Forward+j)*s.h+j] = gain[j];
     }
     void init(const Config& c, const Shape& s) {
+        // Initialize every persistent slot on both fresh and reused arenas.
+        // This includes biases, optimizer state and unused snapshot padding.
+        for (int b : {State,Master,Momentum,Variance,Worlds,Streams,Hidden,Contexts,Items,Evaluation,Poses})
+            if (bytes[b]) std::memset(buf[b].contents,0,bytes[b]);
+        // Only unreachable feature columns are skipped in the folded
+        // derivative. No other kernel writes to this gradient buffer.
+        if (c.foldedGroups()) std::memset(buf[Gradient].contents,0,bytes[Gradient]);
+        if (s.rows != c.envs) {
+            // A padded matrix row must be safe to gather even though its
+            // loss is zero. Only the indexed path reads padded IDs.
+            if (bytes[PoseIDs]) std::memset(buf[PoseIDs].contents,0,bytes[PoseIDs]);
+            if (c.mode == Inference)
+                for (int l = 0; l < c.learners; ++l)
+                    std::memset(static_cast<uint8_t*>(buf[Activations].contents)+l*(bytes[Activations]/c.learners),
+                                0,s.rows*s.d*(c.half ? 2 : 4));
+        }
         std::memcpy(buf[Hyperparameters].contents,c.hyper.data(),bytes[Hyperparameters]);
         for (int t = 0; t <= c.game().limit; ++t)
             get<float>(Rewards)[t] = float(mg::successReward(c.game(),t));
@@ -277,7 +307,7 @@ struct Arena {
 struct Accounting {
     double gpu[StageCount]{};
     uint64_t dispatches[StageCount]{};
-    uint64_t commands = 0;
+    uint64_t commands = 0, gradientSamples = 0;
 };
 
 struct Submission {
@@ -365,12 +395,12 @@ struct Scheduler {
         p.mode = Evaluate;
         p.blocks = round16(c.episodes)/16;
         launch(Init,c.episodes,p.learners,64,true);
-        launch(Eval,p.blocks,p.learners,32*c.groups);
+        launch(Eval,p.blocks,p.learners,32*c.rollGroups());
         drain();
         p.blocks = s.rows/16;
         p.mode = c.mode;
     }
-    void update(int valid) {
+    void update(int valid, int progress) {
         p.valid = valid;
         p.ticks = (valid+c.envs-1)/c.envs;
         if (p.mode == Environments) {
@@ -380,15 +410,17 @@ struct Scheduler {
         // Charge lookup table generation to the first training interval.
         if (c.cachePoses() && !account.dispatches[Pose]) launch(Pose,c.poses(),1,64,true);
         if (c.projectPoses()) {
-            launch(Project,c.poses()/16,p.learners,32*c.groups);
+            launch(Project,c.poses()/16,p.learners,32*c.rollGroups());
             launch(Indexed,c.envs,p.learners,64,true);
-        } else launch(Roll,p.blocks,p.learners,32*c.groups);
+        } else launch(Roll,p.blocks,p.learners,32*c.rollGroups());
         if (p.mode == Inference) return;
         if (c.refresh) p.epoch = 0;
         launch(Gae,p.learners,1,128);
         int length = c.horizon/c.batches;
         p.chunks = (p.ticks+length-1)/length;
-        for (p.epoch = 0; p.epoch < c.epochs; ++p.epoch) {
+        int epochs = c.epochsAt(progress);
+        account.gradientSamples += uint64_t(valid)*epochs*p.learners;
+        for (p.epoch = 0; p.epoch < epochs; ++p.epoch) {
             for (p.sequence = 0; p.sequence < p.chunks; ++p.sequence) {
                 p.first = p.sequence*length;
                 p.count = std::min(length,p.ticks-p.first);
@@ -396,18 +428,29 @@ struct Scheduler {
                 // The projection is per learner and per weight version.
                 // Refresh it after *every* optimizer step before rescoring.
                 if (p.sequence || p.epoch) {
-                    if (c.projectPoses()) launch(Project,c.poses()/16,p.learners,c.groups*32);
-                    else launch(Replay,p.blocks,p.learners,c.groups*32);
+                    if (c.projectPoses()) launch(Project,c.poses()/16,p.learners,c.rollGroups()*32);
+                    else {
+                        int ticks = p.count+int(c.refresh);
+                        int parts = c.splitReplay() ? (ticks+ReplaySpan-1)/ReplaySpan : 1;
+                        launch(Replay,p.blocks*parts,p.learners,c.rollGroups()*32);
+                    }
                 }
                 if (p.epoch && c.refresh) launch(Gae,p.learners,1,128);
                 else if (p.epoch || c.batches != 1) launch(Loss,p.learners,1,128);
-                for (p.layer = s.n; p.layer >= 0; --p.layer) {
+                if (int groups = c.foldedGroups()) launch(Weight,groups,p.learners,32);
+                else for (p.layer = s.n; p.layer >= 0; --p.layer) {
                     if (c.recurrent && p.layer > 0 && p.layer < s.n) {
                         if (c.joinTemporal()) launch(Temporal,s.rows/8,p.learners,32);
                         else launch(Temporal,s.rows*s.h,p.learners,128,true);
                     }
+                    if (p.layer == s.n && c.headBlock()) {
+                        launch(Weight,s.h/c.headBlock(),p.learners,32);
+                        continue;
+                    }
                     int k = s.inDim(p.layer), m = s.outDim(p.layer);
-                    launch(Weight,(k/fitTile(k,c.tileColumns))*(m/fitTile(m,c.tileRows)),p.learners,32);
+                    int cols = p.layer == 0 && c.paddedColumns() ?
+                        (k+c.tileColumns-1)/c.tileColumns : k/fitTile(k,c.tileColumns);
+                    launch(Weight,cols*(m/fitTile(m,c.tileRows)),p.learners,32);
                     if (p.layer > 0 && !c.joinTemporal()) launch(Activation,(p.count*s.rows/16)*(s.h/fitTile(s.h,c.backColumns)),p.learners,32);
                 }
                 launch(Adam,p.learners,1,256);
@@ -423,7 +466,7 @@ struct Scheduler {
             @autoreleasepool {
                 for (int i = 0; i < chunk && at < end; ++i) {
                     int valid = std::min(end-at,c.envs*c.horizon);
-                    update(valid);
+                    update(valid,at);
                     at += valid;
                 }
                 commit();

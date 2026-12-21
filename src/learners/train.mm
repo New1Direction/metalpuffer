@@ -113,7 +113,7 @@ static int runIndependent(const Config& c, double begin) {
                @"environment_decisions":@(c.mode == Environments || c.mode == Train ? total.decisions : 0),
                @"evaluation_decisions":@(total.evalDecisions),@"optimizer_updates":@(total.updates-priorUpdates),
                @"lifetime_optimizer_updates":@(total.updates),
-               @"gradient_samples":@(c.mode == Train ? total.decisions*c.epochs : 0),
+               @"gradient_samples":@(a.gradientSamples),
                @"projected_rows":@(a.dispatches[Project]*count*c.poses()),
                @"sps":@(sps),@"per_learner_sps":@(sps/count),
                @"evaluated":@(c.episodes > 0),@"mean_return":@(total.meanReward),

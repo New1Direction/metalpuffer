@@ -42,7 +42,24 @@ inline void dumpBuffers(const Config& c, const Arena& a) {
     for (int i = 1; i < BufferCount; ++i) {
         if (!a.bytes[i]) continue;
         FILE* f = newFile(c.dump+"/"+bufferNames[i]+".bin");
-        writeBytes(f,a.buf[i].contents,a.bytes[i]);
+        if (i == Activations && c.observationLanes() > 1) {
+            // x.bin always exposes ordinary sample-major rows. Reverse
+            // the FP32 observation interleave in one small block at a time.
+            Shape s(c);
+            int lanes = c.observationLanes();
+            std::vector<float> block(lanes*s.d);
+            for (int l = 0; l < c.learners; ++l) {
+                auto data = a.get<float>(Activations)+size_t(l)*s.acts;
+                for (int j = 0; j < s.slots; j += lanes) {
+                    for (int r = 0; r < lanes; ++r)
+                        for (int k = 0; k < s.d; ++k)
+                            block[r*s.d+k] = data[j*s.d+k*lanes+r];
+                    writeBytes(f,block.data(),block.size()*sizeof(float));
+                }
+                int start = s.slots*s.d;
+                writeBytes(f,data+start,(s.acts-start)*sizeof(float));
+            }
+        } else writeBytes(f,a.buf[i].contents,a.bytes[i]);
         closeFile(f);
     }
 }
@@ -59,7 +76,8 @@ inline constexpr Buffers saved[] = {
 };
 
 inline Snapshot header(const Config& c, const Shape& s) {
-    return { "MPIL001",c.task,c.envs,c.width,c.layers,int(c.half)+int(c.recurrent)*2+int(c.history)*4+int(c.items)*8+int(c.refresh)*16,
+    return { "MPIL001",c.task,c.envs,c.width,c.layers,int(c.half)+int(c.recurrent)*2+int(c.history)*4+int(c.items)*8+
+             int(c.refresh)*16+int(!c.epochSchedule.empty())*32,
              c.horizon,c.epochs,c.batches,c.obs,c.encoding,c.steps,s.params,0 };
 }
 
@@ -74,6 +92,8 @@ inline std::string checkpointName(const Config& c, int l) {
 inline uint64_t stateChecksum(const Config& c, const Shape& s, const Arena& a, int l) {
     auto h = header(c,s);
     uint64_t value = digest(&h,sizeof(h));
+    for (const auto& entry : c.epochSchedule)
+        value = digest(entry.data(),entry.size()*sizeof(int),value);
     for (int buf : saved) value = digest(slice(a,buf,l,c.learners),a.bytes[buf]/c.learners,value);
     return value;
 }
@@ -98,6 +118,7 @@ inline void save(const Config& c, const Shape& s, const Arena& a, int active = -
 
 inline int restore(const Config& c, const Shape& s, Arena& a) {
     int prior = 0;
+    uint used = 0;
     for (int i = 0; i < c.learners; ++i) {
         auto name = c.resume+checkpointName(c,i);
         FILE* f = std::fopen(name.c_str(),"rb");
@@ -119,9 +140,19 @@ inline int restore(const Config& c, const Shape& s, Arena& a) {
             st.faults || st.steps > uint(c.steps) || (i && int(st.steps) != prior))
             fail("Inconsistent optimizer or progress in "+name);
         prior = int(st.steps);
+        uint64_t total = 0;
+        for (int j = 0; j < c.envs; ++j) {
+            const auto& stream = a.get<Stream>(Streams)[i*s.rows+j];
+            if (stream.episode > stream.draws || stream.draws >= (1u<<23))
+                fail("Inconsistent lane counters in "+name);
+            used = std::max(used,stream.draws);
+            total += stream.draws;
+        }
+        if (total != st.steps) fail("Inconsistent checkpoint step count in "+name);
         a.refresh(c,s,i);
     }
     if (c.mode == Train && prior >= c.stopAt) fail("No remaining training steps after resume");
+    if (c.mode == Train) validateLaneBudget(c,c.marks,prior,used);
     return prior;
 }
 

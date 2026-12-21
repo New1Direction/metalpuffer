@@ -22,6 +22,10 @@ enum {
     DeltaSize = B*(H+(N-1)*Q+Width),
     HiddenSize = LP_REC ? (N-1)*H : 1
 };
+// Mixed-precision tensors can hold more than INT_MAX half elements
+// within the memory limit. Widen before multiplying by the policy index.
+inline ulong actBase(int l) { return ulong(l)*ActivationSize; }
+inline ulong gradBase(int l) { return ulong(l)*DeltaSize; }
 inline int inDim(int i) { return i == 0 ? D : H; }
 inline int outDim(int i) { return i == N ? Width : (i == 0 ? H : Q); }
 inline int matrixBase(int i) { return i == 0 ? 0 : H*(D+1)+(i-1)*Q*(H+1); }

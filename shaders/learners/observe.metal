@@ -1,7 +1,40 @@
 // Policy preprocessing operates only on the declared camera, compass
 // and mission. Coordinates, occluded tiles, rewards and future states
 // are never provided to the egocentric policy.
+// Store all lanes of a feature together in selected FP32 batches.
+// The first-layer multiplication still visits columns in the same
+// order. Other activations retain their per-sample row-major format.
+enum { Strip = LP_OBS_LANES };
+
+struct ObservationRow {
+    device real* base;
+    device real& operator[](int j) const thread { return base[j*Strip]; }
+    ObservationRow operator+(int j) const thread { return {base+j*Strip}; }
+};
+
+inline int element(int row,int col) {
+    return (row/Strip)*Strip*D+(row%Strip)+col*Strip;
+}
+inline ObservationRow observationRow(device real* buffer,int row) {
+    return {buffer+element(row,0)};
+}
+
+inline void loadObservation(thread Fragment& f,device const real* input,int row,int col) {
+    if (Strip == 1) simdgroup_load(f,input+row*D+col,D);
+    else simdgroup_load(f,input+element(row,col),Strip,ulong2(0),true);
+}
+
 inline float scalarTile(int t) {
+#if LP_ITEMS && LP_HALF
+    // The input is a public MiniGrid symbol, from Unseen through Agent.
+    constexpr float base[11] = {-1.f,0.f,-.75f,.125f,.25f,.625f,.5f,.75f,1.f,-.625f,.875f};
+    int k = mg::kind(t);
+    float value = base[k];
+    if (k == mg::Door) value -= .375f * mg::state(t);
+    if (k >= mg::Floor && k <= mg::Box) value += mg::color(t)/64.f;
+    if (k == mg::Agent) value += mg::state(t)/64.f;
+    return value;
+#else
     switch (mg::kind(t)) {
     case mg::Unseen: return -1.f;
     case mg::Empty: return 0.f;
@@ -15,46 +48,61 @@ inline float scalarTile(int t) {
     case mg::Agent: return .875f + mg::state(t)/64.f;
     default: return .125f + mg::color(t)/64.f;
     }
+#endif
 }
 
-inline void objectFeatures(device real* out, int slot, int f, int r, int t, thread int* best) {
-    int dist = mg::mag(f)+mg::mag(r);
-    if (dist >= best[slot]) return;
-    best[slot] = dist;
-    device real* a = out+48+slot*6;
-    a[0] = real(float(f)/float(dist+1));
-    a[1] = real(float(r)/float(dist+1));
-    a[2] = real((f > 0)-(f < 0));
-    a[3] = real((r > 0)-(r < 0));
-    a[4] = real(1.f/float(dist+1));
-    a[5] = real(scalarTile(t));
+struct ObjectVector {
+    int dist;
+    real2 displacement, direction, description;
+};
+
+template<typename Out>
+inline void objectFeatures(Out out, int slot, ObjectVector v, thread int* best) {
+    if (v.dist >= best[slot]) return;
+    best[slot] = v.dist;
+    auto a = out+48+slot*6;
+    a[0] = v.displacement.x;
+    a[1] = v.displacement.y;
+    a[2] = v.direction.x;
+    a[3] = v.direction.y;
+    a[4] = v.description.x;
+    a[5] = v.description.y;
 }
 
 // Keep the original 96 dimensions unchanged. An optional richer basis
 // also distinguishes doors by color and state. All inputs are visible
 // symbols, including the symbol in the forward cell.
 enum { SlotsByType = LP_ENC == Objects ? 17 : 8 };
-inline void frontFeatures(device real* out, int t) {
+template<typename Out>
+inline void frontFeatures(Out out, int t) {
     out[37+mg::kind(t)] = real(1);
     if (LP_ENC == Objects) {
         out[150+mg::color(t)] = real(1);
         if (mg::kind(t) == mg::Door) out[156+mg::state(t)] = real(1);
     }
 }
-inline void relativeObject(device real* out, thread int* best, int f, int r, int obj, int target, int other) {
+template<typename Out>
+inline void relativeObject(Out out, thread int* best, int f, int r, int obj, int target, int other) {
     int k = mg::kind(obj);
     int slot = k == mg::Goal ? 0 : k == mg::Door ? 1 : k == mg::Key ? 2 :
                k == mg::Ball ? 3 : k == mg::Box ? 4 : 5;
-    objectFeatures(out,slot,f,r,obj,best);
-    if (obj == target) objectFeatures(out,6,f,r,obj,best);
-    if (obj == other) objectFeatures(out,7,f,r,obj,best);
+    // A door can fill three slots. Compute its geometry exactly once,
+    // updating each distance threshold separately in the original order.
+    int dist = mg::mag(f)+mg::mag(r);
+    ObjectVector v = {dist,real2(float2(f,r)/float(dist+1)),
+                      real2((f>0)-(f<0),(r>0)-(r<0)),
+                      real2(real(1.f/float(dist+1)),real(scalarTile(obj)))};
+    objectFeatures(out,slot,v,best);
+    if (obj == target) objectFeatures(out,6,v,best);
+    if (obj == other) objectFeatures(out,7,v,best);
     if (LP_ENC == Objects && k == mg::Door) {
-        objectFeatures(out,8+mg::color(obj),f,r,obj,best);
-        objectFeatures(out,14+mg::state(obj),f,r,obj,best);
+        objectFeatures(out,8+mg::color(obj),v,best);
+        objectFeatures(out,14+mg::state(obj),v,best);
     }
 }
 
-inline void features(mg::Spec s, device const mg::World& g, device real* out,
+template<typename Out>
+inline void features(mg::Spec s, device const mg::World& g, Out out,
                      device const uchar* atlas) {
     const bool partial = LP_OBS == Ego || LP_OBS == EgoRGB;
     const bool pixel = LP_OBS == RGB || LP_OBS == EgoRGB;
@@ -123,6 +171,24 @@ struct ObjectIndex {
     ushort pos[16];
 };
 
+// The four moving balls and the goal are the complete set of objects
+// on Dynamic Obstacles. Preserve row-major ties. Read the actual tile
+// when emitting features, including the occlusion by the agent itself.
+inline void movingIndex(mg::Spec s, device const mg::World& g, threadgroup ObjectIndex& index) {
+    int a = min(g.balls[0],g.balls[1]), b = max(g.balls[0],g.balls[1]);
+    int c = min(g.balls[2],g.balls[3]), d = max(g.balls[2],g.balls[3]);
+    if (min(a,c) < 0) {
+        index.n = -1;
+        return;
+    }
+    index.pos[0] = ushort(min(a,c));
+    index.pos[1] = ushort(min(max(a,c),min(b,d)));
+    index.pos[2] = ushort(max(max(a,c),min(b,d)));
+    index.pos[3] = ushort(max(b,d));
+    index.pos[4] = ushort(mg::idx(s,s.w-2,s.h-2));
+    index.n = 5;
+}
+
 inline void reindex(mg::Spec s, device const mg::World& g, threadgroup ObjectIndex& index) {
     int n = 0;
     for (int j = 0; j < s.w*s.h; ++j) {
@@ -136,7 +202,8 @@ inline void reindex(mg::Spec s, device const mg::World& g, threadgroup ObjectInd
     index.n = n;
 }
 
-inline void indexedFeatures(mg::Spec s, device const mg::World& g, device real* out,
+template<typename Out>
+inline void indexedFeatures(mg::Spec s, device const mg::World& g, Out out,
                             device const uchar* atlas, threadgroup ObjectIndex& index) {
     if (index.n < 0) {
         features(s,g,out,atlas);
@@ -178,7 +245,8 @@ inline void indexedFeatures(mg::Spec s, device const mg::World& g, device real* 
 // only sees the relative encoder output. Each slot describes one type
 // of visible object. Query context from the first and most recent
 // nonempty views and the empirical distribution over all past views.
-inline void recall(device real* x, device Context& context, bool reset, bool commit) {
+template<typename Out>
+inline void recall(Out x, device Context& context, bool reset, bool commit) {
     Context h{};
     if (!reset) h = context;
     int offset = D-32;
@@ -217,7 +285,8 @@ inline void recall(device real* x, device Context& context, bool reset, bool com
 #if LP_ITEMS
 // Infer a held object by comparing visible front tiles before and
 // after the previous primitive. No access to inventory or world state.
-inline void itemBelief(device real* x, device ItemTrace& prior, bool first, bool commit) {
+template<typename Out>
+inline void itemBelief(Out x, device ItemTrace& prior, bool first, bool commit) {
     ItemTrace h{};
     if (!first) h = prior;
     int tag = 0, color = 0;

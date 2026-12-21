@@ -43,7 +43,8 @@ struct Config {
     int tileRows = 32, tileColumns = 32, backColumns = 64;
     int mode = Train, obs = Full, encoding = Relative;
     bool recurrent = false, half = false, random = false;
-    bool history = false, items = false, refresh = false;
+    bool history = false, items = false, refresh = false, traceEval = false;
+    bool pinnedGroups = false;
     bool profile = false, sequential = false, dashboard = false, dry = false;
     bool sweep = false, zeroValue = false, interaction = false;
     std::vector<float> actionBias;
@@ -54,6 +55,19 @@ struct Config {
     Search search;
     std::string save, resume, json, dump, hpFile, seeds;
     std::vector<int> marks;
+    // Each entry gives the rollout's minimum starting decision and
+    // the number of PPO epochs to use from that point forward.
+    std::vector<std::array<int,2>> epochSchedule;
+    int epochsAt(int start) const {
+        auto it = std::upper_bound(epochSchedule.begin(),epochSchedule.end(),start,
+            [](int t, const std::array<int,2>& entry) { return t < entry[0]; });
+        return it == epochSchedule.begin() ? epochs : it[-1][1];
+    }
+    bool usesReplay() const {
+        if (epochs > 1 || batches > 1) return true;
+        for (auto counts : epochSchedule) if (counts[1] > 1) return true;
+        return false;
+    }
     Hyper defaults{1, AdamW, 1, 1, .003f, .01f, .2f, .99f, .95f, .5f,
                    .5f, 0.f, .9f, .999f, 1e-5f, .95f};
     std::vector<Hyper> hyper;
@@ -61,14 +75,69 @@ struct Config {
     mg::Spec game() const { return mg::registry[task].spec; }
     const char* taskName() const { return mg::registry[task].name; }
     bool joinTemporal() const { return fuseTemporal && recurrent && layers == 1 && width <= 32; }
+    // Last potentially nonzero eight-wide block of the 96-channel
+    // relative encoder. These tasks have no mission object arguments.
+    // Their only objects besides walls and the agent are a goal, and
+    // in MultiRoom a door. Preserve the full storage width everywhere.
+    int denseInputs(int d) const {
+        if (encoding != Relative || history || obs != Full) return d;
+        switch (task) {
+        case mg::Empty5: case mg::Empty8: case mg::Empty16:
+        case mg::FourRooms: case mg::SimpleCrossing: return 56;
+        case mg::MultiRoom: return 64;
+        default: return d;
+        }
+    }
+    bool memoryCamera() const {
+        return lookupPoses && mode == Train && task == mg::Memory &&
+               recurrent && layers == 1 && (width == 16 || width == 32) &&
+               encoding == Relative && obs == Ego && history;
+    }
     bool cachePoses() const {
         bool fixed = task == mg::Empty5 || task == mg::Empty8 || task == mg::Empty16;
+        if (memoryCamera()) return true;
         return lookupPoses && !refresh && !items && !history && fixed && mode == Train && encoding != Compact && obs == Full;
     }
-    int poses() const { return round16(4*(game().w-2)*(game().h-2)); }
+    int poses() const {
+        return round16(4*(game().w-2)*(game().h-2)*(memoryCamera() ? 4 : 1));
+    }
     bool projectPoses() const {
         return projections && cachePoses() && !recurrent && width%(groups*8) == 0 &&
                envs*horizon/batches >= poses();
+    }
+    // Occupancy depends on the number of independent policies actually
+    // dispatched together. Neither choice changes the recorded samples.
+    int concurrent() const { return sequential ? 1 : learners; }
+    int foldedGroups() const {
+        if (!projectPoses() || layers != 1 || width != 16 || encoding != Relative ||
+            !half || tileRows != 32 || tileColumns != 32 || backColumns != 64) return 0;
+        return concurrent() < 32 ? 2 : 1;
+    }
+    int rollGroups() const {
+        if (!pinnedGroups && mode == Train && task == mg::DynamicObstacles &&
+            obs == Full && encoding == Relative && !recurrent && layers == 1 &&
+            width == 32 && half && concurrent() >= 256) return 1;
+        return groups;
+    }
+    bool splitReplay() const {
+        if (mode != Train || recurrent || projectPoses() || width > 32 || layers != 1) return false;
+        // A short time tile exposes parallel work on small grids. With
+        // wider inputs, it also reduces pressure on the resident weights.
+        return concurrent() <= 32 || rollGroups() == 1 ||
+               (items && (concurrent() <= 64 || concurrent() >= 256));
+    }
+    int headBlock() const {
+        if (mode != Train || concurrent() < 128 || projectPoses() || recurrent || layers != 1 || width != 32 ||
+            tileRows != 32 || tileColumns != 32 || backColumns != 64) return 0;
+        return 32;
+    }
+    bool paddedColumns() const {
+        return half && items && !history && headBlock() != 0;
+    }
+    int observationLanes() const {
+        if (mode == Train && !half && !recurrent && layers == 1 && width == 32 &&
+            items && !history && obs == Full && concurrent() >= 128) return 16;
+        return 1;
     }
     bool hasMuon() const {
         for (const auto& h : hyper) if (h.optimizer == Muon) return true;
@@ -178,11 +247,31 @@ inline void validateShape(Config& c) {
         fail("--refresh-gae requires one full minibatch and a feedforward network");
 }
 
+// A partial time row always starts at lane zero, including after
+// evaluation. Bound the busiest lane rather than the population mean.
+inline void validateLaneBudget(const Config& c, const std::vector<int>& targets,
+                               int prior = 0, uint used = 0) {
+    uint64_t draws = used;
+    for (int t : targets) {
+        if (t <= prior) continue;
+        draws += (int64_t(t)-prior+c.envs-1)/c.envs;
+        prior = t;
+    }
+    if (draws >= (1u<<23))
+        fail("Too many decisions on one lane after accounting for partial rollouts");
+}
+
 inline void validate(Config& c) {
     if (c.learners < 1 || c.learners > 4096 || c.envs < 1 || c.envs > 256 ||
-        c.episodes > 256 || c.steps < 1 || (c.steps+c.envs-1LL)/c.envs >= (1 << 23))
+        c.episodes > 256 || c.steps < 1 || (int64_t(c.steps)+c.envs-1)/c.envs >= (1 << 23))
         fail("Require 1..4096 learners, 1..256 environments, 0..256 evaluation episodes and 1..8388607 decisions per lane");
     validateShape(c);
+    int lastChange = 0;
+    for (auto counts : c.epochSchedule) {
+        if (counts[0] <= lastChange || counts[0] >= c.steps || counts[1] < 1 || counts[1] > 32)
+            fail("Use increasing epoch schedule steps after 0 and before the budget, with 1..32 epochs");
+        lastChange = counts[0];
+    }
     if (c.obs >= RGB && c.encoding != Compact) fail("RGB modes require the compact encoder");
     if (c.stopAt == 0) c.stopAt = c.steps;
     if (c.stopAt > c.steps) fail("--stop-at exceeds the schedule");
@@ -191,6 +280,8 @@ inline void validate(Config& c) {
     if (c.mode != Train && (c.sequential || c.sweep || show || !c.marks.empty()))
         fail("Control runs, search, dashboard and evaluation points require training mode");
     if (c.mode == Evaluate && !c.episodes) fail("Evaluation requires episodes");
+    if (c.traceEval && (c.mode != Evaluate || c.json.empty()))
+        fail("--trace-eval requires --mode eval and --jsonl");
     if (c.random && c.mode != Evaluate) fail("--random-policy is an evaluation-only control");
     if (c.mode == Environments || c.mode == Inference) c.episodes = 0;
     int prev = 0;
@@ -199,6 +290,9 @@ inline void validate(Config& c) {
         prev = t;
     }
     if (prev != c.stopAt) c.marks.push_back(c.stopAt);
+    if (c.resume.empty()) validateLaneBudget(c,c.marks);
+    if (c.mode != Train && !c.save.empty())
+        fail("Only training can save a resumable checkpoint");
     if (c.sequential && show) fail("A population dashboard requires batched mode");
     if (!c.sweep && c.search.requested()) fail("Search options require --parallel-sweep");
     if (c.sweep) {
@@ -271,11 +365,12 @@ inline void usage() {
         "  --obs full|first-person|rgb|rgb-first-person --encoder relative|compact|objects --history --item-memory --zero-value-head --interaction-init\n"
         "  --interaction-gains FORWARD,PICKUP,DROP,TOGGLE --action-bias B0,B1,...\n"
         "  --horizon T --epochs N --minibatches N | --minibatch-size B\n"
+        "  --epoch-schedule STEP=N[,STEP=N,...] changes epochs at rollout starts\n"
         "  --optimizer adamw|muon --lr L --entropy C --gamma G --gae-lambda V --clip C\n"
         "  --seed N | --seeds N,... | --hyper-file CSV\n"
         "  --eval-episodes N --eval-at S,... --jsonl FILE --save-dir DIR --resume-dir DIR\n"
         "  --mode train|eval|env|inference --sequential --profile --dry-run --no-pose-cache --no-projection\n"
-        "  --no-temporal-fusion --refresh-gae\n"
+        "  --no-temporal-fusion --refresh-gae --trace-eval (eval only, with --jsonl)\n"
         "  --dashboard [--dashboard-hold] [--dashboard-learner N] [--dashboard-snapshot FILE.png]\n"
         "  --parallel-sweep --strategy independent|halving|evolution|pbt\n"
         "  --sweep-widths H,... --sweep-depths L,... --sweep-horizons T,...\n"
@@ -311,11 +406,20 @@ inline Config parse(int argc, char** argv) {
         else if (k == "--layers") c.layers = integer(take());
         else if (k == "--refresh-gae") c.refresh = true;
         else if (k == "--item-memory") c.items = true;
+        else if (k == "--trace-eval") c.traceEval = true;
         else if (k == "--history") c.history = true;
         else if (k == "--fp16") c.half = true;
         else if (k == "--fp32") c.half = false;
         else if (k == "--horizon") c.horizon = integer(take());
         else if (k == "--epochs") c.epochs = integer(take());
+        else if (k == "--epoch-schedule") {
+            if (!c.epochSchedule.empty()) fail("Duplicate epoch schedule");
+            for (const auto& item : split(take())) {
+                auto fields = split(item,'=');
+                if (fields.size() != 2) fail("Use --epoch-schedule STEP=N[,STEP=N,...]");
+                c.epochSchedule.push_back({int(integer(fields[0])),int(integer(fields[1]))});
+            }
+        }
         else if (k == "--minibatches") c.batches = integer(take());
         else if (k == "--minibatch-size") c.batchSize = integer(take());
         else if (k == "--obs") {
@@ -380,7 +484,10 @@ inline Config parse(int argc, char** argv) {
         else if (k == "--sequential") c.sequential = true;
         else if (k == "--queue-depth") c.queue = integer(take());
         else if (k == "--chunk") c.chunk = integer(take());
-        else if (k == "--rollout-groups") c.groups = integer(take());
+        else if (k == "--rollout-groups") {
+            c.groups = integer(take());
+            c.pinnedGroups = true;
+        }
         else if (k == "--tiles") {
             auto parts = split(take(),'x');
             if (parts.size() != 3) fail("Expected gradient rows x columns x activation columns");

@@ -21,6 +21,46 @@ Evaluation decisions have a separate counter. This short run checks the
 training path. Use `--dry-run` to inspect the configuration before allocating
 GPU buffers.
 
+## Schedule PPO epochs and replay evaluations
+
+To spend more updates on early rollouts, add
+`--epochs 3 --epoch-schedule 2048=1` to the quick start. Each learner
+uses three epochs for the first 2,048 decisions and one for the remaining
+2,048. The summary reports 16,384 training decisions and 32,768 gradient
+samples. A change takes effect at the first rollout starting at or beyond
+its threshold. It never splits a rollout. Use increasing thresholds below
+the per-learner budget and 1–32 epochs per entry.
+
+To inspect individual games, use `--trace-eval` with `--mode eval` and
+`--jsonl`. This example prints two games for a uniform random policy.
+
+```sh
+./metalpuffer --env minigrid-empty-5x5 --learners 1 --seed 731 \
+  --mode eval --random-policy --eval-episodes 2 --trace-eval --jsonl -
+```
+
+Each `game` row includes the reset seed, action sequence, reward, final
+pose, inventory and end flags. For a trained policy, replace
+`--random-policy` with `--resume-dir DIR` and match the training
+configuration and seeds. Tracing adds output work, so leave it off
+when timing evaluation.
+
+Run these checks after building the trainer. The last two require the
+[Farama environment and reference build](ENVIRONMENTS.md). Use the
+virtual environment's Python with the upstream checkout on `PYTHONPATH`.
+
+```sh
+python3 bench/learners/tests/guardrails.py
+python3 bench/learners/tests/fixed.py
+python3 bench/learners/tests/epochs.py
+python3 bench/learners/tests/sensor.py
+python3 bench/learners/tests/trace_eval.py
+```
+
+The replay check exercises both random and restored policies across
+16 tasks. It compares the recorded games with Farama and checks the
+evaluation and weight digests against an untraced run.
+
 ## What the checks cover
 
 | Check | Recorded M4 result | Reproduce from the repository root |

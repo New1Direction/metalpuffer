@@ -66,8 +66,6 @@ struct Cohort {
         if (fresh) {
             device.build(c,s);
             arena.allocate(device);
-        } else {
-            for (int b : saved) std::memset(arena.buf[b].contents,0,arena.bytes[b]);
         }
         arena.init(c,s);
         schedule.initialize();
@@ -79,7 +77,7 @@ struct Cohort {
         for (int i = 0; i < chunk && progress < target; ++i) {
             int valid = std::min(target-progress,c.envs*c.horizon);
             auto before = schedule.account.dispatches[Adam];
-            schedule.update(valid);
+            schedule.update(valid,progress);
             optimizerUpdates += (schedule.account.dispatches[Adam]-before)*active;
             progress += valid;
         }
@@ -233,6 +231,7 @@ inline std::vector<int> budgets(const Config& c) {
 inline int runSweep(const Config& c, double begin) {
     using namespace search;
     auto targets = budgets(c);
+    validateLaneBudget(c,targets);
     auto groups = partition(c);
     Log log(c);
     const auto strategy = c.search.strategy;
@@ -314,16 +313,18 @@ inline int runSweep(const Config& c, double begin) {
         }
     }
     size_t peak = 0;
-    uint64_t dispatches = 0;
+    uint64_t dispatches = 0, gradients = 0;
     for (auto& group : groups) {
         peak = std::max(peak,group->device.memory.peakFootprint);
         total.updates += group->optimizerUpdates;
         dispatches += group->schedule.account.dispatches[Adam];
+        gradients += group->schedule.account.gradientSamples;
     }
     log.emit(@{@"type":@"summary",@"strategy":name,@"training_decisions":@(total.decisions),
                @"evaluation_decisions":@(total.evalDecisions),@"train_s":@(total.train),
                @"eval_s":@(total.evaluation),@"wall_s":@(now()-begin),@"sps":@(total.decisions/total.train),
-               @"optimizer_updates":@(total.updates),@"optimizer_dispatches":@(dispatches),@"peak_footprint":@(peak),
+               @"gradient_samples":@(gradients),@"optimizer_updates":@(total.updates),
+               @"optimizer_dispatches":@(dispatches),@"peak_footprint":@(peak),
                @"mean_return":@(total.meanReward),@"success":@(total.success),@"faults":@(total.faults)});
     return 0;
 }

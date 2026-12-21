@@ -8,7 +8,7 @@ inline void lossBody(Args p, Hyper h, int l,
     int start = minibatch(p,h,stats[l]);
     int end = start+p.count*Rows;
     device const Record* r = records+l*Slots;
-    device real* gradient = derivatives+l*DeltaSize+deltaBase(N);
+    device real* gradient = derivatives+gradBase(l)+deltaBase(N);
     float sum = 0;
     for (int j = start+int(tid); j < end; j += 128)
         if (validRow(j,p.valid)) sum += r[j].advantage;
@@ -168,18 +168,35 @@ template<int M, int K>
 inline void weightTile(Args p, int start, int l, int group, uint lane,
                        device const real* x, device const real* dy, device float* grad,
                        device const real* table, device const real* act, device const ushort* ids) {
-    constexpr int U = fitTile(M,LP_WM)/8, V = fitTile(K,LP_WN)/8;
-    int col = group%(K/(V*8))*V*8;
-    int row = group/(K/(V*8))*U*8;
+    // The 176-wide item encoder can use six full matrix tiles. The
+    // final 16 columns are padded in registers, outside the model.
+    constexpr int U = fitTile(M,LP_WM)/8;
+    constexpr int V = (LP_PAD && K == D ? LP_WN : fitTile(K,LP_WN))/8;
+    constexpr int Count = (K+V*8-1)/(V*8);
+    constexpr bool pad = (K%(V*8)) != 0;
+    int col = group%Count*V*8;
+    int row = group/Count*U*8;
     int i = p.layer;
+#if LP_LIVE_D < LP_D
+    if (i == 0 && col >= LP_LIVE_D) {
+        // A structurally zero observation block has zero dW. Still
+        // materialize its gradient and update all the optimizer slots.
+        int head = l*Params+(row+fragRow(lane))*K+col+fragCol(lane);
+        #pragma unroll
+        for (int u = 0; u < U; ++u)
+            for (int v = 0; v < V; ++v)
+                *(device float2*)(grad+head+8*(u*K+v)) = float2(0.f);
+        return;
+    }
+#endif
 #if LP_TAB
     int length = poseCount(p.game);
     device const ushort* key = ids+l*Slots+start;
     device const real* base = (i == 0 ? table : act+(l*N+i-1)*length*H)+col;
 #else
-    x += l*ActivationSize+inputBase(i)+start*K+col;
+    x += actBase(l)+inputBase(i)+start*K+(i ? col : col*Strip);
 #endif
-    dy += l*DeltaSize+deltaBase(i)+start*M+row;
+    dy += gradBase(l)+deltaBase(i)+start*M+row;
     simdgroup_float8x8 acc[U][V], gb[U];
     auto ones = make_filled_simdgroup_matrix<real,8,8>(real(1));
     #pragma unroll
@@ -203,7 +220,13 @@ inline void weightTile(Args p, int start, int l, int group, uint lane,
         }
 #else
         #pragma unroll
-        for (int v = 0; v < V; ++v) simdgroup_load(a[v],x+t*K+v*8,K);
+        for (int v = 0; v < V; ++v) {
+            if (!pad || col+v*8 < K) {
+                if (i == 0) loadObservation(a[v],x,t,v*8);
+                else simdgroup_load(a[v],x+t*K+v*8,K);
+            }
+            else a[v] = make_filled_simdgroup_matrix<real,8,8>(real(0));
+        }
 #endif
         #pragma unroll
         for (int u = 0; u < U; ++u) {
@@ -221,17 +244,200 @@ inline void weightTile(Args p, int start, int l, int group, uint lane,
         int off = l*Params+matrixBase(i)+r*K+c;
         #pragma unroll
         for (int v = 0; v < V; ++v)
-            *(device float2*)(grad+off+v*8) = pairOf(acc[u][v])/float(p.samples);
+            if (!pad || col+v*8 < K)
+                *(device float2*)(grad+off+v*8) = pairOf(acc[u][v])/float(p.samples);
         if (c == 0) grad[l*Params+biasBase(i)+r] = gb[u].thread_elements()[0]/float(p.samples);
     }
+}
+
+#if LP_FOLD
+// The first 40 channels include direction, coordinates, the local patch
+// and front empty/wall. The only other possible inputs are front goal
+// (45) and the relative goal vector (48..53). Keep the parameter stride.
+// Include one always-zero padding column in each representation.
+inline int tailColumn(int i) {
+    return i < 6 ? 48+i : 39+i;
+}
+inline int compactPair(int k) {
+    // Two groups split at 24 and use a load aligned on the goal pair.
+    return k < 40 ? k : k == 46 ? 44 : k+8;
+}
+
+// Single-layer 16-unit MLP with a pose table. Retain the weight
+// accumulators across the time scan, producing intermediate derivatives
+// from the unmodified per-action tape. No reductions across policies.
+inline real2 transposePair(real2 pair, int row, int col) {
+    // Inverse of fragRow and fragCol for the source pair.
+    int a = ((col&4)<<2) | ((col&3)<<1) | ((row&4)<<1) | ((row&2)>>1);
+    int b = a+2;
+    real2 even = simd_shuffle(pair,ushort(a));
+    real2 odd = simd_shuffle(pair,ushort(b));
+    return real2(even[row&1],odd[row&1]);
 }
 
 kernel void weight_backward(constant Args& p [[buffer(Arguments)]],
                             device const Hyper* hp [[buffer(Hyperparameters)]],
                             device const Stats* stats [[buffer(State)]],
-                            device const real* x [[buffer(Activations)]],
-                            device const real* dy [[buffer(Derivatives)]],
+                            device const real* actors [[buffer(Actors)]],
+                            device real* dy [[buffer(Derivatives)]],
                             device float* grad [[buffer(Gradient)]],
+                            device const real* table [[buffer(Poses)]],
+                            device const real* act [[buffer(PoseAct)]],
+                            device const ushort* ids [[buffer(PoseIDs)]],
+                            uint2 group [[threadgroup_position_in_grid]],
+                            uint lane [[thread_index_in_simdgroup]]) {
+    static_assert(H == 16 && N == 1 && D == 96 && LP_LIVE_D == 56, "small MLP");
+    constexpr int V = 6 / LP_FOLD;
+    int l = int(group.y)+p.base;
+    int start = minibatch(p,hp[l],stats[l]);
+    int col = LP_FOLD == 1 ? 0 : int(group.x)*V*8;
+    int r = fragRow(lane);
+    int c = fragCol(lane);
+    int total = p.count*Rows;
+    int length = poseCount(p.game);
+    device const ushort* key = ids+l*Slots+start;
+    device const real* hidden = act+l*length*H;
+#if LP_DUMP
+    device real* dx = dy+gradBase(l)+start*H;
+#endif
+    device const real* logits = dy+gradBase(l)+deltaBase(1)+start*8;
+    device const real* w = actors+l*Params+HeadParam;
+    device float* out = grad+l*Params;
+    auto zero = make_filled_simdgroup_matrix<float,8,8>(0.f);
+    auto ones = make_filled_simdgroup_matrix<real,8,8>(real(1));
+    Fragment weights[2];
+    simdgroup_float8x8 dW[2][V], dHead[2], dBias[2], dValue = zero;
+    #pragma unroll
+    for (int u = 0; u < 2; ++u) {
+        simdgroup_load(weights[u],w+u*8,H);
+        dHead[u] = dBias[u] = zero;
+        #pragma unroll
+        for (int v = 0; v < V; ++v) dW[u][v] = zero;
+    }
+    for (int t = 0; t < total; t += 8) {
+        int id = key[t+r];
+        Fragment x[V], gt;
+        simdgroup_load(gt,logits+t*8,8,ulong2(0),true);
+        Fragment g;
+        simdgroup_load(g,logits+t*8,8);
+        if (col == 0) simdgroup_multiply_accumulate(dValue,gt,ones,dValue);
+        #pragma unroll
+        for (int v = 0; v < V; ++v) {
+#if LP_FOLD == 1
+            real2 pair = v == 5 ? real2(table[id*D+tailColumn(c)],table[id*D+tailColumn(c+1)]) :
+                                    *(device const real2*)(table+id*D+c+8*v);
+#else
+            real2 pair = *(device const real2*)(table+id*D+compactPair(col+c+8*v));
+#endif
+            x[v].thread_elements()[0] = pair.x;
+            x[v].thread_elements()[1] = pair.y;
+        }
+        #pragma unroll
+        for (int u = 0; u < 2; ++u) {
+            real2 h = *(device const real2*)(hidden+id*H+c+u*8);
+            if (col == 0) {
+                Fragment y;
+                y.thread_elements()[0] = h.x;
+                y.thread_elements()[1] = h.y;
+                simdgroup_multiply_accumulate(dHead[u],gt,y,dHead[u]);
+            }
+            simdgroup_float8x8 dh;
+            simdgroup_multiply_accumulate(dh,g,weights[u],zero);
+            float2 a = float2(h);
+            real2 d = real2(pairOf(dh)*(1.f-a*a));
+            real2 transposed = transposePair(d,r,c);
+#if LP_DUMP
+            if (col == 0) *(device real2*)(dx+(t+r)*H+c+u*8) = d;
+#endif
+            Fragment z;
+            z.thread_elements()[0] = transposed.x;
+            z.thread_elements()[1] = transposed.y;
+            if (col == 0) simdgroup_multiply_accumulate(dBias[u],z,ones,dBias[u]);
+            #pragma unroll
+            for (int v = 0; v < V; ++v)
+                simdgroup_multiply_accumulate(dW[u][v],z,x[v],dW[u][v]);
+        }
+    }
+    float n = float(p.samples);
+    #pragma unroll
+    for (int u = 0; u < 2; ++u) {
+        int j = r+u*8;
+#if LP_FOLD == 1
+        #pragma unroll
+        for (int v = 0; v < 5; ++v)
+            *(device float2*)(out+j*D+c+v*8) = pairOf(dW[u][v])/n;
+        float2 pair = pairOf(dW[u][5])/n;
+        out[j*D+tailColumn(c)] = pair.x;
+        out[j*D+tailColumn(c+1)] = pair.y;
+#else
+        #pragma unroll
+        for (int v = 0; v < V; ++v)
+            *(device float2*)(out+j*D+compactPair(col+c+v*8)) = pairOf(dW[u][v])/n;
+#endif
+        if (col == 0) {
+            *(device float2*)(out+HeadParam+r*H+c+8*u) = pairOf(dHead[u])/n;
+            if (c == 0) out[biasBase(0)+j] = dBias[u].thread_elements()[0]/n;
+        }
+    }
+    if (col == 0 && c == 0) out[biasBase(1)+r] = dValue.thread_elements()[0]/n;
+}
+#else
+#if LP_HEAD_BLOCK
+// One SIMD group owns the 32-wide output weight derivative and
+// computes dH from the same incoming adjoint and stored activation.
+// Materialize dH in the original precision for the encoder gradient.
+inline void headBackward(Args p, int l, int start, int block, uint lane,
+                         device const real* x, device const real* actors, device real* dy,
+                         device float* grad) {
+    constexpr int V = LP_HEAD_BLOCK/8;
+    int col = block*LP_HEAD_BLOCK;
+    device const real* h = x+actBase(l)+inputBase(N)+start*H+col;
+    device const real* w = actors+l*Params+HeadParam+col;
+    device real* out = dy+gradBase(l)+deltaBase(N-1)+start*H+col;
+    device const real* logit = dy+gradBase(l)+deltaBase(N)+start*8;
+    device float* target = grad+l*Params;
+    int r = fragRow(lane);
+    int c = fragCol(lane);
+    auto zero = make_filled_simdgroup_matrix<float,8,8>(0.f);
+    auto ones = make_filled_simdgroup_matrix<real,8,8>(real(1));
+    Fragment weights[V];
+    simdgroup_float8x8 gradients[V], db = zero;
+    #pragma unroll
+    for (int v = 0; v < V; ++v) {
+        simdgroup_load(weights[v],w+8*v,H);
+        gradients[v] = zero;
+    }
+    for (int t = 0; t < p.count*Rows; t += 8) {
+        Fragment g, gt;
+        simdgroup_load(g,logit+t*8,8);
+        simdgroup_load(gt,logit+t*8,8,ulong2(0),true);
+        if (col == 0) simdgroup_multiply_accumulate(db,gt,ones,db);
+        #pragma unroll
+        for (int v = 0; v < V; ++v) {
+            Fragment y;
+            simdgroup_load(y,h+t*H+8*v,H);
+            simdgroup_multiply_accumulate(gradients[v],gt,y,gradients[v]);
+            simdgroup_float8x8 dh;
+            simdgroup_multiply_accumulate(dh,g,weights[v],zero);
+            float2 a(y.thread_elements()[0],y.thread_elements()[1]);
+            real2 d = real2(pairOf(dh)*(1.f-a*a));
+            *(device real2*)(out+(t+r)*H+c+8*v) = d;
+        }
+    }
+    #pragma unroll
+    for (int v = 0; v < V; ++v)
+        *(device float2*)(target+HeadParam+r*H+col+c+8*v) = pairOf(gradients[v])/float(p.samples);
+    if (col == 0 && c == 0) target[biasBase(N)+r] = db.thread_elements()[0]/float(p.samples);
+}
+#endif
+
+kernel void weight_backward(constant Args& p [[buffer(Arguments)]],
+                            device const Hyper* hp [[buffer(Hyperparameters)]],
+                            device const Stats* stats [[buffer(State)]],
+                            device const real* x [[buffer(Activations)]],
+                            device real* dy [[buffer(Derivatives)]],
+                            device float* grad [[buffer(Gradient)]],
+                            device const real* actors [[buffer(Actors)]],
                             device const real* table [[buffer(Poses)]],
                             device const real* act [[buffer(PoseAct)]],
                             device const ushort* ids [[buffer(PoseIDs)]],
@@ -239,10 +445,18 @@ kernel void weight_backward(constant Args& p [[buffer(Arguments)]],
                             uint lane [[thread_index_in_simdgroup]]) {
     int l = int(group.y)+p.base;
     int start = minibatch(p,hp[l],stats[l]);
+#if LP_HEAD_BLOCK
+    if (p.layer == N) {
+        headBackward(p,l,start,int(group.x),lane,x,actors,dy,grad);
+        return;
+    }
+#endif
     if (p.layer == 0) weightTile<H,D>(p,start,l,int(group.x),lane,x,dy,grad,table,act,ids);
     else if (p.layer == N) weightTile<8,H>(p,start,l,int(group.x),lane,x,dy,grad,table,act,ids);
     else weightTile<Q,H>(p,start,l,int(group.x),lane,x,dy,grad,table,act,ids);
 }
+
+#endif
 
 // Downstream Jacobian dy W. Apply the tanh derivative here for the
 // MLP. MinGRU consumes a separate temporal derivative and highway skip.
@@ -262,7 +476,7 @@ kernel void activation_backward(constant Args& p [[buffer(Arguments)]],
     int i = p.layer, m = outDim(i);
     int r0 = minibatch(p,hp[l],stats[l])+int(group.x)/(H/(V*8))*16;
     int c0 = int(group.x)%(H/(V*8))*V*8;
-    device const real* a = dy+l*DeltaSize+deltaBase(i)+r0*m;
+    device const real* a = dy+gradBase(l)+deltaBase(i)+r0*m;
     device const real* w = actors+l*Params+matrixBase(i)+c0;
     simdgroup_float8x8 acc[2][V];
     #pragma unroll
@@ -303,9 +517,9 @@ kernel void activation_backward(constant Args& p [[buffer(Arguments)]],
             int src = ((l*N+i-1)*length+key)*H+idx%H;
             float2 y = float2(*(device const real2*)(act+src));
 #else
-            float2 y = float2(*(device const real2*)(x+l*ActivationSize+inputBase(i)+idx));
+            float2 y = float2(*(device const real2*)(x+actBase(l)+inputBase(i)+idx));
 #endif
-            *(device real2*)(dy+l*DeltaSize+deltaBase(i-1)+idx) = real2(input*(1.f-y*y));
+            *(device real2*)(dy+gradBase(l)+deltaBase(i-1)+idx) = real2(input*(1.f-y*y));
         }
     }
 }
@@ -335,7 +549,7 @@ kernel void temporal_backward(constant Args& p [[buffer(Arguments)]],
     int start = minibatch(p,hp[l],stats[l])+8*int(group.x);
     float2 carry[C];
     device const real* w = actors+l*Params;
-    device real* grads = dy+l*DeltaSize;
+    device real* grads = dy+gradBase(l);
     #pragma unroll
     for (int k = 0; k < C; ++k) carry[k] = float2(0);
     for (int t = p.count-1; t >= 0; --t) {
@@ -346,7 +560,7 @@ kernel void temporal_backward(constant Args& p [[buffer(Arguments)]],
         Fragment inputs[C];
         #pragma unroll
         for (int a = 0; a < C; ++a)
-            simdgroup_load(inputs[a],x+l*ActivationSize+inputBase(1)+base*H+a*8,H);
+            simdgroup_load(inputs[a],x+actBase(l)+inputBase(1)+base*H+a*8,H);
         Fragment dHead, gates[3*C];
         simdgroup_load(dHead,grads+deltaBase(2)+base*8,8);
         float2 skip[C], feature[C];
@@ -375,7 +589,7 @@ kernel void temporal_backward(constant Args& p [[buffer(Arguments)]],
             float2 highway = sigmoid2(pre[2]);
             float2 old = bias2(memory,(l*B+j)*H+col);
             float2 val = old+gate*(candidate-old);
-            int pos = l*ActivationSize+inputBase(1)+j*H+col;
+            ulong pos = actBase(l)+inputBase(1)+j*H+col;
             float2 u = float2(*(device const real2*)(x+pos));
             float2 dh = carry[k]+d*highway;
             carry[k] = first ? float2(0) : dh*(1.f-gate);
@@ -430,9 +644,9 @@ kernel void temporal_backward(constant Args& p [[buffer(Arguments)]],
         float d = residual[off];
         float gate = memory[r], candidate = memory[r+H], highway = memory[r+2*H];
         float old = memory[r+3*H], val = memory[r+4*H];
-        float u = float(x[l*ActivationSize+inputBase(i)+j*H+c]);
+        float u = float(x[actBase(l)+inputBase(i)+j*H+c]);
         float dh = carry+d*highway;
-        int dest = l*DeltaSize+deltaBase(i)+j*3*H+c;
+        ulong dest = gradBase(l)+deltaBase(i)+j*3*H+c;
         dy[dest] = real(dh*(candidate-old)*gate*(1.f-gate));
         dy[dest+H] = real(dh*gate*(1.f-candidate*candidate));
         dy[dest+2*H] = real(d*(val-u)*highway*(1.f-highway));
