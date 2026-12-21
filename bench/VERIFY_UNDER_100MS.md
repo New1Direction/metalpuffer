@@ -288,3 +288,15 @@ the log, terminal and reward bits, and all 118 observation slots after
 each step. Separate buffers check resets. All 41 files matched,
 including the capped and short episodes. The regular scorer does not
 consult the oracle.
+
+12. Prove collision-free motion for open space between the bottom
+    of the bricks and the top of the paddle. Compute each of the three
+    FP32 additions and paddle clamps in order, with the upstream code
+    for every other case. Expect to save 6–12 ms of the environment's
+    46 ms.
+
+   Reverted. All 41 files matched. Verification median
+   298.885 → 276.279 ms. Paired saving 11.441 ms, noise
+   13.177 ms, 7/10 faster. Launch to score 698.772 → 669.520 ms.
+   Full lockstep check passed as well. The median paired gain
+   missed the noise cutoff, so discard the fast flight code.
