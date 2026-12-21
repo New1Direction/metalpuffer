@@ -5,6 +5,7 @@ PufferLib 5.0. All training starts from scratch. Eligibility depends on
 trajectory replay, native policy validation and a common CPU evaluator.
 The built-in MetalPuffer Breakout is excluded.
 
+[Six-page review PDF](output/pdf/breakout-m4.pdf) ·
 **[Measured results](RESULTS.md)** · [Reproduction commands](REPRODUCE.md) ·
 [Protocol](BENCHMARK_PLAN.md) · [Timing correction](AMENDMENTS.md)
 

@@ -14,6 +14,7 @@ averaged at least 700. Their mean was 837.64 (825.25–846.97). The fixed
 through verification**, despite processing fewer steps per second. Its
 schedule is a separate control. It was never substituted for the selection.
 
+[Six-page review PDF](output/pdf/breakout-m4.pdf) ·
 [Full statistical tables](derived/metal_tables.md) ·
 [Training seeds](derived/runs.csv) · [All checkpoints](derived/checkpoints.csv) ·
 [Commands](REPRODUCE.md) · [Technical differences](TRACKS.md) ·

@@ -1,0 +1,205 @@
+{
+  "artifacts": 31,
+  "for_verification_only": true,
+  "identical_artifacts": 31,
+  "original": "37649838ff9fd4b507be1e3d6cccb1e1518b2b5a",
+  "pairs": {
+    "smoke-A-240101": {
+      "first_changed_loss_metric": null,
+      "original_score": 2.6259765625,
+      "restored_score": 2.6259765625,
+      "same_episodes": true,
+      "same_policy": true,
+      "selected_path": [
+        null,
+        null
+      ]
+    },
+    "smoke-A-240102": {
+      "first_changed_loss_metric": null,
+      "original_score": 2.1962890625,
+      "restored_score": 2.1962890625,
+      "same_episodes": true,
+      "same_policy": true,
+      "selected_path": [
+        null,
+        null
+      ]
+    },
+    "smoke-A-240103": {
+      "first_changed_loss_metric": null,
+      "original_score": 2.5439453125,
+      "restored_score": 2.5439453125,
+      "same_episodes": true,
+      "same_policy": true,
+      "selected_path": [
+        null,
+        null
+      ]
+    },
+    "smoke-deep-240101": {
+      "first_changed_loss_metric": 5,
+      "original_score": 0.712890625,
+      "restored_score": 0.7255859375,
+      "same_episodes": false,
+      "same_policy": false,
+      "selected_path": [
+        "single-encoder",
+        "single-encoder"
+      ]
+    },
+    "smoke-deep-240102": {
+      "first_changed_loss_metric": 5,
+      "original_score": 2.345703125,
+      "restored_score": 2.376953125,
+      "same_episodes": false,
+      "same_policy": false,
+      "selected_path": [
+        "single-encoder",
+        "single-encoder"
+      ]
+    },
+    "smoke-deep-240103": {
+      "first_changed_loss_metric": 4,
+      "original_score": 1.73828125,
+      "restored_score": 1.8056640625,
+      "same_episodes": false,
+      "same_policy": false,
+      "selected_path": [
+        "single-encoder",
+        "single-encoder"
+      ]
+    },
+    "smoke-prior-240101": {
+      "first_changed_loss_metric": 3,
+      "original_score": 5.7265625,
+      "restored_score": 5.6728515625,
+      "same_episodes": false,
+      "same_policy": false,
+      "selected_path": [
+        "single-encoder",
+        "single-encoder"
+      ]
+    },
+    "smoke-prior-240102": {
+      "first_changed_loss_metric": 3,
+      "original_score": 5.5107421875,
+      "restored_score": 5.5703125,
+      "same_episodes": false,
+      "same_policy": false,
+      "selected_path": [
+        "single-encoder",
+        "single-encoder"
+      ]
+    },
+    "smoke-prior-240103": {
+      "first_changed_loss_metric": 2,
+      "original_score": 5.3369140625,
+      "restored_score": 5.203125,
+      "same_episodes": false,
+      "same_policy": false,
+      "selected_path": [
+        "single-encoder",
+        "single-encoder"
+      ]
+    },
+    "smoke-three-240101": {
+      "first_changed_loss_metric": 3,
+      "original_score": 5.5107421875,
+      "restored_score": 5.236328125,
+      "same_episodes": false,
+      "same_policy": false,
+      "selected_path": [
+        "single-encoder",
+        "single-encoder"
+      ]
+    },
+    "smoke-three-240102": {
+      "first_changed_loss_metric": 3,
+      "original_score": 5.0947265625,
+      "restored_score": 5.1650390625,
+      "same_episodes": false,
+      "same_policy": false,
+      "selected_path": [
+        "single-encoder",
+        "single-encoder"
+      ]
+    },
+    "smoke-three-240103": {
+      "first_changed_loss_metric": 2,
+      "original_score": 4.775390625,
+      "restored_score": 5.0537109375,
+      "same_episodes": false,
+      "same_policy": false,
+      "selected_path": [
+        "single-encoder",
+        "single-encoder"
+      ]
+    },
+    "smoke-two_large-240101": {
+      "first_changed_loss_metric": 3,
+      "original_score": 2.3349609375,
+      "restored_score": 2.310546875,
+      "same_episodes": false,
+      "same_policy": false,
+      "selected_path": [
+        "single-encoder",
+        "single-encoder"
+      ]
+    },
+    "smoke-two_large-240102": {
+      "first_changed_loss_metric": 5,
+      "original_score": 2.2060546875,
+      "restored_score": 2.126953125,
+      "same_episodes": false,
+      "same_policy": false,
+      "selected_path": [
+        "single-encoder",
+        "single-encoder"
+      ]
+    },
+    "smoke-two_large-240103": {
+      "first_changed_loss_metric": 2,
+      "original_score": 2.517578125,
+      "restored_score": 2.6416015625,
+      "same_episodes": false,
+      "same_policy": false,
+      "selected_path": [
+        "single-encoder",
+        "single-encoder"
+      ]
+    }
+  },
+  "parity": {
+    "fp32": {
+      "all_cases_equal": true,
+      "different_record_fields": []
+    },
+    "inline": {
+      "all_cases_equal": true,
+      "different_record_fields": []
+    },
+    "numeric1": {
+      "all_cases_equal": true,
+      "different_record_fields": [
+        "binary",
+        "jit_inliner"
+      ]
+    },
+    "stock": {
+      "all_cases_equal": true,
+      "different_record_fields": [
+        "jit_inliner"
+      ]
+    }
+  },
+  "restored": "945458a3917b0cf1373e86d4e4db609c49f88e53",
+  "same_update": true,
+  "smoke": {
+    "complete": 15,
+    "episodes": 17280,
+    "failures": [],
+    "inference": 15,
+    "scheduled": 15
+  }
+}
