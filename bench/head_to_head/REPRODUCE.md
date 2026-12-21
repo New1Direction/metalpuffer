@@ -98,6 +98,24 @@ recurrent ordering. The matched Metal export is converted to this layout.
 Each complete Metal archive also carries the final native checkpoint.
 The timing correction and all withdrawn data are in [the audit trail](AMENDMENTS.md).
 
+### Repository regression tests
+
+The [test record](manifests/verification.json) and [complete transcript](raw/verification/repository.log.gz)
+come from a clean detached M4 checkout at `3f9dce3`. It built the engine
+and examples, ran the gradient, environment and algorithm checks, compiled
+the cross-platform harnesses, ran 792 Python tests with no skips, and
+checked the new CUDA wrapper on the host over 688,128 transitions.
+A separate native Admiral comparison to glibc's `rand_r` does not apply
+to the Apple C library. The full reanalysis above reproduced every estimate
+and figure byte for byte. The [integration script](tests/check_repository.sh)
+exercises legacy code too. Its output includes other game variants whose
+measurements are never used in the study. To run the integration checks
+on an idle M4, start from the repository root in a **new** checkout.
+
+```bash
+caffeinate -ims bash bench/head_to_head/tests/check_repository.sh
+```
+
 ### Score a saved policy from scratch
 
 This example uses a prespecified smoke seed with a small, low-scoring policy.
@@ -235,6 +253,12 @@ may contain only the failure record. External termination such as a host
 crash can prevent final packaging. Preserve any partial output as such.
 
 ## 5. Join complete sessions on the common M4
+
+The archived M4 tuning block contains a failed run. Using that archive in
+the example below will preserve the failure and withhold ratios even if
+a future CUDA session qualifies. The procedure also accepts a new,
+separately registered M4 collection in place of both references to
+`raw/metal`. Do not replace individual failed trials or reclassify this study.
 
 Copy the new archive and checksum back only through an authorized channel.
 Use a new directory. The following example assumes the CUDA results are

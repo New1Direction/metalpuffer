@@ -3,8 +3,10 @@
 **No fresh cross-system winner can be established.** The previously used
 provider returned zero authorized instances. No machine was rented. The
 M4 results below use an audited numerical compatibility build. The stock
-Metal plugin failed replay. An eligible CUDA comparison still requires a
-physical 5090 to pass the same gate and complete the protocol.
+Metal plugin failed replay. Independently, a NaN ended one of twelve M4
+tuning runs. The [analysis](derived/summary.json) requires complete records
+for a paired result. Adding a CUDA session alone cannot qualify this
+archive for ratios. The single-system estimates retain the failure.
 
 The selected 100M-step native configuration reached a raw score of 700 in
 **3.938 s of active training** (95% CI 3.710–4.043) and **5.661 s from
@@ -14,7 +16,7 @@ averaged at least 700. Their mean was 837.64 (825.25–846.97). The fixed
 through verification**, despite processing fewer steps per second. Its
 schedule is a separate control. It was never substituted for the selection.
 
-[Six-page review PDF](output/pdf/breakout-m4.pdf) ·
+[Seven-page review PDF](output/pdf/breakout-m4.pdf) ·
 [Full statistical tables](derived/metal_tables.md) ·
 [Training seeds](derived/runs.csv) · [All checkpoints](derived/checkpoints.csv) ·
 [Commands](REPRODUCE.md) · [Technical differences](TRACKS.md) ·

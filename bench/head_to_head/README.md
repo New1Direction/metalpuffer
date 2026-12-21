@@ -5,9 +5,14 @@ PufferLib 5.0. All training starts from scratch. Eligibility depends on
 trajectory replay, native policy validation and a common CPU evaluator.
 The built-in MetalPuffer Breakout is excluded.
 
-[Six-page review PDF](output/pdf/breakout-m4.pdf) ·
+**This is a single-host result.** All 90 M4 confirmation policies scored
+above 700 in their final evaluations. An authorized 5090 was unavailable,
+and a failed M4 tuning trial independently blocks paired statistics for
+this archive. No cross-system speedup or quality ranking is reported.
+
+[Seven-page review PDF](output/pdf/breakout-m4.pdf) ·
 **[Measured results](RESULTS.md)** · [Reproduction commands](REPRODUCE.md) ·
-[Protocol](BENCHMARK_PLAN.md) · [Timing correction](AMENDMENTS.md)
+[Protocol](BENCHMARK_PLAN.md) · [Timing correction](AMENDMENTS.md) · [Test record](manifests/verification.json)
 
 | Review question | Evidence |
 |---|---|

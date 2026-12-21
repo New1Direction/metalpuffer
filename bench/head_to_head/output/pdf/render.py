@@ -96,7 +96,7 @@ def chapter(i, section, title, deck):
     doc.addOutlineEntry(section, "page" + str(i))
     rect(L, 29, 12, 3, TEAL)
     txt(L + 20, 34, "REINFORCEMENT LEARNING   /   BREAKOUT", 8.4, TEAL, "B")
-    txt(R, 34, "20 DEC 2026     /     PROTOCOL V2", 8, MUTED, "B", "r")
+    txt(R, 34, "20-21 DEC 2026     /     PROTOCOL V2", 8, MUTED, "B", "r")
     line(L, 46, R, 46, INK, 0.8)
     txt(L, 82, title, 23.5, INK, "B", limit=R - L)
     para(108, deck, fs=11.2, c=INK, leading=16.2, end=143)
@@ -109,7 +109,7 @@ def chapter(i, section, title, deck):
         MUTED,
         "B",
     )
-    txt(R, 766, f"{i:02}   /   06", 8.5, INK, "B", "r")
+    txt(R, 766, f"{i:02}   /   07", 8.5, INK, "B", "r")
 
 
 def table(y, headers, rows, edges, dy=22, fs=9.2, highlight=-1, by_arm=False):
@@ -610,7 +610,7 @@ def quality():
         ),
         (
             "Failures",
-            "One tuning seed reported a NaN after reaching 700. Its partial record was retained. Confirmation and sustained blocks had no crashes, timeouts or reported NaNs.",
+            "One tuning run reported a NaN after reaching 700. It remains in the data and blocks paired ratios. The 120 confirmation and sustained runs had no reported NaNs or failures.",
         ),
         (
             "Timing",
@@ -625,12 +625,107 @@ def quality():
     doc.showPage()
 
 
-def audit():
+def replication():
     chapter(
         6,
+        "Replication checks",
+        "Where the same seed stops helping",
+        "A clean rebuild reproduced all 31 recorded training inputs. All three FP32 smoke policies matched byte for byte. All twelve hybrid policies changed. The study Mac reproduced every recorded v2 checkpoint score from the saved weights.",
+    )
+    heading(170, "Training twice with the same inputs")
+    para(
+        193,
+        "Each cell counts identical policy pairs after 16 rollouts. We repeated four architectures on each of three development seeds. The same counts held after seven rollouts. These diagnostic jobs are excluded from all performance estimates.",
+        fs=9.6,
+        leading=14,
+        end=225,
+    )
+    split = [
+        load(f"raw/{name}/summary.json")["by_share"]
+        for name in ("repeatability", "static_assignment")
+    ]
+    rows = []
+    for key, label in [
+        ("auto", "Automatic"),
+        ("0.25", "Fixed 25%"),
+        ("0", "CPU sharing off"),
+    ]:
+        entries = [s[key] for s in split]
+        if any(x["same_after_7"] != x["same_after_16"] for x in entries):
+            raise ValueError("new repeatability evidence")
+        rows.append([label, *[f"{x['same_after_16']} / {x['pairs']}" for x in entries]])
+    table(
+        255,
+        ["CPU share", "Next available worker", "Fixed worker assignment"],
+        rows,
+        [L + 7, 340, R - 7],
+        dy=21,
+        fs=9.2,
+        highlight=1,
+    )
+    para(
+        348,
+        "Workers accumulate gradients separately. Assigning chunks to whichever worker is ready changes how floating-point additions are grouped. At a fixed CPU share, cyclic assignment restored agreement. The measured native trainer keeps automatic sharing and dynamic assignment.",
+        fs=9.6,
+        leading=14,
+        end=389,
+    )
+    heading(413, "Replaying 3,072 games on macOS and emulated Linux")
+    scores = load("raw/host_tests/scores/population.json")["policies"]
+    rows = []
+    for k in "ABH":
+        a = scores[k]["local"]
+        rows.append(
+            [
+                NAMES[k],
+                str(a["rows_different"]),
+                str(a["scores_different"]),
+                f"{a['mean_difference']:+.4f}",
+                str(a["maximum_absolute_difference"]),
+            ]
+        )
+    table(
+        446,
+        ["Final policy", "Changed games", "Score changes", "Mean shift", "Max |shift|"],
+        rows,
+        [L + 7, 271, 378, 467, R - 7],
+        dy=21,
+        fs=8.9,
+        by_arm=True,
+    )
+    para(
+        538,
+        "Each final policy from training seed 241031 played its original 1,024 games under Linux x86-64 emulation. Shifts are Linux minus Mac, in points. Redirecting only the environment's sine and cosine recovered all Mac rows. This one-seed check cannot qualify another platform.",
+        fs=9.6,
+        leading=14,
+        end=580,
+    )
+    heading(606, "Revisiting the historical evaluator discrepancy")
+    para(
+        629,
+        "The December 16 GPU evaluation reproduced both old scores with the original executable hash. In the old stock Metal game, the MLP scored 15.976 with native evaluation and 16.505 with a CPU policy under the independent protocol. Using the same starts, draws and protocol with GPU logits gave 16.510. Episode populations and sampling accounted for most of this particular difference.",
+        fs=9.6,
+        leading=14,
+        end=693,
+    )
+    line(L, 710, R, 710)
+    para(
+        731,
+        "See REPLICATION.md, PORTABILITY.md and HISTORY.md for individual games, controls and limitations.",
+        fs=8.9,
+        c=TEAL,
+        font="B",
+        end=742,
+    )
+    doc.showPage()
+
+
+def audit():
+    chapter(
+        7,
         "Methods and provenance",
-        "How to reproduce the comparison",
-        "Both systems must pass the same tests before a speed or quality comparison. A restored M4 build repeated the replay results exactly. All 15 smoke tests passed, though hybrid training produced different weights on repeat runs.",
+        "How to reproduce the study",
+        "Two issues block a paired comparison. No authorized RTX 5090 was available, and one M4 tuning run failed. The offline Linux kit built all nine CUDA variants. None ran on an NVIDIA device.",
     )
     heading(167, "Protocol and hardware")
     para(
@@ -699,7 +794,7 @@ def write(file):
     doc.setSubject(
         "MetalPuffer training under the pinned PufferLib GPU Breakout protocol"
     )
-    for page in (primary, timing, resources, parity, quality, audit):
+    for page in (primary, timing, resources, parity, quality, replication, audit):
         page()
     doc.save()
 

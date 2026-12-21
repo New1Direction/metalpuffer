@@ -1,0 +1,165 @@
+{
+  "analysis": "Recomputed derived/ and charts/ from raw/metal with raw/rescored. Both recursive diffs empty.",
+  "conditions": "New detached checkout, base M4, no timed benchmarks running. These tests include other environments and smoke training. Their timings are excluded from all results.",
+  "exit": 0,
+  "native_skip": "Admiral system rand_r cross-check requires glibc. This Mac uses the Apple C library.",
+  "normalization": "Two temporary test directory names in printouts replaced with $TEMP. Compressed with gzip.",
+  "normalized_log_sha256": "ea6aee660c22db0306d32b6755d6ea92d90aa2a7a85ede91793cb57c34d0df53",
+  "original_log_sha256": "ad8317e7d6eb03ee12da5cfba60ea623eb83512090f1435b3339fe4632fd734c",
+  "primary_check": "caffeinate -ims bash bench/head_to_head/tests/check_repository.sh",
+  "python": "3.15.3",
+  "python_skips": 0,
+  "python_tests": 792,
+  "revision": "3f9dce334107830d95e54610f5b4afb49d6649c5",
+  "script_sha256": "6583fb0331d65c9d357a11f6fca549ffa5d0e47566f5e5f6a03d3d265d5da656",
+  "unittest_batches_by_command": {
+    "make -C bench/cross-platform test": [
+      7,
+      4,
+      12,
+      10,
+      22,
+      7,
+      9
+    ],
+    "python3 -m unittest bench/test_breakout_1s.py bench/test_cpu_share.py bench/test_gpu_foreign.py bench/test_instrumentation.py bench/test_selfplay_pipeline.py": [
+      22
+    ],
+    "python3 -m unittest discover -s bench/head_to_head/tests": [
+      23
+    ],
+    "python3 bench/cross-platform/tests/test_breakout_battery.py": [
+      18
+    ],
+    "python3 bench/cross-platform/tests/test_build_parity_script.py": [
+      3
+    ],
+    "python3 bench/cross-platform/tests/test_charts.py": [
+      22
+    ],
+    "python3 bench/cross-platform/tests/test_check_evaluator.py": [
+      8
+    ],
+    "python3 bench/cross-platform/tests/test_compare.py": [
+      26
+    ],
+    "python3 bench/cross-platform/tests/test_comparisons.py": [
+      31
+    ],
+    "python3 bench/cross-platform/tests/test_doctor.py": [
+      13
+    ],
+    "python3 bench/cross-platform/tests/test_envinfo.py": [
+      5
+    ],
+    "python3 bench/cross-platform/tests/test_eval.py": [
+      15
+    ],
+    "python3 bench/cross-platform/tests/test_evaluate.py": [
+      32
+    ],
+    "python3 bench/cross-platform/tests/test_gpusampler.py": [
+      10
+    ],
+    "python3 bench/cross-platform/tests/test_jobs.py": [
+      23
+    ],
+    "python3 bench/cross-platform/tests/test_learning_check.py": [
+      3
+    ],
+    "python3 bench/cross-platform/tests/test_learning_compare.py": [
+      13
+    ],
+    "python3 bench/cross-platform/tests/test_logs.py": [
+      10
+    ],
+    "python3 bench/cross-platform/tests/test_mps_gemm.py": [
+      2
+    ],
+    "python3 bench/cross-platform/tests/test_native_check.py": [
+      6
+    ],
+    "python3 bench/cross-platform/tests/test_native_eval.py": [
+      9
+    ],
+    "python3 bench/cross-platform/tests/test_native_eval_metal.py": [
+      2
+    ],
+    "python3 bench/cross-platform/tests/test_native_eval_runner.py": [
+      11
+    ],
+    "python3 bench/cross-platform/tests/test_powermetrics.py": [
+      9
+    ],
+    "python3 bench/cross-platform/tests/test_procs.py": [
+      13
+    ],
+    "python3 bench/cross-platform/tests/test_profile.py": [
+      11
+    ],
+    "python3 bench/cross-platform/tests/test_report_details.py": [
+      6
+    ],
+    "python3 bench/cross-platform/tests/test_resources.py": [
+      7
+    ],
+    "python3 bench/cross-platform/tests/test_run_cuda.py": [
+      31
+    ],
+    "python3 bench/cross-platform/tests/test_run_metal.py": [
+      11
+    ],
+    "python3 bench/cross-platform/tests/test_run_squared_parity.py": [
+      4
+    ],
+    "python3 bench/cross-platform/tests/test_runs.py": [
+      34
+    ],
+    "python3 bench/cross-platform/tests/test_save_every.py": [
+      6
+    ],
+    "python3 bench/cross-platform/tests/test_search.py": [
+      19
+    ],
+    "python3 bench/cross-platform/tests/test_speed_compare.py": [
+      10
+    ],
+    "python3 bench/cross-platform/tests/test_stats.py": [
+      76
+    ],
+    "python3 bench/cross-platform/tests/test_sums.py": [
+      23
+    ],
+    "python3 bench/cross-platform/tests/test_svg.py": [
+      11
+    ],
+    "python3 bench/cross-platform/tests/test_timing.py": [
+      12
+    ],
+    "python3 bench/cross-platform/tests/test_upstream.py": [
+      16
+    ],
+    "python3 bench/cross-platform/tests/test_verify.py": [
+      35
+    ],
+    "python3 bench/cross-platform/tests/test_verify_amendment8.py": [
+      17
+    ],
+    "python3 bench/logs/h2h-b48/tools/test_h2h_analyze.py": [
+      6
+    ],
+    "python3 bench/logs/h2h-b48/tools/test_h2h_stats.py": [
+      2
+    ],
+    "python3 bench/looped_m4/test_bench.py": [
+      18
+    ],
+    "python3 bench/v2/tests/test_ablate.py": [
+      26
+    ],
+    "python3 bench/v2/tests/test_paired.py": [
+      11
+    ]
+  },
+  "working_tree_clean": true
+}
