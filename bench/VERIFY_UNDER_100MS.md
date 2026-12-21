@@ -208,3 +208,13 @@ Encoder, projection, recurrent gates and heads/dispatch accounted for
 40.563 ms. The sampler's exponential block took an estimated 11.288 ms.
 Effective aggregate cost was 514 ns per decision per worker, best single
 worker 418 ns. No new model was trained during profiling.
+
+7. Specialize the existing NEON policy calls for a plain, single-layer
+   32-wide MinGRU and its three logits. Reuse the runtime formulas,
+   omitting the unused critic and deterministic decode. Expect 5–15 ms
+   from fixed dimensions, fewer copies and the smaller head.
+
+   Reverted. All 41 files matched. Verification median
+   342.588 → 346.785 ms. Paired saving 13.416 ms, noise
+   11.474 ms, 6/10 faster. Launch to score 733.111 → 753.438 ms.
+   The candidate median increased despite a positive paired estimate.
