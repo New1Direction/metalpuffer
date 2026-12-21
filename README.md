@@ -14,9 +14,20 @@ Train a policy, evaluate a checkpoint or add your own simulation in C11 or Metal
 
 [Build](#build) · [Training examples](#training-examples) · [CLI reference](#cli-flag-reference) · [Benchmark results](bench/RESULTS.md) · [Self-play study](bench/logs/h2h-b48/README.md)
 
-**Benchmark against PufferLib 5.0:** [the report](bench/cross-platform/RESULTS.md) compares MetalPuffer on an Apple M4 with PufferLib 5.0 on an RTX 5090, on Breakout.
+**Upstream Breakout on a base M4.** The [GPU-only recipe](bench/learning/README.md)
+averaged **853.39 raw points** across 30 fresh policies. Each scored at least
+700 over 1,024 independent CPU games. On an already used build, launching
+the trainer, saving the policy and scoring it took **0.894 s median, 0.961 s
+worst**. Ten more consecutive runs finished in under a second.
+[First launches after rebuilding](bench/learning/README.md#first-launch-after-rebuilding)
+took **1.310 s median** excluding compilation. None of ten finished in
+under a second. All ten second launches did. OS caches were uncontrolled.
 
-In the [M4 Breakout study](bench/looped_m4/README.md), two-layer MinGRU with four minibatches reached 700 in a median **2.7495 s** across 12 fresh seeds, down from 4.2282 s on main. It sustained 17.40M steps/s and passed the CPU evaluation quality check. The report includes the exact command, looped MLP comparisons at depths 1, 2 and 4, and timing conditions.
+The [earlier two-layer M4 study](bench/looped_m4/README.md) measured
+2.7495 s to 700 using a different timing and stopping rule. The
+[historical PufferLib 5.0 comparison](bench/cross-platform/RESULTS.md)
+includes the RTX 5090. The [later parity audit](bench/head_to_head/RESULTS.md)
+explains why the historical timings cannot establish a fresh cross-system ratio.
 
 ## Quick start
 
@@ -521,5 +532,6 @@ For the first three rows, see the [M4 measurements](#flashppo-on-the-base-m4), [
 - **Automatic Curriculum:** `--curriculum <metric|return>`, `--curr-target <float>`, `--curr-step <float>`, `--difficulty <float>`
 - **Self-Play & Multi-Policy Co-Evolution:** `--self-play`, `--sp-pool <N>`, `--sp-every <I>`, `--num-policies <K>`, `--eval-opp <ckpt>`
 - **PPO / Optimizer:** `--lr`, `--target-kl <float>`, `--gamma`, `--gae-lambda`, `--clip-coef`, `--vf-coef`, `--ent-coef`, `--max-grad-norm`, `--wd`, `--no-anneal`
+- With `--opt muon`, `--muon-input-gains COUNTxGAIN,...` optionally scales encoder updates by input group. The counts must cover all inputs in order, with gains greater than zero and at most 4096. The default is one for every input. See the [Breakout recipe and transfer results](bench/learning/README.md#training).
 - **Checkpoints, Logging, Eval, Replay & Export:** `--save <ckpt>`, `--save-best <ckpt>`, `--log <metrics.jsonl>`, `--load <ckpt>`, `--eval [ckpt]`, `--episodes <N>`, `--deterministic` / `--stochastic`, `--record-eval <out.html|out.json>`, `--export-infer <out.json|out.mpw>`, `--convert <ckpt> <out.json|out.mpw>`
 - **Observability & Tuning:** `--sweep <trials>`, `--web <port>` (live Canvas + SSE plugin RGBA streaming), `--no-tui`, `--profile`
