@@ -218,3 +218,18 @@ worker 418 ns. No new model was trained during profiling.
    342.588 → 346.785 ms. Paired saving 13.416 ms, noise
    11.474 ms, 6/10 faster. Launch to score 733.111 → 753.438 ms.
    The candidate median increased despite a positive paired estimate.
+
+8. Use a sparse encoder for the study shape. Visit only destroyed
+   brick columns, adding their transposed weights in the same residue
+   class and order as the runtime FMA chain, with its pairwise reduction
+   and tail. Keep the existing activation code. The old logit wrapper
+   has no sparse entry, so dispatch through the plain runtime for this
+   shape. Expect 20–40 ms from the 110 ms encoder.
+
+   Kept. All 41 files matched. Verification median
+   316.271 → 305.888 ms. Paired saving 13.551 ms, noise
+   11.281 ms, 6/10 faster. Launch to score 704.895 → 703.845 ms.
+   Narrow pass. A separate build compared every post-SiLU encoder
+   vector against the stock four-lane function on the full study corpus
+   and reproduced all 41 files. The first attempt to compile this
+   diagnostic had a misquoted shell expansion. Corrected before use.

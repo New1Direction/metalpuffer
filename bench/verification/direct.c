@@ -65,3 +65,7 @@ void reset_slot(unsigned i, uint32_t rng, float* observations) {
     out[8] = out[9] = 0;
     write_obs(e, out, 1);
 }
+
+const unsigned* slot_bricks(int lane) {
+    return R.envs[lane].brick_mask;
+}

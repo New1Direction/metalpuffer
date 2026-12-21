@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 enum { GAMES = 1024, LANES = 4 };
+#include "policy.h"
 
 typedef struct { int32_t lane, score, frames, steps, capped; } Row;
 _Static_assert(sizeof(Row) == 20, "check the Python reader");
@@ -40,9 +41,8 @@ static int work(Shared* s, const char* spec, uint64_t seed) {
     bref_get_config(&cfg);
     if (cfg.num_bricks != 108 || cfg.frameskip != 3) return 2;
     char err[1024] = {0};
-    EvalPolicyOptions opt = {32, 1};
-    EvalPolicy* net = eval_policy_open(spec, LANES, &opt, err, sizeof(err));
-    if (!net) {
+    Scorer net = {0};
+    if (!open_scorer(&net, spec, err, sizeof(err))) {
         fprintf(stderr, "cannot load policy: %s\n", err);
         return 2;
     }
@@ -56,7 +56,7 @@ static int work(Shared* s, const char* spec, uint64_t seed) {
         left += take(s, seed, i, &game[i], obs);
     }
     while (left) {
-        eval_policy_forward(net, obs, first, logits);
+        forward(&net, obs, first, logits);
         for (int i = 0; i < LANES; ++i) {
             actions[i] = 0;
             if (game[i] >= GAMES) continue;
@@ -86,7 +86,7 @@ static int work(Shared* s, const char* spec, uint64_t seed) {
             if (!take(s, seed, i, &game[i], obs)) --left;
         }
     }
-    eval_policy_close(net);
+    close_scorer(&net);
     bref_destroy();
     return 0;
 }
