@@ -21,7 +21,10 @@ def read(f):
 
 
 def binary(root, k):
-    return QUEUE if k == 0 else root / f"t{k}/build/queue"
+    if k == 0:
+        return QUEUE
+    folder = root / f"t{k}/build"
+    return folder / ("verify" if (folder / "verify").is_file() else "queue")
 
 
 def check_corpus(root, n, target):

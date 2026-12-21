@@ -159,3 +159,16 @@ must give identical exported policies and episode files.
    Kept. All 41 files matched. Verification median
    447.396 → 413.284 ms. Paired saving 37.067 ms, noise
    1.854 ms, 10/10 faster. Launch to score 848.106 → 793.138 ms.
+
+3. Replace the group CSV/JSON communication with 1,024 fixed-size
+   records in shared memory and one ordered binary response. Keep
+   four-lane groups, the atomic queue and per-group policy/environment
+   creation. The new controller takes fixed dimensions directly. The
+   baseline spent 17.7 ms writing, parsing and unlinking files. Expect
+   10–18 ms after accounting for transport.
+
+   Kept. All 41 files matched. Verification median
+   415.788 → 395.245 ms. Paired saving 20.020 ms, noise
+   4.199 ms, 7/10 faster. Launch to score 807.578 → 786.290 ms.
+   This includes the fixed-size controller handling the result buffer.
+   The measurement cannot isolate filesystem time alone.

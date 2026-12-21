@@ -4,6 +4,11 @@
 from __future__ import annotations
 
 import argparse
+from functools import partial
+import os
+import signal
+import struct
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -11,21 +16,45 @@ from oracle import HERE, N, OFFSET, QUEUE, evaluate, reference, require, run_one
 import queue_eval
 
 
+RECORD = struct.Struct("<5i")
+
+
+def records(exe, spec, seed, n, hidden, layers, tmp):
+    require((n, hidden, layers) == (1024, 32, 1), "use the fixed Breakout protocol")
+    args = [exe, spec, str(seed), str(evaluate.WORKERS)]
+    with subprocess.Popen(
+        args, cwd=run_one.ROOT, start_new_session=True, stdout=subprocess.PIPE
+    ) as child:
+        try:
+            buf, _ = child.communicate(timeout=1500)
+        except BaseException:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGTERM)
+            raise
+        require(child.returncode == 0 and len(buf) == n * RECORD.size, "incomplete CPU score")
+    return [
+        (i, 0, score, frames, steps, capped)
+        for i, score, frames, steps, capped in RECORD.iter_unpack(buf)
+    ]
+
+
 @contextmanager
 def using(exe):
     # run_one.select() installs the scheduled function in the evaluator.
     # Point its process launcher at the selected build only in this context.
-    prev = queue_eval.HERE, evaluate.sharded, evaluate.WORKERS
+    prev = (queue_eval.HERE, queue_eval.scheduled, evaluate.sharded, evaluate.WORKERS)
     exe = exe.resolve()
-    require(
-        exe.is_file() and exe.name == "queue" and exe.parent.name == "build", "build the CPU scorer"
-    )
+    require(exe.is_file(), "build the CPU scorer")
     try:
-        queue_eval.HERE = exe.parent.parent
+        if exe.name == "queue":
+            require(exe.parent.name == "build", "expected build/queue")
+            queue_eval.HERE = exe.parent.parent
+        else:
+            queue_eval.scheduled = partial(records, exe)
         queue_eval.select(10, True)
         yield
     finally:
-        queue_eval.HERE, evaluate.sharded, evaluate.WORKERS = prev
+        queue_eval.HERE, queue_eval.scheduled, evaluate.sharded, evaluate.WORKERS = prev
 
 
 def standalone(exe, spec, seed, output):
@@ -70,6 +99,6 @@ if __name__ == "__main__":
     if args.existing and not args.crosscheck:
         p.error("--existing needs --crosscheck")
     if not args.existing:
-        train(QUEUE if args.legacy else HERE / "build/queue", args.seed, args.out)
+        train(QUEUE if args.legacy else HERE / "build/verify", args.seed, args.out)
     if args.crosscheck:
         check_existing(args.out, args.seed)
