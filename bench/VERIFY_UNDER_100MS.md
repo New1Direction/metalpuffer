@@ -310,3 +310,14 @@ consult the oracle.
    All 41 returned incomplete output. An isolated fork probe
    reproduced EPERM on the QoS call in 10/10 children. No file
    passed, so this arm never qualified for training pairs. No retries.
+
+14. Specialize the four sparse feature chains at compile time. The
+    two position chains never use a cached sum, so explicitly
+    unrolling the outer loop can remove their cache branches and
+    temporary copies. Expect 5–12 ms out of ~94 ms.
+
+   Reverted. All 41 files matched. Verification median
+   286.066 → 309.434 ms. Paired saving -11.937 ms, noise
+   6.412 ms, 3/10 faster. Launch to score 702.844 → 696.300 ms.
+   The larger function was slower. With three rejections,
+   pause tuning and measure the current path at finer resolution.
