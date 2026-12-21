@@ -190,3 +190,13 @@ must give identical exported policies and episode files.
    Kept. All 41 files matched. Verification median
    406.263 → 346.207 ms. Paired saving 56.999 ms, noise
    10.303 ms, 10/10 faster. Launch to score 798.844 → 744.430 ms.
+
+6. Keep evaluator-ready observations. Round the eight scalar fields
+   through upstream BF16 as before, widen only these and refresh the
+   108 exact zero/one floats only on a changed mask or reset. Predict
+   20–35 ms from unpack and binary feature work.
+
+   Kept. All 41 files matched. Verification median
+   361.832 → 304.351 ms. Paired saving 48.309 ms, noise
+   8.886 ms, 10/10 faster. Launch to score 757.596 → 709.080 ms.
+   The paired gain exceeded the prediction. All 41 gzips matched.

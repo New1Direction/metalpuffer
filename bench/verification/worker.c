@@ -22,12 +22,13 @@ typedef struct {
     Row rows[GAMES];
 } Shared;
 
-void reset_slot(unsigned i, uint32_t rng);
+void reset_slot(unsigned i, uint32_t rng, float* obs);
+void step_slots(const float* actions, float* obs);
 
-static int take(Shared* s, uint64_t seed, unsigned slot, unsigned* game) {
+static int take(Shared* s, uint64_t seed, unsigned slot, unsigned* game, float* obs) {
     *game = atomic_fetch_add_explicit(&s->next, 1u, memory_order_relaxed);
     if (*game >= GAMES) return 0;
-    reset_slot(slot, eval_env_rng(seed, *game));
+    reset_slot(slot, eval_env_rng(seed, *game), obs);
     return 1;
 }
 
@@ -45,21 +46,16 @@ static int work(Shared* s, const char* spec, uint64_t seed) {
         fprintf(stderr, "cannot load policy: %s\n", err);
         return 2;
     }
-    float obs[LANES*EVAL_OBS], logits[LANES*EVAL_ACTIONS], actions[LANES];
+    float obs[LANES*EVAL_OBS] = {0}, logits[LANES*EVAL_ACTIONS], actions[LANES];
     uint8_t first[LANES];
     unsigned game[LANES];
     unsigned steps[LANES] = {0};
     unsigned left = 0;
     for (int i=0; i<LANES; ++i) {
         first[i] = 1;
-        left += take(s, seed, i, &game[i]);
+        left += take(s, seed, i, &game[i], obs);
     }
     while (left) {
-        const uint16_t* bits = bref_obs_bits();
-        for (int j = 0; j < LANES*EVAL_OBS; j++) {
-            uint32_t v = (uint32_t)bits[j] << 16;
-            memcpy(obs+j, &v, sizeof(v));
-        }
         eval_policy_forward(net, obs, first, logits);
         for (int i = 0; i < LANES; ++i) {
             actions[i] = 0;
@@ -68,7 +64,7 @@ static int work(Shared* s, const char* spec, uint64_t seed) {
             if (!eval_logits_finite(l)) return 3;
             actions[i] = (float)eval_sample_action(l, eval_unit_draw(seed, game[i], steps[i]));
         }
-        bref_step_all(actions);
+        step_slots(actions, obs);
         const float* terminal = bref_terminals();
         for (int i = 0; i < LANES; ++i) {
             unsigned lane = game[i];
@@ -87,7 +83,7 @@ static int work(Shared* s, const char* spec, uint64_t seed) {
             } else continue;
             steps[i] = 0;
             first[i] = 1;
-            if (!take(s, seed, i, &game[i])) --left;
+            if (!take(s, seed, i, &game[i], obs)) --left;
         }
     }
     eval_policy_close(net);
