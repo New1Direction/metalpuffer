@@ -79,6 +79,17 @@ def parser():
     sc.add_argument("out", type=Path)
     sc.add_argument("--count", type=int, default=6)
     sc.add_argument("--timeout", type=int, default=900)
+    sc.add_argument("--scorers-only", action="store_true", help="skip extra instrumented profiles")
+    au = command(
+        "audit-scores", "verify score-only pairs against the plan, raw results and CPU crosschecks"
+    )
+    au.add_argument("study", type=Path)
+    au.add_argument("paired", type=Path)
+    pr = command("finish-profiles", "after an idle timeout, finish only the pending CPU stage probes")
+    pr.add_argument("study", type=Path)
+    pr.add_argument("paired", type=Path)
+    pr.add_argument("out", type=Path)
+    pr.add_argument("--timeout", type=int, default=1800)
     t = command("drill", "isolate and test invalid data and process interruption")
     t.add_argument("source", type=Path)
     t.add_argument("out", type=Path)
@@ -217,6 +228,22 @@ def dispatch(a):
 
         print(json.dumps(run_corpus(a.out), indent=2))
         return 0
+    if command in ("audit-scores", "finish-profiles"):
+        from .score_audit import finish_profiles, verify_scores
+
+        study = a.study.expanduser().resolve()
+        args = (
+            read(study / "build/reference.json"),
+            study / "packed",
+            study / "published",
+            a.paired.expanduser().resolve(),
+        )
+        if command == "audit-scores":
+            response, _ = verify_scores(*args)
+        else:
+            response = finish_profiles(*args, a.out.expanduser(), timeout=a.timeout)
+        print(json.dumps(response, indent=2))
+        return 0
     if command == "score-archive":
         from .cpu_study import paired_scores
 
@@ -228,6 +255,7 @@ def dispatch(a):
             a.out,
             count=a.count,
             timeout=a.timeout,
+            profile=not a.scorers_only,
         )
         print(json.dumps(result["summary"], indent=2))
         return 0
