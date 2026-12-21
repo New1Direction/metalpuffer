@@ -321,3 +321,16 @@ consult the oracle.
    6.412 ms, 3/10 faster. Launch to score 702.844 → 696.300 ms.
    The larger function was slower. With three rejections,
    pause tuning and measure the current path at finer resolution.
+
+### Stop rule and locked selection
+
+Trial 11 is the last accepted version. Ten minimal-instrumentation
+replays and ten scalar-call probes produced the original 20/20 files.
+The best measured thread CPU cost was 343.468 ns per live decision.
+Even charging just 339.953 ns per lane, with ten copies of that fastest
+core, no idle lanes, and free setup and I/O, the baseline median load
+takes 206.816 ms. This exceeds the 100 ms stop condition for this path.
+Stop tuning. Confirm the selected build once on 266001–266030 in order.
+The default release binary matches trial 11 byte for byte
+(`48191d726fe04ff49184e9668b45f93fd6b12b48fdb32e1211ca9c93c1b94153`).
+Use the original evaluator and old queue only after all timed runs.
