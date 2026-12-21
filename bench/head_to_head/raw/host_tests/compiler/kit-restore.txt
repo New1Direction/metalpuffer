@@ -1,0 +1,77 @@
+BEGIN-GUEST
+Linux 6.1.0-50-amd64 x86_64 GNU/Linux
+git version 2.39.5
+3.11.2 (main, May 12 2026, 05:17:27) [GCC 12.2.0]
+README.txt: OK
+metalpuffer.bundle: OK
+raylib-5.5_linux_amd64.tar.gz: OK
+restore.sh: OK
+run_5090.sh: OK
+source_check.sh: OK
+upstream.pack: OK
+warning: templates not found in /usr/share/git-core/templates
+warning: templates not found in /usr/share/git-core/templates
+pack	32c3124fb93f7c3ec74a1a0cf6577077400315c8
+Checking object directories: 100% (256/256)
+Checking object directories: 100% (256/256), done.
+Checking objects:   0% (0/964)
+Checking objects: 100% (964/964)
+Checking objects: 100% (964/964), done.
+Source checks complete. No hardware or performance validation performed.
+Sources restored. See metalpuffer/bench/head_to_head/REPRODUCE.md
+PASS five sources and 9 planned builds
+VERIFY-EVIDENCE
+PASS evidence integrity
+No paired comparison. Only one platform was supplied.
+PASS independent M4 estimates, 120 runs and 45 survival curves
+BEGIN-CUDA-AUDIT-BUILD
+make: Entering directory '/review/metalpuffer/bench/cross-platform'
+awk -v m='typedef struct BreakoutClient {' 'index($0, m) == 1 {exit} {print}' reference/pufferlib/ocean/breakout/breakout.cu > build/breakout_cu_cut.c
+echo '#endif  // closes the include guard; the cut drops the original' >> build/breakout_cu_cut.c
+cc -std=c11 -O2 -Wall -Wno-unused-function -Wno-unknown-pragmas -Dpuf_log=bref_upstream_puf_log -Ireference/shim -Ireference/pufferlib/src -Ireference -Ibuild -ffp-contract=off -c reference/breakout_ref.c -o build/breakout_ref_strict.o
+cc -std=c11 -O2 -Wall -Wno-unused-function -Wno-unknown-pragmas -Dpuf_log=bref_upstream_puf_log -Ireference/shim -Ireference/pufferlib/src -Ireference -Ibuild -ffp-contract=fast -mfma -c reference/breakout_ref.c -o build/breakout_ref_fma.o
+cc -std=c11 -O2 -Wall -Wextra -Ieval -Ireference -c eval/eval_policy.c -o build/eval_policy.o
+cc -std=c11 -O2 -Wall -Ieval -Ireference -Wno-unused-function -Wno-unused-variable -c eval/eval_policy_puffer.c -o build/eval_policy_puffer.o
+cc -std=c11 -O2 -Wall -Wextra -Ieval -Ireference -I../../runtime -c eval/eval_policy_mpw.c -o build/eval_policy_mpw.o
+In file included from eval/eval_policy_mpw.c:10:
+../../runtime/puffernet.h: In function 'mp_infer_step_batch':
+../../runtime/puffernet.h:1195:20: warning: unused variable 'L' [-Wunused-variable]
+ 1195 |     const uint32_t L = net->hdr.num_layers;
+      |                    ^
+../../runtime/puffernet.h:1194:20: warning: unused variable 'H' [-Wunused-variable]
+ 1194 |     const uint32_t H = net->hdr.hidden_size;
+      |                    ^
+cc -std=c11 -O2 -Wall -Wextra -Ieval -Ireference eval/breakout_eval.c build/eval_policy.o build/eval_policy_puffer.o build/eval_policy_mpw.o build/breakout_ref_fma.o -lm -o build/breakout_eval
+cc -std=c11 -O2 -Wall -Wextra -Ieval -Ireference eval/eval_logits.c build/eval_policy.o build/eval_policy_puffer.o build/eval_policy_mpw.o -lm -o build/eval_logits
+make: Leaving directory '/review/metalpuffer/bench/cross-platform'
+make: Entering directory '/review/metalpuffer/bench/cross-platform'
+make: Nothing to be done for 'ref-objs'.
+cc -std=c11 -O1 -Wall -Ireference tests/test_breakout_ref.c build/breakout_ref_strict.o -lm -o build/test_breakout_ref_strict
+cc -std=c11 -O1 -Wall -Ireference tests/test_breakout_ref.c build/breakout_ref_fma.o -lm -o build/test_breakout_ref_fma
+./build/test_breakout_ref_strict
+test_breakout_ref: all checks passed
+./build/test_breakout_ref_fma
+test_breakout_ref: all checks passed
+make: Nothing to be done for 'eval-objs'.
+make: Leaving directory '/review/metalpuffer/bench/cross-platform'
+building breakout_parity_cuda_strict
+building breakout_parity_cuda_fma
+building breakout_parity_cuda_unfused
+building trig_check_cuda
+built into /review/metalpuffer/bench/cross-platform/build
+LINKED-AUDIT
+make: Entering directory '/review/metalpuffer/bench/cross-platform'
+make: Nothing to be done for 'eval'.
+make: Leaving directory '/review/metalpuffer/bench/cross-platform'
+LINKED-EVALUATOR
+tar: error while loading shared libraries: libacl.so.1: cannot open shared object file: No such file or directory
+Traceback (most recent call last):
+  File "<stdin>", line 3, in <module>
+  File "/review/metalpuffer/bench/head_to_head/portable.py", line 53, in provision
+    subprocess.run(["tar", "xzf", archive, "-C", td], check=True)
+  File "/usr/lib/python3.11/subprocess.py", line 571, in run
+    raise CalledProcessError(retcode, process.args,
+subprocess.CalledProcessError: Command '['tar', 'xzf', PosixPath('/review/raylib-5.5_linux_amd64.tar.gz'), '-C', '/review/metalpuffer/bench/head_to_head/build/cuda/tmpij35b246']' returned non-zero exit status 127.
+CONTROL RESULT 1
+DONE-GUEST
+[  271.049555] reboot: Power down

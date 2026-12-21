@@ -1,0 +1,82 @@
+BEGIN-GUEST
+Linux 6.1.0-50-amd64 x86_64 GNU/Linux
+git version 2.39.5
+3.11.2 (main, May 12 2026, 05:17:27) [GCC 12.2.0]
+README.txt: OK
+metalpuffer.bundle: OK
+raylib-5.5_linux_amd64.tar.gz: OK
+restore.sh: OK
+run_5090.sh: OK
+source_check.sh: OK
+upstream.pack: OK
+warning: templates not found in /usr/share/git-core/templates
+warning: templates not found in /usr/share/git-core/templates
+pack	32c3124fb93f7c3ec74a1a0cf6577077400315c8
+Checking object directories: 100% (256/256)
+Checking object directories: 100% (256/256), done.
+Checking objects:   0% (0/964)
+Checking objects: 100% (964/964)
+Checking objects: 100% (964/964), done.
+Source checks complete. No hardware or performance validation performed.
+Sources restored. See metalpuffer/bench/head_to_head/REPRODUCE.md
+BEGIN-REAL-BUILDS
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+Compiling ocean/breakout/breakout.cu -> stock_matched...
+Built: ./stock_matched
+Compiling ocean/breakout/breakout.cu -> stock_native...
+Built: ./stock_native
+Compiling ocean/breakout/breakout.cu -> puffer_matched...
+Built: ./puffer_matched
+Compiling ocean/breakout/breakout.cu -> puffer_native...
+Built: ./puffer_native
+Compiling ocean/breakout/breakout.cu -> trace_matched_impl...
+Built: ./trace_matched_impl
+Compiling ocean/breakout/breakout.cu -> trace_native_impl...
+Built: ./trace_native_impl
+Compiling ocean/breakout/breakout.cu -> update_matched...
+Built: ./update_matched
+Compiling ocean/breakout/breakout.cu -> profile_matched...
+Built: ./profile_matched
+Compiling ocean/breakout/breakout.cu -> profile_native...
+Built: ./profile_native
+CHECK profile profile_matched a26152f2730f8e8f9dd7a53fca009d054a2251b8928b1c9d32fc19485944b9c3
+CHECK profile profile_native f335068aafa2b74ad8394ac8e777a2bb39725cac90980a095b595d0c3664c2e5
+CHECK puffer puffer_matched a1eaf89f0ed993df833aa5e7e750a9acf8db53aa9087ee05f866f14ab0854f8d
+CHECK puffer puffer_native 8e585e3432b97f0817564a569c12a499916ff924129b10eca87f9cc386052da7
+CHECK stock stock_matched c5287a66c71a2ae7677b7ecfd02b4ca7d02388cf7a1a9d62cec065a0d90158fb
+CHECK stock stock_native 067198af6b074b0e82de71b1ad0416be99b1d47ecdc2d8f1b3f5d0d2261fdd58
+CHECK trace trace_matched_impl da3043ee1ff90b6c324c75f2f5389a18ff7fd937cf7e72add1e7b3f45017587d
+CHECK trace trace_native_impl 379eab99a9a03e765a00efcfafc7637bfbb58ebc1112ee4773265b2ed5840bce
+CHECK update update_matched 29d5d0cae861ea7c577c5860da3e7f23742d2ac4f18e3abdd1a2c461215fe200
+PASS 9 instrument and stock builds without launch
+BEGIN-FIXTURES
+make: Entering directory '/review/metalpuffer/bench/cross-platform'
+cc -std=c11 -O2 -Wall -Wextra -Ieval -Ireference -c eval/eval_policy.c -o build/eval_policy.o
+cc -std=c11 -O2 -Wall -Ieval -Ireference -Wno-unused-function -Wno-unused-variable -c eval/eval_policy_puffer.c -o build/eval_policy_puffer.o
+cc -std=c11 -O2 -Wall -Wextra -Ieval -Ireference -I../../runtime -c eval/eval_policy_mpw.c -o build/eval_policy_mpw.o
+In file included from eval/eval_policy_mpw.c:10:
+../../runtime/puffernet.h: In function 'mp_infer_step_batch':
+../../runtime/puffernet.h:1195:20: warning: unused variable 'L' [-Wunused-variable]
+ 1195 |     const uint32_t L = net->hdr.num_layers;
+      |                    ^
+../../runtime/puffernet.h:1194:20: warning: unused variable 'H' [-Wunused-variable]
+ 1194 |     const uint32_t H = net->hdr.hidden_size;
+      |                    ^
+awk -v m='typedef struct BreakoutClient {' 'index($0, m) == 1 {exit} {print}' reference/pufferlib/ocean/breakout/breakout.cu > build/breakout_cu_cut.c
+echo '#endif  // closes the include guard; the cut drops the original' >> build/breakout_cu_cut.c
+cc -std=c11 -O2 -Wall -Wno-unused-function -Wno-unknown-pragmas -Dpuf_log=bref_upstream_puf_log -Ireference/shim -Ireference/pufferlib/src -Ireference -Ibuild -ffp-contract=fast -mfma -c reference/breakout_ref.c -o build/breakout_ref_fma.o
+cc -std=c11 -O2 -Wall -Wextra -Ieval -Ireference eval/breakout_eval.c build/eval_policy.o build/eval_policy_puffer.o build/eval_policy_mpw.o build/breakout_ref_fma.o -lm -o build/breakout_eval
+cc -std=c11 -O2 -Wall -Wextra -Ieval -Ireference eval/eval_logits.c build/eval_policy.o build/eval_policy_puffer.o build/eval_policy_mpw.o -lm -o build/eval_logits
+make: Leaving directory '/review/metalpuffer/bench/cross-platform'
+mpw 797.34375 all 32 trajectories identical to original evaluator
+puffer 760.34375 all 32 trajectories identical to original evaluator
+uniform 1024 identical
+PASS archived inputs on guest [('mpw', 797.34375, 32), ('puffer', 760.34375, 32), ('uniform', 0.591796875, 1024)]
+PASS-clean
+CONTROL RESULT 0
+DONE-GUEST
+[  564.107364] reboot: Power down

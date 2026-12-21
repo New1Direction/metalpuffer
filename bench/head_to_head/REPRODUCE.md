@@ -183,7 +183,7 @@ Python 3.10+, Git, Make, curl, tar, Clang, GCC/G++, ccache, OpenGL headers,
 OpenMP (`libomp5` and GCC support), nvcc, nvidia-smi, NVML development
 files, NCCL development files, the CUDA profiler API header
 (`cuda_profiler_api.h`), cuBLAS, cuSOLVER and cuRAND. Use the same
-CUDA toolkit for `CUDA_HOME` and `nvcc`. Run in an empty results directory
+CUDA toolkit for `CUDA_HOME` and `nvcc`. Use a working GNU tar with its shared libraries and gzip. Run in an empty results directory
 on an idle device. No sudo or remote account action is part of the runner.
 
 From the extracted `review` directory after `bash restore.sh`, the offline

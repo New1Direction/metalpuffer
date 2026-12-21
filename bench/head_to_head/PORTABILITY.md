@@ -267,3 +267,39 @@ no folder. The diagnostic summaries compute the sample SD from integer
 sums using an 80-digit square root. This avoids a one-bit difference in
 the formatted SD between Python 3.10 and 3.15. All episode comparisons,
 point sums and checksums remain exact.
+
+## Portable archive rehearsal on Linux
+
+We restored a [specific earlier kit](raw/host_tests/compiler/environment.json)
+made at `769caba` on an offline Debian x86-64 guest. This revision includes
+the M4 data and the replication tests. Later review materials include these
+logs, so a newly assembled kit has a different outer checksum. The guest
+used Git 2.39.5, Python 3.11.2 and the same toolkit described above. It
+had two virtual CPUs, 5,632 MiB of memory and no GPU.
+
+1. [Restore and audit](raw/host_tests/compiler/kit-restore.txt) checked
+   the kit inventory and both pins. Five generated source hashes matched
+   the earlier staged build. The archived verifier and the independent
+   reconstruction of the 45 survival curves both passed. The production
+   replay build ran the C tests and linked the CUDA audit. The final
+   Raylib extraction failed because the guest's GNU tar lacked
+   `libacl.so.1`. The two unused-variable warnings in the x86 CPU reader
+   and the missing optional Git templates are retained in the log.
+2. [Extraction after installing Debian libacl1](raw/host_tests/compiler/kit-extract.txt)
+   verified the archive and the expanded static library. The kit was
+   unchanged. The full inputs and their hashes are in the build record.
+3. [Packaged build and scorer](raw/host_tests/compiler/kit-build.txt)
+   used the actual `cuda_build.py` and pinned `build.sh` in a fresh
+   restoration. All nine executable hashes agreed with the manifest
+   written in that build. The local sharded and unsplit CPU scorers
+   agreed game by game on both policy formats (32 games each) and a
+   uniform policy (1,024). Both source checkouts remained clean.
+
+The [restore](raw/host_tests/compiler/kit-restore.sh),
+[extraction](raw/host_tests/compiler/kit-extract.sh) and
+[build](raw/host_tests/compiler/kit-build.sh) command records are specific
+to a disposable guest with the kit mounted at `/review`. The archive
+contains real CUDA sources. The guest used the listed NVIDIA link stubs
+and never launched a GPU program. For device execution use the
+[5090 instructions](REPRODUCE.md#4-run-on-one-authorized-desktop-rtx-5090)
+on a properly provisioned host with the full runtime libraries.

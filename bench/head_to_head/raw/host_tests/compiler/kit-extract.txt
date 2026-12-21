@@ -1,0 +1,27 @@
+BEGIN-GUEST
+Linux 6.1.0-50-amd64 x86_64 GNU/Linux
+git version 2.39.5
+3.11.2 (main, May 12 2026, 05:17:27) [GCC 12.2.0]
+README.txt: OK
+metalpuffer.bundle: OK
+raylib-5.5_linux_amd64.tar.gz: OK
+restore.sh: OK
+run_5090.sh: OK
+source_check.sh: OK
+upstream.pack: OK
+warning: templates not found in /usr/share/git-core/templates
+warning: templates not found in /usr/share/git-core/templates
+pack	32c3124fb93f7c3ec74a1a0cf6577077400315c8
+Checking object directories: 100% (256/256)
+Checking object directories: 100% (256/256), done.
+Checking objects:   0% (0/964)
+Checking objects: 100% (964/964)
+Checking objects: 100% (964/964), done.
+Source checks complete. No hardware or performance validation performed.
+Sources restored. See metalpuffer/bench/head_to_head/REPRODUCE.md
+tar (GNU tar) 1.34
+CHECK-RAYLIB
+PASS Raylib dependency {'tar_sha256': '3d95ef03d5b38dfa55c0a16ca122d382134b078f0e5b270b52fe7eae0549c000', 'static_sha256': '3323cbf14ec6e640e19d63e230e68c3a530be3e9a9d416435eab82160e9e9ccc'}
+CONTROL RESULT 0
+DONE-GUEST
+[   41.045994] reboot: Power down

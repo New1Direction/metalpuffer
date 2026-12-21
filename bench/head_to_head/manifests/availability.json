@@ -1,0 +1,32 @@
+{
+  "authorized_machine_available": false,
+  "checked_utc": "2026-12-21T00:59:20Z",
+  "fresh_cuda": false,
+  "new_machine_provisioned": false,
+  "provider_command": [
+    "vastai",
+    "show",
+    "instances-v1",
+    "--raw"
+  ],
+  "response": "Counts only. No credentials or system identifiers stored.",
+  "returned_counts": {
+    "instances_found": 0,
+    "success": true,
+    "total_instances": 0
+  },
+  "source_heads": {
+    "metalpuffer": {
+      "branch": "main",
+      "head": "d079611c09025e0af35f1e301c3ae16b7a8cae8e",
+      "repository": "https://github.com/New1Direction/metalpuffer.git",
+      "unchanged": true
+    },
+    "pufferlib": {
+      "branch": "5.0",
+      "head": "64e45702080a4fd60873ba0fbd0de6f08a16520b",
+      "repository": "https://github.com/PufferAI/PufferLib.git",
+      "unchanged": true
+    }
+  }
+}

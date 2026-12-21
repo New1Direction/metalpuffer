@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import gzip
 import json
+import re
 import struct
 from pathlib import Path
 
@@ -211,7 +212,45 @@ def host_controls():
         and "CONTROL RESULT 0" in build,
         "incomplete replay build",
     )
+    initial = (compiler / "kit-restore.txt").read_text()
+    require(
+        all(
+            line in initial
+            for line in (
+                "PASS evidence integrity",
+                "PASS independent M4 estimates, 120 runs and 45 survival curves",
+                "LINKED-AUDIT",
+                "LINKED-EVALUATOR",
+                "libacl.so.1",
+                "CONTROL RESULT 1",
+            )
+        ),
+        "missing kit outcome",
+    )
+    repaired = (compiler / "kit-extract.txt").read_text()
+    require(
+        "CONTROL RESULT 0" in repaired
+        and read(MANIFESTS / "portable.json")["raylib"]["sha256"] in repaired,
+        "dependency extraction",
+    )
+    full = (compiler / "kit-build.txt").read_text()
+    binaries = re.findall(r"^CHECK (\w+) (\w+) ([0-9a-f]{64})$", full, re.M)
+    require(
+        len(binaries) == 9
+        and {
+            f"PASS link {kind} {name.removesuffix('_impl').split('_')[1]}"
+            for kind, name, _ in binaries
+        }
+        == expected_links
+        and "PASS 9 instrument and stock builds without launch" in full
+        and "uniform 1024 identical" in full
+        and full.count("all 32 trajectories identical to original evaluator") == 2
+        and "PASS-clean" in full
+        and "CONTROL RESULT 0" in full,
+        "packaged offline build evidence",
+    )
     return dict(
+        packaged_links=len(binaries),
         offline_trainer_links=len(expected_links),
         cases=len(mac),
         x86_different_discrete=discrete,

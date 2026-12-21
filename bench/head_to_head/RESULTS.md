@@ -61,7 +61,11 @@ and PufferLib
 [`64e4570`](https://github.com/PufferAI/PufferLib/tree/64e45702080a4fd60873ba0fbd0de6f08a16520b).
 The official default branch `5.0` still pointed to the earlier study’s
 commit at fetch time. [Branches, releases and provider check](manifests/sources.json)
-are recorded separately from the build. PufferLib’s official CPU executable
+are recorded separately from the build. A [follow-up on December 21 UTC](manifests/availability.json)
+confirmed unchanged default branches and zero available instances.
+The [offline Linux rehearsal](PORTABILITY.md#portable-archive-rehearsal-on-linux)
+linked the packaged CUDA code. It provides no device measurements.
+PufferLib’s official CPU executable
 plays or evaluates checkpoints. Its native trainer requires CUDA. There
 is no supported M4 training comparison at this pin, either Metal, MPS or CPU.
 [Track C source review](TRACKS.md#c--same-m4).
