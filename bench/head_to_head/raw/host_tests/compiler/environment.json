@@ -3,7 +3,8 @@
     "Missing libjansson4 prevented linking the initial CPU-only reference. Missing cuda_profiler_api.h prevented compiling the first stock trainer. The replay unit compiled.",
     "After installing both inputs in the guest filesystem, all 9 training and diagnostic translation units compiled. The CPU-only oracle ran separately. No parity or throughput claim for a physical device.",
     "Both replay executables linked. The Linux CPU scorer ran the uniform fixture. Elapsed time under TCG is irrelevant.",
-    "All nine training and diagnostic binaries linked with upstream build.sh. No GPU was present and no trainer was executed."
+    "All nine training and diagnostic binaries linked with upstream build.sh. No GPU was present and no trainer was executed.",
+    "Unsplit reference CPU diagnostics on both hosts and complete Linux final scores on all three specified policies. Neither arm supplied GPU timing data for this control."
   ],
   "cuda_executed": false,
   "guest_inputs": {
@@ -243,7 +244,9 @@
     "guest-objects.txt": "8cdef0612fe99513c0adfb997c97a21f37b4d6d7878fe2a4468a010e2246ce17",
     "guest-prerequisites.txt": "8a66eeb33324b6f011cdb73ade5af909d60b1b14dacf3e94dba018c5028e77f2",
     "linked.txt": "c3337354d2daa5d19de5f903912556f455233ee60dfa5db4610cd6577c8c273f",
+    "linux-scores.txt": "69b8d647df9e907e4ddbf2f54b968007f37808d96b69fc77a7cbea2904d482e9",
     "math.txt": "20811d2e9af927982670b0357326a29e4703aff4043e12bfc8c2d6f91c258c14",
+    "population.txt": "abbb2033e435445559464c3faa7372a0b6acdb9913fe4113cc5a5b428c646298",
     "trainer-links.txt": "05da7328e56fc77f18b96b623ed47ac6900224e443dd46f34f9c97e4b6793d58"
   },
   "raylib": {
@@ -262,6 +265,7 @@
     "guest": "QEMU 11.1.2 TCG CPU max, x86-64 Linux 6.1.0-50, 2 vCPU, 4096 MiB RAM, no network, no shared storage",
     "host": "M4 arm64 macOS 26.5.1",
     "libraries": "CUDA SDK link stubs for cuBLAS, cuSOLVER, cuRAND and NVML at /cuda/lib/stubs. Upstream build.sh, CCACHE_DISABLE=1, CUDA_HOME=/cuda, NVCC_ARCH=sm_120, LIBRARY_PATH=/cuda/lib/stubs:/cuda/lib.",
-    "nccl": "NVIDIA 2.26.2 CU12 x86-64 wheel. Its header matched the generated 2.26.2-1 header byte for byte."
+    "nccl": "NVIDIA 2.26.2 CU12 x86-64 wheel. Its header matched the generated 2.26.2-1 header byte for byte.",
+    "population_guest": "As above with 4 vCPUs, 4096 MiB RAM. score_population.sh, four workers per policy with fixed lane offsets."
   }
 }

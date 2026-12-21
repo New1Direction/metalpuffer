@@ -170,3 +170,100 @@ bash work/oracle/link_trainers.sh
 
 Use [the full runner](REPRODUCE.md#4-run-on-one-authorized-desktop-rtx-5090)
 for native device tests. None of the auxiliary checks qualify a GPU.
+
+## Score portability with fixed policies
+
+Two [reader controls and three trained policies](tests/HOST_SCORES.md)
+test a different question. What changes when the CPU scoring program is
+rebuilt on another host? All original checkpoints stayed fixed. The three
+final policies come from the lowest scheduled confirmation seed, 241031.
+The five tests used the same observations, carried states, reset schedule
+and draws. [Raw output and summaries](raw/host_tests/scores/) retain
+all outcomes.
+
+On 20,480 fixed decisions, the two CPU builds chose the same sampled and
+greedy actions every time. The largest absolute difference was 0.00005627
+in a logit and 0.00001145 in a recurrent state. All five batch-independence
+checks passed on both hosts. This test holds the inputs fixed. In free play,
+a small change can affect future observations and actions.
+
+In the initial 32 lanes per policy, four of 160 game rows differed, three
+in score. The older PufferLib fixture differed on lane 7. Its mean fell
+from 760.5625 to 760.34375. The B final differed on lanes 3, 17 and 29,
+including two changed scores. Its prefix mean rose from 765.71875 to
+780.1875. The remaining three policies matched on these lanes. Redirecting
+only the Linux environment’s sine and cosine to the full-domain control
+reproduced all 160 Mac rows. This is a diagnostic use of a math library.
+No training runs, evaluation rules or primary scores changed.
+
+### Complete final game populations
+
+The [follow-up](tests/HOST_POPULATION.md) extended the same three finals
+to all 1,024 original evaluation lanes each. The first 32 lanes agreed with
+the earlier unsplit runs in all six conditions. They are included once.
+All shifts are Linux minus Mac. A changed row can have an unchanged score
+but a different game length.
+
+| Policy | M4 mean | Linux mean | Total points shift | Mean shift | Changed rows | Changed scores | Largest absolute shift in one game |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 853.4102 | 853.4258 | +16 | +0.0156 | 18 | 2 | 30 |
+| B | 792.4834 | 793.3711 | +909 | +0.8877 | 24 | 12 | 421 |
+| H | 806.2773 | 806.1689 | −111 | −0.1084 | 21 | 13 | 173 |
+
+Across 3,072 games, 63 records differed, 27 in score. **All 3,072**
+Linux rows reproduced the Mac rows with just the environment trig control.
+That control retained the Linux CPU network. Even the largest observed
+shift in the mean was below one point. A small change in a mean can mask
+a much larger change in a single trajectory. The three checkpoints come
+from one training seed. These data cannot establish quality equivalence
+or support a platform correction. [Recorded games](raw/host_tests/scores/population.txt)
+and [recomputed comparisons](raw/host_tests/scores/population.json)
+include the independent control for every policy.
+
+### Reproduce the score checks
+
+From the unpacked `review` directory after `bash restore.sh`, first run the
+following on the M4. As in the main study, use the recorded Apple toolchain.
+Use a new staging directory for each attempt.
+
+```bash
+bash source_check.sh
+export PUFFERLIB="$PWD/PufferLib"
+cd metalpuffer/bench/head_to_head
+make -C ../cross-platform ref-objs
+bash build_eval.sh
+python3 tests/stage_sources.py "$PUFFERLIB" "$PWD/work/score-inputs"
+python3 host_scores.py stage "$PWD/work/score-inputs"
+cp native/shard.c tests/score_population.sh work/score-inputs/
+mkdir -p work/score-review
+bash work/score-inputs/score_host.sh >work/score-review/arm64.txt
+```
+
+Transfer a copy of the staged `work/score-inputs` to a Linux x86-64 host
+with GCC, FMA and GNU objcopy. Keep the fixed inputs including the five
+`.mac` traces. The scripts recompile all the executables they use. Run
+from the directory containing `work` on that host.
+
+```bash
+mkdir -p work/score-review
+bash work/score-inputs/score_host.sh >work/score-review/linux.txt
+bash work/score-inputs/score_population.sh >work/score-review/population.txt
+```
+
+Return the two Linux text outputs to the same `work/score-review` as
+`arm64.txt` on the M4. Guest console records in the archive also include
+the boot and exit lines. Only records between the begin and end markers
+enter the comparison.
+
+```bash
+python3 host_scores.py summarize work/score-review
+python3 host_scores.py verify work/score-review
+python3 host_population.py --write work/score-review
+```
+
+For direct verification of the archived outputs on either platform,
+run `python3 host_scores.py verify` and `python3 host_population.py` with
+no folder. The diagnostic summaries compute the sample SD from integer
+sums using an 80-digit square root. This avoids a one-bit difference in
+the formatted SD between Python 3.10 and 3.15. All episode comparisons,
+point sums and checksums remain exact.
