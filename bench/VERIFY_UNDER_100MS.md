@@ -258,3 +258,13 @@ worker 418 ns. No new model was trained during profiling.
    Larger batches with separate streaming calls were slower for all pairs.
    A second build checked encoder and projection vectors at every step,
    as well as the gzip bytes, on the corpus. All matched.
+
+### Reprofile after trial 9
+
+Ten clean replays and ten probes produced identical bytes. Mean clean
+time was 326.831 ms. Encoder and SiLU were 93.635 ms, projection
+97.572 ms, recurrent gates 59.912 ms, head 2.521 ms and other forward
+work 2.611 ms. Environment and observations were 46.085 ms, sampling
+16.115 ms including 7.227 ms in the double exp block. The compiler
+fully unrolled the projection inner loop. The 128 vector FMA block
+contains over 100 stack-referencing instructions in this build.

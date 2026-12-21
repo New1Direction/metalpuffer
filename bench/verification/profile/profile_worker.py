@@ -49,16 +49,30 @@ def compile_probe(out, exe):
     }
     munmap(s, sizeof(*s));""",
     )
+    new = '#include "policy.h"' in s
+    if new:
+        h = (src / "policy.h").read_text()
+        for before, seg in [
+            ("        float x[4*32]", "BEGIN_P;"),
+            ("        mp_infer_gemm4_neon(n->W_blk", "SEG_P(ENC);"),
+            ("        for (int j = 0; j < 4; ++j)", "SEG_P(PROJ);"),
+            ("        mp_infer_gemm4_neon(n->W_actor", "SEG_P(REC);"),
+            ("\n    }\n}\n", "SEG_P(HEAD);"),
+        ]:
+            h = replace(h, before, "        " + seg + "\n" + before)
+        (out / "policy.h").write_text(h)
+    fwd = "forward(&net," if new else "eval_policy_forward(net,"
+    release = "close_scorer(&net);" if new else "eval_policy_close(net);"
     for before, seg in [
         ("const char* conf", "BEGIN_P;"),
         ("char err[1024]", "SEG_P(INIT);"),
         ("float obs[LANES", "SEG_P(LOAD);"),
         ("while (left) {", "SEG_P(RESET);"),
-        ("eval_policy_forward(net, obs, first, logits);", "pm.slots[PADDED]+=LANES;"),
+        (fwd + " obs, first, logits);", "pm.slots[PADDED]+=LANES;"),
         ("for (int i = 0; i < LANES; ++i) {\n            actions[i]", "SEG_P(FORWARD);"),
         ("step_slots(actions, obs);", "SEG_P(SAMPLE);"),
         ("const float* terminal = bref_terminals();", "SEG_P(ENV);"),
-        ("}\n    eval_policy_close(net);", "SEG_P(FINISH);"),
+        ("}\n    " + release, "SEG_P(FINISH);"),
         ("bref_destroy();\n    return 0;", "SEG_P(RELEASE);"),
     ]:
         s = replace(s, before, seg + "\n    " + before)
@@ -72,6 +86,7 @@ def compile_probe(out, exe):
             "-Wextra",
             "-I" + str(src / "profile"),
             "-I" + str(out),
+            "-I" + str(src),
             "-I" + str(xp / "reference"),
             "-I" + str(xp / "eval"),
             out / "worker.c",
