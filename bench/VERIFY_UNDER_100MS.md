@@ -77,12 +77,15 @@ original final CSV, compression, write and hash still run. The sampler
 exp block includes subtractions and summation. The floor below measures
 scalar function throughput separately.
 
-**Failures retained.** The first launch on seed 266001 was the worst.
-No launch met either target. Seed 266002 scored 670.96 with all three
+**Failures retained.** Seed 266001 was the slowest confirmation.
+No confirmation met either target. Seed 266002 scored 670.96 with all three
 scorers. Trials 7, 10, 12 and 14 failed the timing rule. Trial 13
 produced no file in 41 cases because macOS denied a QoS request. It
 failed before any paired launch. Two diagnostic builds needed corrections
-before use. No scored attempt was retried or removed. The full log follows.
+before use. No benchmark attempt was retried or removed. A separate
+first-use CLI check took 7.616 s through score. One existing integration
+test failed on a low-space volume before passing on temporary storage.
+See [test outcomes](#test-outcomes) for both limitations.
 
 ### Run the selected scorer
 
@@ -219,7 +222,7 @@ bash bench/learning/build_queue.sh
 out=$(mktemp -d "${TMPDIR:-/tmp}/verify.XXXXXXXX")
 mkdir "$out/baseline"
 for seed in {265001..265010}; do
-  python3 bench/learning/run_one.py "$seed" "$out/baseline/$seed" --preset gpu-short
+  caffeinate -ims python3 bench/learning/run_one.py "$seed" "$out/baseline/$seed" --preset gpu-short
 done
 ```
 
@@ -659,13 +662,68 @@ caffeinate -ims python3 "$v/profile/floor.py" "$out/floor" --measure "$out/basel
 ### Test commands
 
 Run the integration checks from a clean checkout. Use a new destination
-for the existing M4 release suite.
+for the existing M4 release suite. The historical Metal integration test
+enforces at least 2 GiB free on its output filesystem, checked once a
+second. Leave room for build products as well. Inspect that volume first.
 
 ```bash
+df -h bench/cross-platform
 bash bench/head_to_head/tests/check_repository.sh
 checks=$(mktemp -d "${TMPDIR:-/tmp}/verify-checks.XXXXXXXX")
 bash bench/learning/check_m4.sh "$checks/release"
 python3 bench/verification/test_verification.py
 python3 bench/verification/audit.py --check
 git diff --check
+```
+
+### Test outcomes
+
+The [test logs](verification/evidence/validation.json.gz) record a
+clean local checkout of `dea8118` with the same release and diagnostic
+binary SHA-256 values as the selected builds. The first repository
+suite exited 1. Its only failing spec was
+`bench/cross-platform/tests/test_run_metal.py`. Three assertions on
+the single `RunMetalTest` job saw SIGKILL, an incomplete JSON line and
+three of four checkpoints. The **300 s timeout** did not fire. The
+class cleaned up its job record, so the original kill reason was
+unavailable. We separately reproduced the runner's active storage guard
+on that volume at 1,060,732,928 free bytes against its 2,147,483,648
+minimum. No benchmark attempt ran through this test runner.
+
+We corrected the storage condition without changing the test or guard.
+A direct tmpfs mount was denied. A temporary RAM-backed volume was
+formatted as APFS for subsecond checkpoint timestamps and mounted
+over the clean checkout's empty `bench/cross-platform/runs` directory.
+The unmodified guard accepted 2,405,888,000 free bytes. Only the
+affected class ran again. All six cases passed in 4.410 s. The volume
+was detached. This was a targeted pass following an environment fix.
+The full repository suite was not repeated.
+
+```bash
+python3 bench/cross-platform/tests/test_run_metal.py -v RunMetalTest
+```
+
+The other repository checks passed, including the 28 gradient checks,
+environment checks, 33 algorithm checks and historical evidence
+verification. The suite reported skipped layer kernels in the fused
+rollout check and skipped the glibc-specific system `rand_r` comparison
+on macOS. The M4 release suite passed, including CPU comparisons and
+the Metal replay gate. All ten new verification tests and the data
+audit passed.
+
+The following **integration checks** occurred after the
+sealed experiment. Their original launch clocks are retained. They
+used different seeds and fresh process paths in the test checkout.
+They do not estimate a paired speedup. The long first use of the
+new CLI means the study cannot guarantee low cold-start latency.
+
+| Smoke check | Seed | Exit s | Verification s | To score s | Outcome |
+|---|---:|---:|---:|---:|---|
+| Existing M4 release | 42 | 0.517165 | 2.705576 | 3.222741 | Queue, four-worker and unsplit agree |
+| Selected CLI | 43 | 0.378064 | 7.237455 | 7.615519 | Both byte comparisons agree |
+| Legacy CLI | 44 | 0.391902 | 0.616350 | 1.008252 | Completed |
+
+```bash
+python3 bench/verification/run.py 43 "$checks/fast" --crosscheck
+python3 bench/verification/run.py 44 "$checks/legacy" --legacy
 ```
