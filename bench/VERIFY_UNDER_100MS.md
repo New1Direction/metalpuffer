@@ -300,3 +300,13 @@ consult the oracle.
    13.177 ms, 7/10 faster. Launch to score 698.772 → 669.520 ms.
    Full lockstep check passed as well. The median paired gain
    missed the noise cutoff, so discard the fast flight code.
+
+13. Request user-initiated QoS for each child process after fork.
+    The tail and heterogeneous core rates suggest that earlier
+    scheduling on available performance cores might save 5–10 ms.
+    No change to the trainer process or to system settings.
+
+   Rejected at the identity check. 41 cases failed.
+   All 41 returned incomplete output. An isolated fork probe
+   reproduced EPERM on the QoS call in 10/10 children. No file
+   passed, so this arm never qualified for training pairs. No retries.
