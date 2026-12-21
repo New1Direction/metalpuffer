@@ -9,7 +9,7 @@ MetalPuffer are relative to this repository.
 | | Repository | Revision | Notes |
 |---|---|---|---|
 | PufferLib | https://github.com/PufferAI/PufferLib | `64e45702080a4fd60873ba0fbd0de6f08a16520b` (branch `5.0`, 2026-12-09) | Head of `5.0`, which is also the default branch, as of 2026-12-15. The newest tag, `5.0-experiments` (89414204ce85, 2026-09-13), is older. MIT license. |
-| MetalPuffer | this repository | `4df2a6f2745e45a110574d662c6019c99f1531c0` | The benchmark work is on branch `bench/pufferlib-parity`. |
+| MetalPuffer | this repository | `4df2a6f2745e45a110574d662c6019c99f1531c0` | The [final benchmark revision](https://github.com/New1Direction/metalpuffer/commit/50cf9d99d7d010c50ba4bb1b6f4f1d311a39f5dc) preserves the original branch tip. |
 
 The PufferLib files the reference checker compiles are copied verbatim under `reference/pufferlib/`. Their SHA-256
 hashes are in `reference/MANIFEST.sha256`, and every parity run checks them.

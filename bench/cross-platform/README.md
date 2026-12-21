@@ -24,7 +24,7 @@ See the [results](RESULTS.md) and [verification instructions](results/confirmato
 | | Revision |
 |---|---|
 | PufferLib | https://github.com/PufferAI/PufferLib, branch `5.0`, commit `64e45702080a4fd60873ba0fbd0de6f08a16520b`. It was the newest commit on 2026-12-15; the newest tag, `5.0-experiments`, is older |
-| MetalPuffer | this repository. The benchmark branch starts at `4df2a6f2745e45a110574d662c6019c99f1531c0`, and every run records the commit it ran |
+| MetalPuffer | this repository. The benchmark work began at `4df2a6f2745e45a110574d662c6019c99f1531c0`, and every run records the commit it ran |
 
 ## Running it
 
@@ -80,20 +80,21 @@ sudo powermetrics --samplers cpu_power,gpu_power -i 250 -a 0 -o <capture file>
 
 ### CUDA
 
-On the GPU machine, clone this branch from GitHub and run the script:
+On the GPU machine, check out the final benchmark revision and run the script. For an individual recorded run, use the commit listed in its session file.
 
 ```sh
-git clone -b bench/pufferlib-parity https://github.com/New1Direction/metalpuffer.git metalpuffer && cd metalpuffer
+git clone --no-checkout https://github.com/New1Direction/metalpuffer.git metalpuffer && cd metalpuffer
+git switch --detach 50cf9d99d7d010c50ba4bb1b6f4f1d311a39f5dc
 bash bench/cross-platform/run_cuda.sh --install-deps
 ```
 
-To run local commits that are not on GitHub yet, bundle the branch on the Mac and clone the bundle instead:
+To run unpublished work, check out the desired commit on the Mac and bundle it from the repository root. Replace `gpu-host` with your SSH host and clone the transferred bundle there.
 
 ```sh
-git bundle create metalpuffer.bundle bench/pufferlib-parity
-scp metalpuffer.bundle <gpu machine>:
+git bundle create metalpuffer.bundle HEAD
+scp metalpuffer.bundle gpu-host:
 # then, on the GPU machine
-git clone -b bench/pufferlib-parity metalpuffer.bundle metalpuffer && cd metalpuffer
+git clone metalpuffer.bundle metalpuffer && cd metalpuffer
 ```
 
 `run_cuda.sh` runs these stages in order and records each in the session's `session.json`:
