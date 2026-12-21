@@ -151,3 +151,11 @@ must give identical exported policies and episode files.
    Kept. All 41 files matched. Verification median
    499.225 → 461.590 ms. Paired saving 37.682 ms, noise
    5.609 ms, 10/10 faster. Launch to score 878.275 → 860.674 ms.
+
+2. Pack the 108 binary brick flags into BF16 with NEON while keeping
+   the upstream eight scalar slots and two unwritten slots intact.
+   Expect 25–45 ms by replacing the per-flag loop in the environment cost.
+
+   Kept. All 41 files matched. Verification median
+   447.396 → 413.284 ms. Paired saving 37.067 ms, noise
+   1.854 ms, 10/10 faster. Launch to score 848.106 → 793.138 ms.
