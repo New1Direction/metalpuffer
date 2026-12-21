@@ -1,5 +1,207 @@
 # CPU verification of upstream Breakout on the base M4
 
+## Result on the M4
+
+**Both timing targets were missed.** Verification took **279.5 ms**
+at the median. Launch through the written, hashed file took **664.2 ms**.
+All **30/30** compressed episode files were byte-identical to both the
+original single-process evaluator and the original CPU queue. A separate
+lockstep check passed on the same exports. No training, judge, clock,
+held-out result or README changed.
+
+| Interval | Original median, 10 seeds | Original worst | Selected median, 30 seeds | Selected worst |
+|---|---:|---:|---:|---:|
+| Launch to trainer exit | 384.755 ms | 941.673 ms | 387.953 ms | 489.412 ms |
+| Exit to verified file | 482.894 ms | 822.609 ms | 279.528 ms | 741.306 ms |
+| Launch to verified file | 873.661 ms | 1,764.282 ms | 664.171 ms | 1,230.718 ms |
+| Internal `cpu_seconds` | 474.814 ms | 813.742 ms | 277.435 ms | 739.318 ms |
+
+The verification median decreased **42.1%** and launch through score
+decreased **24.0%** across these different seed sets. Median throughput
+rose from **1.249 to 2.177 million live decisions/s per physical core**.
+Median workload fell 1.6%. For a comparison holding policy and evaluation
+seed fixed, the same ten baseline exports took 509.869 ms before and
+297.606 ms after in uninstrumented score-only replays. Their median
+within-policy saving was 201.323 ms. Those two replay series ran at
+different points in the study. See the [balanced trial pairs](verification/evidence/pairs.csv)
+for contemporaneous comparisons.
+
+### Before and after by component
+
+The table uses **mean ms and percentage of total** for those same ten
+replays per path. Each column sums to the uninstrumented replay mean
+before rounding. Concurrent worker breakdowns are estimates from
+separate instrumented executions. The launch medians above include the
+first use of each freshly built executable. They are a different sample.
+
+| Component | Before ms | Before % | After ms | After % |
+|---|---:|---:|---:|---:|
+| Python setup | 0.193 | 0.04 | 0.088 | 0.03 |
+| Spawn to process entry | 2.442 | 0.47 | 2.557 | 0.83 |
+| Controller setup and exposed fork | 0.313 | 0.06 | 0.311 | 0.10 |
+| Wait, pipe and process exit | 0.649 | 0.13 | 0.552 | 0.18 |
+| Per-group argument parsing | 0.038 | 0.01 | 0.000 | 0.00 |
+| Environment configuration and allocation | 7.221 | 1.40 | 0.343 | 0.11 |
+| Policy load and preparation | 0.820 | 0.16 | 0.202 | 0.07 |
+| Initial buffers and resets | 0.044 | 0.01 | 0.002 | 0.00 |
+| Separate BF16 unpack | 36.660 | 7.12 | 0.000 | 0.00 |
+| Encoder and SiLU | 128.729 | 24.99 | 94.860 | 30.95 |
+| MinGRU projection | 89.319 | 17.34 | 80.604 | 26.30 |
+| MinGRU gates, tanh and state update | 64.544 | 12.53 | 59.371 | 19.37 |
+| Output heads | 11.197 | 2.17 | 2.223 | 0.73 |
+| Other forward work | 3.959 | 0.77 | 2.173 | 0.71 |
+| Scalar policy expf and tanhf | 0.000 | 0.00 | 0.000 | 0.00 |
+| Sampler double exp block | 12.577 | 2.44 | 7.013 | 2.29 |
+| Other sampling and logit checks | 6.095 | 1.18 | 8.777 | 2.86 |
+| Environment, observations and collisions | 128.811 | 25.00 | 43.867 | 14.31 |
+| Episode accounting and refill | 1.758 | 0.34 | 1.321 | 0.43 |
+| Native reporting, cleanup and residual | 0.441 | 0.09 | 0.003 | 0.00 |
+| Temporary CSV writes | 4.608 | 0.89 | 0.000 | 0.00 |
+| Read and decode records | 5.458 | 1.06 | 0.108 | 0.04 |
+| Sort rows | 0.040 | 0.01 | 0.000 | 0.00 |
+| Validate and summarize | 0.375 | 0.07 | 0.394 | 0.13 |
+| Temporary directory cleanup | 7.630 | 1.48 | 0.202 | 0.07 |
+| Final CSV serialization | 0.427 | 0.08 | 0.482 | 0.16 |
+| gzip | 0.645 | 0.13 | 0.666 | 0.22 |
+| Write file | 0.128 | 0.02 | 0.229 | 0.07 |
+| SHA-256 | 0.045 | 0.01 | 0.164 | 0.05 |
+| **Total** | **515.167** | **100.00** | **306.511** | **100.00** |
+
+The original reads arguments and weights for 256 groups. The new
+controller parses once within the exposed launch time. Ten children
+load one policy each. The median complete fork span fell from 6.10 to
+3.57 ms, largely overlapping scoring. The new path includes scalar
+BF16 round trips in the environment, sends rows by global ID through
+shared memory and a pipe, and never writes intermediate CSVs. The
+original final CSV, compression, write and hash still run. The sampler
+exp block includes subtractions and summation. The floor below measures
+scalar function throughput separately.
+
+**Failures retained.** The first launch on seed 266001 was the worst.
+No launch met either target. Seed 266002 scored 670.96 with all three
+scorers. Trials 7, 10, 12 and 14 failed the timing rule. Trial 13
+produced no file in 41 cases because macOS denied a QoS request. It
+failed before any paired launch. Two diagnostic builds needed corrections
+before use. No scored attempt was retried or removed. The full log follows.
+
+### Run the selected scorer
+
+From the repository root on Apple Silicon with the system toolchain and
+Python 3.15.3 for the recorded gzip implementation, use new directories.
+The fast path is opt-in. `--legacy` selects the original queue.
+`--crosscheck` compares bytes against both original paths after timing.
+
+```bash
+make -j4 metalpuffer
+bash bench/head_to_head/build_eval.sh
+bash bench/learning/build_queue.sh
+bash bench/verification/build.sh
+out=$(mktemp -d "${TMPDIR:-/tmp}/verify.XXXXXXXX")
+python3 bench/verification/run.py 42 "$out/example" --crosscheck
+python3 bench/verification/audit.py --check
+```
+
+The audit reads the recorded evidence without training or running
+Metal. A successful evidence audit prints both missed targets. For the
+full protocol see [reproduction and artifacts](#reproduction-and-artifacts).
+
+### Empirical floor and rule changes
+
+The ten baseline policies require a median **6,083,662.5 decisions**.
+A 100 ms budget on ten cores allows **164.38 ns per decision per core**,
+including overhead. In a separate low-overhead probe we timed each
+worker's entire decision loop at its boundaries. All ten replays and
+all ten math probes matched the original gzip bytes. The fastest of
+100 workers was worker 4 (zero-based) on seed 265006. These estimates
+assume all ten cores match that single best rate.
+
+| Denominator and clock | Best ns | Median load × ns / 10 |
+|---|---:|---:|
+| Live decisions, wall clock | 381.161 | 231.886 ms |
+| Live decisions, thread CPU clock | 343.468 | 208.954 ms |
+| All SIMD slots, thread CPU clock | 339.953 | 206.816 ms |
+
+The last row divides by even the padded lanes, then charges only the
+live workload. It also removes preemption, startup, drain imbalance
+and final I/O. **206.816 ms exceeds the stop threshold even on those
+assumptions.** Adding the profiled 6.302 ms of work outside the loop
+gives 213.118 ms. This is an empirical floor for the measured kernels
+and scheduler. A different exact algorithm may change it. The actual
+machine has four performance and six efficiency cores.
+
+| Scalar call | Calls in ten probes | Samples | Best ns/call | Median ns/call | Estimated ms at median rate |
+|---|---:|---:|---:|---:|---:|
+| Sampler exp, double | 181,239,282 | 356,214 | 1.976 | 2.359 | 4.306 |
+| Environment sinf | 2,540,233 | 317,574 | 1.415 | 1.598 | 0.041 |
+| Environment cosf | 2,540,233 | 317,574 | 1.693 | 1.820 | 0.047 |
+| Policy scalar tanhf and expf | 0 | 0 | — | — | 0 |
+
+These are source-level invocations, including padded environment
+lanes. The probe sampled one full exp triplet per 509 draws and one
+in eight trig arguments. It replayed them in batches, subtracted a
+copy control and checked the result bits. Scalar throughput on the
+median load accounts for roughly **4.39 ms** of the estimate. Giving
+that work zero cost leaves about **202.4 ms**. This subtraction is
+illustrative because the functions overlap surrounding instructions.
+The policy still uses the original NEON exp polynomial, sigmoid and
+tanh. None of the gates was approximated or replaced.
+
+Both scenarios below are unmeasured counterfactuals.
+
+* Fewer games would change the judge. With the observed 279.528 ms
+  median, 6.302 ms outside the loop and linear scaling at fixed
+  decisions per game and parallel utilization, 512 games would take
+  about 142.9 ms and 256 about 74.6 ms. Around 351 games would fit
+  100 ms under that model. Shorter queues could have worse utilization.
+  Even the optimistic loop floor gives 103.4 ms for 512 games.
+* Moving the CPU audit off the clock would remove the current median
+  279.5 ms verification interval and add the unmeasured GPU scorer and
+  output costs. A 388.0 ms median trainer exit leaves about 112.0 ms to
+  fit within 500 ms. An off-clock audit would leave that time unverified
+  by the CPU. No GPU timing or speedup was measured.
+
+### All 30 confirmation attempts
+
+One attempt per seed, in the displayed order. All times in seconds.
+The first launch stayed in the sample. The build had just been
+relinked. There was no cache flush or preparatory scoring invocation
+of this output path. Each of the 30,720 games used the upstream raw
+score, including 45 capped games. Total live decisions were 180,937,937.
+The slowest launch and verification occurred on the same first seed.
+
+| Seed | To exit | Verification | To score | cpu_seconds | Decisions | Mean raw | Capped |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 266001 | 0.489412 | 0.741306 | 1.230718 | 0.739318 | 6045447 | 855.0557 | 3 |
+| 266002 | 0.406066 | 0.255385 | 0.661451 | 0.253274 | 5315817 | 670.9639 | 0 |
+| 266003 | 0.400068 | 0.313038 | 0.713106 | 0.311139 | 6219720 | 863.5518 | 0 |
+| 266004 | 0.389778 | 0.234963 | 0.624741 | 0.233333 | 5459294 | 864.0000 | 0 |
+| 266005 | 0.377009 | 0.245672 | 0.622681 | 0.243719 | 5893480 | 853.2793 | 1 |
+| 266006 | 0.370556 | 0.289899 | 0.660456 | 0.287892 | 6700491 | 862.2578 | 0 |
+| 266007 | 0.378559 | 0.247987 | 0.626546 | 0.246414 | 5609263 | 863.8076 | 1 |
+| 266008 | 0.393219 | 0.282907 | 0.676126 | 0.280864 | 6019405 | 855.8232 | 1 |
+| 266009 | 0.379511 | 0.283872 | 0.663383 | 0.282323 | 5916307 | 863.9785 | 0 |
+| 266010 | 0.373572 | 0.265893 | 0.639466 | 0.264164 | 6143230 | 860.6562 | 3 |
+| 266011 | 0.396859 | 0.309813 | 0.706672 | 0.308022 | 6416032 | 863.9043 | 2 |
+| 266012 | 0.382402 | 0.257443 | 0.639845 | 0.255600 | 6142780 | 862.2041 | 0 |
+| 266013 | 0.382058 | 0.244040 | 0.626098 | 0.242108 | 5864561 | 864.0000 | 0 |
+| 266014 | 0.377340 | 0.264194 | 0.641533 | 0.262486 | 6379233 | 846.7314 | 1 |
+| 266015 | 0.379959 | 0.249489 | 0.629448 | 0.247692 | 5957588 | 819.6143 | 0 |
+| 266016 | 0.381005 | 0.269168 | 0.650172 | 0.267236 | 5823775 | 863.2656 | 2 |
+| 266017 | 0.389769 | 0.323049 | 0.712818 | 0.321079 | 6416664 | 858.5889 | 4 |
+| 266018 | 0.395884 | 0.279684 | 0.675567 | 0.277519 | 6111745 | 862.6504 | 2 |
+| 266019 | 0.379559 | 0.311141 | 0.690700 | 0.309499 | 5896432 | 863.7402 | 0 |
+| 266020 | 0.388569 | 0.333141 | 0.721711 | 0.331270 | 6250135 | 864.0000 | 0 |
+| 266021 | 0.392276 | 0.264393 | 0.656669 | 0.262834 | 5734707 | 863.5166 | 1 |
+| 266022 | 0.391281 | 0.294370 | 0.685651 | 0.292504 | 5860849 | 828.5176 | 0 |
+| 266023 | 0.397990 | 0.311805 | 0.709795 | 0.301474 | 5786753 | 768.8672 | 1 |
+| 266024 | 0.385419 | 0.348340 | 0.733759 | 0.346710 | 5812110 | 860.9102 | 1 |
+| 266025 | 0.395088 | 0.269872 | 0.664959 | 0.268303 | 6295086 | 850.3623 | 5 |
+| 266026 | 0.387336 | 0.279373 | 0.666709 | 0.277351 | 6394372 | 819.4668 | 12 |
+| 266027 | 0.383908 | 0.248865 | 0.632773 | 0.246945 | 5863339 | 854.8809 | 2 |
+| 266028 | 0.385443 | 0.257153 | 0.642597 | 0.255563 | 5881311 | 862.3896 | 1 |
+| 266029 | 0.388730 | 0.294784 | 0.683513 | 0.292991 | 6089973 | 863.3330 | 0 |
+| 266030 | 0.391614 | 0.285518 | 0.677131 | 0.283563 | 6638038 | 858.9072 | 2 |
+
 ## Baseline before implementation
 
 Source `b97b089bbee59b11b5aac650b93e522a0a3711f9`. Apple M4 with 4
@@ -334,3 +536,136 @@ Stop tuning. Confirm the selected build once on 266001–266030 in order.
 The default release binary matches trial 11 byte for byte
 (`48191d726fe04ff49184e9668b45f93fd6b12b48fdb32e1211ca9c93c1b94153`).
 Use the original evaluator and old queue only after all timed runs.
+
+## Reproduction and artifacts
+
+The opt-in [launcher](verification/run.py) calls the original
+`run_one.run` with `gpu-short`. Its context changes only the
+`queue_eval.scheduled` callback, then restores it. The trainer exits
+before the scorer starts. Training always starts from scratch. Both
+routes call the same `evaluate.score` to summarize, serialize, compress,
+write and hash. The fast worker includes the pinned reference translation
+unit, preserves its FP contraction flag and uses the same frame function,
+reset, BF16 scalar rounding, splitmix draws and double-precision inverse
+CDF. There are eight cooperative lanes upstream. Scalar slots 8 and 9
+stay zero, and the 108 brick flags start at index 10.
+
+The 32-wide one-layer MinGRU uses four-lane FP32 NEON. The sparse
+encoder stores transposed weights. Each of four partial sums visits the
+same nonzero feature indices in the same order as the original. The
+reduction is `(p0 + p1) + (p2 + p3)` before the bias and two tail
+terms. Two exact partial sums can be reused only on matching input
+and mask bits. A worker owns its environment and network. An atomic
+index assigns each game once. Reusing a slot resets all state and its
+first-step flag. ID and decision index determine the draws regardless
+of worker order. No previous game's policy result or archived episode
+is used to score a new export. Other policy shapes use the original
+forward routine. This path was tested on the fixed study protocol.
+
+### Fresh confirmation
+
+Use a fresh build and output path for this sequence. Skip the example
+above if measuring first use. The clocks run only in the `time` phase.
+The two audit phases use the saved exports. `crosscheck` calls
+`run.py --existing --crosscheck` for every seed. `diagnose` also checks
+activation, recurrent and environment bits using an instrumented build.
+The controller reserves each phase exclusively, including on failure.
+
+```bash
+make -j4 metalpuffer
+bash bench/head_to_head/build_eval.sh
+bash bench/learning/build_queue.sh
+bash bench/verification/build.sh
+out=$(mktemp -d "${TMPDIR:-/tmp}/verify.XXXXXXXX")
+v=bench/verification
+caffeinate -ims python3 "$v/confirm.py" time "$out/confirm"
+caffeinate -ims python3 "$v/confirm.py" crosscheck "$out/confirm"
+bash "$v/build.sh" "$out/tbits/build" --check-bits
+caffeinate -ims python3 "$v/confirm.py" diagnose "$out/confirm" \
+    --probe "$out/tbits/build/verify"
+```
+
+### Corpus and profiles
+
+First run the unmodified baseline loop above, using its `out` for
+this section. `weak` changes only the rollout count for the thirty
+extra test fixtures. There is no change to the measured recipe. The
+`references` command always calls the unmodified, unsplit CPU binary.
+The probe generator writes disposable copies below the output path.
+
+```bash
+v=bench/verification
+caffeinate -ims python3 "$v/oracle.py" weak "$out/baseline"
+caffeinate -ims python3 "$v/oracle.py" references "$out/baseline"
+bash "$v/build.sh" "$out/t11/build"
+bash "$v/build.sh" "$out/tbits/build" --check-bits
+caffeinate -ims python3 - "$out" <<'PY'
+from pathlib import Path
+import sys
+sys.path.insert(0, 'bench/verification')
+from trial import check_corpus
+work = Path(sys.argv[1]).resolve()
+for number in (11, 'bits'):
+    if check_corpus(work, number, work / f't{number}/corpus'):
+        raise SystemExit('identity failure')
+PY
+python3 "$v/profile/build_profile.py" "$out/probe0"
+caffeinate -ims python3 "$v/profile/profile_queue.py" \
+    "$out/baseline" "$out/probe0/probe" "$out/profile0"
+python3 "$v/profile/profile_queue.py" --summary "$out/profile0"
+fast="$out/t11/build/verify"
+python3 "$v/profile/profile_worker.py" "$out/probe11" --build "$fast"
+caffeinate -ims python3 "$v/profile/profile_worker.py" "$out/probe11" \
+    --measure "$fast" --baseline "$out/baseline"
+python3 "$v/profile/floor.py" "$out/floor" --build "$fast"
+caffeinate -ims python3 "$v/profile/floor.py" "$out/floor" --measure "$out/baseline"
+```
+
+### Evidence and trials
+
+* [Every launch](verification/evidence/launches.csv) lists actual clocks,
+  decisions, raw scores and file hashes. [Training pairs](verification/evidence/pairs.csv)
+  lists all 260 timed arms in order. Arm a is the last accepted method.
+  Arm b is the candidate. [Corpus](verification/evidence/corpus.csv)
+  records all 41 outcomes per candidate, including the 41 failures in
+  trial 13. [Components](verification/evidence/components.csv) and
+  [floor inputs and results](verification/evidence/floor.json) retain
+  precision beyond the rounded figures above.
+* [Raw measurements](verification/evidence/measurements.json.gz) contains
+  the run plans, timestamps, commands, profile samples, process reports,
+  digests, trial decisions, rejected patches and errors. Absolute local
+  prefixes are replaced with `$REPO`, `$WORK` and `$HOME`. The
+  [manifest](verification/evidence/manifest.json) pins the data and
+  frozen sources. [Game files](verification/evidence/games.zip) contains
+  all 431 compressed outputs for the baseline, oracle, timed pairs and
+  confirmation, including independent crosschecks. Repeated untimed
+  corpus and profile copies are represented by digest. Policy exports
+  and per-iteration training logs remain local and are unnecessary for
+  the offline audit.
+* To reconstruct a trial, build the selected historical revisions
+  with `bash bench/verification/build.sh "$out/tN/build"` in separate
+  checkouts, replacing N by the numerical trial. The accepted revisions
+  in order are 1 `ff4b8da`, 2 `4cc75c4`, 3 `9567720`, 4 `b30a79d`,
+  5 `d62f6f1`, 6 `85d3637`, 8 `b647965`, 9 `7ccd681`, 11 `d0f563a`.
+  For the discarded versions apply the recorded `tN/candidate.diff` to
+  the parent of the corresponding rejection commit. Use a clean
+  corpus directory for each comparison. The trial controller reserves
+  a run before testing eligibility and only launches pairs on success.
+  Example after building 9 and 11 with a fresh corpus and no
+  `t11/corpus` yet, run
+  `caffeinate -ims python3 bench/verification/trial.py "$out" 11 9`.
+  The final confirmation was frozen in `def8455`.
+
+### Test commands
+
+Run the integration checks from a clean checkout. Use a new destination
+for the existing M4 release suite.
+
+```bash
+bash bench/head_to_head/tests/check_repository.sh
+checks=$(mktemp -d "${TMPDIR:-/tmp}/verify-checks.XXXXXXXX")
+bash bench/learning/check_m4.sh "$checks/release"
+python3 bench/verification/test_verification.py
+python3 bench/verification/audit.py --check
+git diff --check
+```
