@@ -138,7 +138,11 @@ def prepare_model(j, settings):
     if j.get("model"):
         manifest = read(j.get("model"))
         require(digest(manifest) == j.get("model_hash"), "model manifest changed")
-        return LocalModel(manifest, j.root / "inference.log")
+        decoder = LocalModel(manifest, j.root / "inference.log")
+        if settings.get("stage_experts"):
+            with lock(MACHINE):
+                j.log("expert_cache", decoder.stage(j.root, heartbeat=j.beat))
+        return decoder
     kinds = [settings["backend"]]
     if kinds == ["auto"]:
         kinds = ["gguf"] if settings.get("model") else ["apple", "met4l"]
@@ -156,6 +160,8 @@ def prepare_model(j, settings):
                 manifest = describe(kind, runtime, files)
                 seal(location / "manifest.json", manifest)
                 decoder = LocalModel(manifest, j.root / "inference.log")
+                if settings.get("stage_experts"):
+                    j.log("expert_cache", decoder.stage(j.root, heartbeat=j.beat))
                 t = time.time()
                 answer = decoder.generate(
                     "Complete this Python expression. The number of groups of four in 1024 games is "
@@ -181,7 +187,7 @@ def prepare_model(j, settings):
             return decoder
         except (OSError, Blocked, ValueError, subprocess.SubprocessError) as exc:
             if decoder:
-                decoder.close()
+                decoder.dispose()
             errors.append(f"{kind}: {exc}")
             j.log("backend_failed", dict(backend=kind, error=str(exc)))
     raise Blocked("no usable local model. " + " / ".join(errors))
@@ -679,7 +685,7 @@ def worker(root):
                             model.close()
                 elif which == "freeze":
                     if model:
-                        model.close()
+                        model.dispose()
                     freeze(j, ref, probe)
                 elif which == "holdout":
                     finalize_pairs(j, ref, probe)
@@ -695,4 +701,4 @@ def worker(root):
                 raise
         finally:
             if model:
-                model.close()
+                model.dispose()

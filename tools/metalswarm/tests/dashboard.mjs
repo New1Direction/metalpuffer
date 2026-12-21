@@ -40,6 +40,17 @@ if (view.diagnostics?.archive) {
     assert(nodes.get("metrics").innerHTML.includes("Published median"));
     assert(nodes.get("knowledge").innerHTML.includes("CPU replay"));
     assert(nodes.get("banner").textContent.includes("read-only"));
+    if (view.diagnostics.scorer?.pairs) {
+        const scorer = view.diagnostics.scorer;
+        assert.equal(nodes.get("scorers").hidden, false);
+        assert.equal((nodes.get("scoreBars").innerHTML.match(/class="pair"/g) || []).length, scorer.pairs.length);
+        assert(!nodes.get("scoreBars").innerHTML.includes("NaN"));
+        assert(nodes.get("matchedStats").textContent.includes("CPU only"));
+        if (scorer.profiles_complete) {
+            assert.equal(nodes.get("profilePanel").hidden, false);
+            assert(nodes.get("queueTimes").innerHTML.includes("Game simulation"));
+        }
+    }
 }
 console.log("PASS saved dashboard", view.state, "agents", view.agents.credited,
     "history", view.diagnostics?.archive?.rows?.length ?? 0, "read-only controls");

@@ -15,6 +15,7 @@ button,select{border:1px solid #364353;border-radius:8px;padding:8px 13px;font:i
 .chart{min-height:192px;display:grid;place-items:center;margin:10px 0 0}.chart svg{width:100%;height:auto;overflow:visible}.chart text{fill:var(--soft);font:11px var(--mono)}.chart line{stroke:var(--edge);stroke-width:1}.chart polyline{fill:none;stroke-width:2.4;stroke-linejoin:round}.chart circle{stroke:var(--panel);stroke-width:1.1}.chart circle:hover{r:5;stroke:white}.legend{font-size:12px;color:var(--soft);margin-top:7px}.legend b{font-weight:500}.cyan{color:var(--cyan)}.green{color:var(--teal)}.key{gap:6px}.empty{color:var(--soft);padding:25px 0;text-align:center;width:100%;font-size:13px}
 .item{display:flex;gap:10px;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--edge)}.item:last-child{border-bottom:0}.item b{font-weight:540;font-size:13px;overflow-wrap:anywhere}.item span{font-size:13px;color:var(--soft)}.item .yes{color:var(--teal)}.bars{padding-top:8px}.bars .line{height:9px}.bars p{margin-top:12px;font-size:13px}.bars p b{font-weight:500}.bars p .mono{float:right}.rail{height:12px;display:flex;overflow:hidden;border-radius:3px;margin:17px 0}.rail>div{height:100%}.sub{padding-top:12px;border-top:1px solid var(--edge);margin-top:14px}.scroll{overflow:auto;max-height:430px}table{width:100%;border-collapse:collapse;text-align:left;margin-top:10px;min-width:620px}td,th{border-bottom:1px solid var(--edge);padding:11px 12px 11px 0;vertical-align:top}td{font-size:13px;overflow-wrap:anywhere}td:first-child{white-space:nowrap}th{position:sticky;top:0;background:var(--panel);font-size:10px}tr:last-child td{border:none}details{padding:9px 0;border-bottom:1px solid var(--edge)}details:last-child{border:none}summary{cursor:pointer;overflow-wrap:anywhere}details p{margin:8px 0 0;overflow-wrap:anywhere;font-size:13px;white-space:pre-wrap}.tag{color:var(--cyan);font:11px var(--mono);margin-right:8px;white-space:nowrap}#events{max-height:320px;overflow:auto}footer{font-size:11px;color:var(--soft);padding:12px 0;overflow-wrap:anywhere}.footerData{max-width:90ch}.archive{border-left:3px solid #81bcff;padding-left:12px;margin:4px 0 16px}#notify{min-height:14px;color:var(--amber);position:relative}button,summary{-webkit-tap-highlight-color:transparent}
 @media(max-width:970px){.card.third,.card.two{grid-column:span 6}.stat{grid-column:span 6}.grid{gap:12px}.controls{gap:7px}}@media(max-width:690px){.card,.card.two,.card.third{grid-column:span 12}.stat{grid-column:span 6;padding:15px 13px;min-height:120px}.stat strong{font-size:26px}.label,h3{font-size:10px}.chart{min-height:130px}.grid{gap:10px}header{gap:16px}.right{text-align:left}nav{gap:14px}.brand span{font-size:13px}.section{margin-top:18px}button{padding:7px 10px}.card:not(.stat){padding:16px}.intro{align-items:flex-start;gap:14px}.intro .right{width:100%}.time{font-size:19px}}@media(max-width:370px){.stat{grid-column:span 12}.brand span{display:none}}
+.pairs{display:grid;gap:12px;margin:19px 0 14px}.pair{display:grid;grid-template-columns:60px minmax(40px,1fr) auto;gap:12px;align-items:center;font:12px var(--mono)}.pair>div{display:grid;gap:3px}.pair i{height:6px;border-radius:2px;background:var(--cyan)}.pair i+i{background:var(--teal)}.pair b{font-weight:500;color:var(--soft)}.pair:hover b{color:var(--ink)}
 </style>
 </head>
 <body>
@@ -35,6 +36,8 @@ button,select{border:1px solid #364353;border-radius:8px;padding:8px 13px;font:i
 <div class="grid">
 <section class="card"><div class="row"><h2>Launch to verified score</h2><small>Milliseconds · lower is faster</small></div><div id="latency" class="chart"></div><div id="latencyHint" class="legend"></div></section>
 <section class="card"><div class="row"><h2>Playing strength</h2><small>Mean raw score · 1,024 games</small></div><div id="quality" class="chart"></div><div id="scoreHint" class="legend"></div></section>
+<section id="scorers" class="card" hidden><div class="row"><h2>Matched CPU evaluations</h2><small>Archived policies · ms</small></div><div id="scoreBars" class="pairs"></div><div id="scoreKeys" class="legend"></div><small id="matchedStats"></small></section>
+<section id="profilePanel" class="card" hidden><div class="row"><h2>Original queue estimates</h2><small id="profileCount"></small></div><div id="queueTimes"></div><small>Instrumented proportions applied to clean CPU runs. These estimates exclude training.</small></section>
 <section class="card third"><h2>Time by stage</h2><div id="stages"></div></section>
 <section class="card third"><h2>Machine</h2><div id="machine"></div></section>
 <section class="card third"><h2>Local inference</h2><div id="inference"></div></section>
@@ -90,6 +93,24 @@ function ledger(){
  "Risk — "+e.risk,"Falsifier — "+e.falsifier,"Parents "+(e.parents.join(", ")||"baseline"),"Outcome "+JSON.stringify(e.result||{}),
  e.review?e.review.reason:"Review pending",e.command||""].join("\n"))).join(""):empty("No experiments in this view");
 }
+function pairedPanel(s){
+ const pairs=s?.pairs||[], a=s?.summary, estimates=s?.estimates_ms;
+ $("scorers").hidden=!pairs.length;
+ $("profilePanel").hidden=!estimates;
+ if(!pairs.length)return;
+ const peak=Math.max(...pairs.flatMap(r=>[r.queue_ms,r.packed_ms]));
+ $("scoreBars").innerHTML=pairs.map(r=>'<div class="pair"><span>'+esc(r.seed)+'</span><div>'+
+   ["queue","packed"].map(arm=>'<i title="'+arm+' '+unit(r[arm+"_ms"],"ms",2)+'" style="width:'+100*r[arm+"_ms"]/peak+'%"></i>').join("")+
+   '</div><b>'+num(r.queue_ms,1)+' / '+num(r.packed_ms,1)+'</b></div>').join("");
+ $("scoreKeys").innerHTML='<b class="cyan">Original '+unit(a.queue_ms.median,"ms",2)+'</b> · <b class="green">Packed '+unit(a.packed_ms.median,"ms",2)+'</b>';
+ const ci=a.paired_saving_ms.descriptive_median_95;
+ set("matchedStats", "Median paired saving "+unit(a.paired_saving_ms.median,"ms",2)+" · descriptive 95% interval "+num(ci.low,2)+"–"+unit(ci.high,"ms",2)+". CPU only. "+s.resources.postflight_warnings.length+" post-run sensor warnings.");
+ if(estimates){
+   set("profileCount",s.profile_count+" profiles · median");
+   const labels={enc:"Input encoding",env:"Game simulation",proj:"Projection",rec:"Recurrence",obs:"Observations",load:"Policy loading"};
+   list("queueTimes",Object.entries(labels).map(([k,name])=>[name,unit(estimates[k],"ms",2)]));
+ }
+}
 function render(){
  const d=v.diagnostics||{},hist=d.archive||{},hasArchive=!v.series.length&&hist.rows?.length>0;
  const rows=hasArchive?hist.rows:v.series, complete=v.holdout?.complete, good=v.gates["Verified below 500 ms"];
@@ -134,6 +155,7 @@ function render(){
  set("source",hasArchive?"Published archive · "+rows.length+" seeds":rows.length?"Latest "+rows.length+" verified launches":"No eligible campaign measurements");
  $("archive").hidden=!hasArchive;if(hasArchive){const a=hist.aggregate;set("archive","Historical comparison only. Median "+unit(a.wall_ms,"ms",2)+" · "+num(a.mean_points,2)+" mean points · "+a.passed+"/"+a.launches+" cleared 700.")}
  chart("latency",rows,"wall_ms",500);chart("quality",rows,"score",700);
+ pairedPanel(hasArchive?d.scorer:null);
  $("latencyHint").innerHTML='<b class="cyan">'+(hasArchive?"Published":"Control")+'</b> '+(hasArchive?"":'· <b class="green">Candidate</b> ')+'· <b class="warn">500 ms threshold</b>';
  set("scoreHint","700 minimum · "+(score==null?"No approved campaign score":num(score,2)+" candidate mean"));
  const b=v.budgets||{}, a=hist.aggregate||{}, archived=!b.wall_ms&&a.wall_ms;
@@ -181,10 +203,14 @@ async function refresh(){
 }
 async function control(which){
  if(!live||busy||which==="stop"&&!confirm("End this campaign after the active trial? The journal and evidence will remain."))return;
- busy=true;render();
- try{const res=await fetch("/api/"+which,{method:"POST",headers:{"X-MetalSwarm":initial.csrf},body:""});if(!res.ok)throw Error();set("notify","Control recorded.")}
- catch{set("notify","Control was not confirmed. Check the journal.")}
- finally{busy=false;await refresh()}
+ busy=true;render();let note;
+ try{
+   const res=await fetch("/api/"+which,{method:"POST",headers:{"X-MetalSwarm":initial.csrf},body:""});
+   if(res.status===403){note="The dashboard session changed. Reload this page before using a control."}
+   else if(res.ok)note="Control recorded.";
+   else throw Error();
+ }catch{note="Control was not confirmed. Check the journal."}
+ finally{busy=false;await refresh();set("notify",note)}
 }
 for(const k of ["pause","resume","stop"])$(k).addEventListener("click",()=>control(k));
 $("filter").addEventListener("change",ledger);render();if(live){setInterval(timer,1000);setInterval(refresh,4000)}

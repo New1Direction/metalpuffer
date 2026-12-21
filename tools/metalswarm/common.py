@@ -116,6 +116,8 @@ def lock(file, *, wait=False):
 
 
 MACHINE = Path("/tmp/metalpuffer-metalswarm.lock")
+# Readers may inspect audits, inference and builds, but never compute a report during a launch.
+MEASURING = Path("/tmp/metalpuffer-metalswarm-timed.lock")
 BUILDER = Path("/tmp/build.lock")
 
 

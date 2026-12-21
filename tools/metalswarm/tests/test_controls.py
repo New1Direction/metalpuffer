@@ -9,7 +9,7 @@ from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
-from tools.metalswarm.common import REPO, Invalid
+from tools.metalswarm.common import MEASURING, REPO, Invalid, lock
 from tools.metalswarm.report import done, render, report, snapshot
 from tools.metalswarm.server import Handler
 from tools.metalswarm.store import Journal
@@ -73,6 +73,20 @@ class Controls(unittest.TestCase):
             self.request("/api/stop", "POST", origin="http://127.0.0.1:8765", token="bad")[0], 403
         )
         self.assertEqual(self.j.get("requested"), "run")
+
+    def test_no_snapshot_during_measurements(self):
+        from unittest.mock import patch
+
+        self.assertEqual(self.request()[0], 200)
+        with (
+            lock(MEASURING),
+            patch("tools.metalswarm.server.snapshot", side_effect=AssertionError("timing race")),
+        ):
+            code, payload = self.request("/api/status")
+            self.assertEqual(code, 200)
+            self.assertTrue(json.loads(payload)["timing"])
+            self.assertNotIn(b"unit-test-token", payload)
+            self.assertEqual(self.request()[0], 200)
 
     def test_control_roundtrip(self):
         kw = dict(method="POST", origin="http://127.0.0.1:8765", token=self.server.token)

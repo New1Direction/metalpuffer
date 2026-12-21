@@ -49,6 +49,11 @@ def parser():
     s.add_argument("--hours", type=int, choices=[24], default=24)
     s.add_argument("--backend", choices=("auto", "apple", "met4l", "gguf"), default="auto")
     s.add_argument("--model", type=Path, help="local GGUF or met4L weight directory")
+    s.add_argument(
+        "--stage-experts",
+        action="store_true",
+        help="temporarily stage external met4L experts with a 7 GiB reserve",
+    )
     s.add_argument("--met4l", type=Path, help="met4L checkout with source")
     s.add_argument("--tokenizer", type=Path)
     s.add_argument("--tokenizer-python", type=Path)
@@ -107,6 +112,9 @@ def settings(a):
             result[key] = str(val.expanduser().absolute())
     if a.backend == "gguf" or (a.backend == "auto" and a.model is not None):
         files_for("gguf", a.model)
+    if a.stage_experts:
+        require(a.backend == "met4l", "staging requires --backend met4l")
+        result["stage_experts"] = True
     if a.backend == "met4l":
         files_for("met4l", a.model, a.tokenizer, a.tokenizer_python)
     return result

@@ -8,9 +8,19 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .common import Invalid, canonical, require
+from .common import MEASURING, Blocked, Invalid, canonical, lock, require
 from .report import render, snapshot
 from .store import Journal
+
+
+def prepare_status(server):
+    """Serialize a timing-safe fallback while it is still legal to touch the database."""
+    with Journal(server.root, readonly=True) as j:
+        j.db.execute("BEGIN")
+        data = snapshot(j)
+    held = data | {"timing": True}
+    server.latest = {"/api/status": canonical(held).encode(), "/": render(held, token=server.token)}
+    return data
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -58,18 +68,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403)
         if self.path not in ("/", "/api/status"):
             return self.respond(404)
-        with Journal(self.server.root, readonly=True) as j:
-            j.db.execute("BEGIN")
-            active = j.one("SELECT id FROM launches WHERE state='running' LIMIT 1")
-            cached = getattr(self.server, "latest", None)
-            if active and cached is not None:
-                data = cached | {"timing": True}
-            else:
-                data = snapshot(j)
-                self.server.latest = data
-        if self.path == "/":
-            return self.respond(200, render(data, token=self.server.token), "text/html")
-        return self.respond(200, canonical(data).encode())
+        try:
+            with lock(MEASURING):
+                data = prepare_status(self.server)
+                response = (
+                    render(data, token=self.server.token) if self.path == "/" else canonical(data).encode()
+                )
+        except Blocked:
+            ready = getattr(self.server, "latest", None)
+            if not ready:
+                return self.respond(503)
+            response = ready[self.path]
+        return self.respond(200, response, "text/html" if self.path == "/" else "application/json")
 
     def do_POST(self):
         if not self.approved(True):
@@ -77,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in ("/api/pause", "/api/resume", "/api/stop"):
             return self.respond(404)
         try:
-            with Journal(self.server.root) as j:
+            with lock(MEASURING, wait=True), Journal(self.server.root) as j:
                 j.request(self.path.split("/")[-1])
         except Invalid as exc:
             return self.respond(409, canonical({"error": str(exc)}).encode())
@@ -94,6 +104,8 @@ class LocalServer(ThreadingHTTPServer):
         self.latest = None
         self.hostname = f"127.0.0.1:{port}"
         self.token = secrets.token_urlsafe(32)
+        with lock(MEASURING, wait=True):
+            prepare_status(self)
         super().__init__(("127.0.0.1", port), Handler)
 
     def get_request(self):

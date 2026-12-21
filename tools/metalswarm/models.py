@@ -32,6 +32,7 @@ from .common import (
     strict_loads,
 )
 from .monitor import problems, sample
+from .trials import Interrupted, available
 
 WEIGHTS = Path("/Volumes/Untitled/met4l_streaming")
 TOKENIZER = Path.home() / ".cache/huggingface/hub/models--deepseek-ai--DeepSeek-V2-Lite/snapshots"
@@ -90,7 +91,7 @@ def describe(kind, runtime, files):
 
 
 class Pipe:
-    def __init__(self, args, log):
+    def __init__(self, args, log, *, pass_fds=()):
         self.buf = bytearray()
         env = clean_env() | {"VECLIB_MAXIMUM_THREADS": "3", "TOKENIZERS_PARALLELISM": "false"}
         with log.open("ab") as output:
@@ -102,6 +103,7 @@ class Pipe:
                 env=env,
                 bufsize=0,
                 start_new_session=True,
+                pass_fds=pass_fds,
             )
 
     def send(self, data):
@@ -161,7 +163,27 @@ class LocalModel:
         self.kind = manifest["backend"]
         self.binary = Path(manifest["runtime"]["binary"])
         self.files = {k: Path(d["file"]) for k, d in manifest["files"].items()}
-        self.model = self.tokens = None
+        self.model = self.tokens = self.cache = None
+
+    def stage(self, folder, *, reserve=7, heartbeat=None):
+        from .local.stage import cache_shard
+
+        require(
+            self.kind == "met4l" and self.cache is None and self.model is None,
+            "staging requires idle met4L",
+        )
+        self.cache, receipt = cache_shard(
+            folder, self.manifest["files"]["experts"], reserve=reserve, beat=heartbeat
+        )
+        return receipt
+
+    def dispose(self):
+        try:
+            self.close()
+        finally:
+            if self.cache is not None:
+                self.cache.close()
+                self.cache = None
 
     def verify(self):
         require(sha(self.binary) == self.manifest["runtime"]["hash"], "model adapter drift")
@@ -177,17 +199,23 @@ class LocalModel:
         if self.kind == "apple" or self.model is not None:
             return
         args = [self.binary]
+        pass_fds = ()
         if self.kind == "met4l":
             self.tokens = Pipe(
                 [self.files["python"], "-I", "-B", HERE / "local/tokenizer.py", self.files["tokenizer"]],
                 self.log,
             )
-            args.extend((self.files["resident"], self.files["experts"]))
+            experts = self.files["experts"]
+            if self.cache is not None:
+                fd = self.cache.fileno()
+                pass_fds = (fd,)
+                experts = f"/dev/fd/{fd}"
+            args.extend((self.files["resident"], experts))
         elif self.kind == "gguf":
             args.append(self.files["weights"])
         else:
             raise Invalid("local model type")
-        self.model = Pipe(args, self.log)
+        self.model = Pipe(args, self.log, pass_fds=pass_fds)
         header = self.model.receive(until, beat=heartbeat).decode().split()
         require(
             len(header) == 2 and header[0] == "READY" and int(header[1]) > 0, "decoder did not initialize"
@@ -280,8 +308,6 @@ class LocalModel:
 
 
 def infer(j, model, agent, task, prompt, *, prefix="", heartbeat=None):
-    from .trials import Interrupted, available
-
     require(j.get("freeze") is None, "research is closed")
     available(j, timed=False, search=bool(j.get("start")), heartbeat=heartbeat)
     limit = SCHEDULE["model_tokens_per_decision"]

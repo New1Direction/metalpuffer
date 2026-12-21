@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .common import (
     MACHINE,
+    MEASURING,
     PIN,
     REPO,
     finite,
@@ -258,27 +259,30 @@ def measure(j, row, ref, build=None):
         attest(spec, ref, build)
         if cfg["scorer"] == "packed":
             require(not j.get("disqualified:" + sha(spec["scorer_path"])), "previously disqualified scorer")
-        first = quiet(j.root, observe=j.observe)
-        if deadline is not None and time.time() >= deadline:
-            from .common import Blocked
-
-            raise Blocked("campaign reached its deadline")
-        j.begin(row["id"])
+        started = False
         try:
-            folder.mkdir(parents=True, exist_ok=False)
-            seal(folder / "spec.json", spec | {"folder": str(trial)})
-            start_ns = time.time_ns()
-            lower = time.monotonic_ns()
-            cmd = [sys.executable, "-m", "tools.metalswarm.timed", folder / "spec.json"]
-            run(
-                cmd,
-                REPO,
-                folder / "parent.log",
-                timeout=240,
-                deadline=deadline,
-                pass_fds=(handle.fileno(),),
-            )
-            upper = time.monotonic_ns()
+            with lock(MEASURING, wait=True) as timing:
+                first = quiet(j.root, observe=j.observe)
+                if deadline is not None and time.time() >= deadline:
+                    from .common import Blocked
+
+                    raise Blocked("campaign reached its deadline")
+                j.begin(row["id"])
+                started = True
+                folder.mkdir(parents=True, exist_ok=False)
+                seal(folder / "spec.json", spec | {"folder": str(trial)})
+                start_ns = time.time_ns()
+                lower = time.monotonic_ns()
+                cmd = [sys.executable, "-B", "-m", "tools.metalswarm.timed", folder / "spec.json"]
+                run(
+                    cmd,
+                    REPO,
+                    folder / "parent.log",
+                    timeout=240,
+                    deadline=deadline,
+                    pass_fds=(handle.fileno(), timing.fileno()),
+                )
+                upper = time.monotonic_ns()
             stats = validate_trial(trial, seed, expected, start_ns, (lower, upper), cfg["rollouts"])
             stats.update(usage(trial))
             after = sample(j.root)
@@ -321,6 +325,8 @@ def measure(j, row, ref, build=None):
             seal(folder / "attestation.json", evidence)
             j.finish(row["id"], evidence=evidence)
         except Exception as exc:
+            if not started:
+                raise
             j.finish(row["id"], error=f"{type(exc).__name__}: {exc}")
             if cfg["scorer"] == "packed" and (folder / "audit").exists():
                 j.set("disqualified:" + sha(spec["scorer_path"]), str(exc))

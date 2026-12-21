@@ -54,6 +54,24 @@ def inspect_lab(lab):
         summary["scorer"] = {
             k: data.get(k) for k in ("eligible", "kind", "complete", "issue", "summary", "estimates_ms")
         }
+    next_probe = records / "archived-probes"
+    if (next_probe / "scorers.json").is_file():
+        from .score_audit import verify_scores
+
+        evidence, pairs = verify_scores(
+            read(records / "baseline-01/reference.json"),
+            records / "baseline-01/packed",
+            records / "published",
+            results.parent,
+        )
+        require(evidence == read(next_probe / "scorers.json"), "score-only receipt drift")
+        summary["scorer"] = evidence | dict(pairs=pairs)
+        if (next_probe / "result.json").is_file():
+            stages = read(next_probe / "result.json")
+            summary["scorer"]["profiles_complete"] = stages["complete"]
+            summary["scorer"]["profile_count"] = len(stages["profiles"])
+            if stages["complete"]:
+                summary["scorer"]["estimates_ms"] = stages["estimates_ms"]
     model = records / "model-rehearsal"
     if (model / "journal.sqlite3").is_file():
         with Journal(model, readonly=True) as rehearsal:

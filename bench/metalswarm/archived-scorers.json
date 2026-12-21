@@ -1,0 +1,101 @@
+{
+  "completed_pairs": 6,
+  "decisions": 35194861,
+  "eligible": false,
+  "engine": "1ccec917ed1a310f969975d557181166590a7491",
+  "faster": 6,
+  "games": 6144,
+  "issue": "Blocked: diagnostic expired before the host was idle",
+  "kind": "Archival CPU scoring only",
+  "outcome": "a3c61af53bb18567dab9843159b8db54c3353d48c175d56853fc153af614f5d2",
+  "plan": "f565ee4c6f2e14266a2fecd6ebc30050a55ec1f135d791edb0cecb6d33e92b1e",
+  "raw_job_complete": false,
+  "relative_saving_percent": 45.07905879910729,
+  "resources": {
+    "blocked_samples": 147,
+    "postflight_warnings": [
+      {
+        "arm": "packed",
+        "issues": [
+          "cpu occupancy None"
+        ],
+        "seed": 263222
+      }
+    ],
+    "preflight_quiet": 12,
+    "readings": 184,
+    "thermal": {
+      "nominal": 184
+    }
+  },
+  "summary": {
+    "audit_ms": {
+      "descriptive_median_95": {
+        "high": 14530.566333,
+        "kind": "exhaustive",
+        "low": 5991.268771,
+        "resamples": 46656,
+        "unit": "historical policy"
+      },
+      "mean": 9811.139166666666,
+      "median": 8911.582396,
+      "minimum": 5867.104,
+      "n": 6,
+      "p10": 5991.268771,
+      "p90": 14530.566333,
+      "p95": 14687.686333000001,
+      "worst": 14844.806333
+    },
+    "packed_ms": {
+      "descriptive_median_95": {
+        "high": 267.154646,
+        "kind": "exhaustive",
+        "low": 233.5870625,
+        "resamples": 46656,
+        "unit": "historical policy"
+      },
+      "mean": 249.179882,
+      "median": 246.7979375,
+      "minimum": 226.16775,
+      "n": 6,
+      "p10": 233.5870625,
+      "p90": 267.154646,
+      "p95": 277.0262815,
+      "worst": 286.897917
+    },
+    "paired_saving_ms": {
+      "descriptive_median_95": {
+        "high": 220.011375,
+        "kind": "exhaustive",
+        "low": 180.73825,
+        "resamples": 46656,
+        "unit": "historical policy"
+      },
+      "mean": 201.07420833333333,
+      "median": 202.473,
+      "minimum": 176.98141699999996,
+      "n": 6,
+      "p10": 180.73825,
+      "p90": 220.011375,
+      "p95": 226.6106665,
+      "worst": 233.20995800000003
+    },
+    "queue_ms": {
+      "descriptive_median_95": {
+        "high": 486.9559585,
+        "kind": "exhaustive",
+        "low": 417.5278125,
+        "resamples": 46656,
+        "unit": "historical policy"
+      },
+      "mean": 450.25409033333335,
+      "median": 446.2785,
+      "minimum": 403.149167,
+      "n": 6,
+      "p10": 417.5278125,
+      "p90": 486.9559585,
+      "p95": 503.53191675000005,
+      "worst": 520.107875
+    }
+  }
+}

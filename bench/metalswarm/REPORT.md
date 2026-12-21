@@ -23,7 +23,7 @@ Only a campaign that passes the full contract can print the positive completion 
 
 The host reports a base Apple M4 Mac mini, ten CPU cores, ten GPU cores, 16 GB memory, macOS 26.5.1 build 25F80, clang 21.0.0 and Python 3.15.3. The session could observe GPU utilization but did not obtain a Metal device. The loopback bind probe returned EPERM. A full-access confirmation did not change the effective process permissions. The private diagnostic dashboard is a saved HTML file. There is no active HTTP listener.
 
-The detached checkout at `76994db9dfac494f68de962498444a833a1a05c3` matched the published tree `0582f584342bf54aaf8e202389a5173210f25e51`. It used the original 118-input task and PufferLib reference. The six learning release tests and seven Flash regression audit tests passed before the hardware gate.
+The published commit was initially missing from the local object database. Its commit and tree were reconstructed from the repository's read-only patch and metadata, then verified by object ID. The detached checkout at `76994db9dfac494f68de962498444a833a1a05c3` matched the published tree `0582f584342bf54aaf8e202389a5173210f25e51`. It used the original 118-input task and PufferLib reference. The six learning release tests and seven Flash regression audit tests passed before the hardware gate.
 
 | Attempt | Observed result | Private lab record |
 |---|---|---|
@@ -56,6 +56,25 @@ The median cost of the extra independent reference and lockstep audits was **13.
 The original queue waited for each four-lane group's longest game. Ordered game lengths imply 217,915,328 lane slots, including 37,481,848 idle slots, or 17.20%. This is a count of unused lanes. It cannot predict an equal percentage latency improvement.
 
 Two independently built checkouts of the existing packed recipe produced identical SHA-256 digests for the trainer, packed release binary and checker. The archived diagnostic source commit is `15167b4e661aefdad27bf4b17a962aeefe5f66ee`. Build manifests are under `records/native-validation/build-1` and `build-2`. Separate profiling builds do not contribute timing results.
+
+### New paired scoring comparison
+
+The [six matched policies](archived-scorers.csv) are the first six in the published order. The plan fixed three original-first pairs and three packed-first pairs before timing. Both arms used new scorer processes with the same archived weights and 1,024 game streams. The clock includes parsing, compression, output and hashing. It excludes training, so a result under 500 ms here cannot satisfy the end-to-end target.
+
+| CPU scoring measure | Median | Descriptive 95% interval |
+|---|---:|---:|
+| Original queue | 446.279 ms | 417.528–486.956 ms |
+| Packed implementation | 246.798 ms | 233.587–267.154 ms |
+| Within-policy saving | **202.473 ms** | **180.738–220.011 ms** |
+| Independent audit outside the clock | 8,911.582 ms | 5,991.269–14,530.566 ms |
+
+The packed path was faster in 6/6 comparisons, with a median relative saving of **45.08%**. Every ordered row in 6,144 games agreed with the independent judge. The recurrent and action probes covered 35,194,861 live decisions. These are a subset of the 30 policies above. The [analysis](archived-scorers.json) enumerates all 46,656 bootstrap resamples of six policy pairs. It is exploratory and cannot establish the gain on fresh training.
+
+All 12 launches had two quiet pre-run readings. The CPU occupancy sensor did not return a value immediately after the packed run for seed 263222. We retained the run and flagged the missing reading. All 184 thermal readings were nominal. A separate initial profiling attempt timed out after 120 seconds with no measurements. The six-pair job then exhausted its 900-second window waiting for quiet conditions **after all six pairs and their audits**. Its failure is retained in `records/archived-timing/result.json`.
+
+Only the three unstarted diagnostic profiles resumed. The [per-policy traces](archived-profiles.json) passed the original ordered game checks. Their median stage estimates are 114.34 ms for input encoding, 113.42 ms for the simulation, 76.96 ms for projection, 55.97 ms for recurrence and 32.14 ms for observations. Loading the policy contributed about 0.54 ms. Instrumentation changes execution, so the estimates use instrumented proportions and each corresponding clean queue runtime. The longest and shortest worker completion times differed by 10.48–16.77 ms in the instrumented runs. All 177 thermal readings in the continuation were nominal.
+
+The matched comparison tests the existing packed implementation as a whole. It cannot attribute a gain to any one mechanism. Once fresh controls pass, the highest-value checks are isolated ablations of the encoder and lane refill code, paired with the frozen judge. Any change touching observation transforms or floating-point reductions must still pass every per-step and ordered-output comparison. The game dynamics remain frozen.
 
 ## Earlier local CPU research
 
