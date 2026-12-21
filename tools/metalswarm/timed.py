@@ -20,13 +20,19 @@ def configure(reference, trainer, scorer, cfg):
     from .common import require
     from .recipes import recipe
 
-    sys.path.insert(0, str(reference / "bench/learning"))
+    sys.path[:0] = [str(reference / name) for name in ("bench/learning", "bench/head_to_head")]
     import evaluate
     import queue_eval
     import run_one
 
     require(Path(run_one.__file__).resolve().is_relative_to(reference), "wrong launcher")
-    require(Path(evaluate.__file__).resolve().is_relative_to(reference), "wrong evaluator")
+    require(
+        Path(evaluate.__file__).resolve() == reference / "bench/head_to_head/evaluate.py", "wrong evaluator"
+    )
+    require(
+        Path(queue_eval.__file__).resolve() == reference / "bench/learning/queue_eval.py", "wrong queue"
+    )
+    require(run_one.evaluate is evaluate is queue_eval.evaluate, "inconsistent evaluator modules")
     run_one.ROOT = trainer
     command = run_one.command
     choose = queue_eval.select

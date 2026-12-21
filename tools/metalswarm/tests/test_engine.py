@@ -1,4 +1,6 @@
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -146,6 +148,17 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(s["config"]["rollouts"], 169 if s["arm"][0] == "C" else 172)
             self.assertEqual(s["config"]["workers"], 7 if s["arm"][1] == "C" else 10)
             self.assertEqual(s["trainer"], "new" if s["arm"][0] == "C" else "frozen")
+
+    def test_isolated_timed_child_imports(self):
+        code = """from tools.metalswarm.common import REPO
+from tools.metalswarm.timed import configure
+from tools.metalswarm.recipes import BASE
+launch, evaluator = configure(REPO, REPO, None, BASE)
+launch.select(10, True)
+assert evaluator.WORKERS == 10 and evaluator.sharded.__name__ == 'scheduled'
+assert launch.command("gpu-short",42,REPO)[-1] == 2818048
+"""
+        subprocess.run([sys.executable, "-B", "-c", code], cwd=REPO, check=True, timeout=20)
 
     def test_pinned_command_template(self):
         cmd = original_command(REPO, REPO, 42, self.root, BASE)
