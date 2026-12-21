@@ -55,6 +55,9 @@ static inline void muon_matrix_body(
     const float           weight_decay,
     const float           max_grad_norm,
     const bool            zero_grads,
+    // With D = diag(scales), apply orthogonalize(U D) D. Clipping and
+    // momentum stay in the original coordinates. Only W_enc gets scales.
+    device const float*    scales,
     threadgroup float*    sBuf,
     uint                  sgid,
     uint                  lid
@@ -91,7 +94,7 @@ static inline void muon_matrix_body(
             if (zero_grads) grads[idx] = 0.0f;
             float mom = mom_coef * momentum[idx] + g;
             momentum[idx] = mom;
-            float u = g + mom_coef * mom;
+            float u = (g + mom_coef * mom) * (scales ? scales[col] : 1.0f);
             uint si = wide ? row : col;
             uint sk = wide ? col : row;
             sS[si * 132u + sk] = u;
@@ -215,7 +218,7 @@ static inline void muon_matrix_body(
                                               : mt.seg_off[1] + (row - mt.seg_rows[0]) * mt.stride + col;
             uint si = wide ? row : col;
             uint sk = wide ? col : row;
-            float w = weights[idx] * keep - step * sS[si * 132u + sk];
+            float w = weights[idx] * keep - step * (scales ? scales[col] : 1.0f) * sS[si * 132u + sk];
             weights[idx] = w;
             if (has_f16 == 1u) weights_f16[idx] = half(w);
             else if (has_f16 == 2u) ((device bfloat*)weights_f16)[idx] = bfloat(w);
@@ -246,7 +249,7 @@ static inline void muon_matrix_body(
                 if (zero_grads) grads[idx] = 0.0f;
                 float mom = mom_coef * momentum[idx] + g;
                 momentum[idx] = mom;
-                float u = g + mom_coef * mom;
+                float u = (g + mom_coef * mom) * (scales ? scales[col] : 1.0f);
                 x0[idx_p] = u;
                 sum += u * u;
             } else {
@@ -522,7 +525,7 @@ static inline void muon_matrix_body(
                                               : mt.seg_off[1] + (row - mt.seg_rows[0]) * mt.stride + col;
             uint si = wide ? row : col;
             uint sk = wide ? col : row;
-            float w = weights[idx] * keep - step * x1[si * m_pad + sk];
+            float w = weights[idx] * keep - step * (scales ? scales[col] : 1.0f) * x1[si * m_pad + sk];
             weights[idx] = w;
             if (has_f16 == 1u) weights_f16[idx] = half(w);
             else if (has_f16 == 2u) ((device bfloat*)weights_f16)[idx] = bfloat(w);
@@ -542,7 +545,7 @@ static inline void muon_matrix_body(
         if (zero_grads) grads[idx] = 0.0f;
         float m = mom_coef * momentum[idx] + g;
         momentum[idx] = m;
-        float u = g + mom_coef * m;
+        float u = (g + mom_coef * m) * (scales ? scales[e % C] : 1.0f);
         x0[e] = u;
         sum += u * u;
     }
@@ -605,7 +608,7 @@ static inline void muon_matrix_body(
     const float keep = 1.0f - lr * weight_decay;
     for (uint e = lid; e < count; e += tg) {
         uint idx = muon_index(mt, e);
-        float w = weights[idx] * keep - step * x1[e];
+        float w = weights[idx] * keep - step * (scales ? scales[e % C] : 1.0f) * x1[e];
         weights[idx] = w;
         if (has_f16 == 1u) weights_f16[idx] = half(w);
         else if (has_f16 == 2u) ((device bfloat*)weights_f16)[idx] = bfloat(w);
@@ -628,7 +631,7 @@ kernel void muon_step(
     threadgroup float sBuf[5376];
     muon_matrix_body(weights, weights_f16, (device float*)grads, momentum, partial_norm, scratch,
                      mats[gid], p.has_f16, p.lr, p.momentum, p.weight_decay, p.max_grad_norm,
-                     false, sBuf, sgid, lid);
+                     false, nullptr, sBuf, sgid, lid);
 }
 
 // Single-dispatch fused Muon + AdamW step: TGs 0..num_mats-1 run Newton-Schulz on Muon matrices (zeroing their own
@@ -647,6 +650,7 @@ kernel void muon_and_adamw_step(
     device const uchar*       mask         [[buffer(9)]],
     constant AdamWParams&     ap           [[buffer(10)]],
     constant MuonFusedParams& mp           [[buffer(11)]],
+    device const float*       input_gain   [[buffer(12)]],
     uint gid  [[threadgroup_position_in_grid]],
     uint sgid [[simdgroup_index_in_threadgroup]],
     uint lid  [[thread_position_in_threadgroup]]
@@ -655,7 +659,7 @@ kernel void muon_and_adamw_step(
     if (gid < mp.num_mats) {
         muon_matrix_body(weights, weights_f16, grads, opt_m, partial_norm, scratch,
                          mats[gid], mp.has_f16, mp.muon_lr, mp.momentum, ap.weight_decay, ap.max_grad_norm,
-                         true, sBuf, sgid, lid);
+                         true, gid == 0u ? input_gain : nullptr, sBuf, sgid, lid);
         return;
     }
     float grad_norm;

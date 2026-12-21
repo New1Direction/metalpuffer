@@ -12,7 +12,7 @@ from canonical import audit
 from common import CONFIG, HERE, RAW, ROOT, XP, MANIFESTS, read, require, sha
 from design import P
 import diagnostic
-from evidence import PHASES, digest, read_episodes, same
+from evidence import PHASES, digest, read_episodes, same, stock_source
 import sampler
 
 
@@ -279,7 +279,7 @@ def check_sources(folder):
             ("breakout.cu", src / "ocean/breakout/breakout.cu"),
             ("breakout.ini", src / "config/breakout.ini"),
             ("default.ini", src / "config/default.ini"),
-            ("stock_metal", ROOT / "examples/puffer_breakout.metal"),
+            ("stock_metal", stock_source(folder)),
             ("evaluator", XP / "eval/breakout_eval.c"),
             ("reference", XP / "reference/breakout_ref.c"),
         ):

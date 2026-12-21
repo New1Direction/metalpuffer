@@ -355,6 +355,7 @@ static void print_usage() {
         "  --no-adv-norm           The loss takes raw advantages, not normalised per minibatch\n"
         "  --opt <name>            adamw (default) | muon (weight matrices on Muon, the rest on AdamW at --lr)\n"
         "  --muon-scope <scope>    all (default: every weight matrix, as PufferLib) | trunk (heads stay on AdamW)\n"
+        "  --muon-input-gains <groups>  Encoder preconditioning, e.g. 4x2,3x0.5 for 7 inputs (default all 1)\n"
         "  --muon-lr <float>       Muon learning rate (default: 0.015)\n"
         "  --muon-momentum <float> Muon Nesterov momentum (default: 0.95)\n"
         "  --lr-schedule <name>    linear (default: to a 2%% floor) | cosine (to --min-lr-ratio, as PufferLib)\n"

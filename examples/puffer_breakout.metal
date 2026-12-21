@@ -133,16 +133,86 @@ static inline void pb_write_obs(thread const PufBreakoutState& s, device mp_obs_
     mp_zero_obs_pad(obs, tid, p);
 }
 
+// GPU contact angles have |x| < pi/4 + (16 + 448/60)*pi/(2*31) < 2.
+// Match the pinned macOS reference with range reduction and compensated
+// Horner evaluation. Each pair holds a high value and its low residual.
+// The coefficients fit the host sine/cosine rounding intervals, independently
+// of all game inputs. bench/learning/check_math.py verifies the entire range.
+static inline float2 pb_sum(float a, float b) {
+    float s = a + b;
+    return float2(s, b - (s - a));
+}
+static inline float2 pb_mul(float2 a, float2 b) {
+    float p = a.x * b.x;
+    return pb_sum(p, fma(a.x, b.x, -p) + (a.x * b.y + a.y * b.x));
+}
+static inline float2 pb_horner(float2 z, float2 p, float2 c) {
+    float2 q = pb_mul(z, p);
+    float2 s = pb_sum(c.x, q.x);
+    return pb_sum(s.x, s.y + (q.y + c.y));
+}
+// Suppress double rounding of an exact residual near a halfway case.
+static inline float pb_finish(float hi, float mid, float lo) {
+    float2 e = pb_sum(mid, lo);
+    uint bits = as_type<uint>(e.x);
+    if ((bits & 0x7fffffu) == 0u && e.y != 0.0f)
+        bits += (e.x * e.y > 0.0f) ? 1u : 0xffffffffu;
+    return hi + as_type<float>(bits);
+}
+static inline float2 pb_sincos(float x) {
+    float a = abs(x);
+    if (a < 0x1p-13f) return float2(x, 1.0f);
+    bool swap = a > 0x1.921fb6p-1f;
+    float2 r = swap ? pb_sum(0x1.921fb6p+0f - a, -4.371138828673793e-8f) : float2(a, 0.0f);
+    if (swap) r = pb_sum(r.x, r.y - 1.715124499442883e-15f);
+    float2 z = pb_mul(r, r);
+    // sin(r) = r + r^3 P(r²), cos(r) = 1 + r² Q(r²).
+    float2 s = float2(-1.9515283930e-04f, 6.4048545113e-12f);
+    s = pb_horner(z, s, float2(8.3321603015e-03f, 4.6097298201e-10f));
+    s = pb_horner(z, s, float2(-1.6666655242e-01f, 6.3288796426e-09f));
+    float2 c = float2(2.4383558412e-05f, -1.2473146973e-13f);
+    c = pb_horner(z, c, float2(-1.3886681991e-03f, 4.4973240410e-11f));
+    c = pb_horner(z, c, float2(4.1666619480e-02f, 8.7369361745e-10f));
+    c = pb_horner(z, c, float2(-5.0000000000e-01f, 3.0555897812e-09f));
+    float2 ds = pb_mul(pb_mul(r, z), s);
+    float2 dc = pb_mul(z, c);
+    float2 fs = pb_sum(r.x, ds.x);
+    float2 fc = pb_sum(1.0f, dc.x);
+    float sv = pb_finish(fs.x, fs.y, ds.y + r.y);
+    float cv = pb_finish(fc.x, fc.y, dc.y);
+    return float2(copysign(swap ? cv : sv, x), swap ? sv : cv);
+}
+
+// Metal flushes binary32 subnormals. A strictly negative coordinate still
+// triggers boundary repair. A tiny positive distance to the wall can give a
+// positive time of impact. Recover its rounded mantissa in units of 2^-149.
+// Contact order compares the unsigned bits of positive times (monotone).
+static inline bool pb_negative(float x) {
+    return as_type<uint>(x) > 0x80000000u;
+}
+static inline float pb_time(float wall, float x, float velocity) {
+    uint u = as_type<uint>(x);
+    if (wall == 0.0f && u > 0u && u < 0x00800000u && velocity < 0.0f) {
+        float scaled = float(u) / (-velocity);
+        if (scaled < 0x1p23f) return as_type<float>(uint(rint(scaled)));
+        return scaled * 0x1p-126f * 0x1p-23f;
+    }
+    return (wall - x) / velocity;
+}
+static inline bool pb_before(float t, float best, float overlap, float saved) {
+    uint a = as_type<uint>(t), b = as_type<uint>(best);
+    return a > 0u && a <= as_type<uint>(1.0f) && (a < b || (a == b && overlap > saved));
+}
+
 // breakout.cu:219
 static inline bool pb_calc_vline_collision(float xw, float yw, float hw, float x, float y, float vx, float vy,
                                            float h, thread PbCollisionInfo& col) {
-    float t_new = (xw - x) / vx;
+    float t_new = pb_time(xw, x, vx);
     float topmost = fmin(yw + hw, y + h + vy * t_new);
     float botmost = fmax(yw, y + vy * t_new);
     float overlap_new = topmost - botmost;
 
-    if (overlap_new > 0.0f && t_new > 0.0f && t_new <= 1.0f &&
-            (t_new < col.t || (t_new == col.t && overlap_new > col.overlap))) {
+    if (overlap_new > 0.0f && pb_before(t_new, col.t, overlap_new, col.overlap)) {
         col.t = t_new;
         col.overlap = overlap_new;
         col.x = xw;
@@ -157,13 +227,12 @@ static inline bool pb_calc_vline_collision(float xw, float yw, float hw, float x
 // breakout.cu:239
 static inline bool pb_calc_hline_collision(float xw, float yw, float ww, float x, float y, float vx, float vy,
                                            float w, thread PbCollisionInfo& col) {
-    float t_new = (yw - y) / vy;
+    float t_new = pb_time(yw, y, vy);
     float rightmost = fmin(xw + ww, x + w + vx * t_new);
     float leftmost = fmax(xw, x + vx * t_new);
     float overlap_new = rightmost - leftmost;
 
-    if (overlap_new > 0.0f && t_new > 0.0f && t_new <= 1.0f &&
-            (t_new < col.t || (t_new == col.t && overlap_new > col.overlap))) {
+    if (overlap_new > 0.0f && pb_before(t_new, col.t, overlap_new, col.overlap)) {
         col.t = t_new;
         col.overlap = overlap_new;
         col.x = x + vx * t_new;
@@ -287,8 +356,9 @@ static inline bool pb_calc_paddle_ball_collisions(thread PufBreakoutState& s, th
     float relative_intersection = ((s.ball_x + ball_w * 0.5f) - s.paddle_x) / s.paddle_width;
     float angle = -base_angle + relative_intersection * 2.0f * base_angle;
     float speed_tick = s.ball_speed * PB_TICK_RATE;
-    s.ball_vx = precise::sin(angle) * speed_tick;
-    s.ball_vy = -precise::cos(angle) * speed_tick;
+    float2 sc = pb_sincos(angle);
+    s.ball_vx = sc.x * speed_tick;
+    s.ball_vy = -sc.y * speed_tick;
     s.hits += 1;
     if (s.hits % 4 == 0 && s.ball_speed < PB_MAX_BALL_SPEED) {
         s.ball_speed += 64;
@@ -332,13 +402,13 @@ static inline void pb_calc_all_wall_collisions(thread PufBreakoutState& s, threa
 static inline void pb_check_wall_bounds(thread PufBreakoutState& s) {
     float offset = PB_MAX_BALL_SPEED * 1.1f * PB_TICK_RATE;
     float width = (float)PB_WIDTH;
-    if (s.ball_x < 0.0f) {
+    if (pb_negative(s.ball_x)) {
         s.ball_x += offset;
     }
     if (s.ball_x > width) {
         s.ball_x -= offset;
     }
-    if (s.ball_y < 0.0f) {
+    if (pb_negative(s.ball_y)) {
         s.ball_y += offset;
     }
 }
@@ -418,11 +488,11 @@ static inline void pb_step_frame(thread PufBreakoutState& s, float action, threa
     float act = 0.0f;
     if (s.balls_fired == 0) {
         s.balls_fired = 1;
-        float direction = PB_PI / 3.25f;
         float speed_tick = s.ball_speed * PB_TICK_RATE;
 
-        s.ball_vy = precise::cos(direction) * speed_tick;
-        s.ball_vx = precise::sin(direction) * speed_tick;
+        // cosf and sinf of PB_PI / 3.25f rounded by the host compiler.
+        s.ball_vy = as_type<float>(1058106544u) * speed_tick;
+        s.ball_vx = as_type<float>(1062383378u) * speed_tick;
         if ((pb_xorshift(s.rng) & 1u) == 0u) {
             s.ball_vx = -s.ball_vx;
         }

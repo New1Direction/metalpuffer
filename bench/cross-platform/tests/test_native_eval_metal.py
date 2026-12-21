@@ -1,11 +1,9 @@
 """Native evaluation (the parity harness's --mode native) on this Mac's GPU.
 
-Here the backend's env is the Metal port of breakout.cu, computing with Metal's own sin and cos. The reference side
-must still play exactly the evaluator's episodes: both are the fma reference build. The native side may part from
-it. Metal's precise::sin and precise::cos are not correctly rounded on about 46% of paddle angles
-(compatibility.md), so a launch can differ by an ulp. With the host's values substituted (lockstep --trig-sub) the
-port is bit-identical to the reference, but native mode refuses that option: these tests see the port's own
-arithmetic.
+The archived stock plugin is the historical negative control. Its native Metal trig
+loses bitwise agreement on the frozen uniform-policy sample. The current integrated
+plugin must pass the same comparison. The reference side must also agree with
+breakout_eval independently. No test uses --trig-sub or an external correction table.
 
 Needs the Metal GPU. Run from anywhere: python3 bench/cross-platform/tests/test_native_eval_metal.py
 (after make -C bench/cross-platform build/breakout_parity_fma eval)
@@ -27,6 +25,7 @@ REPO = XP.parents[1]
 HARNESS = XP / "build" / "breakout_parity_fma"
 ENVS = 256
 SEED = 900002
+HISTORICAL = REPO / "bench/head_to_head/historical/stock.metal"
 
 
 def run(cmd: list[str]) -> subprocess.CompletedProcess:
@@ -59,10 +58,11 @@ class NativeEvalOnMetal(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.tmp.cleanup()
 
-    def play(self, policy: str) -> tuple[dict, list[dict[str, str]]]:
+    def play(self, policy: str, *, historical: bool = False, obs: str = "fp16") -> tuple[dict, list[dict[str, str]]]:
         csv_path = self.dir / "native.csv"
+        plugin = ["--plugin", str(HISTORICAL)] if historical else []
         done = run([str(HARNESS), "--mode", "native", "--eval-policy", policy, "--envs", str(ENVS), "--seed",
-                    str(SEED), "--episodes-csv", str(csv_path)])
+                    str(SEED), "--episodes-csv", str(csv_path), "--obs", obs, *plugin])
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout), rows(csv_path)
 
@@ -87,10 +87,23 @@ class NativeEvalOnMetal(unittest.TestCase):
                 self.assertEqual(doc["result"]["reference"]["score_mean"], evaluator["score_mean"])
                 self.assertEqual(doc["result"]["policy_kind"], evaluator["policy_kind"])
 
-    def test_the_ports_own_arithmetic_makes_episodes_part(self) -> None:
-        doc, per_env = self.play("uniform")
+    def test_current_port_matches_reference_episodes(self) -> None:
+        # At full observation precision every policy gets the same inputs. With
+        # FP16 storage, the uniform policy is independent of input rounding.
+        for obs, policy in [("fp16", "uniform"), *(("fp32", p) for p in self.policies)]:
+            with self.subTest(obs=obs, policy=policy):
+                doc, per_env = self.play(policy, obs=obs)
+                self.assertEqual(doc["result"]["paired"]["never_diverged"], ENVS)
+                self.assertEqual(sorted(int(r["env"]) for r in per_env), list(range(ENVS)))
+                for row in per_env:
+                    self.assertEqual(row["diverged_at"], "-1")
+                    for key in ("score", "steps", "truncated"):
+                        self.assertEqual(row["native_"+key], row["reference_"+key])
+
+    def test_historical_port_reproduces_divergence(self) -> None:
+        doc, per_env = self.play("uniform", historical=True)
         parted = [r for r in per_env if r["diverged_at"] != "-1"]
-        self.assertTrue(parted, "no env parted from the reference: are Metal's sin and cos now correctly rounded?")
+        self.assertTrue(parted, "archived arithmetic no longer exposes the known divergence")
         self.assertEqual(doc["result"]["paired"]["never_diverged"], ENVS - len(parted))
         self.assertTrue(all(int(r["diverged_at"]) >= 0 for r in parted))
 

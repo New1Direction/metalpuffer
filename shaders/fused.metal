@@ -381,7 +381,7 @@ static inline void mingru_fused_rollout_trunk_h32_f16(
                 const float2 ph = float2(half2(reinterpret_cast<thread float2&>(acc[4u + j].thread_elements())));
                 const float2 pg = float2(half2(reinterpret_cast<thread float2&>(acc[8u + j].thread_elements())));
                 const float2 z       = fz_sigmoid2(pz + float2(b_blk[c], b_blk[c + 1u]));
-                const float2 h_tilde = tanh(ph + float2(b_blk[32u + c], b_blk[33u + c]));
+                const float2 h_tilde = mp_gru_tanh(ph + float2(b_blk[32u + c], b_blk[33u + c]));
                 const float2 g_q     = float2(half2(fz_sigmoid2(pg + float2(b_blk[64u + c], b_blk[65u + c]))));
                 float2 h_in = float2(0.0f);
                 if (b < B && !is_done) h_in = float2(*(device const half2*)(h_prev + h_base + c));
@@ -405,7 +405,7 @@ static inline void mingru_fused_rollout_trunk_h32_f16(
                 const float2 ph = float2(half2(reinterpret_cast<thread float2&>(acc[4u + j].thread_elements())));
                 const float2 pg = float2(half2(reinterpret_cast<thread float2&>(acc[8u + j].thread_elements())));
                 const float2 z       = fz_sigmoid2(pz + float2(b_blk[c], b_blk[c + 1u]));
-                const float2 h_tilde = tanh(ph + float2(b_blk[32u + c], b_blk[33u + c]));
+                const float2 h_tilde = mp_gru_tanh(ph + float2(b_blk[32u + c], b_blk[33u + c]));
                 const float2 g       = fz_sigmoid2(pg + float2(b_blk[64u + c], b_blk[65u + c]));
                 float2 h_in = float2(0.0f);
                 if (b < B && !is_done) h_in = float2(*(device const half2*)(h_prev + h_base + c));
@@ -771,7 +771,7 @@ kernel void mingru_fused_train_fwd_h32_f16(
                     const uint   at      = (scan_seq * T + t) * 32u + scan_c;
                     const float2 h_in    = (sDone[scan_seq * T + t] != 0u) ? float2(0.0f) : h_state;
                     const float2 z       = fz_sigmoid2(*(threadgroup float2*)(sU + at));
-                    const float2 h_tilde = tanh(*(threadgroup float2*)(sC + at));
+                    const float2 h_tilde = mp_gru_tanh(*(threadgroup float2*)(sC + at));
                     h_state = (1.0f - z) * h_in + z * h_tilde;
                     *(threadgroup float2*)(sU + at) = h_state;
                 }
@@ -931,7 +931,7 @@ kernel void mingru_fused_train_bwd_h32_f16(
             acc_b[8u + j] += dg_logit;
             const float2 h_in     = h_prev * keep;
             const float2 z        = fz_sigmoid2(uz);
-            const float2 h_tilde  = tanh(uh);
+            const float2 h_tilde  = mp_gru_tanh(uh);
 
             // This step's map of the carried gradient, carry -> A * carry + B, then the map of this step and
             // every later step of its chunk: three rounds, each composing with the lane 1, 2 and 4 steps on.
@@ -1203,7 +1203,7 @@ kernel void mingru_fast_train_fwd_h32_f16(
             const half2  ph      = half2(reinterpret_cast<thread float2&>(acc[4u + j].thread_elements()));
             const half2  pg      = half2(reinterpret_cast<thread float2&>(acc[8u + j].thread_elements()));
             const float2 z       = fz_sigmoid2(float2(pz) + float2(b_blk[c], b_blk[c + 1u]));
-            const float2 h_tilde = tanh(float2(ph) + float2(b_blk[32u + c], b_blk[33u + c]));
+            const float2 h_tilde = mp_gru_tanh(float2(ph) + float2(b_blk[32u + c], b_blk[33u + c]));
             const float2 gv      = fz_sigmoid2(float2(pg) + float2(b_blk[64u + c], b_blk[65u + c]));
             g[j] = gv;
             if (tile_internal || live) {
@@ -1576,7 +1576,7 @@ kernel void mingru_flash_fwd_heads_h32_f16(
                 const half2  ph      = half2(reinterpret_cast<thread float2&>(acc[4u + j].thread_elements()));
                 const half2  pg      = half2(reinterpret_cast<thread float2&>(acc[8u + j].thread_elements()));
                 const float2 z       = fz_sigmoid2(float2(pz) + float2(b_blk[c], b_blk[c + 1u]));
-                const float2 h_tilde = tanh(float2(ph) + float2(b_blk[32u + c], b_blk[33u + c]));
+                const float2 h_tilde = mp_gru_tanh(float2(ph) + float2(b_blk[32u + c], b_blk[33u + c]));
                 const float2 gv      = fz_sigmoid2(float2(pg) + float2(b_blk[64u + c], b_blk[65u + c]));
                 g[j] = gv;
                 *(device half2*)(proj + tr * 96u + c)       = half2(z);

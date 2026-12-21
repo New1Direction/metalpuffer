@@ -11,7 +11,7 @@ namespace mp {
 // True when any v2 learning option differs from its default.
 inline bool v2_flags_set(const EngineConfig& c) {
     return c.clamp_rewards || c.vf_clip_coef > 0.0f || c.init_mode != InitMode::Orthogonal || c.gae_recompute ||
-           c.opt != OptKind::AdamW || c.lr_schedule != LrSchedule::Linear || !c.adv_norm;
+           c.opt != OptKind::AdamW || !c.muon_input_gains.empty() || c.lr_schedule != LrSchedule::Linear || !c.adv_norm;
 }
 
 // True when an option changes the PPO loss or its update, which FlashPPO and the CPU share compute themselves. The
@@ -32,6 +32,9 @@ inline bool v2_flags_supported(const EngineConfig& c, std::string* why) {
         if (why != nullptr) *why = text;
         return false;
     };
+    if (!c.muon_input_gains.empty() && (c.opt != OptKind::Muon || c.backend == BackendType::CPU)) {
+        return refuse("--muon-input-gains requires --opt muon and the GPU backend.");
+    }
     if (mode != nullptr) {
         return refuse(std::string("The v2 learning options (--clamp-rewards, --vf-clip-coef, --init, --gae-recompute, "
                                   "--opt, --lr-schedule, --no-adv-norm) apply to PPO training only, not to ") +

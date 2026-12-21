@@ -28,6 +28,14 @@ MODES = ("stock", "sequential", "first", "held", "common")
 COLUMNS = "lane episode initial_tick score steps frames truncated end_decision signature".split()
 
 
+def historical_digest():
+    # This diagnostic always builds REV and never the current trainer.
+    value = sha(HERE / "historical/stock.metal")
+    expected = read(HERE / "manifests/environment.json")["sha256"]["stock_metal"]
+    require(value == expected, "different historical plugin snapshot")
+    return value
+
+
 def trials():
     return sorted(read(ORIGINAL)["checks"], key=lambda row: row["run"])
 
@@ -95,7 +103,7 @@ def build(out):
         )
         src.seek(0)
         subprocess.run(["tar", "-xf", "-", "-C", stock], stdin=src, check=True)
-    require(sha(stock / PLUGIN) == sha(ROOT / PLUGIN), "changed historical plugin")
+    require(sha(stock / PLUGIN) == historical_digest(), "changed historical plugin")
     traced = out / "observed"
     shutil.copytree(stock, traced)
     observer(traced)
@@ -336,7 +344,7 @@ def analyze(folder):
     ):
         require(inputs[name] == sha(source), "prior input " + name)
     require(
-        inputs["observed"][PLUGIN] == inputs["stock"][PLUGIN] == sha(ROOT / PLUGIN),
+        inputs["observed"][PLUGIN] == inputs["stock"][PLUGIN] == historical_digest(),
         "stock-only diagnostic",
     )
     completed = read(folder / "completed.json")

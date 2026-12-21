@@ -109,23 +109,26 @@ struct HostOpt {
 
     HostOpt(const float* weights, size_t n) : w(weights, weights + n), mom(n, 0.0), adam_m(n, 0.0), adam_v(n, 0.0) {}
 
-    void step(const float* grads, const std::vector<MuonMat>& mats, const uint8_t* mask) {
+    void step(const float* grads, const std::vector<MuonMat>& mats, const uint8_t* mask, const Vec& gains = {}) {
         steps += 1;
         double sum_sq = 0.0;
         for (size_t i = 0; i < w.size(); ++i) sum_sq += static_cast<double>(grads[i]) * grads[i];
         const double norm = std::sqrt(sum_sq);
         const double clip = (norm > kMaxNorm) ? kMaxNorm / (norm + 1e-6) : 1.0;
         for (const MuonMat& m : mats) {
+            const auto gain = [&](uint32_t e) {
+                return &m == &mats.front() && !gains.empty() ? gains[e % m.cols] : 1.0;
+            };
             Vec update(static_cast<size_t>(m.rows) * m.cols);
             for (uint32_t e = 0; e < update.size(); ++e) {
                 const uint32_t idx = arena_index(m, e);
                 const double g = grads[idx] * clip;
                 mom[idx] = kMomentum * mom[idx] + g;
-                update[e] = g + kMomentum * mom[idx];
+                update[e] = (g + kMomentum * mom[idx]) * gain(e);
             }
             const Vec x = newton_schulz(update, m.rows, m.cols);
             const double scale = std::sqrt(std::max(1.0, static_cast<double>(m.rows) / m.cols));
-            for (uint32_t e = 0; e < x.size(); ++e) w[arena_index(m, e)] -= kMuonLr * scale * x[e];
+            for (uint32_t e = 0; e < x.size(); ++e) w[arena_index(m, e)] -= kMuonLr * scale * x[e] * gain(e);
         }
         const double bc1 = 1.0 / (1.0 - std::pow(static_cast<double>(kBeta1), static_cast<double>(steps)));
         const double bc2 = 1.0 / (1.0 - std::pow(static_cast<double>(kBeta2), static_cast<double>(steps)));
@@ -289,6 +292,64 @@ bool test_muon_step(const MetalCtx& ctx, MuonScope scope) {
     const bool ok = opt.num_mats == want_mats && finite && e.muon < 1e-6 && e.adamw < 1e-6 && e.plain < 1e-6 &&
                     e.mirror < 1e-3 && e.padding_kept;
     return report(name, ok, detail);
+}
+
+// Test the SRAM, tiled and scalar paths, including tall matrices and non-aligned columns.
+bool test_muon_input_gains(const MetalCtx& ctx) {
+    constexpr const char* name = "algo_muon_input_gains";
+    std::vector<float> gains;
+    for (const char* spec : {"0x1", "7x1", "9x1", "8x1,", "8x-1", "8x0", "8xnan", "8xinf",
+                             "-8x1", "8x.", "8x4097", "8x1e200", "4294967304x2", "4x1,,4x1", "8x1y"}) {
+        if (parse_muon_gains(spec, 8, &gains)) return report(name, false, spec);
+    }
+    if (!parse_muon_gains("2x4,3x.25,3x1e1", 8, &gains) ||
+        gains != std::vector<float>({4,4,.25f,.25f,.25f,10,10,10})) {
+        return report(name, false, "unable to parse groups");
+    }
+    EngineConfig flags;
+    flags.muon_input_gains = "8x1";
+    flags.backend = BackendType::GPU;
+    if (v2_flags_supported(flags, nullptr)) return report(name, false, "accepted AdamW");
+    flags.opt = OptKind::Muon;
+    if (!v2_flags_supported(flags, nullptr)) return report(name, false, "rejected Muon");
+    flags.backend = BackendType::CPU;
+    if (v2_flags_supported(flags, nullptr)) return report(name, false, "accepted CPU backend");
+    double worst = 0.0;
+    struct Shape { uint32_t h, inputs; };
+    for (Shape sh : {Shape{32,118}, Shape{64,13}, Shape{96,77}, Shape{32,513}}) {
+        PufferNet net;
+        net.init(ctx, sh.inputs, sh.h, 1u, ActionSpec::discrete(4u), 0u, 8u, 64u, 2026ULL + sh.h, true,
+                 false, ConvSpec{}, false, 0u, ARCH_MLP, false, EntitySpec{}, 1u, false);
+        const std::string spec = "4x4,2x32,4x1," + std::to_string(sh.inputs - 10) + "x0.25";
+        MuonOpt opt;
+        if (!parse_muon_gains(spec, sh.inputs, &gains) || !opt.init(ctx, net, MuonScope::All, gains)) {
+            return report(name, false, "matrix setup");
+        }
+        const Vec diag(gains.begin(), gains.end());
+        const auto table = opt.mats_t.ptr<MuonMat>();
+        const std::vector<MuonMat> mats(table, table + opt.num_mats);
+        const size_t padded = net.padded_param_count();
+        HostOpt host(floats(net.weights_arena), padded);
+        StepBuffers buffers(ctx);
+        Pcg32 rng;
+        pcg32_seed(&rng, 3021 + sh.inputs, 47);
+        for (uint64_t step = 1; step <= 2; ++step) {
+            float* grad = floats(net.grads_arena);
+            for (size_t i = 0; i < padded; ++i) {
+                grad[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * (step == 1 ? 0.05f : 0.001f);
+            }
+            host.step(grad, mats, opt.mask_t.u8_ptr(), diag);
+            muon_step(ctx, net, opt, buffers, step);
+            for (size_t i = 0; i < padded; ++i) {
+                double error = std::fabs(static_cast<double>(floats(net.weights_arena)[i]) - host.w[i]);
+                if (!std::isfinite(error)) return report(name, false, "nonfinite update");
+                worst = std::max(worst, error);
+            }
+        }
+    }
+    char detail[128];
+    std::snprintf(detail, sizeof(detail), "two steps with encoder gains, worst absolute error %.2e", worst);
+    return report(name, worst < 1e-5, detail);
 }
 
 // Tensor-core simdgroup_float8x8 Muon Newton-Schulz on H=64 (SRAM-Gram [64, 68]) and H=96 (L2-tiled) looped MLPs

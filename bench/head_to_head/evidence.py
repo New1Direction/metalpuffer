@@ -37,6 +37,14 @@ def digest(buf):
     return hashlib.sha256(buf).hexdigest()
 
 
+def stock_source(folder):
+    # The archived replay tested the exact d079611c source in sources.json.
+    # A live session must still be checked against its working-tree plugin.
+    if folder.resolve() in ((RAW / "metal").resolve(), (RAW / "replication").resolve()):
+        return HERE / "historical/stock.metal"
+    return ROOT / "examples/puffer_breakout.metal"
+
+
 def check_replay(folder, engine):
     names = ["numeric1", "fp32", "inline"] if engine == "metal" else ["parity"]
     gate = {}
@@ -60,7 +68,7 @@ def check_replay(folder, engine):
         original = read(folder / "stock.json")
         require(original["pass"] == validate(original), "stock replay outcome")
         require(
-            original["plugin"] == sha(ROOT / "examples/puffer_breakout.metal"),
+            original["plugin"] == sha(stock_source(folder)),
             "stock plugin changed",
         )
     return gate

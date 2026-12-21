@@ -94,6 +94,12 @@ FlagParse parse_v2_flag(const std::string& a, NeedVal&& need_val, EngineConfig* 
                               "a positive number (a large one, such as 1e30, never clips)", positive,
                               &cfg->vf_clip_coef));
     }
+    if (a == "--muon-input-gains") {
+        cfg->muon_input_gains = need_val("--muon-input-gains");
+        if (!cfg->muon_input_gains.empty()) return FlagParse::Ok;
+        std::fprintf(stderr, "--muon-input-gains needs a list of COUNTxGAIN groups\n");
+        return FlagParse::Error;
+    }
     if (a == "--muon-lr") {
         return done(number_of("--muon-lr", need_val("--muon-lr"), "a positive number", positive, &cfg->muon_lr));
     }

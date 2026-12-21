@@ -348,6 +348,7 @@ struct EngineConfig {
     bool        m4_maxout          = false; // --m4-maxout: enable all M4-fused rollout + learner kernels for active arch
     OptKind     opt                = OptKind::AdamW;     // --opt adamw|muon
     MuonScope   muon_scope         = MuonScope::All;     // --muon-scope all|trunk
+    std::string muon_input_gains;                        // Optional diagonal encoder preconditioner
     float       muon_lr            = 0.015f;             // --muon-lr: PufferLib's default learning rate
     float       muon_momentum      = 0.95f;              // --muon-momentum: PufferLib's default
     LrSchedule  lr_schedule        = LrSchedule::Linear; // --lr-schedule linear|cosine

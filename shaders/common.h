@@ -4,6 +4,15 @@
 #ifdef __METAL_VERSION__
 #include <metal_stdlib>
 using namespace metal;
+
+// Metal fast tanh can overflow internally for a finite preactivation (44.375
+// on M4). Beyond 16 the true value already rounds to +/-1 in binary32.
+// Keep NaN inputs visible to the trainer's nonfinite check.
+template <typename T>
+static inline T mp_gru_tanh(T x) {
+    return tanh(select(x, copysign(T(16.0f), x), abs(x) > T(16.0f)));
+}
+
 #define MP_THREAD thread
 #define MP_DEVICE device
 #define MP_CONST  constant

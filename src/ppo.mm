@@ -2155,7 +2155,16 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     // --opt muon: the weight matrices' optimizer, and its rate for the iteration being encoded.
     MuonOpt muon;
     float   cur_muon_lr = cfg.muon_lr;
-    if (cfg.opt == OptKind::Muon && !muon.init(ctx, net, cfg.muon_scope)) {
+    std::vector<float> input_gains;
+    if (!parse_muon_gains(cfg.muon_input_gains, net.enc_in_dim, &input_gains)) {
+        std::fprintf(stderr, "[metalpuffer] --muon-input-gains needs COUNTxGAIN groups totaling %u inputs, "
+                             "each gain in (0,4096]\n", net.enc_in_dim);
+        return result;
+    }
+    if (!input_gains.empty() && !cfg.quiet) {
+        std::fprintf(stderr, "[metalpuffer] Muon encoder gains %s\n", cfg.muon_input_gains.c_str());
+    }
+    if (cfg.opt == OptKind::Muon && !muon.init(ctx, net, cfg.muon_scope, input_gains)) {
         std::fprintf(stderr, "[metalpuffer] --opt muon is written for the plain encoder only, not for conv, entity "
                              "or critic-observation networks\n");
         return result;

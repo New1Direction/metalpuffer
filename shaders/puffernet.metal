@@ -2973,7 +2973,7 @@ kernel void mingru_highway_step_fwd(
     uint p_base = b * (3u * H);
 
     float z = mp_sigmoid(blk_proj[p_base + h] + b_blk[h]);
-    float h_tilde = tanh(blk_proj[p_base + H + h] + b_blk[H + h]);
+    float h_tilde = mp_gru_tanh(blk_proj[p_base + H + h] + b_blk[H + h]);
     float h_in = (done[b] != 0.0f) ? 0.0f : h_prev[idx];
     float h_val = (1.0f - z) * h_in + z * h_tilde;
     h_new[idx] = h_val;
@@ -3001,7 +3001,7 @@ kernel void mingru_highway_step_fwd_f16(
     uint p_base4 = b * (3u * H4);
 
     float4 z = mp_sigmoid4(float4(blk_proj[p_base4 + h4]) + b_blk[h4]);
-    float4 h_tilde = tanh(float4(blk_proj[p_base4 + H4 + h4]) + b_blk[H4 + h4]);
+    float4 h_tilde = mp_gru_tanh(float4(blk_proj[p_base4 + H4 + h4]) + b_blk[H4 + h4]);
     float4 h_in = (done[b] != 0.0f) ? float4(0.0f) : float4(h_prev[idx4]);
     float4 h_val = (1.0f - z) * h_in + z * h_tilde;
     h_new[idx4] = half4(h_val);
@@ -3040,7 +3040,7 @@ kernel void mingru_highway_scan_fwd(
 
         float h_in = (dones[tb] != 0.0f) ? 0.0f : h_state;
         float z = mp_sigmoid(blk_proj[p_idx + h] + bz);
-        float h_tilde = tanh(blk_proj[p_idx + H + h] + bh);
+        float h_tilde = mp_gru_tanh(blk_proj[p_idx + H + h] + bh);
         h_state = (1.0f - z) * h_in + z * h_tilde;
         mg_out[idx] = h_state;
 
@@ -3092,7 +3092,7 @@ kernel void mingru_highway_scan_bwd(
         float h_in = h_prev_t * d_mask;
 
         float z = mp_sigmoid(blk_proj[p_idx + h] + bz);
-        float h_tilde = tanh(blk_proj[p_idx + H + h] + bh);
+        float h_tilde = mp_gru_tanh(blk_proj[p_idx + H + h] + bh);
 
         float dh = dfx + dh_next;
         float dz_logit = dh * (h_tilde - h_in) * z * (1.0f - z);
@@ -3142,7 +3142,7 @@ kernel void mingru_highway_scan_fwd_f16(
 
         float2 h_in = (dones[tb] != 0.0f) ? float2(0.0f) : h_state;
         float2 z = mp_sigmoid2(float2(blk_proj[p_idx2 + h2]) + bz);
-        float2 h_tilde = tanh(float2(blk_proj[p_idx2 + H2 + h2]) + bh);
+        float2 h_tilde = mp_gru_tanh(float2(blk_proj[p_idx2 + H2 + h2]) + bh);
         h_state = (1.0f - z) * h_in + z * h_tilde;
         mg_out[idx2] = half2(h_state);
 
@@ -3195,7 +3195,7 @@ kernel void mingru_highway_scan_bwd_f16(
         float2 h_in = h_prev_t * d_mask;
 
         float2 z = mp_sigmoid2(float2(blk_proj[p_idx2 + h2]) + bz);
-        float2 h_tilde = tanh(float2(blk_proj[p_idx2 + H2 + h2]) + bh);
+        float2 h_tilde = mp_gru_tanh(float2(blk_proj[p_idx2 + H2 + h2]) + bh);
 
         float2 dh = dfx + dh_next;
         float2 dz_logit = dh * (h_tilde - h_in) * z * (1.0f - z);
