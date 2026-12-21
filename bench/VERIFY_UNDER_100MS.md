@@ -1,0 +1,133 @@
+# CPU verification of upstream Breakout on the base M4
+
+## Baseline before implementation
+
+Source `b97b089bbee59b11b5aac650b93e522a0a3711f9`. Apple M4 with 4
+performance and 6 efficiency cores, 16 GiB, macOS 26.5.1 (25F80), AC
+power, Apple Clang 21.0.0 and Python 3.15.3. No OS cache flush or
+pre-run. The first invocation after the build stays in the sample.
+One attempt per seed. The fixed `gpu-short` recipe used 2,818,048
+training decisions. The evaluator used all 1,024 games and the
+original decision cap, including all truncated games.
+
+```bash
+make -j4 metalpuffer
+bash bench/head_to_head/build_eval.sh
+bash bench/learning/build_queue.sh
+out=$(mktemp -d "${TMPDIR:-/tmp}/verify.XXXXXXXX")
+mkdir "$out/baseline"
+for seed in {265001..265010}; do
+  python3 bench/learning/run_one.py "$seed" "$out/baseline/$seed" --preset gpu-short
+done
+```
+
+All times below are seconds. **Verification** is the difference
+between the final two monotonic ticks of `run_one.py`. It includes
+writing and hashing `episodes.csv.gz`. The evaluator's `cpu_seconds`
+is an internal wall interval ending earlier. The launch clock begins
+immediately before spawning the trainer and includes saving weights
+and trainer exit. Neither clock stops for setup or output inside it.
+
+| Seed | Launch to exit | Launch to score | Verification | cpu_seconds | Decisions | Mean raw | Capped |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 265001 | 0.941673 | 1.764282 | 0.822609 | 0.813742 | 6096245 | 844.8936 | 4 |
+| 265002 | 0.381183 | 0.864895 | 0.483713 | 0.475541 | 5913196 | 858.7207 | 2 |
+| 265003 | 0.384274 | 0.857146 | 0.472872 | 0.464182 | 5980210 | 863.2490 | 2 |
+| 265004 | 0.382573 | 0.889410 | 0.506836 | 0.498611 | 6230837 | 862.0850 | 2 |
+| 265005 | 0.390048 | 0.881301 | 0.491253 | 0.482634 | 6157864 | 863.3984 | 1 |
+| 265006 | 0.383245 | 0.830946 | 0.447701 | 0.438675 | 5808899 | 864.0000 | 0 |
+| 265007 | 0.377478 | 0.846544 | 0.469066 | 0.460197 | 5835785 | 862.1260 | 2 |
+| 265008 | 0.385468 | 0.880154 | 0.494686 | 0.485613 | 6141132 | 863.3838 | 3 |
+| 265009 | 0.385237 | 0.867168 | 0.481931 | 0.473046 | 6071080 | 860.1543 | 1 |
+| 265010 | 0.399467 | 0.881542 | 0.482075 | 0.474087 | 6177846 | 862.1484 | 1 |
+| **Median** | 0.384755 | 0.873661 | 0.482894 | 0.474814 | 6083662.5 | 862.1372 | 2.0 |
+| **Maximum** | 0.941673 | 1.764282 | 0.822609 | 0.813742 | 6230837.0 | 864.0000 | 4.0 |
+
+Median throughput divided by 10 physical cores was **1.249 M live
+decisions/s per core**, including output. At the median game length,
+100 ms allows 164.38 ns of aggregate core time per decision if all
+ten cores stay occupied. Required throughput is 60.84 M decisions/s.
+
+### Where verification time went
+
+Ten score-only replays of those policies alternated the existing queue
+and a temporary instrumented copy. Each produced the original compressed
+episode bytes. The uninstrumented replay mean was 515.167 ms (median
+509.869). The ten training launches above averaged 515.274 ms for the
+same interval. The table allocates the uninstrumented **mean** wall
+time so that costs add up. These are estimates for overlapping workers.
+
+| Component | ms | % |
+|---|---:|---:|
+| Python preparation | 0.193 | 0.04 |
+| Spawn through queue entry | 2.442 | 0.47 |
+| Fork through first worker, exposed | 0.313 | 0.06 |
+| Wait and exit after final worker | 0.649 | 0.13 |
+| Argument parse, 256 groups | 0.038 | 0.01 |
+| Environment configuration and allocation | 7.221 | 1.40 |
+| Policy loading, 256 groups | 0.820 | 0.16 |
+| Reset and buffers | 0.044 | 0.01 |
+| BF16 observation unpacking | 36.660 | 7.12 |
+| Encoder and SiLU | 128.729 | 24.99 |
+| MinGRU projection | 89.319 | 17.34 |
+| MinGRU NEON gates, tanh and state update | 64.544 | 12.53 |
+| Heads and deterministic decode | 11.197 | 2.17 |
+| Remaining forward | 3.959 | 0.77 |
+| Scalar libm tanhf / expf in policy | 0 | 0 |
+| Sampler double exp block, including differences and sum | 12.577 | 2.44 |
+| Other sampling and logit checks | 6.095 | 1.18 |
+| Reference environment step, including observations and collisions | 128.811 | 25.00 |
+| Episode accounting | 1.758 | 0.34 |
+| Report, free and other worker time | 0.441 | 0.09 |
+| Temporary CSV writes | 4.608 | 0.89 |
+| Python CSV read, parse, validate | 5.458 | 1.06 |
+| Python sort | 0.040 | 0.01 |
+| Python summary | 0.375 | 0.07 |
+| Temporary directory cleanup | 7.630 | 1.48 |
+| Python CSV encode | 0.428 | 0.08 |
+| gzip | 0.645 | 0.13 |
+| Final file write | 0.128 | 0.02 |
+| SHA-256 | 0.045 | 0.01 |
+
+The queue launches ten children. The median fork span was 6.10 ms,
+mostly overlapping useful work. Spawn includes an estimated 1.28 ms
+from return of Popen to entry based on the median probe. Within
+the worker interval, we weight elapsed phase times across workers,
+subtract estimated clock overhead and scale to the observed native wall
+interval. The median clock cost was 7.53 ns. We sampled one in 64
+three-call softmax blocks. This is an inclusive estimate of the exp
+loop. The 32-wide policy uses the existing NEON polynomial for its
+activations. It made no scalar tanhf or expf calls. The sampler used
+three scalar double exp calls per live decision. Trigonometry in
+collisions remains in the environment row.
+
+The four-lane schedule performed a median 7,305,750 policy and
+environment lane steps for 6,083,662.5 live decisions. The original
+keeps stepping all four lanes to the last completion in each group.
+Only live decisions enter the reported throughput.
+
+The first disposable probe generator stopped on an ambiguous source
+marker before compilation. Qualifying it by indentation resolved the
+ambiguity. No measured run failed or was repeated.
+
+## Trial rules
+
+Freeze the baseline before implementation. For each trial, predict one
+change, benchmark it against the last accepted method on ten new paired
+training seeds, and use each seed once per arm. Randomize order with
+five first positions per arm. No workers start before the launch clock.
+The primary comparison is verification in ms. Require a lower median,
+positive median paired saving exceeding the estimated noise of that
+median (1.4826 × MAD × 1.2533 / sqrt(10)), and byte identity on the
+fixed corpus and every timed pair. Report uncertainty separately.
+Parallel startup must also avoid a higher median trainer-exit time.
+All measured launches remain in the records, including any failures.
+
+The corpus includes all ten baseline exports, uniform and fresh short
+training runs with smaller budgets used for coverage only. The original
+unsplit C evaluator supplies a separately computed reference for each
+policy, with identical CSV serialization and gzip settings. The 30 seeds
+266001–266030 remain sealed until the last choice. Each final crosscheck
+runs after the candidate file and its final timing tick. It never
+contributes work to the candidate. No previous policy or episode data
+may enter a production score.
