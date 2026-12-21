@@ -2,6 +2,7 @@
 #include "puffernet.h"
 #include "eval_policy.h"
 #include "sparse.h"
+#include "projection.h"
 
 // Use the standard loader. Only the plain 118 -> 32 -> 3 study network
 // takes the fixed path. The reference handles other architectures.
@@ -50,7 +51,15 @@ static void forward(Scorer* p, const float* obs, const uint8_t* first, float* lo
             _exit(77);
         }
 #endif
-        mp_infer_gemm4_neon(n->W_blk[0], n->b_blk[0], x, 32, q, 96, 96, 32, 0);
+        projection(n->W_blk[0], n->b_blk[0], x, q);
+#ifdef CHECK_BITS
+        float ref_q[4*96];
+        mp_infer_gemm4_neon(n->W_blk[0], n->b_blk[0], expected, 32, ref_q, 96, 96, 32, 0);
+        if (memcmp(ref_q,q,sizeof(ref_q))) {
+            fprintf(stderr,"projection bits differ\n");
+            _exit(77);
+        }
+#endif
         for (int j = 0; j < 4; ++j)
             mp_infer_mingru_hw_step(q+j*96, x+j*32, p->state[i+j], h+j*32, 32, first[i+j]);
         mp_infer_gemm4_neon(n->W_actor, n->b_actor, h, 32, logits+i*3, 3, 3, 32, 0);

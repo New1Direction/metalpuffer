@@ -268,3 +268,14 @@ work 2.611 ms. Environment and observations were 46.085 ms, sampling
 16.115 ms including 7.227 ms in the double exp block. The compiler
 fully unrolled the projection inner loop. The 128 vector FMA block
 contains over 100 stack-referencing instructions in this build.
+
+11. Limit the projection inner loop to one four-term step per
+    iteration. Keep the original weight layout, order and horizontal
+    reductions while avoiding register spills. Expect 15–25 ms from
+    the 98 ms projection.
+
+   Kept. All 41 files matched. Verification median
+   311.108 → 286.883 ms. Paired saving 24.349 ms, noise
+   13.871 ms, 8/10 faster. Launch to score 727.432 → 702.917 ms.
+   The diagnostic matched encoder and projection bits for the full
+   corpus. The projection loop has no stack accesses in this build.
