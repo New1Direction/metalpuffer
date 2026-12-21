@@ -200,3 +200,11 @@ must give identical exported policies and episode files.
    361.832 → 304.351 ms. Paired saving 48.309 ms, noise
    8.886 ms, 10/10 faster. Launch to score 757.596 → 709.080 ms.
    The paired gain exceeded the prediction. All 41 gzips matched.
+
+**Reprofile at 85d3637.** The same ten replay policies took 317.157
+ms mean (309.762 median), with a median 6,192,050 executed slots.
+Encoder, projection, recurrent gates and heads/dispatch accounted for
+110.426, 74.748, 54.921 and 12.922 ms. Environment plus unpack was
+40.563 ms. The sampler's exponential block took an estimated 11.288 ms.
+Effective aggregate cost was 514 ns per decision per worker, best single
+worker 418 ns. No new model was trained during profiling.
