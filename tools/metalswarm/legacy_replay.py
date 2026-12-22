@@ -372,7 +372,10 @@ def load_study(study, folder, *, source=None):
 
 
 def readiness(folder, deadline):
+    from .diagnostic_pause import boundary, pause_aware_wait
+
     while True:
+        boundary(folder)
         obs = sample(folder, 0.5, pressure=False)
         if (
             not problems(obs, timing=False)
@@ -387,7 +390,7 @@ def readiness(folder, deadline):
             raise Blocked(
                 "CPU or memory unavailable for archival recheck, unstarted exports remain pending"
             )
-        time.sleep(10)
+        pause_aware_wait(folder, 10)
 
 
 def verify_legacy(study, folder):
@@ -463,6 +466,9 @@ def run_slots(ref, packed, plan, folder, timeout):
         if time.monotonic() >= end:
             raise Blocked("archive verification window ended, no timed results")
         before = readiness(folder, end)
+        from .diagnostic_pause import boundary
+
+        boundary(folder)
         require(
             sha(packed / "check") == plan["probe"] and sha(packed / "release") == plan["scorer"],
             "packed binary changed",

@@ -134,6 +134,23 @@ python3 -m tools.metalswarm trace-assignments "$work/study" "$work/width" "$work
 
 After an idle timeout, a `cpu-attribution` run can continue from its original plan using `--resume-pending --timeout 7200`. It verifies the retained measurements and refuses any attempted or interrupted slot. To obtain original-queue stage profiles on a new archive comparison, omit `--scorers-only`. If all its pairs completed before an idle timeout, `finish-profiles` can run the remaining probes in a fresh directory.
 
+### Give the Mac to another benchmark
+
+Use `pause` for a live campaign. Standalone diagnostics exit at a safe boundary when you request a pause. Use `OUT` for the study's output directory. The first command writes a request, which the worker acknowledges after the current export or clock and its associated checks. Confirm the worker exited before timing another process. Repeating this command shows the acknowledgement.
+
+```bash
+python3 -m tools.metalswarm pause-diagnostic "$OUT"
+```
+
+Once the Mac is free, clear the request and run the same original diagnostic command with `--resume-pending`. Clearing the request alone starts nothing. For example, if `OUT` is the output of the 30-pair CPU comparison above, use the following commands.
+
+```bash
+python3 -m tools.metalswarm pause-diagnostic "$OUT" --clear
+python3 -m tools.metalswarm score-archive "$work/study" "$OUT" --count 30 --timeout 28800 --scorers-only --resume-pending
+```
+
+This works for `cpu-study`, `recheck-physics`, `replay-published`, `replay-exports`, `check-fusion`, `cpu-attribution`, `trace-assignments` and `score-archive --scorers-only` after the schedule is sealed. For replay commands use `--resume-pending` in place of `--prepare-only`. Idle timeouts on a score-only pair also allow `--resume-pending`. The immutable checkpoint preserves every recorded first arm, the corresponding file hashes and all resource readings. A terminal failure, a changed engine, a changed input or an unrecorded measurement blocks the resumption.
+
 ### Recheck the failure and repair
 
 The earlier branch produced a local archive of 330 exports. Its original measurements remain sealed, including three failed comparisons before the early stop. The archive and the two frozen studies in `~/MetalSwarm-lab/records` are inputs to the commands below. The local zip digest is `1aaacf8588179282bc1637f526461b5cc26aeb876628d506ab80304c407afa57`. Its metadata field `logged_updates` counts rollout rows. There are four optimizer updates per full-budget rollout.

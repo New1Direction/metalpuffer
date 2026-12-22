@@ -91,6 +91,8 @@ The build regression covers all three collision states. It checks the upstream c
 
 The [generated policy checks](fusion.csv) exercised three programs generated from typed MinGRU and actor schedules. Twelve untimed comparisons on four stored policies matched all 12,288 games and 52,659,186 live decisions, including repeats. The distinct workload was 4,096 games and 17,553,062 decisions. These engineering checks earn no agent, training or holdout credit.
 
+The operator requested exclusive use of the Mac after the replay had started. The initial runner had no pause command. After export 122 finished, the local diagnostic probe was temporarily moved out of the runner’s preflight path. The runner stopped on a missing-file error before opening another export. The probe was restored and its digest, both binaries, all 122 receipts, the schedule and the runner revision were checked before resuming at export 123. The original exit and continuation records remain in the lab. The new diagnostic control requests a pause at a comparable boundary without moving any file used for scoring.
+
 ### Where to measure next
 
 The published 30 policies occupied 217,915,328 four-lane slots, of which 37,481,848 were inactive. The [original queue profiles](archived-profiles.json) estimated median costs of 114.34 ms for encoding, 113.42 ms for simulation, 76.96 ms for projection, 55.97 ms for recurrence and 32.14 ms for observation handling. These estimates apply the stage proportions of instrumented runs to three clean queue clocks. Loading the policy contributed about 0.54 ms. The initial profiling timeout and the later wait for an idle machine remain in the raw logs.

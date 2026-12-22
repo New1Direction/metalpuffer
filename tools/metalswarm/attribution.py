@@ -42,6 +42,7 @@ from .contrast import (
     contrasts as contrasts,
 )
 from .cpu_study import score_once, wait_for_idle
+from .diagnostic_pause import RESUMABLE
 from .monitor import sample
 from .quarantine import admissible
 from .recipes import SCORER, prepare_sources
@@ -169,7 +170,7 @@ def schedule_log(out, plan):
     for i, folder in enumerate(parts):
         if i:
             require(
-                prior["issue"] == IDLE_EXPIRED and folder == out / f"segment-{i:04d}",
+                prior["issue"] in RESUMABLE and folder == out / f"segment-{i:04d}",
                 "invalid continuation",
             )
             marker = read(folder / "start.json")
@@ -218,11 +219,11 @@ def resume_pending(ref, source, out, *, timeout):
         receipts, prior, _ = schedule_log(out, plan)
         slots = plan["schedule"]
         require(
-            receipts[-1]["issue"] == IDLE_EXPIRED
+            receipts[-1]["issue"] in RESUMABLE
             and len(prior) < 4 * len(slots)
             and plan["eligible"] is False
             and not (out / "analysis.json").exists(),
-            "only unstarted score arms following an idle timeout are resumable",
+            "only unstarted score arms after an idle timeout or pause are resumable",
         )
         require(
             plan["archive"] == sha(src / "historical.json")
@@ -253,6 +254,8 @@ def resume_pending(ref, source, out, *, timeout):
                         "recipes.py",
                         "fusion.py",
                         "contrast.py",
+                        "diagnostic_pause.py",
+                        "attribution.py",
                         "scorers",
                     )
                 ],
@@ -430,7 +433,7 @@ def run_remaining(ref, src, out, frozen, schedule, builds, destination, offset, 
                 folder = out / str(seed) / name
                 binary = out / "builds" / name / "scorer" / "release"
                 with lock(MACHINE, wait=True) as handle:
-                    wait_for_idle(out, end, readings)
+                    wait_for_idle(out, end, readings, pausable=True)
                     require(
                         sha(binary) == builds[name]["release"]
                         and policy(policy_dir / "net.mpw") == item["policy"],

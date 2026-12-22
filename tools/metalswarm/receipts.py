@@ -144,6 +144,17 @@ def recheck_studies(lab):
         and sha(rebuilt / "packed/release") == RETIRED["release"],
         "missing scorer disqualification",
     )
+    pause = read(Path(lab) / "jobs/replacement_frozen_resume122/continuation.json")
+    schedule = read(raw / "repair/plan.json")
+    require(
+        pause["verified"] == 122
+        and pause["engine"] == schedule["engine"]
+        and pause["plan"] == sha(raw / "repair/plan.json")
+        and pause["probe"] == repair["probe"] == schedule["probe"]
+        and pause["previous"] == "replacement_frozen_archive"
+        and (Path(lab) / "jobs/replacement_frozen_archive/exit.rc").read_text().strip() == "1",
+        "operator handoff does not match replay plan",
+    )
     match_table("repair", repair, all_rows)
     if (raw / "fusion/analysis.json").exists():
         fusion, compiled = verify_fusion(raw, raw / "fusion")
@@ -390,6 +401,7 @@ def assemble(lab, output):
         "withdrawn": "records/repair/disqualification.json",
         "corrected_schedule": "records/repair/schedule.json",
         "corrected_inputs": "records/repair/plan.json",
+        "replay_resumed": "jobs/replacement_frozen_resume122/continuation.json",
         "corrected_verdict": "records/repair/analysis.json",
         "corrected_table": "records/repair/replays.csv",
         "extra_replay_results": "records/repair/additional-exports.json",
@@ -423,6 +435,8 @@ def assemble(lab, output):
         ("replication_control", "records/replication30/build/reference.json"),
         ("all_archive_scorers", "records/all-archive-scoring/verified.json"),
         ("updated_reference", "records/repaired-study/build/reference.json"),
+        ("cpu_pause", "jobs/repaired_study/pause.json"),
+        ("cpu_continuation", "jobs/repaired_study/continuation.json"),
         ("updated_results", "records/repaired-timing/result.json"),
         ("updated_score", "records/repaired-timing/verified.json"),
         ("updated_ablation", "records/repaired-attribution/analysis.json"),

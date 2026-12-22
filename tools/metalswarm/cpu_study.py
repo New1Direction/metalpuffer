@@ -25,6 +25,7 @@ from .common import (
     seal,
     sha,
 )
+from .diagnostic_pause import EXPIRED, Suspended, boundary, pause_aware_wait
 from .monitor import problems, sample
 from .offline import replay_corpus
 from .profiling import build_queue_profile, queue_profile
@@ -52,35 +53,58 @@ def tables(source, replays, out):
     return result
 
 
-def run_corpus(folder):
+def run_corpus(folder, *, resume=False):
     """Rebuild the archived score-only evidence under the pinned reference."""
     folder = Path(folder).expanduser().resolve()
-    folder.mkdir(mode=0o700, parents=True, exist_ok=False)
-    source = folder / "published"
-    with lock(MACHINE):
-        source_check()
-        audit(source)
-        ref = worktree(folder / "frozen", PIN)
-        manifest = build_frozen_cpu(ref, folder / "build")
-        build_cpu(ref, folder / "packed", PACKED)
-        verify_manifest(manifest, full=True)
-    replay_corpus(folder / "replays", manifest, folder / "packed", source)
-    return tables(source, folder / "replays", folder / "tables")
+    with lock(folder.parent / ("." + folder.name + ".corpus.lock")):
+        source = folder / "published"
+        if not resume:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=False)
+            with lock(MACHINE):
+                head = source_check()
+                audit(source)
+                ref = worktree(folder / "frozen", PIN)
+                manifest = build_frozen_cpu(ref, folder / "build")
+                build_cpu(ref, folder / "packed", PACKED)
+                verify_manifest(manifest, full=True)
+                seal(folder / "source.json", dict(engine=head, archive=sha(source / "historical.json")))
+        else:
+            manifest = read(folder / "build/reference.json")
+            require(
+                read(folder / "source.json")
+                == dict(engine=source_check(), archive=sha(source / "historical.json")),
+                "different study revision or inputs",
+            )
+            from .quarantine import admissible
+
+            admissible(folder / "packed/release", folder / "packed/check")
+        replay_corpus(folder / "replays", manifest, folder / "packed", source, resume=resume)
+        return tables(source, folder / "replays", folder / "tables")
 
 
-def wait_for_idle(root, until, observations):
+def wait_for_idle(root, until, observations, *, pausable=False):
     """Record all attempts, including load that prevented a diagnostic."""
     clear = 0
     while time.monotonic() < until:
+        if pausable:
+            boundary(root)
         reading = sample(root, 0.5, pressure=False)
         issues = problems(reading, timing=True)
         observations.append(reading | dict(issues=issues))
         clear = clear + 1 if not issues else 0
         if clear >= 2:
+            if pausable:
+                boundary(root)
             return
         if issues:
-            time.sleep(min(5, max(0, until - time.monotonic())))
-    raise Blocked("diagnostic expired before the host was idle")
+            delay = min(5, max(0, until - time.monotonic()))
+            if pausable:
+                pause_aware_wait(root, delay)
+            else:
+                time.sleep(delay)
+    if pausable:
+        raise Suspended(EXPIRED)
+    raise Blocked(EXPIRED)
 
 
 def score_once(ref, scorer, src, seed, folder, arm, handle, *, config=None):
@@ -126,11 +150,23 @@ def score_once(ref, scorer, src, seed, folder, arm, handle, *, config=None):
     return dict(arm=arm, ms=data["archive_eval_ns"] / 1e6, core_ms=data["cpu_seconds"] * 1e3, **actual)
 
 
-def paired_scores(ref, packed, source, out, *, count=6, timeout=900, profile=True):
+def paired_scores(ref, packed, source, out, *, count=6, timeout=900, profile=True, resume=False):
     """Alternate fresh CPU processes on an unchanged archive. Keep every scheduled outcome."""
-    require(count in range(2, 31, 2) and timeout > 0, "even diagnostic cohort required")
     out = Path(out).expanduser().resolve()
-    out.mkdir(mode=0o700, parents=True, exist_ok=False)
+    with lock(out.parent / ("." + out.name + ".comparison.lock")):
+        return _paired_scores(
+            ref, packed, source, out, count=count, timeout=timeout, profile=profile, resume=resume
+        )
+
+
+def _paired_scores(ref, packed, source, out, *, count, timeout, profile, resume):
+    from .score_resume import interrupt, load
+
+    require(count in range(2, 31, 2) and timeout > 0, "even diagnostic cohort required")
+    if not resume:
+        out.mkdir(mode=0o700, parents=True, exist_ok=False)
+    else:
+        require(out.is_dir() and not profile, "resume requires an existing --scorers-only schedule")
     source = Path(source).resolve()
     packed = Path(packed).resolve()
     frozen = verify_manifest(ref, full=True)
@@ -160,26 +196,38 @@ def paired_scores(ref, packed, source, out, *, count=6, timeout=900, profile=Tru
         engine=source_check(),
         timeout_s=timeout,
     )
-    seal(out / "plan.json", manifest)
+    paused = False
+    if resume:
+        saved = read(out / "plan.json")
+        require(saved == manifest | dict(timeout_s=saved["timeout_s"]), "schedule, engine or build changed")
+        manifest = saved
+        reports, carry, readings, parent = load(out, manifest)
+    else:
+        seal(out / "plan.json", manifest)
+        readings, reports, carry, parent = [], [], [], None
     end = time.monotonic() + timeout
-    readings = []
-    reports = []
     profiles = []
     issue = None
     try:
         with lock(MACHINE):
             if profile:
                 build_queue_profile(frozen, out)
-        for slot in order:
+        for slot in order[len(reports) :]:
             seed = slot["seed"]
             src = source / str(seed)
             dest = out / str(seed)
-            dest.mkdir()
-            timing = []
+            dest.mkdir(exist_ok=resume)
+            timing, carry = carry, []
             with lock(MACHINE, wait=True) as handle:
                 require(policy(src / "net.mpw") == slot["policy"], "policy drift")
-                for arm in (slot["first"], "queue" if slot["first"] == "packed" else "packed"):
-                    wait_for_idle(out, end, readings)
+                arms_in_order = (slot["first"], "queue" if slot["first"] == "packed" else "packed")
+                for arm in arms_in_order[len(timing) :]:
+                    try:
+                        wait_for_idle(out, end, readings, pausable=not profile)
+                    except Suspended as exc:
+                        interrupt(out, manifest, reports, timing, readings, f"Suspended: {exc}")
+                        paused = True
+                        raise
                     verify_manifest(ref)
                     require(sha(scorer) == manifest["scorer"], "scorer drift")
                     with lock(MEASURING, wait=True):
@@ -247,6 +295,9 @@ def paired_scores(ref, packed, source, out, *, count=6, timeout=900, profile=Tru
                     for k in profiles[0]["estimated_components_ms"]
                 }
             export_table(out / "scores.csv", reports)
-        seal(out / "resources.json", readings)
-        seal(out / "result.json", data)
+        if not paused:
+            if parent:
+                data["handoff"] = parent
+            seal(out / "resources.json", readings)
+            seal(out / "result.json", data)
     return data

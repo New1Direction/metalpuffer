@@ -79,6 +79,9 @@ def verify_scores(ref, packed, source, folder):
     verify_manifest(ref, full=True)
     plan = read(folder / "plan.json")
     result = read(folder / "result.json")
+    from .score_resume import previous
+
+    previous(folder.resolve(), plan, complete=result)
     archive = read(source / "historical.json")
     slots = plan["order"]
     n = len(slots)

@@ -80,6 +80,10 @@ def parser():
     a.add_argument("out", type=Path)
     c = command("cpu-study", "rebuild the frozen judge and verify all 30 historical exports on CPU")
     c.add_argument("out", type=Path)
+    c.add_argument("--resume-pending", action="store_true")
+    checkpt = command("pause-diagnostic", "pause an archival replay at the next safe boundary")
+    checkpt.add_argument("out", type=Path)
+    checkpt.add_argument("--clear", action="store_true", help="clear request, without starting any work")
     pr_all = command(
         "replay-published",
         "add the 30 longer controls and ten consecutive policies to a completed CPU study",
@@ -128,6 +132,11 @@ def parser():
     sc.add_argument("study", type=Path, help="completed cpu-study directory")
     sc.add_argument("out", type=Path)
     sc.add_argument("--count", type=int, default=6)
+    sc.add_argument(
+        "--resume-pending",
+        action="store_true",
+        help="continue an explicitly paused or idle-blocked --scorers-only plan",
+    )
     sc.add_argument("--timeout", type=int, default=900)
     sc.add_argument("--scorers-only", action="store_true", help="skip extra instrumented profiles")
     au = command(
@@ -330,10 +339,15 @@ def dispatch(a):
     if command == "audit-archive":
         print(json.dumps(audit(a.out), indent=2))
         return 0
+    if command == "pause-diagnostic":
+        from .diagnostic_pause import request
+
+        print(json.dumps(request(a.out, clear=a.clear), indent=2))
+        return 0
     if command == "cpu-study":
         from .cpu_study import run_corpus
 
-        print(json.dumps(run_corpus(a.out), indent=2))
+        print(json.dumps(run_corpus(a.out, resume=a.resume_pending), indent=2))
         return 0
     if command in ("audit-scores", "finish-profiles"):
         from .score_audit import finish_profiles, verify_scores
@@ -445,6 +459,7 @@ def dispatch(a):
             count=a.count,
             timeout=a.timeout,
             profile=not a.scorers_only,
+            resume=a.resume_pending,
         )
         print(json.dumps(result["summary"], indent=2))
         return 0
