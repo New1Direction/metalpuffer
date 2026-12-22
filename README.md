@@ -76,8 +76,16 @@ decisions per policy. Four tasks passed the paired quality test in both
 directions. Metal compared with JAX was inconclusive on DoorKey and
 KeyCorridor. At 100,000 decisions only Empty 8 passed in both directions.
 
-These timings compare Metal on the integrated GPU with CPU JAX running
-NAVIX PPO and a shared game callback. Each configuration ran once.
+A [follow-up with 8,192 fresh pairs](bench/learners/controls/FOLLOWUP.md)
+tested those two tasks at one million decisions. Both passed the quality
+test in both directions. Median training time for 512 policies on the
+base M4 was **36.2 s on Metal vs. 496.2 s on CPU JAX** for DoorKey and
+**38.1 s vs. 532.4 s** for KeyCorridor.
+
+Metal used the integrated GPU. CPU JAX ran NAVIX PPO with a callback to
+the shared game implementation. The original study ran each configuration
+once. The follow-up used 12 paired launches on DoorKey and four on
+KeyCorridor. The report separates training from launch through scoring.
 [Check the scores and intervals](bench/learners/controls/README.md).
 
 ### Upstream Breakout on a base M4

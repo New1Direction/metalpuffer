@@ -8,6 +8,12 @@ The [run manifest](../raw/population/plan.json) records the source
 identifiers and original schedule. The linked protocol documents
 use local links for this edition.
 
+The [follow-up](FOLLOWUP.md) retests the two inconclusive Metal-to-JAX
+comparisons at one million decisions. It uses 6,144 fresh pairs for
+DoorKey and 2,048 for KeyCorridor. Both paths met the quality margins
+in both directions on each task. The [original results](POPULATION.md)
+remain separate.
+
 ## Recompute the results
 
 Run from the repository root with Python 3.13 and NumPy 2.5.5.
@@ -43,3 +49,31 @@ The archive hashes in the launch logs identify the original full exports.
 The original audit replayed exported models. The offline check validates
 the stored game results and comparisons. It does not rerun inference or
 establish timing variability from the single run per configuration.
+
+## Additional seed pairs
+
+With the same Python and NumPy versions, run this check from the
+repository root. It uses only the CPU.
+
+```sh
+python3 bench/learners/controls/check_followup.py
+```
+
+The check reproduces the [sample size calculation](FOLLOWUP_PLAN.md)
+from the first study. It checks the new [archive checksums](../raw/followup/SHA256SUMS),
+seed order, training budgets and timing records for all 32 launches.
+It then recomputes per-policy scores, resamples the fresh pairs 20,000
+times in each direction and compares the regenerated report byte for
+byte with [FOLLOWUP.md](FOLLOWUP.md). Add `--report FILE` to save a
+copy to a new file.
+
+The [follow-up archive](../raw/followup) contains all 1,638,400 held-out
+games from trained policies and 1,638,400 games from uniform and initial
+policies. The research run replayed the original exports on the CPU.
+This check uses the saved episodes. Each trained-policy NPZ contains
+only seeds, rewards, episode lengths and termination flags.
+
+The [manifest](../raw/followup/plan.json) identifies the original
+collection and replay code. The [audit](../raw/followup/audit.json)
+and launch logs refer to the full exports by hash. Use `SHA256SUMS`
+for the compact files in this checkout.
