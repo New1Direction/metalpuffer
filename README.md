@@ -40,7 +40,7 @@ lowest was 622.
 - The times leave out compiling. The first two rows use a build that had already
   run once.
 
-Rerun all 30 seeds on your Mac with one command:
+Train and score 30 more seeds on your Mac with one command:
 
 ```bash
 git clone --depth 1 https://github.com/New1Direction/metalpuffer.git && make -C metalpuffer reproduce

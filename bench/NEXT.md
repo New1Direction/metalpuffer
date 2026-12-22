@@ -17,14 +17,19 @@ Pong, Space Invaders, Drone, Enduro and Asteroids?
 | Games | PufferLib 5.0's own C code at `64e4570`, compiled unchanged into plugins |
 | Main recipe | PufferLib's `default.ini`, which we did not choose. It decides the result |
 | Second recipe | Our Breakout recipe with every input gain set to 1. Reported, but it can't rescue a failed main recipe |
-| Budget | 10 million steps per game, the default in `default.ini` |
+| Budget | PufferLib's own step count for each game: Pong 8 million, Space Invaders 50, Drone 89, Enduro 59 and Asteroids 100 |
 | Scale | 0 is the median of 10 untrained policies. 1 is the median of 10 runs of stock PufferLib 5.0 with the same `default.ini` and steps |
 | Target | 0.9 on that scale. Measured and committed before our runs |
 | Scorer | The upstream C game and our CPU inference code, 1,024 games per policy, for both sides |
 | Seeds | 10 fresh seeds per game and recipe. 30 before any headline |
 | Also shown | Random play, and stock PufferLib with its own settings for each game |
 
-Enduro is scored by days completed, because its raw score rewards any driving.
+The step count is the only thing that differs between games. The 10 million in
+`default.ini` is too short for some of them. An Enduro day lasts about 15,600 steps,
+and 10 million steps over 4,096 games is 2,441 each.
+
+Enduro is scored by days completed, because its raw score rewards any driving. A game
+stops after ten days, where PufferLib's own measure is full.
 PufferLib trains Asteroids with a special network. We can't use it with one shared
 recipe, so its lead there may come from the network.
 
