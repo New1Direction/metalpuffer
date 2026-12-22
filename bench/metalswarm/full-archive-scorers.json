@@ -1,0 +1,187 @@
+{
+  "completed_pairs": 30,
+  "decisions": 180433480,
+  "eligible": false,
+  "engine": "827e2d8eb41d3f8ee9867c001beec5e9e26d174a",
+  "faster": 30,
+  "games": 30720,
+  "issue": null,
+  "kind": "Archival CPU scoring only",
+  "outcome": "e2419e8b248ae6968d30da865a5e04955e8cd4c0616e11f6e7eebcb8a640124a",
+  "plan": "9c35e6ba0629a20b3dbdbd63b8b40341e0aea27a76b2f9ed7a1081afe8392ee7",
+  "raw_job_complete": true,
+  "relative_saving_percent": 47.70817635203635,
+  "resources": {
+    "blocked_samples": 4352,
+    "postflight_warnings": [
+      {
+        "arm": "packed",
+        "issues": [
+          "cpu occupancy 22.9"
+        ],
+        "seed": 263208
+      },
+      {
+        "arm": "queue",
+        "issues": [
+          "cpu occupancy 20.5"
+        ],
+        "seed": 263223
+      },
+      {
+        "arm": "packed",
+        "issues": [
+          "cpu occupancy None"
+        ],
+        "seed": 263212
+      },
+      {
+        "arm": "packed",
+        "issues": [
+          "gpu_before occupancy 29"
+        ],
+        "seed": 263213
+      },
+      {
+        "arm": "packed",
+        "issues": [
+          "cpu occupancy None"
+        ],
+        "seed": 263226
+      },
+      {
+        "arm": "queue",
+        "issues": [
+          "gpu_before occupancy 68"
+        ],
+        "seed": 263218
+      },
+      {
+        "arm": "queue",
+        "issues": [
+          "gpu_before occupancy 60"
+        ],
+        "seed": 263201
+      },
+      {
+        "arm": "packed",
+        "issues": [
+          "gpu_before occupancy 99",
+          "gpu occupancy 99"
+        ],
+        "seed": 263217
+      },
+      {
+        "arm": "packed",
+        "issues": [
+          "gpu_before occupancy 70",
+          "gpu occupancy 97"
+        ],
+        "seed": 263228
+      },
+      {
+        "arm": "queue",
+        "issues": [
+          "gpu occupancy 84"
+        ],
+        "seed": 263228
+      },
+      {
+        "arm": "packed",
+        "issues": [
+          "cpu occupancy 47.2"
+        ],
+        "seed": 263211
+      },
+      {
+        "arm": "packed",
+        "issues": [
+          "cpu occupancy 24.7"
+        ],
+        "seed": 263221
+      },
+      {
+        "arm": "queue",
+        "issues": [
+          "cpu occupancy None"
+        ],
+        "seed": 263225
+      }
+    ],
+    "preflight_quiet": 60,
+    "readings": 4549,
+    "thermal": {
+      "nominal": 4549
+    }
+  },
+  "summary": {
+    "audit_ms": {
+      "descriptive_median_95": {
+        "high": 14036.873271,
+        "kind": "seeded",
+        "low": 9817.4090415,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "mean": 11729.456231966667,
+      "median": 13897.948271000001,
+      "minimum": 5517.511333,
+      "n": 30,
+      "p10": 8061.3486336000005,
+      "p90": 14260.1539286,
+      "p95": 14356.8451814,
+      "worst": 15135.926875
+    },
+    "packed_ms": {
+      "descriptive_median_95": {
+        "high": 284.5714165,
+        "kind": "seeded",
+        "low": 263.1297085,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "mean": 276.3814639,
+      "median": 271.42020849999994,
+      "minimum": 246.021542,
+      "n": 30,
+      "p10": 253.483325,
+      "p90": 303.2734955,
+      "p95": 314.27072295,
+      "worst": 338.867959
+    },
+    "paired_saving_ms": {
+      "descriptive_median_95": {
+        "high": 265.85787500000004,
+        "kind": "seeded",
+        "low": 230.92529200000004,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "mean": 244.7385347,
+      "median": 243.5198125,
+      "minimum": 143.99512500000003,
+      "n": 30,
+      "p10": 212.2688238,
+      "p90": 293.39133389999995,
+      "p95": 295.08868735,
+      "worst": 298.09045799999996
+    },
+    "queue_ms": {
+      "descriptive_median_95": {
+        "high": 535.8564165,
+        "kind": "seeded",
+        "low": 502.2780415,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "mean": 521.1199986,
+      "median": 519.2703335,
+      "minimum": 443.0075,
+      "n": 30,
+      "p10": 473.96596730000005,
+      "p90": 573.4137872,
+      "p95": 591.28007065,
+      "worst": 603.058541
+    }
+  }
+}

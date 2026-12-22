@@ -17,6 +17,7 @@ from .bench import (
     make_spec,
     measure,
 )
+from .capacity import arrive, reassess
 from .clockwork import active, inactive
 from .common import (
     BUILDER,
@@ -86,6 +87,7 @@ def group(j, name, specs, reference, build=None, *, search=False, heartbeat=None
             if row["state"] != "verified" and not keep_failures:
                 raise Invalid(f"earlier failure retained in {name}")
             continue
+        arrive(j, row["id"])
         while True:
             boundary(j, search=search)
             if heartbeat:
@@ -113,6 +115,8 @@ def group(j, name, specs, reference, build=None, *, search=False, heartbeat=None
                     raise
                 break
         j.beat()
+        if search:
+            reassess(j)
         j.checkpoint()
     return j.results(name)
 

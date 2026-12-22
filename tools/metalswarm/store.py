@@ -241,10 +241,10 @@ class Journal:
 
     def remember(self, agent, topic, detail, shared=False):
         require(self.db.in_transaction, "memory transaction")
-        self.db.execute(
+        return self.db.execute(
             "INSERT INTO memory(at,agent,topic,detail,shared) VALUES(?,?,?,?,?)",
             (time.time(), agent, topic, canonical(detail), int(shared)),
-        )
+        ).lastrowid
 
     def observe(self, reading):
         self.db.execute("INSERT INTO resources(at,detail) VALUES(?,?)", (reading["at"], canonical(reading)))

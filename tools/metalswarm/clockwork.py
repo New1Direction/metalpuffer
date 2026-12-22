@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from statistics import median
 
+from .capacity import forecast, service
 from .common import DAY, require, strict_loads
 from .roles import PILOT, PROTECTED, ROLES
 
@@ -96,6 +97,9 @@ def pass_pilot(j, eid, drill):
     # rebuilds, shared-trainer regression, replication and the final report.
     reserve = max(4 * 3600, 220 * (1.75 * max(costs) + 3) + 3600)
     require(reserve < 20 * 3600, "measured audit leaves too little research time")
+    slots = service(j, groups=(f"x{eid}-cross", f"x{eid}-pairs", f"x{eid}-repeat"))
+    require(len(slots) == len(costs), "pilot service observations missing")
+    capacity = forecast(slots, reserve)
     result = dict(
         experiment=eid,
         revision=e["revision"],
@@ -103,7 +107,8 @@ def pass_pilot(j, eid, drill):
         observations=len(costs),
         median_cost_s=median(costs),
         max_cost_s=max(costs),
-        reserve_s=reserve,
+        reserve_s=capacity["reserve_s"],
+        validation_capacity=capacity,
         at=time.time(),
     )
     with j.tx():
@@ -137,6 +142,7 @@ def start_clock(j):
         j.set("start", now)
         j.set("deadline", now + DAY)
         j.set("freeze_by", now + DAY - pilot["reserve_s"])
+        j.set("capacity", pilot["validation_capacity"] | dict(at=now, freeze_by=j.get("freeze_by")))
         j.set("phase", "controls")
         j.set("heartbeat", now)
         j.set("last_rank", now - 3600)

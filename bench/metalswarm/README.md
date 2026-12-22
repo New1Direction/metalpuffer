@@ -19,7 +19,7 @@ python3 -B -m tools.metalswarm start --agents 32 --hours 24
 
 The default lab is `~/MetalSwarm-lab/campaign`. The live address is [127.0.0.1 on port 8765](http://127.0.0.1:8765/) after the service binds. Startup reports supervisor readiness separately from fleet readiness. Look for actual decisions, completed jobs, reviewed experiments and a recorded start time. Neither a process ID nor registration counts as a running campaign.
 
-The default backend tries the local macOS Foundation Models framework and then the installed met4L CPU runtime. Generation must work. A framework availability flag is insufficient. For a locally installed instruction-tuned coding model in GGUF format, set `MODEL` to its existing absolute path and use the direct llama.cpp adapter.
+Without a model path, the default backend tries the local macOS Foundation Models framework and then the installed met4L CPU runtime. Passing an existing GGUF path with `--model` selects llama.cpp. Generation must work. A framework availability flag is insufficient. For a locally installed instruction-tuned coding model in GGUF format, set `MODEL` to its existing absolute path and use the direct llama.cpp adapter.
 
 ```bash
 ./bench/metalswarm/Launch\ MetalSwarm.command --backend gguf --model "$MODEL"
@@ -32,6 +32,17 @@ On a host with sufficient available memory the external-file decoder uses a boun
 With sufficient free disk space, `--backend met4l --stage-experts` copies the expert shard into an anonymous temporary file under the private lab and verifies both digests. The campaign requires 7 GiB of free space after the copy. It releases the file on exit or freeze. The system also reclaims it if all holders crash. The default reads directly from the external volume.
 
 For another independent study use a new private directory via `--root` and, if necessary, another loopback `--port`. Use the same root on subsequent commands. Resume preserves the existing model and deadline.
+
+### Check local model suitability separately
+
+The archived lab contains four measured cases covering profiling, implementation, integration and review. This optional command builds a direct adapter and prompts a local model. It needs the original historical inputs in `~/MetalSwarm-lab` and a fresh output location. It does not run the pilot or start the clock.
+
+```bash
+check=$(mktemp -d "$HOME/MetalSwarm-model.XXXXXXXX")
+python3 -m tools.metalswarm assess-model "$check/roles" --backend gguf --model "$MODEL"
+```
+
+Use `--backend met4l` with the same optional paths as the launcher for the installed CPU decoder, or `--backend apple` for the on-device system model. For a separate met4L diagnostic, the optional `--interview` mode issues each question individually and retains the raw generated fields and token IDs. The staging option `--stage-experts` requires at least 10 GiB of additional disk space during this check. Invalid outputs cause a nonzero exit. A clean exit covers the automated checks only. Inspect the actual responses and tests in `observations/journal.sqlite3` and the timings in `observations/result.json`. A valid diagnostic earns no agent or campaign credit.
 
 ## Inspect and control
 
@@ -70,7 +81,7 @@ bash bench/learning/check_m4.sh "$scratch/baseline"
 python3 bench/learning/run_one.py 42 "$scratch/replay" --preset gpu-short
 ```
 
-From the engine checkout, reproduce the historical audit and CPU comparisons with a fresh output path. The study needs the existing research object `1152c7c2b2dc8c345a9c324f2cfcad61ee863277`. The earlier CPU contrasts require local object `4ab252af0f919161a65938949ba0d90431fb90c9`. The score-archive command is optional for historical correctness and requires an idle machine. It uses the first six published rows, fixes arm order before any scoring, and keeps all failures.
+From the engine checkout, reproduce the historical audit and CPU comparisons with a fresh output path. The study needs the existing research object `1152c7c2b2dc8c345a9c324f2cfcad61ee863277`. The earlier CPU contrasts require local object `4ab252af0f919161a65938949ba0d90431fb90c9`. The score-archive command is optional for historical correctness and requires an idle machine. The two timing studies below use the first six and then all 30 published rows. Each fixes arm order before scoring and keeps all failures.
 
 ```bash
 work=$(mktemp -d "$HOME/MetalSwarm-cpu.XXXXXXXX")
@@ -79,6 +90,9 @@ python3 -m tools.metalswarm audit-prior "$work/old-cpu-study"
 python3 -m tools.metalswarm cpu-study "$work/study"
 python3 -m tools.metalswarm score-archive "$work/study" "$work/scorers" --count 6 --timeout 900
 python3 -m tools.metalswarm audit-scores "$work/study" "$work/scorers"
+python3 -m tools.metalswarm cpu-study "$work/rebuilt"
+python3 -m tools.metalswarm score-archive "$work/rebuilt" "$work/scorers30" --count 30 --timeout 28800 --scorers-only
+python3 -m tools.metalswarm audit-scores "$work/rebuilt" "$work/scorers30"
 python3 -m tools.metalswarm cpu-attribution "$work/study" "$work/contrast" --count 8 --timeout 7200
 python3 -m tools.metalswarm cpu-attribution "$work/study" "$work/contrast" --audit-only
 python3 -m tools.metalswarm drill "$work/study/published/42" "$work/drill"
@@ -111,9 +125,9 @@ PY
 1. The release check, seed-42 replay, 30 new controls, resource readings and separate profiling builds precede research. The four roles investigate one mechanism, implement a scoped change, integrate it and review the evidence. Each pilot includes invalid-data and interruption drills, the four trainer/scorer combinations, new paired controls and an independent clean rebuild.
 2. Only after a passed pilot can the engine register the full roster. The 32 agents have independent responsibilities, memories, model calls and histories. The shared decoder services one short context at a time. It resets context between decisions. The completion budget is 1,200,000 tokens, with at most 512 per decision. Reviewer identities cannot author changes. Duplicate or invalid submissions earn no credit.
 3. The initial allocation is eight CPU, six Metal, five PPO, four sample efficiency, three startup, four review and two integration agents. Four protected explorers retain their roles. Hourly reassessment considers measured stage cost and verified gains. Rejected and inconclusive evidence stays searchable. Compatible parent suggestions, controlled mutation, ranked turns and fresh comparison of reduced variants support integration.
-4. Executable changes use bounded recipe edits, approved loop annotations and model-written scalar Metal expressions. The expression compiler checks the polynomial and source inputs before generating shader code. This is only a source-level check. Each patch still needs numerical, learning and independent replay tests. Ideas beyond the available editing tools are stored for design review. Raw model text cannot execute shell commands, edit the evaluator or read seeds.
+4. Executable changes use bounded recipe edits, approved loop annotations and model-written scalar Metal expressions. The expression compiler checks the polynomial and source inputs before generating shader code. This is only a source-level check. Each patch still needs numerical, learning and independent replay tests. An idea beyond the editing tools enters a separate queue. A different coordinator challenges it and defines a test. A recommended design returns to its author for a scoped implementation attempt. Duplicate, rejected and unrealized designs remain in `designs.csv` with their history. A recommendation earns no performance credit and cannot bypass integration or experimental review. Raw model text cannot execute shell commands, edit the evaluator or read seeds.
 5. All owned builds, inference and timed trials share a machine lock. A second lock serializes builds. Two idle samples must pass CPU, GPU, swap, thermal and memory checks before timing. External processes remain under the owner's control. If they are busy the launch waits. Each fresh trainer has PSO caching disabled. The original parent clock includes the export, exit, 1,024 stochastic CPU games, output and hash. Every export is independently rescored and its ordered rows and deterministic probes are compared. The additional audit has its own clock.
-6. A private, read-only 100-pair order is committed by hash before the fleet clock. Search agents have no file or database tools. The final seed domain is disjoint from all development seeds. Within each ten pairs exactly five controls run first. The planned phases are 0–2 hours for controls, 2–16 for search and 16–20 for integration. Audit cost measured in the pilot can bring the freeze forward. Once the finalist is fixed, the schedule opens, search stops and no selection changes are allowed.
+6. A private, read-only 100-pair order is committed by hash before the fleet clock. Search agents have no file or database tools. The final seed domain is disjoint from all development seeds. Within each ten pairs exactly five controls run first. The planned phases are 0–2 hours for controls, 2–16 for search and 16–20 for integration. Pilot timing covers waits for quiet conditions and full independent audits. The scheduler budgets 220 launches, including ten first and second launches, and adds a build allowance. From ten development launches onward it rechecks up to the latest 40 completed slots. It can move the freeze earlier within the unchanged deadline. An estimated need exceeding 20 hours raises a timing warning. Missing outcomes stay missing. Once the finalist is fixed, the schedule opens, search stops and no selection changes are allowed.
 7. Every candidate must reach 700. Only complete pairs count. Exact identity of policy and game bytes qualifies for playing strength. Otherwise the one-sided lower 95% bound on paired mean score change must be nonnegative, with no drop in observed p10 or success rate. Both median latency and its upper one-sided 95% bound must fall strictly below the target. The final bootstrap uses 20,000 resamples of training seeds. Ten independent rebuilds with first and second launches are reported separately.
 8. A planned slot can be reserved once. The WAL journal retains every interrupted, invalid or missing launch. Raw evidence is kept outside Git. The final report includes the launch ledger, one row per pair, cold launches, experiment histories, review records, patches, hashes, coverage, uncertainty and downtime. A stale engine blocks certification.
 

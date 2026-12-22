@@ -8,11 +8,15 @@ from pathlib import Path
 from statistics import median
 
 from .common import (
+    MACHINE,
     REPO,
     Blocked,
     Invalid,
+    digest,
     finite,
+    free_gb,
     git,
+    lock,
     read,
     require,
     seal,
@@ -20,7 +24,7 @@ from .common import (
     strict_loads,
 )
 from .local.notebook import completion_prompt
-from .models import LocalModel, infer
+from .models import LocalModel, describe, files_for, infer
 from .monitor import problems, sample
 from .recipes import BASE, CPU, edit
 from .research import (
@@ -129,7 +133,70 @@ def examine(j, agent, task, prompt, reply):
     return obj
 
 
-def assess(lab, root, manifest):
+def run_assessment(args):
+    """Build a fresh adapter and check the actual supplied local model against historical evidence."""
+    from .local.build import build
+
+    lab = args.lab.expanduser().resolve()
+    root = args.out.expanduser().resolve()
+    require(
+        not root.is_relative_to(lab / "records")
+        and not root.is_relative_to(lab / "jobs")
+        and not root.is_relative_to(lab / "prerequisites"),
+        "choose an output outside recorded evidence",
+    )
+    require(not root.exists(), "choose a new assessment directory")
+    cases(lab)
+    files = files_for(args.backend, args.model, args.tokenizer, args.tokenizer_python)
+    root.mkdir(mode=0o700, parents=True, exist_ok=False)
+    runtime = build(args.backend, root / "runtime", args.met4l.expanduser() if args.met4l else None)
+    with lock(MACHINE):
+        manifest = describe(args.backend, runtime, files)
+    return assess(lab, root / "observations", manifest, interview=args.interview, stage=args.stage_experts)
+
+
+def verify_role_history(root):
+    """Verify the original diagnostic, then reapply the stricter guards to the stored text."""
+    root = Path(root)
+    saved = read(root / "result.json")
+    review = read(root / "review.json")
+    require(
+        review["report"] == sha(root / "result.json")
+        and not review["eligible"]
+        and saved["campaign_credit"] == 0
+        and review["qualified"] == 0,
+        "role assessment status",
+    )
+    with Journal(root, readonly=True) as j:
+        records = j.rows("SELECT * FROM inference ORDER BY id")
+        require(
+            j.chain() == saved["chain"]
+            and len(records) == 4
+            and not j.get("start")
+            and not j.one("SELECT id FROM launches")
+            and not j.one("SELECT id FROM agents WHERE contributions!=0"),
+            "role diagnostic history changed",
+        )
+        for rec, call, second in zip(records, saved["calls"], review["failures"], strict=True):
+            require(
+                all(rec[k] == v for k, v in call.items())
+                and rec["agent"] == second["agent"]
+                and rec["task"] == second["task"]
+                and not second["qualified"]
+                and digest(rec["response"].encode()) == second["message_hash"]
+                and digest(rec["prompt"].encode()) == rec["prompt_hash"],
+                "archived model response drift",
+            )
+            try:
+                examine(j, rec["agent"], rec["task"], rec["prompt"], rec["response"])
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                require(str(exc) == second["guard"], "diagnostic guard drift")
+            else:
+                raise Invalid("a previously disqualified answer passed")
+    return len(records)
+
+
+def assess(lab, root, manifest, *, interview=False, stage=False):
     lab = Path(lab).resolve()
     root = Path(root).resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -138,7 +205,13 @@ def assess(lab, root, manifest):
         manifest["local"] is True and manifest["concurrency"] == 1 and manifest["communication"] == "stdio",
         "one direct on-device model required",
     )
-    model = LocalModel(manifest, root / "adapter.log")
+    from .local.interview import Interview, questionnaire
+
+    require(
+        not (stage or interview) or manifest["backend"] == "met4l",
+        "interview and staging require met4L",
+    )
+    model = (Interview if interview else LocalModel)(manifest, root / "adapter.log")
     calls = []
     with Journal(root, create=True) as j:
         j.set("engine", source_check())
@@ -149,15 +222,28 @@ def assess(lab, root, manifest):
         seal(root / "manifest.json", manifest)
         seal(
             root / "assessment.json",
-            dict(cases=specs, credit=False, engine=j.get("engine"), model=sha(root / "manifest.json")),
+            dict(
+                cases=specs,
+                credit=False,
+                engine=j.get("engine"),
+                model=sha(root / "manifest.json"),
+                interview=interview,
+                stage=stage,
+            ),
         )
 
         def guard():
             j.beat()
+            if stage:
+                require(free_gb(root) > 8, "low storage while running diagnostic")
             if j.get("requested") == "stop":
                 raise Blocked("operator stop")
 
         try:
+            if stage:
+                with lock(MACHINE):
+                    receipt = model.stage(root, reserve=10, heartbeat=guard)
+                    seal(root / "staging.json", receipt)
             for agent, task, evidence in specs:
                 verify_engine(j)
                 require(j.get("engine") == git(REPO, "rev-parse", "HEAD"), "engine changed")
@@ -177,7 +263,13 @@ def assess(lab, root, manifest):
                     raise Blocked("CPU busy during the model assessment")
                 j.observe(s)
                 ctx = prompt_context(j, j.one("SELECT * FROM agents WHERE id=?", agent))
-                prompt, prefix = completion_prompt(ctx, task, evidence)
+                if interview:
+                    prompt, prefix = questionnaire(ctx, task, evidence), ""
+                else:
+                    prompt, prefix = completion_prompt(ctx, task, evidence)
+                if model.kind != "met4l":
+                    prefix = ""
+                    prompt = "Reply with only a single valid JSON entry for the current case.\n" + prompt
                 try:
                     text, cid = infer(j, model, agent, task, prompt, prefix=prefix, heartbeat=guard)
                 except (Blocked, Invalid) as exc:
@@ -202,6 +294,8 @@ def assess(lab, root, manifest):
                 print(agent, task, text[:640], flush=True)
         finally:
             model.dispose()
+            if stage:
+                require(model.cache is None, "anonymous stage still present")
             calls = j.rows(
                 "SELECT id,agent,task,state,elapsed,input_tokens,output_tokens,error FROM inference ORDER BY id"
             )

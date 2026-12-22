@@ -22,6 +22,7 @@ from .common import (
     sha,
     strict_loads,
 )
+from .designs import all_designs
 from .research import concise, current_best
 from .statistics import paired
 
@@ -128,6 +129,7 @@ def truth(j):
         revision=j.get("freeze", {}).get("revision"),
         reference=PIN,
         pilot=j.get("pilot_passed"),
+        capacity=j.get("capacity"),
         agents=readiness(j, False),
         host=j.get("hardware", {}),
         url=j.get("url") if j.get("dashboard_ready") else None,
@@ -163,6 +165,7 @@ def snapshot(j):
         )
         for r in j.rows("SELECT * FROM experiments ORDER BY updated DESC LIMIT 60")
     ]
+    view["designs"] = all_designs(j, limit=30)
     view["counts"] = {
         r["state"]: r["n"] for r in j.rows("SELECT state,COUNT(*) n FROM experiments GROUP BY state")
     }
@@ -423,6 +426,20 @@ def markdown(data):
         "The endpoint is fixed-budget launch to the verified final export. No first crossing is inferred.",
         "",
     ]
+    if data.get("capacity"):
+        cap = data["capacity"]
+        lines += [
+            "### Final validation budget",
+            "",
+            f"Mean wait before reservation was {cap['mean_wait_s']:.1f} s over {cap['observations']} launches. "
+            f"Mean time from reservation through independent audit was {cap['mean_occupied_s']:.1f} s. "
+            f"The scheduler allowed {(c['deadline'] - cap['freeze_by']) / 3600:.2f} h for the "
+            f"{cap['validation_slots']} validation launches and their builds.",
+            "Observed waits put completion at risk."
+            if cap["at_risk"]
+            else "Actual coverage is recorded separately.",
+            "",
+        ]
     if data.get("controls"):
         base = data["controls"]
         lines += [
@@ -628,6 +645,23 @@ def report(j):
         for r in j.rows("SELECT key,value FROM meta WHERE key LIKE 'analysis:ablate-%' ORDER BY rowid")
     ]
     export_table(folder / "ablations.csv", ablations, None if ablations else ["group", "state"])
+    export_table(
+        folder / "designs.csv",
+        all_designs(j),
+        [
+            "id",
+            "author",
+            "peer",
+            "state",
+            "updated",
+            "call",
+            "proposal",
+            "review",
+            "experiment",
+            "duplicate",
+            "reason",
+        ],
+    )
     atomic(folder / "hypotheses.json", j.rows("SELECT * FROM experiments ORDER BY id"))
     if j.get("hardware"):
         atomic(folder / "host.json", j.get("hardware"))

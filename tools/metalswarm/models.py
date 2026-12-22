@@ -31,6 +31,7 @@ from .common import (
     sha,
     strict_loads,
 )
+from .local.stage import cache_shard
 from .monitor import problems, sample
 from .trials import Interrupted, available
 
@@ -167,8 +168,6 @@ class LocalModel:
         self.hot_slots = 0
 
     def stage(self, folder, *, reserve=7, heartbeat=None):
-        from .local.stage import cache_shard
-
         require(
             self.kind == "met4l" and self.cache is None and self.model is None,
             "staging requires idle met4L",

@@ -108,6 +108,24 @@ def parser():
     mode.add_argument(
         "--resume-pending", action="store_true", help="after idle timeout, run only the unstarted arms"
     )
+    mc = command(
+        "assess-model", "challenge a local decoder with four archival prompts without starting a campaign"
+    )
+    mc.add_argument("out", type=Path, help="new directory for the compiled runtime and journal")
+    mc.add_argument(
+        "--lab", type=Path, default=Path.home() / "MetalSwarm-lab", help="read-only archival evidence"
+    )
+    mc.add_argument("--backend", choices=("apple", "met4l", "gguf"), required=True)
+    mc.add_argument(
+        "--interview", action="store_true", help="diagnostic met4L question-by-question generation"
+    )
+    mc.add_argument(
+        "--stage-experts",
+        action="store_true",
+        help="temporarily stage met4L model experts with 10 GiB free reserve",
+    )
+    for flag in ("--model", "--met4l", "--tokenizer", "--tokenizer-python"):
+        mc.add_argument(flag, type=Path)
     vm = command("verify-lab", "verify the local archive evidence and frozen CPU reference")
     vm.add_argument("lab", type=Path, nargs="?", default=Path.home() / "MetalSwarm-lab")
     t = command("drill", "isolate and test invalid data and process interruption")
@@ -282,6 +300,16 @@ def dispatch(a):
         )
         print(json.dumps(result["summary"], indent=2))
         return 0
+    if command == "assess-model":
+        from .assessment import run_assessment
+
+        result = run_assessment(a)
+        print(json.dumps(result, indent=2))
+        return (
+            0
+            if len(result["calls"]) == 4 and all(c["state"] == "diagnostic" for c in result["calls"])
+            else 2
+        )
     if command == "verify-lab":
         from .receipts import verify_lab
 

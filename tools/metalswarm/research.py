@@ -7,6 +7,7 @@ import random
 import re
 import time
 
+from . import designs
 from .algebra import catalog
 from .common import Invalid, canonical, digest, finite, read, require, strict_loads
 from .models import infer
@@ -302,6 +303,8 @@ def completion_prompt(context, task, evidence):
             "process, repacks finished lanes and avoids computing the value head. Workers is a count, "
             "lanes is per worker. The packed scorer is required for projection, lanes and encoder edits."
         )
+        if evidence.get("assigned_design"):
+            request += " Make the requested design test executable including its independent falsifier."
         if evidence.get("bottleneck"):
             request += " The pilot tests only the packed scorer against the unmodified trainer."
         prefix = '{"hypothesis":"'
@@ -367,13 +370,19 @@ def record(j, agent, cid, task, detail, *, shared=False):
     require(row and row["task"] == task and row["response"], "decision lacks attributable inference")
     require(row["output_tokens"] is None or row["output_tokens"] > 0, "empty generation")
     if "duplicate" in detail or "research" in detail:
-        topic = "duplicate proposal" if "duplicate" in detail else "design awaiting review"
+        topic = (
+            "duplicate proposal"
+            if "duplicate" in detail
+            else ("design unrealized" if "design_id" in detail else "design awaiting review")
+        )
         j.db.execute("UPDATE inference SET state='deferred' WHERE id=?", (cid,))
         j.db.execute(
             "UPDATE agents SET phase='reconsidering',last_action=?,last_seen=? WHERE id=?",
             (topic, time.time(), agent),
         )
-        j.remember(agent, topic, detail, False)
+        number = j.remember(agent, topic, detail, False)
+        if topic == "design awaiting review":
+            designs.submit(j, agent, number, detail, cid)
         j.event(agent, "deferred", dict(task=task, call=cid, topic=topic, contribution=detail))
         return
     j.db.execute("UPDATE inference SET state='used' WHERE id=?", (cid,))
@@ -446,7 +455,42 @@ def choose_reviewer(j, owner):
     return row["id"]
 
 
-def propose(j, model, agent, *, heartbeat=None, pilot=False):
+def review_design(j, model, agent, number, *, heartbeat=None):
+    item = designs.fetch(j, number)
+    require(item["peer"] == agent and agent != item["author"], "design review conflict")
+    if item["state"] != "waiting":
+        return item["state"]
+    request = (
+        "Independently challenge this untested design. Choose build only if its core mechanism can "
+        "be isolated, tested and implemented without altering the contract. This only requests a scoped proposal. "
+        'Return {"decision":"build" or "reject","reason":"...","test":"..."}.'
+    )
+
+    def apply(data):
+        require(data["decision"] in ("build", "reject"), "invalid design recommendation")
+        detail = dict(
+            design_id=number,
+            decision=data["decision"],
+            reason=plain(data["reason"], "reason"),
+            test=plain(data["test"], "test"),
+        )
+        state = "recommended" if detail["decision"] == "build" else "rejected"
+        designs.transition(j, number, agent, state, review=detail)
+        return state, detail, False
+
+    return think(
+        j,
+        model,
+        agent,
+        "integration",
+        request,
+        {"untested_design": item["proposal"]},
+        apply,
+        heartbeat=heartbeat,
+    )
+
+
+def propose(j, model, agent, *, heartbeat=None, pilot=False, design_id=None):
     a = j.one("SELECT * FROM agents WHERE id=?", agent)
     require(a["family"] != "review", "reviewers may not author patches")
     sheet = tool_sheet(a, a["decisions"])
@@ -455,12 +499,17 @@ def propose(j, model, agent, *, heartbeat=None, pilot=False):
         for x in j.rows("SELECT * FROM experiments WHERE state='accepted' ORDER BY updated DESC LIMIT 3")
     ]
     payload = dict(tools=sheet, validated=other, profile=j.get("profile_summary", {}))
-    if not pilot:
-        ideas = j.rows(
-            "SELECT agent,detail FROM memory WHERE topic='design awaiting review' ORDER BY id DESC LIMIT 2"
-        )
+    if design_id is not None:
+        item = designs.fetch(j, design_id)
+        require(not pilot and item["author"] == agent and agent != item["peer"], "wrong design author")
+        if item["state"] in ("proposed", "duplicate", "unrealized"):
+            return item["experiment"]
+        require(item["state"] == "recommended", "design not independently recommended")
+        payload["assigned_design"] = dict(original=item["proposal"], required_test=item["review"]["test"])
+    elif not pilot:
         payload["designs"] = [
-            dict(author=i["agent"], research=strict_loads(i["detail"])["research"][:240]) for i in ideas
+            dict(author=i["author"], research=i["proposal"]["research"][:240], state=i["state"])
+            for i in designs.all_designs(j, limit=2)
         ]
         if a["family"] == "coord":
             pair = suggest_combination(j)
@@ -486,6 +535,11 @@ def propose(j, model, agent, *, heartbeat=None, pilot=False):
         request += (
             " For this pilot implement one CPU scoring test with scorer=packed, keeping the same trainer."
         )
+    elif design_id is not None:
+        request += (
+            " Turn assigned_design into a minimal executable test of that mechanism. Include the peer test. "
+            "If the change cannot be made safely, explain the obstacle in research. No arbitrary code."
+        )
     elif payload.get("compatible_parents"):
         request += (
             " Consider the supplied compatible parents. Combine only if justified. Explain the interaction."
@@ -503,6 +557,12 @@ def propose(j, model, agent, *, heartbeat=None, pilot=False):
         if "research" in data:
             require(not pilot, "pilot needs an executable proposal")
             idea = common | dict(research=plain(data["research"], "design", 1200), saving_ms=saving)
+            if design_id is not None:
+                designs.transition(j, design_id, agent, "unrealized", reason=idea["research"])
+                return None, idea | dict(design_id=design_id), False
+            seen = j.get(designs.fingerprint(idea["research"]))
+            if seen:
+                return None, dict(duplicate={"design_id": seen}, **common), False
             return None, idea, False
         parents = data.get("parents", [])
         require(
@@ -540,6 +600,8 @@ def propose(j, model, agent, *, heartbeat=None, pilot=False):
         fingerprint = digest(cfg)
         prior = j.one("SELECT id,state FROM experiments WHERE fingerprint=?", fingerprint)
         if prior:
+            if design_id is not None:
+                designs.transition(j, design_id, agent, "duplicate", duplicate=prior["id"])
             j.event(agent, "duplicate", prior)
             return None, dict(duplicate=prior, **common), False
         reviewer = choose_reviewer(j, agent)
@@ -570,7 +632,14 @@ def propose(j, model, agent, *, heartbeat=None, pilot=False):
                 now,
             ),
         ).lastrowid
-        j.event(agent, "proposal", dict(id=eid, reviewer=reviewer, config=cfg, parents=parents))
+        if design_id is not None:
+            designs.transition(j, design_id, agent, "proposed", experiment=eid)
+            common["design_id"] = design_id
+        j.event(
+            agent,
+            "proposal",
+            dict(id=eid, reviewer=reviewer, config=cfg, parents=parents, design_id=design_id),
+        )
         return eid, dict(id=eid, **common, edits=changes, expected_ms=saving), False
 
     return think(j, model, agent, "proposal", request, payload, apply, heartbeat=heartbeat)

@@ -1,6 +1,6 @@
 # MetalSwarm execution report
 
-**The campaign has not started.** This execution authenticated archived measurements and ran new CPU correctness checks. Both fresh GPU commands stopped before learning. The measured M4 time limit remains unknown. No candidate has been promoted.
+**The campaign has not started.** This execution authenticated archived measurements and compared two CPU scorers on 30 saved policies. The existing packed scorer saved a median **243.520 ms per policy** and preserved every ordered game record. These measurements cover scoring only. Both fresh GPU commands stopped before learning. The measured M4 time limit remains unknown. No candidate has been promoted.
 
 The work is local on `metalswarm/engine-20261221`. The original working copy and its branch are separate. The [launch and reproduction guide](README.md) contains the exact commands. Use the private lab at `~/MetalSwarm-lab` for the raw logs, read-only files, build artifacts and journal.
 
@@ -57,7 +57,24 @@ The original queue waited for each four-lane group's longest game. Ordered game 
 
 Two independently built checkouts of the existing packed recipe produced identical SHA-256 digests for the trainer, packed release binary and checker. The archived diagnostic source commit is `15167b4e661aefdad27bf4b17a962aeefe5f66ee`. Build manifests are under `records/native-validation/build-1` and `build-2`. Separate profiling builds do not contribute timing results.
 
-### New paired scoring comparison
+### Full 30-policy comparison
+
+The [second CPU build](replication.json) used a separate frozen checkout of the same reference. All 1,709 common files and the packed release and diagnostic binaries matched byte for byte. Three additional artifacts from the original Metal gate are itemized separately. The second replay reproduced the game records and live decision checks on all 30 policies. The first comparison of entire receipts found different hashes because each job has its own paths and clocks. The corrected comparison checks each receipt against its own hash before comparing the fields that describe the policy and its execution. No measurement was repeated to make two hashes agree.
+
+I then timed **60 new scorer processes** on that second build. Each pair used identical weights, seeds, lane IDs and 1,024 games. The [fixed schedule](full-archive-plan.json) balanced which process went first. The [full table](full-archive-scorers.csv) retains every launch. Each timer covered evaluation through compression and hashing. Training, independent audits and waiting for quiet conditions were outside this CPU-only clock.
+
+| CPU scoring | Median | Descriptive 95% interval | p90 | p95 | Slowest |
+|---|---:|---:|---:|---:|---:|
+| Original queue | 519.270 ms | 502.278–535.856 ms | 573.414 ms | 591.280 ms | 603.059 ms |
+| Existing packed scorer | 271.420 ms | 263.130–284.571 ms | 303.273 ms | 314.271 ms | 338.868 ms |
+
+The packed scorer finished faster on **30/30** policies. Its paired median saving was **243.520 ms** with a descriptive 95% interval of **230.925–265.858 ms**. The median percentage saving was **47.71%**. The median saving was 241.067 ms on the 15 queue-first pairs and 251.716 ms on the 15 packed-first pairs. These are within-policy comparisons. The [analysis](full-archive-scorers.json) resamples 30 policy pairs 20,000 times. The two columns of separate medians need not differ by the median saving.
+
+The independent diagnostic cost a median 13.898 seconds per policy and 351.884 seconds in total. The 30,720 ordered game records and 180,433,480 live decisions all agreed. Reusing the same policies across studies does not increase the training sample size or establish fresh learning quality.
+
+Each launch passed two quiet checks first. Of 4,549 resource samples, 4,352 indicated activity that delayed a launch. All thermal samples were nominal. Thirteen post-run samples raised CPU or GPU warnings, including three missing CPU readings. I kept every pair. The full job occupied about 6 h 56 min including idle waits. Before a 24-hour run, make sustained idle time a priority. Audit cost alone understates the wall time needed for the final window when other workloads are active.
+
+### Initial six-policy comparison
 
 The [six matched policies](archived-scorers.csv) are the first six in the published order. The plan fixed three original-first pairs and three packed-first pairs before timing. Both arms used new scorer processes with the same archived weights and 1,024 game streams. The clock includes parsing, compression, output and hashing. It excludes training, so a result under 500 ms here cannot satisfy the end-to-end target.
 
@@ -129,6 +146,8 @@ The bounded CPU cache kept up to eight experts per layer in 1,012,137,984 bytes.
 
 The initial model rehearsal produced six invalid decisions and one resource interruption. The release checks now reject copied explanations, repeated fields, placeholder text, ungrounded observations and forecasts exceeding the cited interval. A 1,207-second external-drive response repeated the assignment and cited no measured median. Two temporary SSD responses took 77.63 and 41.80 seconds. One predicted 637.56 ms of savings from a 356.05 ms cost. Another copied an unrelated pixel test. A free-space guard interrupted the next call at 4.09 GiB. Temporary staging was released and the original weights were preserved. A separate staging attempt stopped before generation because partially reloaded Python modules disagreed. The dependency is now loaded up front and the diagnostic pins its entire engine.
 
+A further four independent diagnostic prompts tested whether the decoder could apply measured evidence to the pilot roles. **Zero of four qualified.** The profiler used the wrong game count and predicted no saving. The implementer supplied no executable edit. The integrator copied an unrelated test and approved a proposal with no eligible output. The reviewer correctly questioned a negative lower bound but asserted an unsupported learning loss and repeated the assignment. The responses took 573, 499, 522 and 545 seconds respectively. The recorded decisions and second review are in `records/role-assessment/`. They carry no campaign credit. A capable local instruction model still needs to demonstrate all four roles.
+
 ## Failure handling and remaining work
 
 The evidence drills rejected missing episodes, duplicated lanes, wrong seeds, stale output and a nonfinite metric. A killed worker lost its lease. A separate killed supervisor was replaced with a new PID while the interrupted launch remained one recorded failure and the deadline did not move. Additional tests detected a changed lockstep row, a false reference result and a missing frozen runtime header. The real campaign still requires interruption and recovery during a four-agent pilot.
@@ -139,13 +158,13 @@ The largest published time cost was CPU verification. On the prior faster path, 
 
 ### What the time budget allows
 
-For a **single launch** whose measured CPU phase happens to take 246.798 ms, the remaining time before each threshold follows directly from subtraction. These budgets do not predict the median of an unmeasured combined system.
+For a **single launch** whose measured CPU phase happens to take 271.420 ms, the remaining time before each threshold follows directly from subtraction. These budgets do not predict the median of an unmeasured combined system.
 
 | End-to-end threshold | Trainer exit must be earlier than | Allowance with 20 ms reserved |
 |---|---:|---:|
-| 500 ms | 253.202 ms | 233.202 ms |
-| 400 ms | 153.202 ms | 133.202 ms |
-| 300 ms | 53.202 ms | 33.202 ms |
+| 500 ms | 228.580 ms | 208.580 ms |
+| 400 ms | 128.580 ms | 108.580 ms |
+| 300 ms | 28.580 ms | 8.580 ms |
 
 Use paired, interleaved controls to learn which stage limits future progress. For example, an original trainer taking 398.485 ms leaves less than 101.515 ms for CPU scoring on the same launch to meet 500 ms. A scientific win needs the complete joint result with a one-sided confidence bound. Combining separately observed medians would not establish it.
 

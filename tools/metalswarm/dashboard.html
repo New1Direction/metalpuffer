@@ -15,7 +15,7 @@ button,select{border:1px solid #364353;border-radius:8px;padding:8px 13px;font:i
 .chart{min-height:192px;display:grid;place-items:center;margin:10px 0 0}.chart svg{width:100%;height:auto;overflow:visible}.chart text{fill:var(--soft);font:11px var(--mono)}.chart line{stroke:var(--edge);stroke-width:1}.chart polyline{fill:none;stroke-width:2.4;stroke-linejoin:round}.chart circle{stroke:var(--panel);stroke-width:1.1}.chart circle:hover{r:5;stroke:white}.legend{font-size:12px;color:var(--soft);margin-top:7px}.legend b{font-weight:500}.cyan{color:var(--cyan)}.green{color:var(--teal)}.key{gap:6px}.empty{color:var(--soft);padding:25px 0;text-align:center;width:100%;font-size:13px}
 .item{display:flex;gap:10px;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--edge)}.item:last-child{border-bottom:0}.item b{font-weight:540;font-size:13px;overflow-wrap:anywhere}.item span{font-size:13px;color:var(--soft)}.item .yes{color:var(--teal)}.bars{padding-top:8px}.bars .line{height:9px}.bars p{margin-top:12px;font-size:13px}.bars p b{font-weight:500}.bars p .mono{float:right}.rail{height:12px;display:flex;overflow:hidden;border-radius:3px;margin:17px 0}.rail>div{height:100%}.sub{padding-top:12px;border-top:1px solid var(--edge);margin-top:14px}.scroll{overflow:auto;max-height:430px}table{width:100%;border-collapse:collapse;text-align:left;margin-top:10px;min-width:620px}td,th{border-bottom:1px solid var(--edge);padding:11px 12px 11px 0;vertical-align:top}td{font-size:13px;overflow-wrap:anywhere}td:first-child{white-space:nowrap}th{position:sticky;top:0;background:var(--panel);font-size:10px}tr:last-child td{border:none}details{padding:9px 0;border-bottom:1px solid var(--edge)}details:last-child{border:none}summary{cursor:pointer;overflow-wrap:anywhere}details p{margin:8px 0 0;overflow-wrap:anywhere;font-size:13px;white-space:pre-wrap}.tag{color:var(--cyan);font:11px var(--mono);margin-right:8px;white-space:nowrap}#events{max-height:320px;overflow:auto}footer{font-size:11px;color:var(--soft);padding:12px 0;overflow-wrap:anywhere}.footerData{max-width:90ch}.archive{border-left:3px solid #81bcff;padding-left:12px;margin:4px 0 16px}#notify{min-height:14px;color:var(--amber);position:relative}button,summary{-webkit-tap-highlight-color:transparent}
 @media(max-width:970px){.card.third,.card.two{grid-column:span 6}.stat{grid-column:span 6}.grid{gap:12px}.controls{gap:7px}}@media(max-width:690px){.card,.card.two,.card.third{grid-column:span 12}.stat{grid-column:span 6;padding:15px 13px;min-height:120px}.stat strong{font-size:26px}.label,h3{font-size:10px}.chart{min-height:130px}.grid{gap:10px}header{gap:16px}.right{text-align:left}nav{gap:14px}.brand span{font-size:13px}.section{margin-top:18px}button{padding:7px 10px}.card:not(.stat){padding:16px}.intro{align-items:flex-start;gap:14px}.intro .right{width:100%}.time{font-size:19px}}@media(max-width:370px){.stat{grid-column:span 12}.brand span{display:none}}
-.pairs{display:grid;gap:12px;margin:19px 0 14px}.pair{display:grid;grid-template-columns:60px minmax(40px,1fr) auto;gap:12px;align-items:center;font:12px var(--mono)}.pair>div{display:grid;gap:3px}.pair i{height:6px;border-radius:2px;background:var(--cyan)}.pair i+i{background:var(--teal)}.pair b{font-weight:500;color:var(--soft)}.pair:hover b{color:var(--ink)}
+.pairs{display:grid;gap:12px;margin:19px 0 14px;max-height:245px;overflow-y:auto;padding-right:6px;scrollbar-color:var(--soft) var(--panel)}.pair{display:grid;grid-template-columns:60px minmax(40px,1fr) auto;gap:12px;align-items:center;font:12px var(--mono)}.pair>div{display:grid;gap:3px}.pair i{height:6px;border-radius:2px;background:var(--cyan)}.pair i+i{background:var(--teal)}.pair b{font-weight:500;color:var(--soft)}.pair:hover b{color:var(--ink)}
 </style>
 </head>
 <body>
@@ -36,7 +36,7 @@ button,select{border:1px solid #364353;border-radius:8px;padding:8px 13px;font:i
 <div class="grid">
 <section class="card"><div class="row"><h2>Launch to verified score</h2><small>Milliseconds · lower is faster</small></div><div id="latency" class="chart"></div><div id="latencyHint" class="legend"></div></section>
 <section class="card"><div class="row"><h2>Playing strength</h2><small>Mean raw score · 1,024 games</small></div><div id="quality" class="chart"></div><div id="scoreHint" class="legend"></div></section>
-<section id="scorers" class="card" hidden><div class="row"><h2>Matched CPU evaluations</h2><small>Archived policies · ms</small></div><div id="scoreBars" class="pairs"></div><div id="scoreKeys" class="legend"></div><small id="matchedStats"></small></section>
+<section id="scorers" class="card" hidden><div class="row"><h2>Matched CPU evaluations</h2><small id="matchCount">Archived policies · ms</small></div><div id="scoreBars" class="pairs" tabindex="0" role="region" aria-label="All CPU scorer pairs"></div><div id="scoreKeys" class="legend"></div><small id="matchedStats"></small></section>
 <section id="profilePanel" class="card" hidden><div class="row"><h2>Original queue estimates</h2><small id="profileCount"></small></div><div id="queueTimes"></div><small>Instrumented proportions applied to clean CPU runs. These estimates exclude training.</small></section>
 <section class="card third"><h2>Time by stage</h2><div id="stages"></div></section>
 <section class="card third"><h2>Machine</h2><div id="machine"></div></section>
@@ -98,6 +98,7 @@ function pairedPanel(s){
  $("scorers").hidden=!pairs.length;
  $("profilePanel").hidden=!estimates;
  if(!pairs.length)return;
+ set("matchCount",s.faster+" / "+s.completed_pairs+" faster · archived policies · ms");
  const peak=Math.max(...pairs.flatMap(r=>[r.queue_ms,r.packed_ms]));
  $("scoreBars").innerHTML=pairs.map(r=>'<div class="pair"><span>'+esc(r.seed)+'</span><div>'+
    ["queue","packed"].map(arm=>'<i title="'+arm+' '+unit(r[arm+"_ms"],"ms",2)+'" style="width:'+100*r[arm+"_ms"]/peak+'%"></i>').join("")+
@@ -169,6 +170,8 @@ function render(){
  }
  const m=v.inference,probe=d.model;
  list("inference",[["Model",m.name||probe?.name||"Unconfirmed"],["Active requests",num(m.active||0,0)+" / 1"],["Calls",num(m.calls,0)],["Decisions",num(m.decisions||0,0)],["Failed or invalid",num(m.failures||0,0)],["Output tokens",num(m.tokens,0)],["Tokens per second",m.seconds&&m.tokens?num(m.tokens/m.seconds,2):"—"],["Local probe",probe?unit(probe.time_s,"s",2):"—"]]);
+ if(d.role_checks)$("inference").innerHTML+=expand("Role checks",d.role_checks.qualified+" / "+d.role_checks.calls.length+" qualified · diagnostic only",JSON.stringify(d.role_checks,null,2));
+ if(probe?.rate)$("inference").innerHTML+=expand("Decoder",num(probe.rate,3)+" tokens/s · external drive",JSON.stringify(d.probes.bounded,null,2));
  if(d.rehearsal)$("inference").innerHTML+=expand("Diagnostic",d.rehearsal.calls+" local model attempts outside the campaign",JSON.stringify(d.rehearsal,null,2));
  if(v.model_budget&&m.calls)$("inference").innerHTML+=expand("Budget","Recorded and reserved tokens",num(v.model_budget.used,0)+" / "+num(v.model_budget.limit,0));
  set("workerInfo",v.workers.length+" registered · "+v.agents.credited+" credited · "+(v.participation?.total||0)+" active during campaign");
@@ -176,15 +179,20 @@ function render(){
  $("agents").innerHTML=v.workers.length?table(["Agent","Area","State","Responsibility","Current hypothesis","Decisions","Last seen"],v.workers.map(a=>[a.id,a.family+(a.protected?" · explorer":""),a.phase,a.brief,a.hypothesis||"—",a.decisions,time(a.last_seen)])):empty("Workers have not registered");
  $("contributions").innerHTML=v.workers.filter(x=>x.recent).map(x=>expand(x.id,x.recent.topic+" · "+time(x.recent.at),JSON.stringify(x.recent.detail,null,2))).join("");
  $("lineage").innerHTML=(v.ablations||[]).map(x=>expand("Ablation",x.group,JSON.stringify(x.measurement,null,2))).join("");
+ $("lineage").innerHTML+=(v.designs||[]).map(x=>expand("Design "+x.id+" · "+x.state,x.author+" → "+x.peer+(x.experiment?" · experiment "+x.experiment:""),JSON.stringify(x,null,2))).join("");
  set("totals",Object.entries(v.counts).map(([k,n])=>n+" "+k).join(" · ")||"No research trials yet");ledger();
  set("holdout",v.final_count+" / 200 final launches verified");
  list("accept",Object.entries(v.gates).map(([k,ok])=>[k,ok?"Passed":"Unverified",ok?"yes":""]));
  let notes=v.memory.map(m=>expand(m.agent,m.topic,JSON.stringify(m.detail,null,2)));
+ if(v.capacity)notes.unshift(expand(v.capacity.at_risk?"Timing risk":"Validation",duration(v.coverage.deadline-v.capacity.freeze_by)+" reserved · "+v.capacity.validation_slots+" launches",JSON.stringify(v.capacity,null,2)));
  if(d.replay)notes.push(expand("CPU replay",d.replay.completed+" archived policies checked",JSON.stringify(d.replay,null,2)));
  if(d.cold_archive){const r=d.cold_archive;notes.push(expand("Archived builds",r.identical_pairs+" matched first and second launch pairs","First median "+unit(r.medians.first_wall_ms,"ms",2)+" · second median "+unit(r.medians.second_wall_ms,"ms",2)+". Both are historical controls."))}
  if(d.workload)notes.push(expand("Queue",num(d.workload.inactive_percent,2)+"% inactive lane slots",num(d.workload.inactive_slots,0)+" of "+num(d.workload.lane_slots,0)+" slots waited for longer games. This is a count, with no implied speedup."));
  if(d.builds)notes.push(expand("Builds","Independent binary comparison",JSON.stringify(d.builds,null,2)));
- if(d.scorer)notes.push(expand("CPU only","Archived evaluation timing",JSON.stringify(d.scorer,null,2)));
+ if(d.scorer)notes.push(expand("CPU only",d.scorer.completed_pairs+" archived evaluation pairs",JSON.stringify(d.scorer,null,2)));
+ if(d.replication)notes.push(expand("Rebuild",d.replication.unchanged+" policies matched on a second CPU build",JSON.stringify(d.replication,null,2)));
+ if(d.small_comparison)notes.push(expand("Earlier timing",d.small_comparison.completed_pairs+" CPU pairs",JSON.stringify(d.small_comparison,null,2)));
+ if(d.attribution)notes.push(expand("CPU ablation",unit(d.attribution.statistics.combined_ms.median,"ms",2)+" median saving across "+d.attribution.seeds+" policies",JSON.stringify(d.attribution,null,2)));
  if(d.faults)notes.push(expand("Fault drill","Invalid outcomes and restart checks",JSON.stringify(d.faults,null,2)));
  if(d.challenger)notes.push(expand("Historical",d.challenger.title,JSON.stringify(d.challenger,null,2)));
  $("knowledge").innerHTML=notes.join("")||empty("No shared findings yet");

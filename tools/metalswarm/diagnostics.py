@@ -72,6 +72,41 @@ def inspect_lab(lab):
             summary["scorer"]["profile_count"] = len(stages["profiles"])
             if stages["complete"]:
                 summary["scorer"]["estimates_ms"] = stages["estimates_ms"]
+    cohort = records / "all-archive-scoring"
+    replicated = records / "replication30"
+    if (cohort / "verified.json").is_file():
+        from .score_audit import verify_scores
+
+        full_verdict, pairs = verify_scores(
+            read(replicated / "build/reference.json"),
+            replicated / "packed",
+            replicated / "published",
+            cohort,
+        )
+        require(full_verdict == read(cohort / "verified.json"), "full CPU controls drift")
+        previous = summary.get("scorer", {})
+        summary["small_comparison"] = previous
+        summary["scorer"] = (
+            full_verdict
+            | dict(pairs=pairs)
+            | {
+                k: previous[k]
+                for k in ("profiles_complete", "profile_count", "estimates_ms")
+                if k in previous
+            }
+        )
+    if (records / "attribution/analysis.json").is_file():
+        data = read(records / "attribution/analysis.json")
+        summary["attribution"] = {
+            k: data[k] for k in ("timed", "seeds", "eligible", "statistics", "resources")
+        }
+    if (replicated / "comparison.json").is_file():
+        data = read(replicated / "comparison.json")
+        summary["replication"] = {k: v for k, v in data.items() if k != "semantic_checks"}
+    assessment = records / "role-assessment"
+    if (assessment / "review.json").is_file():
+        summary["role_checks"] = read(assessment / "review.json")
+        summary["role_checks"]["calls"] = read(assessment / "result.json")["calls"]
     model = records / "model-rehearsal"
     if (model / "journal.sqlite3").is_file():
         with Journal(model, readonly=True) as rehearsal:
@@ -122,6 +157,16 @@ def inspect_lab(lab):
             summary["model"] = dict(
                 name="DeepSeek-V2-Lite · CPU", time_s=probe["time_s"], matches=probe["matches"]
             )
+    cached = lab / "prerequisites/met4l-04/probe.json"
+    if cached.is_file():
+        result = read(cached)
+        summary.setdefault("probes", {})["bounded"] = result
+        summary["model"] = dict(
+            name="DeepSeek-V2-Lite · CPU",
+            time_s=result["time_s"],
+            rate=result["decode_per_s"],
+            matches=result["matches"],
+        )
     root = lab / "inspection"
     with Journal(root, create=True) as j:
         require(not j.get("start") and not j.one("SELECT id FROM launches"), "wrong diagnostics root")
@@ -141,6 +186,9 @@ def inspect_lab(lab):
             "diagnostic_model_calls": summary.get("rehearsal"),
             "build_reproduction": summary.get("builds"),
             "historical_scorer_comparison": summary.get("scorer"),
+            "archival_cpu_attribution": summary.get("attribution"),
+            "independent_cpu_replication": summary.get("replication"),
+            "diagnostic_role_checks": summary.get("role_checks"),
         }
         for name, item in keys.items():
             if item and j.get("diagnostic:" + name) != item:

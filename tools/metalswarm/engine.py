@@ -8,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import research
+from . import designs, research
 from .bench import check_evidence, compare_plan
 from .clockwork import inactive, pass_pilot, phase, readiness, start_clock
 from .common import (
@@ -345,8 +345,10 @@ def action(j, model, ref, probe, task, hb):
     name, agent, eid = task["action"], task["agent"], task.get("id")
     if name == "analysis":
         return research.analyze(j, model, agent, heartbeat=hb)
-    if name == "proposal":
-        return research.propose(j, model, agent, heartbeat=hb)
+    if name == "design_review":
+        return research.review_design(j, model, agent, task["design_id"], heartbeat=hb)
+    if name in ("proposal", "formalize"):
+        return research.propose(j, model, agent, heartbeat=hb, design_id=task.get("design_id"))
     if name == "integration":
         if one(j, eid)["state"] != "proposed":
             return one(j, eid)["state"]
@@ -391,6 +393,8 @@ def next_action(j, stage):
         task = dict(action="control", agent="startup-03", group=f"controls-{number}")
     elif stage == "integration" and best and not j.get(f"ablation:{best['id']}"):
         task = dict(action="ablation", agent=best["owner"], id=best["id"])
+    elif j.get("open_designs"):
+        task = designs.task(j)
     else:
         worker = research.select_agent(j)
         agent = worker["id"]
@@ -425,6 +429,11 @@ def research_step(j, model, ref, probe, stage):
         with j.tx():
             j.event(agent, "action_failed", dict(task=task, error=str(exc)))
             j.remember(agent, "diagnosis", dict(task=task["action"], error=str(exc)))
+            if task.get("design_id"):
+                item = designs.fetch(j, task["design_id"])
+                expected = "waiting" if task["action"] == "design_review" else "recommended"
+                if item["state"] == expected:
+                    designs.transition(j, item["id"], agent, "failed", reason=str(exc))
             if task.get("id"):
                 j.db.execute(
                     "UPDATE experiments SET state='failed',updated=?,outcome=? WHERE id=? AND state!='accepted'",
