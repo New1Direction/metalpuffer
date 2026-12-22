@@ -21,6 +21,14 @@ button,select{border:1px solid #364353;border-radius:8px;padding:8px 13px;font:i
 #correction .flag, #correction em{color:var(--amber);font-style:normal}
 #correction .finding{max-width:95ch;margin:10px 0 12px;color:var(--soft)}
 #correction .scroll{max-height:250px}#correction td{white-space:nowrap}
+.axis{height:3px;margin:11px 0;position:relative;background:var(--edge);border-radius:3px}
+.axis:before,.axis div,.axis i{position:absolute;display:block}
+.axis:before{content:"";height:17px;left:50%;top:-7px;width:1px;background:var(--soft)}
+.axis div{height:3px;background:currentColor}.axis i{height:10px;width:10px;top:50%;transform:translate(-50%,-50%);background:currentColor;box-shadow:0 0 0 2px var(--panel);border-radius:100%}
+.effect{font-size:13px;margin-block:16px}.effect .row,.batch .row{gap:5px}.effect b{font-weight:600}.effect span{color:var(--ink)}
+.faster{color:var(--teal)}.inconclusive{color:var(--amber)}.slower{color:var(--red)}
+#refillPlot{margin:23px 0}#refillPlot .rail{margin:7px 0 20px;height:9px}#refillNote,#effectNote{margin:10px 0}.batch{font-size:13px}
+#effectTable td:not(:first-child),#effectTable th:not(:first-child){text-align:right;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -48,6 +56,16 @@ button,select{border:1px solid #364353;border-radius:8px;padding:8px 13px;font:i
 </section>
 <section id="scorers" class="card" hidden><div class="row"><h2>Matched CPU evaluations</h2><small id="matchCount">Archived policies · ms</small></div><div id="scoreBars" class="pairs" tabindex="0" role="region" aria-label="All CPU scorer pairs"></div><div id="scoreKeys" class="legend"></div><small id="matchedStats"></small></section>
 <section id="profilePanel" class="card" hidden><div class="row"><h2>Original queue estimates</h2><small id="profileCount"></small></div><div id="queueTimes"></div><small>Instrumented proportions applied to clean CPU runs. These estimates exclude training.</small></section>
+<section class="card" id="effectPanel" hidden>
+<div class="row"><h2>CPU time saved</h2><select id="effectChoice" aria-label="CPU comparison">
+<option value="mechanisms">Encoding and projection</option><option value="width">Batch width</option><option value="joint">Width and fusion</option></select></div>
+<small id="effectNote"></small><div id="effects" aria-live="polite"></div>
+<details><summary>Inspect all policy timings in milliseconds</summary><div id="effectTable" tabindex="0" role="region" aria-label="Individual CPU scoring times"></div></details>
+</section>
+<section class="card" id="refillPanel" hidden><div class="row"><h2>Worker batch utilization</h2><small>Untimed traces</small></div>
+<small id="refillNote"></small><div id="refillPlot"></div>
+<small><b class="cyan">Active slots</b> · <b class="warn">Unused slots</b></small>
+</section>
 <section class="card" id="exportPanel" hidden><div class="row"><h2>Score and game length</h2><select id="exportFilter" aria-label="Archived training budget"><option value="">All budgets</option><option value="172">172 rollouts</option><option value="short">Short schedules</option><option value="confirm">Earlier confirmation</option></select></div><div class="chart" id="lengthMap"></div><div id="exportCount" class="legend"></div></section>
 <section class="card" id="budgetPanel" hidden><div class="row"><h2>Archived training budgets</h2><small>Distinct policies</small></div><div id="oldBudgets"></div><small id="weakPolicy"></small><small id="queueWidth" style="display:block;margin-top:9px"></small></section>
 <section class="card third"><h2>Time by stage</h2><div id="stages"></div></section>
@@ -169,6 +187,40 @@ function pairedPanel(s){
    list("queueTimes",Object.entries(labels).map(([k,name])=>[name,unit(estimates[k],"ms",2)]));
  }
 }
+function comparisons(){
+ const d=v.diagnostics||{}, views=d.assignment?.views||[];
+ $("refillPanel").hidden=!views.length;
+ if(views.length){
+   set("refillNote",num(views[0].decisions,0)+" live decisions at each width. Bars show used and unused slots in worker batches. These separate probes were untimed.");
+   $("refillPlot").innerHTML=views.map(x=>'<div class="batch"><div class="row"><span>'+esc(x.lanes)+' lanes · '+num(x.calls,0)+' calls</span><span class="warn">'+num(x.unused_percent,2)+'% unused</span></div><div class="rail" aria-hidden="true">'+
+    '<div style="width:'+(100-x.unused_percent)+'%;background:var(--cyan)"></div><div style="flex:1;background:var(--amber)"></div></div></div>').join("");
+ }
+ const key=$("effectChoice").value||"mechanisms", s=key==="mechanisms"?d.attribution:d.comparison?.[key];
+ $("effectPanel").hidden=!(d.attribution||d.comparison);
+ if($("effectPanel").hidden)return;
+ if(!s?.rows?.length){$("effects").innerHTML=empty("No comparison available");set("effectNote","");$("effectTable").innerHTML="";return}
+ const variants={
+  mechanisms:{fields:["packed","dense","generic","both"], titles:["Sparse + ordered","Dense + ordered","Sparse + runtime","Dense + runtime"],
+    effects:[["combined_ms","Sparse + ordered vs dense + runtime"],["sparse_ordered_ms","Sparse input with ordered projection"],["sparse_runtime_ms","Sparse input with runtime projection"],["projection_sparse_ms","Ordered projection with sparse input"]]},
+  width:{fields:["width4","width8","width12","width16"], titles:["4 lanes","8 lanes","12 lanes","16 lanes"],
+    effects:[8,12,16].map(n=>["width"+n+"_saving_ms",n+" lanes vs 4"])},
+  joint:{fields:["base","wide","fused","combined"], titles:["4 lanes","8 lanes","4 + fused","8 + fused"],
+    effects:[["combined_saving_ms","8 lanes + fusion vs 4 lanes"],["fusion_four_ms","Fusion at 4 lanes"],["fusion_eight_ms","Fusion at 8 lanes"],["fusion_effect_ms","Fusion across both widths"]]}
+ };
+ const spec=variants[key], estimates=spec.effects.map(([field,title])=>({title,...s.statistics[field]}));
+ const range=Math.max(...estimates.flatMap(x=>[Math.abs(x.median_interval.low),Math.abs(x.median_interval.high)]),1);
+ const axis=ms=>50+48*ms/range;
+ $("effects").innerHTML=estimates.map(x=>{
+   const {low,high}=x.median_interval, mark=low>0?"faster":high<0?"slower":"inconclusive";
+   return '<div class="effect '+mark+'"><div class="row"><span>'+esc(x.title)+'</span><b>'+unit(x.median,"ms",2)+'</b></div>'+
+      '<div class="axis" aria-hidden="true"><div style="left:'+axis(low)+'%;width:'+(axis(high)-axis(low))+'%"></div><i style="left:'+axis(x.median)+'%"></i></div>'+
+      '<small>'+num(low,2)+' to '+unit(high,"ms",2)+' · '+mark+' · '+x.positive+'/'+s.seeds+' faster</small></div>';
+ }).join("");
+ const warnings=s.resources?.postflight_warnings?.length;
+ set("effectNote",s.seeds+" archived policies · descriptive 95% intervals for median savings. Right of zero is faster."+
+   (Number.isInteger(warnings)?" "+warnings+" post-run warnings retained.":""));
+ $("effectTable").innerHTML=table(["Seed",...spec.titles,"Score"],s.rows.map(r=>[r.seed,...spec.fields.map(a=>num(r[a+"_ms"],3)),num(r.score,2)]));
+}
 function render(){
  const d=v.diagnostics||{},hist=d.archive||{},hasArchive=!v.series.length&&hist.rows?.length>0;
  const rows=hasArchive?hist.rows:v.series, complete=v.holdout?.complete, good=v.gates["Verified below 500 ms"];
@@ -216,6 +268,7 @@ function render(){
  correctionPanel(hasArchive?d:null);
  pairedPanel(hasArchive?d.scorer:null);
  workload();
+ comparisons();
  $("latencyHint").innerHTML='<b class="cyan">'+(hasArchive?"Published":"Control")+'</b> '+(hasArchive?"":'· <b class="green">Candidate</b> ')+'· <b class="warn">500 ms threshold</b>';
  set("scoreHint","700 minimum · "+(score==null?"No approved campaign score":num(score,2)+" candidate mean"));
  const b=v.budgets||{}, a=hist.aggregate||{}, archived=!b.wall_ms&&a.wall_ms;
@@ -249,6 +302,14 @@ function render(){
  if(d.withdrawal)notes.push(expand("Disqualified","Direct physics changed ordered results",JSON.stringify(d.withdrawal,null,2)));
  if(d.repair)notes.push(expand("Replacement","CPU checks against frozen physics",JSON.stringify(d.repair,null,2)));
  if(d.fusion)notes.push(expand("NEON schedules",d.fusion.programs+" programs · "+num(d.fusion.checked_games,0)+" games · "+d.fusion.mismatches+" mismatches · untimed",JSON.stringify(d.fusion,null,2)));
+ if(d.windows){
+   const m=d.windows.combined;
+   notes.push(expand("Quiet checks",m.first_two_clear+" / "+m.clocks+" clear on first two samples · "+m.blocked+" blocked samples",
+     "CPU only "+m.blocked_cpu_only+" · GPU only "+m.blocked_gpu_only+" · both "+m.blocked_both+". "+
+     m.missing_occupancy+" included missing readings. No process attribution. Longest sampled wait "+unit(m.longest_preflight_span_s,"s")+".\n"+JSON.stringify(d.windows,null,2)));
+ }
+ if(d.clocks)notes.push(expand("Recalculated",d.clocks.clocks+" CPU clocks · "+d.clocks.comparisons+" statistics · "+num(d.clocks.games,0)+" games",JSON.stringify(d.clocks,null,2)));
+ if(d.handoff_files)notes.push(expand("Resumption",d.handoff_files+" files unchanged","The first completed export in the pause drill survived a restart byte for byte."));
  if(d.replay)notes.push(expand("CPU replay",d.replay.completed+" archived policies checked",JSON.stringify(d.replay,null,2)));
  if(d.cold_archive){const r=d.cold_archive;notes.push(expand("Archived builds",r.identical_pairs+" matched first and second launch pairs","First median "+unit(r.medians.first_wall_ms,"ms",2)+" · second median "+unit(r.medians.second_wall_ms,"ms",2)+". Both are historical controls."))}
  if(d.workload)notes.push(expand("Queue",num(d.workload.inactive_percent,2)+"% inactive lane slots",num(d.workload.inactive_slots,0)+" of "+num(d.workload.lane_slots,0)+" slots waited for longer games. This is a count, with no implied speedup."));
@@ -296,6 +357,7 @@ async function control(which){
  finally{busy=false;await refresh();set("notify",note)}
 }
 for(const k of ["pause","resume","stop"])$(k).addEventListener("click",()=>control(k));
+$("effectChoice").addEventListener("change",comparisons);
 $("filter").addEventListener("change",ledger);$("exportFilter").addEventListener("change",workload);render();if(live){setInterval(timer,1000);setInterval(refresh,4000)}
 </script>
 </body>

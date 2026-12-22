@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from .common import DAY, REPO, Invalid, clean_env, read, require, seal
+from .common import DAY, REPO, Invalid, clean_env, read, require, seal, strict_loads
 from .store import Journal
 from .validate import episode_bytes, episodes, freshness, metrics, seed_check
 
@@ -160,6 +160,112 @@ def crash_drill(out):
             chain=j.chain(),
             repeated_restart=True,
         )
+
+
+def verify_recovery(root, verdict, *, watchdog=False):
+    """Read the checkpoint, crash trace and retained launch after all test workers have left."""
+    root = Path(root)
+    checkpoint = read(root / "checkpoint.json")
+    with Journal(root, readonly=True) as j:
+        events = j.rows("SELECT seq,kind,detail FROM events ORDER BY seq")
+
+        def details(kind):
+            return [strict_loads(r["detail"]) for r in events if r["kind"] == kind]
+
+        kind = "deliberate-crash" if watchdog else "drill"
+        slots = j.results(kind)
+        require(
+            checkpoint["event"] == dict(hash=verdict["chain"], seq=events[-1]["seq"])
+            and j.chain() == verdict["chain"]
+            and j.get("start") == checkpoint["start"]
+            and j.get("deadline") == checkpoint["deadline"] == j.get("start") + DAY
+            and verdict["deadline_unchanged"] is True
+            and details("recovered") == [dict(deadline=j.get("deadline"))] * (1 if watchdog else 3)
+            and details("launch") == [dict(group=kind, id=1)]
+            and details("interrupted_launch") == [dict(id=1)]
+            and len(slots) == j.one("SELECT COUNT(*) n FROM launches")["n"] == 1
+            and slots[0]["state"] == "failed"
+            and slots[0]["error"] == "interrupted after reservation"
+            and not j.one("SELECT id FROM inference"),
+            "interruption or deadline evidence differs",
+        )
+        if watchdog:
+            require(
+                j.get("fault_only") is True
+                and j.get("monitor_dead") == verdict["old_pid"]
+                and j.get("replacement_monitor") == verdict["replacement_pid"]
+                and verdict["old_pid"] != verdict["replacement_pid"]
+                and verdict["signal"] == "SIGKILL"
+                and verdict["reserved_result"] == "failed"
+                and verdict["launch_count"] == 1
+                and details("watchdog_exit") == [dict(pid=verdict["old_pid"], code=-signal.SIGKILL)]
+                and details("interrupt_monitor") == [dict(pid=verdict["old_pid"])],
+                "watchdog replacement evidence differs",
+            )
+        else:
+            require(
+                verdict["recovered_jobs"] == 1
+                and verdict["launch_state"] == "failed"
+                and verdict["repeated_restart"] is True
+                and verdict["worker_signal"] == verdict["supervisor_signal"] == "SIGKILL"
+                and verdict["lease_rejected"] == "expired or stale lease"
+                and verdict["relaunch_rejected"] == "cannot relaunch"
+                and details("claimed") == [dict(id=1, attempt=1), dict(id=1, attempt=2)]
+                and details("lease_expired") == [dict(id=1, state="ready")]
+                and details("job_done") == [dict(id=1, result=dict(drill=True))]
+                and j.rows("SELECT name,state,attempts FROM jobs")
+                == [dict(name="recoverable", state="done", attempts=2)],
+                "lease or worker recovery evidence differs",
+            )
+    return True
+
+
+def verify_drill(source, out, *, separate_monitor=None):
+    """Reconstruct all five corruptions and validate both journals without starting processes."""
+    source, out = Path(source), Path(out)
+    report = read(out / "verdict.json")
+    monitor = Path(separate_monitor) if separate_monitor else out
+    if separate_monitor:
+        require("monitor" not in report, "duplicate watchdog test")
+        report["monitor"] = read(monitor / "verdict.json")
+    require(report["passed"] is True, "failed drill")
+    verify_recovery(out / "fault-journal", report["crash"])
+    verify_recovery(monitor / "monitor-journal", report["monitor"], watchdog=True)
+    observed = {}
+
+    def reject(label, operation):
+        try:
+            operation()
+        except Invalid as exc:
+            observed[label] = str(exc)
+        else:
+            raise Invalid("negative control unexpectedly accepted " + label)
+
+    raw = episode_bytes(source / "episodes.csv.gz").splitlines(keepends=True)
+    episodes(source / "episodes.csv.gz")
+    for label, lines in (("missing episode", raw[:-1]), ("duplicate lane", raw[:2] + raw[1:2] + raw[3:])):
+        file = out / (label.replace(" ", "-") + ".csv.gz")
+        with gzip.open(file, "rb") as f:
+            require(f.read(1 << 20) == b"".join(lines), "changed corruption fixture")
+        reject(label, lambda: episodes(file))
+    case = read(source / "result.json")
+    stale = out / "stale"
+    command = read(stale / "command.json")
+    seed_check(command, case, case["training_seed"])
+    reject("different seed", lambda: seed_check(command, case, case["training_seed"] + 1))
+    reject("stale output", lambda: freshness(stale, (stale / "command.json").stat().st_mtime_ns + 1))
+    training = [strict_loads(line) for line in (source / "train.jsonl").read_bytes().splitlines()]
+    metrics(training)
+    training[-1]["pg_loss"] = float("nan")
+    reject("nonfinite metric", lambda: metrics(training))
+    require(observed == report["invalid"], "negative-control rejection changed")
+    return report
+
+
+def verify_pilot_drill(j):
+    report = verify_drill(j.get("release")[1]["command"][3], j.get("fault_dir"))
+    require(report == j.get("fault_drill"), "different pilot fault evidence")
+    return True
 
 
 def drill(source, out):

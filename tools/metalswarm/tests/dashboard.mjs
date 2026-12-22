@@ -101,6 +101,30 @@ if (view.diagnostics?.archive) {
             assert(nodes.get("knowledge").innerHTML.includes(key==="width"?"Batch width":"Joint effects"));
         }
     }
+    if (view.diagnostics.clocks) {
+        assert.equal(view.diagnostics.clocks.clocks,156);
+        assert(nodes.get("knowledge").innerHTML.includes("99 / 156 clear on first two samples"));
+        assert.equal(view.diagnostics.clocks.ordered_mismatches,0);
+        assert.equal(view.diagnostics.handoff_files,11);
+        assert(nodes.get("knowledge").innerHTML.includes("156 CPU clocks"));
+        assert.equal(nodes.get("effectPanel").hidden,false);
+        assert.equal(nodes.get("refillPanel").hidden,false);
+        assert(nodes.get("refillNote").textContent.includes("49,876,708"));
+        assert(nodes.get("refillPlot").innerHTML.includes("13.14% unused"));
+        const menu=nodes.get("effectChoice");
+        for(const [key,n,label] of [["mechanisms",4,"26.71 ms"],["width",3,"-0.43 ms"],["joint",4,"-44.56 ms"]]){
+            menu.value=key;
+            menu.listeners.change();
+            const plot=nodes.get("effects").innerHTML;
+            assert(!/NaN|Infinity|undefined/.test(plot));
+            assert.equal((plot.match(/class="axis"/g)||[]).length,n);
+            assert(plot.includes(label));
+            if(key==="width")assert.equal((plot.match(/class="effect inconclusive"/g)||[]).length,3);
+            const rows=nodes.get("effectTable").innerHTML;
+            assert.equal((rows.match(/<tr>/g)||[]).length,9);
+            if(key==="joint")assert(rows.includes("1,469.967") && rows.includes("597.717"));
+        }
+    }
     if (view.diagnostics.scorer?.pairs) {
         assert.equal(view.diagnostics.scorer.physics, "frozen object");
         const scorer = view.diagnostics.scorer;

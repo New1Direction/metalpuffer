@@ -14,7 +14,6 @@ from .common import (
     HERE,
     PIN,
     REPO,
-    Blocked,
     Invalid,
     atomic,
     digest,
@@ -242,7 +241,9 @@ def check_release(tree, folder, *, diagnostic=False, deadline=None, heartbeat=No
             records.append(evidence)
             atomic(folder / "outcomes.json", records)
             if not evidence["passed"] and not diagnostic:
-                raise Blocked(evidence["error"])
+                # A failed command consumed this qualification attempt. A pre-launch
+                # lock or deadline refusal still propagates as Blocked from run().
+                raise Invalid(evidence["error"])
     if all(r["passed"] for r in records):
         from .release_audit import live
         from .validate import audit_games, policy

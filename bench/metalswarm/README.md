@@ -84,9 +84,14 @@ For the evidence from this execution, use the following commands. This lab is de
 
 ```bash
 python3 -m tools.metalswarm verify-lab
+python3 -m tools.metalswarm audit-cpu-clocks "$HOME/MetalSwarm-lab/records"
 python3 -m tools.metalswarm status --root ~/MetalSwarm-lab/inspection
 python3 -m tools.metalswarm report --root ~/MetalSwarm-lab/inspection
 ```
+
+`verify-lab` checks the private index, the raw files, the CPU handoff, all tables and the frozen builds. `audit-cpu-clocks` is an independent calculation from the 156 stored scoring clocks, game files and lockstep records. Neither runs a trainer. The saved dashboard includes a selector for each CPU comparison and a disclosure with the timings for every included policy.
+
+The local patch `~/MetalSwarm-lab/MetalSwarm.patch` is relative to the pinned release. From a separate clean checkout at that exact SHA, `git apply --check ~/MetalSwarm-lab/MetalSwarm.patch` validates the patch. Use the existing committed engine worktree to launch the campaign. The private lab contains the underlying evidence and is excluded from the patch.
 
 The saved browser view at `~/MetalSwarm-lab/inspection/dashboard.html` is read-only. The live view also supports pause, resume and terminal stop. It uses the same SQLite journal as the CLI. Snapshot cards and historical charts retain their provenance. Never use the historical chart as evidence of new training.
 
@@ -135,6 +140,8 @@ python3 -m tools.metalswarm trace-assignments "$work/study" "$work/width" "$work
 After an idle timeout, a `cpu-attribution` run can continue from its original plan using `--resume-pending --timeout 7200`. It verifies the retained measurements and refuses any attempted or interrupted slot. To obtain original-queue stage profiles on a new archive comparison, omit `--scorers-only`. If all its pairs completed before an idle timeout, `finish-profiles` can run the remaining probes in a fresh directory.
 
 ### Give the Mac to another benchmark
+
+Run `python3 -m tools.metalswarm quiet-check` for a single readiness check. Add `--wait 120` to retry for up to two minutes. The command inspects the three local locks and requires two consecutive qualifying samples. CPU must be at most 20%, GPU at most 10% at both ends, thermal state nominal, available memory at least 1,200 MiB, free space at least 3 GiB and swapouts zero. A pressure warning also blocks the check. Unknown pressure is shown as null. Exit 0 means both samples passed. Exit 2 records blocking reasons. The locks are released on return. This cannot guarantee a quiet interval for a later launch or stop outside workloads.
 
 Use `pause` for a live campaign. Standalone diagnostics exit at a safe boundary when you request a pause. Use `OUT` for the study's output directory. The first command writes a request, which the worker acknowledges after the current export or clock and its associated checks. Confirm the worker exited before timing another process. Repeating this command shows the acknowledgement.
 

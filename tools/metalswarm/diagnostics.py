@@ -117,13 +117,13 @@ def inspect_lab(lab):
     if (records / "repaired-attribution/analysis.json").is_file():
         from .attribution import audit_block
 
-        data, _ = audit_block(
+        data, table = audit_block(
             read(replicated / "build/reference.json"),
             replicated / "published",
             records / "repaired-attribution",
         )
         require(data == read(records / "repaired-attribution/analysis.json"), "updated CPU ablation drift")
-        summary["attribution"] = {
+        summary["attribution"] = dict(rows=table) | {
             k: data[k] for k in ("timed", "seeds", "eligible", "statistics", "resources")
         }
     from .contrast import JOINT, WIDTH, study_name
@@ -151,6 +151,19 @@ def inspect_lab(lab):
         require(
             summary["assignment"] == read(records / "assignment/analysis.json"), "assignment record changed"
         )
+    tables = REPO / "bench/metalswarm"
+    if (tables / "cpu-clocks.json").exists() and len(summary.get("comparison", {})) == 2:
+        from .cpu_referee import reconstruct
+        from .readiness import replay_windows
+        from .receipts import check_handoff
+
+        oracle, launches = reconstruct(records, tables)
+        windows, _ = replay_windows(records, launches)
+        require(windows == read(tables / "availability.json"), "recorded machine conditions changed")
+        summary["windows"] = windows
+        require(oracle == read(tables / "cpu-clocks.json"), "archival clock reconstruction changed")
+        summary["clocks"] = {key: v for key, v in oracle.items() if key != "statistics"}
+        summary["handoff_files"] = check_handoff(lab)
     assessment = records / "role-assessment"
     if (assessment / "review.json").is_file():
         summary["role_checks"] = read(assessment / "review.json")
@@ -267,6 +280,8 @@ def inspect_lab(lab):
             "generated_scorers": summary.get("fusion"),
             "additional_cpu_studies": summary.get("comparison"),
             "queue_assignments": summary.get("assignment"),
+            "independent_clocks": summary.get("clocks"),
+            "cpu_availability": summary.get("windows"),
         }
         for name, item in keys.items():
             if item and j.get("diagnostic:" + name) != item:

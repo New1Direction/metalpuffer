@@ -38,6 +38,8 @@ def campaign_participation(j):
 
 
 def pass_pilot(j, eid, drill):
+    from .faults import verify_pilot_drill
+
     e = j.one("SELECT * FROM experiments WHERE id=?", eid)
     require(not readiness(j, True)["missing"], "not all pilot roles acted")
     verify_roles(j, pilot=True)
@@ -61,6 +63,7 @@ def pass_pilot(j, eid, drill):
         "unattested pilot dependencies",
     )
     require(j.get("model_probe", {}).get("passed"), "no local inference evidence")
+    verify_pilot_drill(j)
     require(
         drill["passed"]
         and drill["crash"]["deadline_unchanged"]

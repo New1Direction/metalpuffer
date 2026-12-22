@@ -41,6 +41,44 @@ def check_files(folder, entries):
     return len(entries)
 
 
+def check_handoff(lab):
+    """Require the paused, sealed first export to survive continuation byte for byte."""
+    folder = Path(lab) / "jobs/repaired_study"
+    study = Path(lab) / "records/repaired-study"
+    replay = study / "replays"
+    pause = read(folder / "pause.json")
+    resumed = read(folder / "continuation.json")
+    plan = sha(replay / "plan.json")
+    progress = read(replay / "progress.json")
+    require(
+        pause["first"] == 263227
+        and pause["attempted"] == 1
+        and pause["exit"] == 2
+        and pause["plan"] == plan
+        and pause["ticket"] == dict(plan=plan, acknowledged=False, state="requested")
+        and pause["ack"] == dict(plan=plan, acknowledged=True, state="requested")
+        and resumed["release"] == dict(plan=plan, acknowledged=True, state="cleared")
+        and resumed["pause"] == sha(folder / "pause.json")
+        and resumed["eligible"] is False
+        and resumed["unchanged"] is True
+        and resumed["untouched_first"] is True
+        and resumed["pass_count"] == len(progress["completed"]) == 30
+        and not progress["failed"]
+        and pause["completed"] == progress["completed"][:1]
+        and pause["completed"][0]["seed"] == pause["first"]
+        and resumed["table"] == sha(study / "tables/historical-metrics.json")
+        and resumed["conclusion"] == sha(replay / "conclusion.json"),
+        "CPU pause and continuation disagree",
+    )
+    require(
+        set(pause["prefix"])
+        == {str(f.relative_to(study)) for f in (replay / "263227").rglob("*") if f.is_file()}
+        and pause["prefix"]["replays/263227/verdict.json"] == pause["completed"][0]["receipt"],
+        "incomplete first export",
+    )
+    return check_files(study, pause["prefix"])
+
+
 def recheck_studies(lab):
     """Reconstruct all matched CPU, order, ablation and decoder verdicts from local evidence."""
     import csv
@@ -73,8 +111,10 @@ def recheck_studies(lab):
                 "table differs " + stem,
             )
 
+    from .faults import verify_drill
     from .release_audit import historical
 
+    drills = verify_drill(raw / "published/42", raw / "faults-01", separate_monitor=raw / "monitor-drill")
     gates = historical()
     require(
         gates == read(folder / "historical-gates.json") and not gates["eligible"], "historical parity drift"
@@ -246,6 +286,15 @@ def recheck_studies(lab):
         )
         match_table("assignment", assignment, rows)
         extra_contrasts["untimed_assignments"] = assignment["observations"]
+    from .cpu_referee import reconstruct
+
+    handoff = check_handoff(lab)
+    oracle, launches = reconstruct(raw, folder)
+    match_table("cpu-clocks", oracle, launches)
+    from .readiness import replay_windows
+
+    windows, window_rows = replay_windows(raw, launches)
+    match_table("availability", windows, window_rows)
     match_table("archive-workload", occupancy, load_rows)
     require(
         occupancy["all_policies"]["live_decisions"] == supplemental["unique_decisions"],
@@ -266,6 +315,14 @@ def recheck_studies(lab):
         "diagnostic worksheet drift",
     )
     return dict(
+        rejected_fault_cases=len(drills["invalid"]),
+        worker_recovery=drills["crash"]["chain"],
+        monitor_recovery=drills["monitor"]["chain"],
+        preserved_first_export_files=handoff,
+        independent_clocks=oracle["clocks"],
+        independent_statistics=oracle["comparisons"],
+        independent_games=oracle["games"],
+        availability_samples=windows["combined"]["samples"],
         worksheet_cases=len(worksheet["calls"]),
         worksheet_passed=worksheet["guards_passed"],
         worksheet_tokens=worksheet["checked_tokens"],
@@ -495,7 +552,13 @@ def verify_lab(lab, manifest=None):
     require(sha(lab / "manifest.json") == info["index"]["sha256"], "evidence index changed")
     index = read(lab / "manifest.json")
     require(
-        index["engine"] == info["diagnostic_engine"]
+        index["schema"] == 1
+        and info["campaign_started"] is False
+        and info["models"]["campaign_credit"] == 0
+        and info["specification"] == index["sha256"]["prerequisites/specification.md"]
+        and info["availability"] == read(lab / "prerequisites/access.json")
+        and info["host"] == read(lab / "prerequisites/host-before.json")["hardware"]
+        and index["engine"] == info["diagnostic_engine"]
         and info["reference"] == PIN
         and git(REPO, "rev-parse", PIN + "^{tree}") == info["tree"] == CONTRACT["tree"]
         and git(REPO, "rev-parse", index["engine"] + ":tools/metalswarm") == info["engine_tree"]
@@ -512,7 +575,12 @@ def verify_lab(lab, manifest=None):
     require(raw == info["index"]["total"], "wrong evidence count")
     tables = check_files(folder, info["tracked_tables"])
     ref = read(lab / "records/baseline-01/reference.json")
-    require(ref["digest"] == info["frozen_digest"] and ref["revision"] == PIN, "wrong frozen reference")
+    require(
+        ref["digest"] == info["frozen_digest"]
+        and ref["revision"] == PIN
+        and len(ref["files"]) == info["frozen_count"],
+        "wrong frozen reference",
+    )
     verify_manifest(ref, full=True)
     with Journal(lab / "records/model-rehearsal", readonly=True) as journal:
         require(journal.chain() == info["models"]["chain"], "model rehearsal log changed")

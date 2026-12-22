@@ -69,6 +69,14 @@ class RepairTests(unittest.TestCase):
             install_lessons(j)
             examples = previous_lessons(j, j.one("SELECT * FROM agents WHERE id='cpu-01'"))
             self.assertEqual(len(examples), 3)
+            self.assertIn("270 distinct archived", examples[0]["finding"])
+            self.assertFalse(examples[0]["eligible"])
+            sample = previous_lessons(j, {"family": "sample"})
+            self.assertIn("4 of 170", sample[0]["finding"])
+            self.assertNotIn("seed", str(j.get("diagnostic_notes")["notes"]))
+            self.assertFalse(j.rows("SELECT * FROM launches"))
+            self.assertFalse(j.rows("SELECT * FROM experiments"))
+            self.assertFalse(j.rows("SELECT * FROM inference"))
             self.assertTrue(
                 all(
                     r["outcome"] == "ineligible" and "prior_cpu_saving_ms" not in r

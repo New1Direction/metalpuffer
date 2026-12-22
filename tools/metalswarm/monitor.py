@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes as ct
+import math
 import os
 import platform
 import re
@@ -159,18 +160,26 @@ def sample(root, interval=0.25, pressure=True):
 
 
 def problems(sample, *, timing):
+    def measured(field):
+        n = sample.get(field)
+        return type(n) in (float, int) and math.isfinite(n) and n >= 0
+
     issues = []
     if sample.get("thermal") in ("serious", "critical") or timing and sample.get("thermal") != "nominal":
         issues.append("thermal state " + str(sample.get("thermal")))
-    if sample.get("disk_gb", 0) < 3:
+    if not measured("disk_gb") or sample["disk_gb"] < 3:
         issues.append("less than 3 GiB free")
-    if sample.get("pressure") in ("critical", "warning") or sample.get("available_mb", 0) < 1200:
+    if (
+        sample.get("pressure") in ("critical", "warning")
+        or not measured("available_mb")
+        or sample["available_mb"] < 1200
+    ):
         issues.append("memory pressure")
-    if sample.get("swapout_delta") or (timing and sample.get("swapout_delta") is None):
+    if sample.get("swapout_delta") or (timing and not measured("swapout_delta")):
         issues.append("swap activity or missing swap counters")
     if timing:
         for k, cap in (("cpu", 20), ("gpu_before", 10), ("gpu", 10)):
-            if sample.get(k) is None or sample[k] > cap:
+            if not measured(k) or sample[k] > cap:
                 issues.append(f"{k} occupancy {sample.get(k)}")
     return issues
 

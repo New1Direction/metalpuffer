@@ -285,11 +285,13 @@ def recheck_final(j):
     if not j.get("freeze"):
         return False
     from .common import digest
+    from .faults import verify_pilot_drill
     from .trials import verify_regression
     from .workspace import verify_engine
 
     verify_engine(j)
     verify_roles(j)
+    verify_pilot_drill(j)
     freeze = j.get("freeze")
     require(freeze["engine_sources"] == j.get("engine_sources"), "frozen engine drift")
     manifest = read(j.get("build:final"))

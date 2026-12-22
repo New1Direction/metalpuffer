@@ -495,6 +495,8 @@ def freeze(j, ref, probe):
             seal(location, j.get("freeze"))
         require(read(location) == j.get("freeze"), "frozen descriptor drift")
         return
+    if j.get("failed_control_release"):
+        raise Blocked("unchanged control failed qualification, holdout remains sealed")
     selected = j.get("chosen")
     if selected is None:
         exp = research.current_best(j) or fallback(j)
@@ -522,7 +524,13 @@ def freeze(j, ref, probe):
             "cannot change a frozen finalist",
         )
         if exp["kind"] == "control-only":
-            raise
+            # There is no different eligible experiment. Retain the failed release,
+            # leave the schedule sealed and never loop on a failed control gate.
+            with j.tx():
+                failure = dict(experiment=selected, error=str(exc), build=j.get("build:final"))
+                j.set("failed_control_release", failure)
+                j.event("referee", "control_release_failed", failure)
+            raise Blocked("unchanged control failed qualification, holdout remains sealed") from exc
         with j.tx():
             j.db.execute(
                 "UPDATE experiments SET state='disqualified',updated=? WHERE id=?", (time.time(), selected)

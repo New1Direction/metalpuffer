@@ -6,7 +6,7 @@ from pathlib import Path
 
 from tools.metalswarm.clockwork import coverage, phase, readiness, start_clock
 from tools.metalswarm.common import DAY, Blocked, Invalid, atomic, lock, read, seal
-from tools.metalswarm.faults import crash_drill
+from tools.metalswarm.faults import crash_drill, verify_recovery
 from tools.metalswarm.monitor import problems
 from tools.metalswarm.roles import PILOT, PROTECTED, ROLES
 from tools.metalswarm.store import Journal
@@ -129,6 +129,9 @@ class JournalTests(unittest.TestCase):
 
     def test_real_child_crashes(self):
         result = crash_drill(self.root)
+        verify_recovery(self.root / "fault-journal", result)
+        with self.assertRaises(Invalid):
+            verify_recovery(self.root / "fault-journal", result | dict(recovered_jobs=2))
         self.assertEqual(result["worker_signal"], "SIGKILL")
         self.assertEqual(result["launch_state"], "failed")
         self.assertTrue(result["deadline_unchanged"])

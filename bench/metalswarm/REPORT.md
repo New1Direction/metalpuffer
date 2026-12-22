@@ -1,6 +1,6 @@
 # MetalSwarm execution report
 
-**No fresh GPU baseline, campaign or verified speed win.** The frozen CPU evaluator exposed six incorrect archived game records from a previously promising optimization. We withdrew every timing from that scorer and replaced its physics code with the upstream evaluator’s compiled object. The release archive still supports a historical 893.631 ms median. A new launch-to-verified result requires the full GPU and policy checks below.
+**No fresh GPU baseline, campaign or verified speed win.** The frozen CPU evaluator exposed six incorrect archived game records from a previously promising optimization. We withdrew every timing from that scorer and replaced its physics code with the upstream evaluator’s compiled object. The replacement matched all 400 archived exports. It cut the median paired CPU evaluation time by 162.100 ms across 30 policies. The release archive still supports a historical 893.631 ms median. A new launch-to-verified result requires the full GPU and policy checks below.
 
 The work is local on `metalswarm/engine-20261221`. The original working copy and its branch are separate. The [launch and reproduction guide](README.md) contains the exact commands. Use the private lab at `~/MetalSwarm-lab` for the raw logs, read-only files, build artifacts and journal.
 
@@ -93,6 +93,64 @@ The [generated policy checks](fusion.csv) exercised three programs generated fro
 
 The operator requested exclusive use of the Mac after the replay had started. The initial runner had no pause command. After export 122 finished, the local diagnostic probe was temporarily moved out of the runner’s preflight path. The runner stopped on a missing-file error before opening another export. The probe was restored and its digest, both binaries, all 122 receipts, the schedule and the runner revision were checked before resuming at export 123. The original exit and continuation records remain in the lab. The new diagnostic control requests a pause at a comparable boundary without moving any file used for scoring.
 
+### Completed replay and recovery
+
+**400 of 400 exports matched** the immutable reference, including the six records that the old scorer got wrong. The [ledger](repair.csv) and [verification summary](repair.json) cover 330 [earlier local exports](additional-exports.csv) and 70 published exports. All 409,600 ordered games and 2,302,906,406 live decisions passed the replacement audit. Counting the 130 repeated pairs once leaves 270 distinct policies, 276,480 games and 1,522,724,077 decisions. The two initial witnesses in the repair plan came from the stopped prefix. The full audit found the third affected policy in the remaining records.
+
+A separate CPU build reproduced the release and probe hashes. All 30 published short policies matched again over 30,720 games with 39 truncations and 180,433,480 decisions. For a controlled interruption test we requested a pause during the first export, seed 263227. The worker acknowledged it at the boundary and exited. The resumed run kept the original plan and all 11 files of that export unchanged. See `jobs/repaired_study/pause.json` and `continuation.json` in the private lab.
+
+### Scoring latency on the same policies
+
+For each of the [30 paired comparisons](repaired-scorers.csv), both scorers received the same MPW, seed and lane order. A [sealed schedule](repaired-plan.json) put each scorer first 15 times. Each arm used a new process. The timer enclosed `evaluate.score`, including writing and hashing the game file. It excluded training, Python launch, compilation and the separate reference audit. Every pair was kept.
+
+| CPU evaluation | Median | Descriptive 95% interval | p90 | p95 | Worst |
+|---|---:|---:|---:|---:|---:|
+| Original queue | 509.221 ms | 486.915 to 529.157 | 569.180 | 587.822 | 642.598 |
+| Frozen physics with worker refill | **341.639 ms** | 332.630 to 353.113 | 375.363 | 389.278 | 435.373 |
+
+The [paired saving](repaired-scorers.json) was **162.100 ms** at the median, with a 95% interval of 149.817 to 183.241 ms. The median relative reduction was 33.30%. The replacement was faster on 30/30 policies. Its median paired advantage was 163.699 ms when it ran first and 160.500 ms when the queue ran first. Median cost was 56.07 ns per live decision. **Zero of 30** evaluations met the 230 ms planning budget. The additional independent audit took a median 14.430 seconds per policy, outside the scorer clock.
+
+[Machine observations](repaired-conditions.json) show why these numbers need a live replication. All 60 launches had two qualifying quiet samples. There were also 60 blocked preflight samples, and 14 post-run warnings including five missing CPU readings. The 252 recorded thermal samples were nominal. The waits, warnings and measurements remain in the lab. Background activity can still affect a measurement between checks.
+
+Across all four studies, [772 sensor samples](availability.json) surrounded [156 scoring calls](availability.csv). For 99 calls the first two samples cleared the gate. The other 57 needed more samples. Of 616 pre-launch readings, 270 blocked progress. CPU alone accounted for 174, GPU alone for 33 and both for 63. Six of the blocked readings included missing utilization data. The longest preflight spanned 467.22 seconds between the first and last sample. Post-run checks flagged 36 launches, including 15 with missing CPU readings. Thermal readings were nominal throughout, available memory stayed at or above 4,393 MiB and sampled swapout deltas were zero. These observations cover only this lab's measurement windows. They cannot tell which app was busy, whether another timing session was quiet, or what happened between samples.
+
+### Which changes helped
+
+Three counterbalanced experiments used disjoint groups of eight policies drawn from the same 30. Each compared four implementations using a fixed order within each policy. The [encoder](repaired-attribution-plan.json), [width](repaired-width-plan.json) and [fusion](repaired-joint-plan.json) plans record the forecasts and falsifying conditions. The intervals in this section and above resample **policies** 20,000 times with replacement. They are descriptive, without adjustment for multiple comparisons. A positive difference means less time. None of these exploratory comparisons promotes a candidate.
+
+| Change | Median saving in ms | 95% interval in ms | Faster | Interpretation |
+|---|---:|---:|---:|---|
+| [Sparse inputs and ordered projection](repaired-attribution.csv) vs dense inputs and runtime projection | +26.712 | +18.768 to +32.999 | 8/8 | Keep together for a live test |
+| Sparse inputs alone with ordered projection | +25.227 | +16.759 to +34.130 | 7/8 | Promising |
+| Sparse inputs alone with runtime projection | −12.976 | −18.248 to −5.645 | 1/8 | Slower |
+| [8 slots vs 4](repaired-width.csv) | −0.430 | −17.201 to +17.776 | 4/8 | Inconclusive |
+| 12 slots vs 4 | −22.650 | −35.587 to +9.934 | 2/8 | Inconclusive |
+| 16 slots vs 4 | −41.255 | −58.443 to +8.504 | 3/8 | Inconclusive |
+| [Two-lane fusion at 4 slots](repaired-joint.csv) | −34.208 | −67.150 to −9.998 | 0/8 | Slower |
+| Fusion averaged across 4 and 8 slots | −27.977 | −36.017 to +23.048 | 2/8 | Inconclusive |
+| 8 slots with fusion vs 4 without | −44.556 | −57.539 to −11.075 | 1/8 | Reject this combination |
+
+The [input and projection interaction](repaired-attribution.json) had a median of +40.869 ms. Adding the input savings to projection savings from different configurations would double count their joint effect. The [width study](repaired-width.json) did not establish any advantage over four slots. In the [joint experiment](repaired-joint.json) the slower combination took a median 367.571 ms, compared with 334.483 ms for the four-slot control. The other eight-slot arm took 1,469.967 ms on seed 263217. That observation and the 4, 6 and 12 post-run warnings in the three experiments remain included.
+
+**Reporting correction.** The first joint experiment exporter used `combined_ms` twice. Its derived table lost the raw time for that arm. All 32 integer clocks survived in the launch records. The corrected `analysis-v2.json` and `effects-v2.csv` in `records/repaired-joint` keep `combined_ms` for the time and `combined_saving_ms` for the difference. The earlier files remain intact. No arm was repeated or replaced. A [separate calculation](cpu-clocks.json) using [the integer clocks](cpu-clocks.csv) reproduced all 34 central estimates and interval endpoints across the four studies. It compared 159,744 ordered games from 156 launches against the archived outputs, reference crosschecks and binary probes, with zero differences. This is a second analysis of the same runs.
+
+The [untimed assignment traces](assignment.csv) cover 49,876,708 live decisions at each width. A second implementation reconstructed the worker queues from the assignments and original game lengths.
+
+| Slots per worker | Batched calls | Unused slots |
+|---:|---:|---:|
+| 4 | 12,740,681 | 2.13% |
+| 8 | 6,599,576 | 5.53% |
+| 12 | 4,596,460 | 9.57% |
+| 16 | 3,589,071 | 13.14% |
+
+The wider batches reduced the call count while increasing unused capacity. That tradeoff is consistent with diminishing returns. The traces alone cannot identify a cause of elapsed time.
+
+### Why playing strength remains an open question
+
+The [separate local archive](additional-exports.json) contained 170 distinct full-budget policies. Their mean was 845.54 and p10 was 806.61. Only 166 reached 700. The four misses were seed 266002 at 670.96, 8100101 at 622.10, 8100028 at 687.43 and 8100074 at 630.31. The shortest of these took 4,527,943 decisions, well below the group median of 5,974,953. Losing earlier can reduce the verification cost. Pairing the very same policy for CPU timing eliminates that source of apparent savings.
+
+The [budget breakdown](archive-workload.json) also shows 5/6 successes at 100 rollouts and 6/6 at 140. Budgets of 1, 8 and 40 had no successes in six trials each. These are different small historical samples. They cannot establish an equivalent shorter training schedule. The [per-policy counts](archive-workload.csv) at 172 rollouts imply 17.76% unused slots in the original queue, with a single live game on 16.33% of calls.
+
 ### Where to measure next
 
 The published 30 policies occupied 217,915,328 four-lane slots, of which 37,481,848 were inactive. The [original queue profiles](archived-profiles.json) estimated median costs of 114.34 ms for encoding, 113.42 ms for simulation, 76.96 ms for projection, 55.97 ms for recurrence and 32.14 ms for observation handling. These estimates apply the stage proportions of instrumented runs to three clean queue clocks. Loading the policy contributed about 0.54 ms. The initial profiling timeout and the later wait for an idle machine remain in the raw logs.
@@ -128,14 +186,16 @@ A final [evidence worksheet](worksheet.json) gave the model the real score disag
 
 ## Failure handling and remaining work
 
-The evidence drills rejected missing episodes, duplicated lanes, wrong seeds, stale output and a nonfinite metric. A killed worker lost its lease. A separate killed supervisor was replaced with a new PID while the interrupted launch remained one recorded failure and the deadline did not move. Additional tests detected a changed lockstep row, a false reference result and a missing frozen runtime header. The real campaign still requires interruption and recovery during a four-agent pilot.
+The evidence drills rejected missing episodes, duplicated lanes, wrong seeds, stale output and a nonfinite metric. A killed worker lost its lease. A separate killed supervisor was replaced with a new PID while the interrupted launch remained one recorded failure and the deadline did not move. Additional tests detected a changed lockstep row, a false reference result and a missing frozen runtime header. The verifier reconstructed the five negative cases, checked the crash and replacement event chains, and matched the deadlines with both checkpoints. The same checks now run before the pilot can pass and when the frozen result is audited. A failed release command disqualifies the proposed revision before the holdout opens. A busy machine leaves the selection pending. If even the control fails qualification, the holdout stays sealed. The real campaign still requires interruption and recovery during a four-agent pilot.
 
 The raw clock validation caught a four-decimal logging tie in the earlier second launch for seed 264010. The step count and throughput put the updates about 57.8 microseconds apart. The revised validator checks that the rounding intervals imply strictly increasing times. It reconciled 8,600 historical rollout entries and rejected three deliberately inconsistent rates. The parent nanosecond clock remains strict.
 
 ### What is still unknown
 
-The historical 893.631 ms median exceeds the first target by 393.631 ms. The historical trainer alone at 398.485 ms would leave less than 101.515 ms for all subsequent work in a single 500 ms launch. A measured median cannot be constructed by adding stage medians from different runs. No experiment here establishes the practical performance limit of the base M4.
+The replacement scorer is 111.639 ms above the 230 ms planning budget at its median. Reaching that budget would require about a further 33% reduction. The historical 893.631 ms median exceeds the first target by 393.631 ms. The historical trainer alone at 398.485 ms would leave less than 101.515 ms for all subsequent work in a single 500 ms launch. A measured median cannot be constructed by adding stage medians from different runs. No experiment here establishes the practical performance limit of the base M4.
+
+The engine can supply a short historical note after fresh controls finish. These notes cover the collision fix, projection interaction, width uncertainty, fusion losses, unused slots and missed scores. The journal records the source hashes. They contain no seeds, policy weights or timing forecasts, and they confer no agent or benchmark credit.
 
 A live run must first reproduce the release and a fresh multi-seed baseline. Then measure the same-policy CPU comparison, cross trainers and scorers, and profile dispatch, synchronization and recurrent math with separate builds. Reserve the final window using measured service time, including waits for the machine to be idle. If the GPU, memory or local inference checks fail, the campaign must stay unarmed.
 
-The [private lab manifest](manifest.json) identifies the recorded inputs and outputs. No original project file, benchmark rule, user workload or system protection was changed. Nothing was published.
+The [lab manifest](manifest.json) identifies the recorded inputs and outputs. The saved dashboard at `~/MetalSwarm-lab/inspection/dashboard.html` is a local snapshot with disabled campaign controls. The private index is `~/MetalSwarm-lab/manifest.json`. The [guide](README.md) explains the patch, saved dashboard and verification commands. No original project file, benchmark rule, user workload or system protection was changed. Nothing was published.

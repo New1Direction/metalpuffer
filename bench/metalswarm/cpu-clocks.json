@@ -1,0 +1,260 @@
+{
+  "clocks": 156,
+  "comparisons": 34,
+  "decisions": 942397436,
+  "eligible": false,
+  "games": 159744,
+  "kind": "Independent CPU clock and ordered game reanalysis",
+  "methods": "Original integer nanoseconds and 20,000 bootstrap resamples over archived policies.",
+  "ordered_mismatches": 0,
+  "policies": 30,
+  "statistics": {
+    "attribution": {
+      "both_ms": {
+        "high": 370.0925,
+        "low": 327.021063,
+        "median": 353.1401455,
+        "positive": 8,
+        "ties": 0
+      },
+      "combined_ms": {
+        "high": 32.999124,
+        "low": 18.76825,
+        "median": 26.711584,
+        "positive": 8,
+        "ties": 0
+      },
+      "dense_ms": {
+        "high": 369.794208,
+        "low": 335.290833,
+        "median": 354.004771,
+        "positive": 8,
+        "ties": 0
+      },
+      "generic_ms": {
+        "high": 382.683833,
+        "low": 344.74475,
+        "median": 367.84675,
+        "positive": 8,
+        "ties": 0
+      },
+      "interaction_ms": {
+        "high": 44.823833,
+        "low": 27.307333,
+        "median": 40.8693955,
+        "positive": 7,
+        "ties": 0
+      },
+      "mean_projection_effect_ms": {
+        "high": 25.2558955,
+        "low": 18.296167,
+        "median": 20.95641675,
+        "positive": 8,
+        "ties": 0
+      },
+      "mean_sparse_effect_ms": {
+        "high": 9.9307705,
+        "low": 3.1052085,
+        "median": 4.23814625,
+        "positive": 7,
+        "ties": 0
+      },
+      "packed_ms": {
+        "high": 342.307166,
+        "low": 308.698791,
+        "median": 321.501396,
+        "positive": 8,
+        "ties": 0
+      },
+      "projection_dense_ms": {
+        "high": 11.697251,
+        "low": -8.313999,
+        "median": 3.043375,
+        "positive": 5,
+        "ties": 0
+      },
+      "projection_sparse_ms": {
+        "high": 45.122125,
+        "low": 36.045959,
+        "median": 39.3671875,
+        "positive": 8,
+        "ties": 0
+      },
+      "sparse_ordered_ms": {
+        "high": 34.130375,
+        "low": 16.758875,
+        "median": 25.2273335,
+        "positive": 7,
+        "ties": 0
+      },
+      "sparse_runtime_ms": {
+        "high": -5.645417,
+        "low": -18.247916,
+        "median": -12.975833,
+        "positive": 1,
+        "ties": 0
+      }
+    },
+    "joint": {
+      "base_ms": {
+        "high": 392.805583,
+        "low": 324.44075,
+        "median": 334.482979,
+        "positive": 8,
+        "ties": 0
+      },
+      "combined_ms": {
+        "high": 410.623792,
+        "low": 347.557041,
+        "median": 367.5713125,
+        "positive": 8,
+        "ties": 0
+      },
+      "combined_saving_ms": {
+        "high": -11.075166,
+        "low": -57.538542,
+        "median": -44.5563955,
+        "positive": 1,
+        "ties": 0
+      },
+      "fused_ms": {
+        "high": 399.634083,
+        "low": 349.899375,
+        "median": 372.971396,
+        "positive": 8,
+        "ties": 0
+      },
+      "fusion_effect_ms": {
+        "high": 23.0477915,
+        "low": -36.0165415,
+        "median": -27.97684375,
+        "positive": 2,
+        "ties": 0
+      },
+      "fusion_eight_ms": {
+        "high": 49.03925,
+        "low": -40.203459,
+        "median": -24.090812,
+        "positive": 2,
+        "ties": 0
+      },
+      "fusion_four_ms": {
+        "high": -9.99825,
+        "low": -67.15,
+        "median": -34.208396,
+        "positive": 0,
+        "ties": 0
+      },
+      "interaction_ms": {
+        "high": 15.740041,
+        "low": -51.982917,
+        "median": -28.6803335,
+        "positive": 3,
+        "ties": 0
+      },
+      "wide_ms": {
+        "high": 397.426958,
+        "low": 321.781833,
+        "median": 362.141021,
+        "positive": 8,
+        "ties": 0
+      },
+      "width_effect_ms": {
+        "high": 6.7931045,
+        "low": -24.79125,
+        "median": -7.12520825,
+        "positive": 2,
+        "ties": 0
+      },
+      "width_fused_ms": {
+        "high": 47.361542,
+        "low": -12.476875,
+        "median": 3.711167,
+        "positive": 4,
+        "ties": 0
+      },
+      "width_ordered_ms": {
+        "high": 6.975084,
+        "low": -39.898375,
+        "median": -17.839458,
+        "positive": 2,
+        "ties": 0
+      }
+    },
+    "scorers": {
+      "packed_ms": {
+        "high": 353.1133125,
+        "low": 332.6298545,
+        "median": 341.6392915,
+        "positive": 30,
+        "ties": 0
+      },
+      "paired_saving_ms": {
+        "high": 183.2408125,
+        "low": 149.8173125,
+        "median": 162.0996665,
+        "positive": 30,
+        "ties": 0
+      },
+      "queue_ms": {
+        "high": 529.1574375,
+        "low": 486.9149375,
+        "median": 509.220854,
+        "positive": 30,
+        "ties": 0
+      }
+    },
+    "width": {
+      "width12_ms": {
+        "high": 405.037916,
+        "low": 350.857625,
+        "median": 370.968063,
+        "positive": 8,
+        "ties": 0
+      },
+      "width12_saving_ms": {
+        "high": 9.933584,
+        "low": -35.587125,
+        "median": -22.650459,
+        "positive": 2,
+        "ties": 0
+      },
+      "width16_ms": {
+        "high": 429.1815,
+        "low": 356.898292,
+        "median": 393.7495415,
+        "positive": 8,
+        "ties": 0
+      },
+      "width16_saving_ms": {
+        "high": 8.503834,
+        "low": -58.442666,
+        "median": -41.2553325,
+        "positive": 3,
+        "ties": 0
+      },
+      "width4_ms": {
+        "high": 380.127458,
+        "low": 341.948041,
+        "median": 362.7130005,
+        "positive": 8,
+        "ties": 0
+      },
+      "width8_ms": {
+        "high": 393.87625,
+        "low": 343.4645,
+        "median": 359.7555005,
+        "positive": 8,
+        "ties": 0
+      },
+      "width8_saving_ms": {
+        "high": 17.775709,
+        "low": -17.201249,
+        "median": -0.429521,
+        "positive": 4,
+        "ties": 0
+      }
+    }
+  },
+  "training_launches": 0
+}

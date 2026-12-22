@@ -62,6 +62,12 @@ def parser():
         "--validate-only", action="store_true", help="validate command and code pins without launching"
     )
     command("doctor", "check local prerequisites")
+    quiet = command(
+        "quiet-check", "test current machine availability without starting work or reserving a slot"
+    )
+    quiet.add_argument(
+        "--wait", type=int, default=0, help="maximum retry window in seconds, from 0 to 3600"
+    )
     command("pause", "pause at a safe boundary")
     command("resume", "resume without resetting the deadline")
     command("stop", "close the campaign permanently after the current trial")
@@ -196,6 +202,10 @@ def parser():
     )
     for flag in ("--model", "--met4l", "--tokenizer", "--tokenizer-python"):
         mc.add_argument(flag, type=Path)
+    clocks = command(
+        "audit-cpu-clocks", "independently recompute all corrected CPU timings from raw records"
+    )
+    clocks.add_argument("records", type=Path)
     vm = command("verify-lab", "verify the local archive evidence and frozen CPU reference")
     vm.add_argument("lab", type=Path, nargs="?", default=Path.home() / "MetalSwarm-lab")
     t = command("drill", "isolate and test invalid data and process interruption")
@@ -473,6 +483,14 @@ def dispatch(a):
             if len(result["calls"]) == 4 and all(c["state"] == "diagnostic" for c in result["calls"])
             else 2
         )
+    if command == "audit-cpu-clocks":
+        from .cpu_referee import reconstruct
+
+        tables = HERE.parents[1] / "bench/metalswarm"
+        verdict, _ = reconstruct(a.records, tables)
+        require(verdict == read(tables / "cpu-clocks.json"), "CPU clock referee mismatch")
+        print(json.dumps(verdict, indent=2))
+        return 0
     if command == "verify-lab":
         from .receipts import verify_lab
 
@@ -508,6 +526,12 @@ def dispatch(a):
     if command == "drill":
         print(json.dumps(drill(a.source, a.out), indent=2))
         return 0
+    if command == "quiet-check":
+        from .readiness import check_window
+
+        result = check_window(root, wait=a.wait)
+        print(json.dumps(result, indent=2))
+        return 0 if result["quiet"] else 2
     if command == "doctor":
         machine = hardware()
         existing = next(folder for folder in (root, *root.parents) if folder.is_dir())

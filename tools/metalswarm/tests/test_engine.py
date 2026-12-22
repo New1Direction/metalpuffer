@@ -10,7 +10,7 @@ from tools.metalswarm.bench import factorial, original_command
 from tools.metalswarm.clockwork import campaign_participation, readiness
 from tools.metalswarm.common import PIN, REPO, Invalid, canonical, seal
 from tools.metalswarm.engine import leased, next_action
-from tools.metalswarm.faults import monitor_drill
+from tools.metalswarm.faults import monitor_drill, verify_recovery
 from tools.metalswarm.recipes import BASE, PACKED
 from tools.metalswarm.research import (
     check_contribution,
@@ -35,6 +35,13 @@ class EngineTests(unittest.TestCase):
 
     def test_actual_killed_monitor(self):
         result = monitor_drill(self.root)
+        verify_recovery(self.root / "monitor-journal", result, watchdog=True)
+        with self.assertRaises(Invalid):
+            verify_recovery(
+                self.root / "monitor-journal",
+                result | dict(replacement_pid=result["old_pid"]),
+                watchdog=True,
+            )
         self.assertNotEqual(result["old_pid"], result["replacement_pid"])
         self.assertTrue(result["deadline_unchanged"])
         self.assertEqual(result["launch_count"], 1)
