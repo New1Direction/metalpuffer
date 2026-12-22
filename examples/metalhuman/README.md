@@ -17,6 +17,7 @@ python3.13 -m venv .venv
 make check-physics PYTHON=.venv/bin/python
 ```
 
+The [failure log](results/FAILURES.md) records earlier attempts.
 The [protocol](STAGE1.md) fixes the error limits and initial conditions.
 The command builds the CPU reference client and compiles the Metal kernel
 at runtime. It exits unsuccessfully on a failed comparison or unavailable
@@ -47,9 +48,12 @@ header loader as the trainer.
 * Each step computes the configuration-dependent mass matrix, gravity and
   angular velocity terms. Eliminating the leaf joints first preserves
   the tree sparsity. Reduced coordinates keep the joint anchors coincident.
-  Contact uses both end spheres with a surface lever arm and an accumulated
-  2D friction impulse bounded by the normal impulse times the coefficient
-  of friction. Stops and contacts act through the same inverse mass.
+  The [elliptic cone model](https://mujoco.readthedocs.io/en/stable/computation/index.html)
+  couples normal and sliding impulses. Tangential impulse magnitude is
+  bounded by the normal impulse times the friction coefficient. A projected
+  iteration computes contact impulses using the same inverse mass as the
+  joint stops. Constant impedance is configurable. The regularization uses
+  the capsule mass as an approximation to articulated contact mass.
 * The solver covers capsule-to-plane contact. There is no inter-body
   collision detection. The arrays are bounded for Metal thread storage.
   Invalid models, degenerate inertia, capacity overflow and excessively
@@ -73,3 +77,21 @@ header loader as the trainer.
   61 × 61. The preview lacks trained pose correctives. These are geometric
   parameters. Mass, strength and contact dynamics require separate modeling.
   No GNM weights are bundled or required here.
+
+## Stage 1 results
+
+The [full run](results/stage1.txt) passed on 2026-12-22 at 09:23 UTC on
+an Apple M4 with 10 GPU cores, 16 GB and macOS 26.5.1. Both the focused slide
+recheck and the final check ran with no other GPU compute job detected.
+The [machine-readable report](results/stage1.json) contains all metrics for
+MuJoCo 4.2.0. Selected maximum absolute errors follow.
+
+| Metric | CPU | Metal | Limit |
+|---|---:|---:|---:|
+| Height through impact, m | 1.93e-6 | 2.53e-6 | 0.015 |
+| Swing angle, rad | 2.44e-7 | 4.41e-7 | 0.01 |
+| Slide speed at 0.2 s, m/s | 8.12e-6 | 7.79e-6 | 0.08 |
+| Final motor angles, rad | 1.84e-5 | 1.84e-5 | 0.015 |
+
+These figures cover the declared fixtures. A full articulated walker can
+accumulate much larger contact differences over many steps.

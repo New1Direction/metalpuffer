@@ -1,5 +1,6 @@
 """Acceptance tests for the two compiled variants. See STAGE1.md for limits."""
 
+import argparse
 import io
 import json
 from pathlib import Path
@@ -79,14 +80,21 @@ def reference(case):
     return trace
 
 
-def run(backend):
-    output = subprocess.check_output(["./build/physics", backend], text=True)
+def run(backend, case=None):
+    args = ["./build/physics", backend]
+    expected = sum(CASES.values())
+    if case:
+        args.append(str(list(CASES).index(case)))
+        expected = CASES[case]
+    output = subprocess.check_output(args, text=True)
     Path(f"build/{backend}.csv").write_text(output)
     data = np.loadtxt(io.StringIO(output), delimiter=",")
-    if data.shape != (sum(CASES.values()), 15) or not np.isfinite(data).all():
+    if data.shape != (expected, 15) or not np.isfinite(data).all():
         raise ValueError(f"incomplete or non-finite {backend} output")
     traces = {}
     for i, (name, n) in enumerate(CASES.items()):
+        if case and name != case:
+            continue
         trial = data[data[:, 0] == i]
         np.testing.assert_array_equal(trial[:, 1], np.arange(1, n + 1))
         traces[name] = trial[:, 2:]
@@ -137,14 +145,20 @@ def compare(name, trial, ref):
 
 
 def main():
-    ref = {name: reference(name) for name in CASES}
+    cli = argparse.ArgumentParser()
+    cli.add_argument("--case", choices=CASES, help="debug a single case, never grants a stage pass")
+    case = cli.parse_args().case
+    cases = [case] if case else CASES
+    ref = {name: reference(name) for name in cases}
     report = dict(mujoco=mj.mj_versionString(), numpy=np.__version__, dt=DT, steps=CASES)
-    report["tree"] = check_tree()
-    passed = report["tree"]["passed"]
+    passed = True
+    if not case:
+        report["tree"] = check_tree()
+        passed = report["tree"]["passed"]
     for backend in ("cpu", "metal"):
-        test = run(backend)
+        test = run(backend, case)
         report[backend] = {}
-        for name in CASES:
+        for name in cases:
             checks = compare(name, test[name], ref[name])
             ok = all(check["passed"] for check in checks.values())
             passed &= ok
@@ -152,8 +166,8 @@ def main():
             print(backend, name, "PASS" if ok else "FAIL",
                   " ".join(f"{k}={c['value']:.8g}" for k, c in checks.items()))
     report["passed"] = passed
-    Path("build/physics.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-    print("STAGE 1", "PASS" if passed else "FAIL")
+    Path(f"build/{case or 'physics'}.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    print(case or "STAGE 1", "PASS" if passed else "FAIL")
     raise SystemExit(0 if passed else 1)
 
 

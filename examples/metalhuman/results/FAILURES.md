@@ -19,3 +19,18 @@ reported one endpoint at a gap of −6.25e-17 m. Its first impulse was
 1.134714 Ns and the second brought vertical speed to 0.70526 m/s. It was
 airborne for steps 3 through 58. The disagreement is time-dependent and
 cannot be assessed by comparing only final stopping distance.
+
+The repair uses a regularized, coupled normal/tangential contact solve
+for **all** capsules. The trial state, friction, integration step, MuJoCo
+settings and numerical limits are unchanged. The solver now operates at
+the midpoint of the two surfaces. Exactly grazing collinear contacts
+use the lexicographically greater endpoint first when equally deep, then
+both endpoints once both penetrate. This deterministic convention matters
+at a discontinuity. Reversing the axis of an unoriented capsule leaves it
+unchanged. MuJoCo's choice at exact tangency can depend on roundoff.
+
+**Resolved in the solver.** The [focused recheck](stage1-slide-recheck.txt)
+and then [full run](stage1.txt) passed after the change. Reversing the two
+capsule endpoints in a separate CPU slide diagnostic left all 300 position,
+velocity and normal impulse samples unchanged. AddressSanitizer and
+UndefinedBehaviorSanitizer reported no errors there.

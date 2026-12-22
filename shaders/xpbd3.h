@@ -69,7 +69,7 @@ struct X3Model {
     X3Link link[X3_BODIES];
     X3Hinge joint[X3_DOF];
     X3Capsule cap[X3_CAPS];
-    float mu;
+    float mu, timeConstant, dampingRatio, impedance;
     int begin, n, nb, nc;
     bool invalid;
 };
@@ -88,6 +88,9 @@ XP_INLINE void x3init(XP_PTR X3Model& m, bool floating, float friction) {
     m.nb = 1;
     m.nc = 0;
     m.mu = friction;
+    m.timeConstant = 0.004f;
+    m.dampingRatio = 2.f;
+    m.impedance = 0.99f;
     m.invalid = !(friction >= 0.f);
     m.link[0] = X3Link{x3v(0,0,0), -1, 6, 6, floating ? 5 : -1};
     for (int i = 0; i < 6; ++i) m.joint[i].parent = i - 1;
@@ -232,19 +235,25 @@ XP_INLINE void x3solve(XP_PTR const X3Model& m, XP_PTR const X3Factor& f, XP_PTR
             x[i] -= f.a[i][j]*x[j];
 }
 
-// At the predicted end of the step the linearized normal gap is
-// gap + dt * Jn * v. Solve the zero-compliance constraint in velocity
-// units (delta position = dt * M^-1 J^T impulse). Use the surface point,
-// not the sphere centre, for tangential slip and its moment arm.
+// Solve a regularized contact QP in impulse units. With pre-step v0,
+// unconstrained v* and K = J M^-1 J^T, the local objective is
+//  1/2 p^T (K + R) p + p^T (J(v* - v0) - dt*aref)
+// subject to ||p.xy|| <= mu * p.z, p.z >= 0. Unlike independent normal
+// and slip projections, this includes the normal response to fast slip.
+// See the MuJoCo computation chapter, "Constraint model".
 struct X3Contact {
-    X3Vec jac[X3_DOF], response[X3_DOF], impulse;
-    float gapRate, invNormal, invTangent;
+    X3Vec jac[X3_DOF], response[X3_DOF], impulse, bias;
+    float regularizer, step;
     int tip, cap;
 };
 XP_INLINE bool x3contacts(XP_PTR const X3Model& m, XP_PTR const X3Motion& k,
                           XP_PTR const X3Factor& f, XP_PTR const X3State& s,
                           float dt, XP_PTR X3Contact* out, XP_PTR int& count) {
     count = 0;
+    // Constant impedance. Time constant >= two substeps for explicit Euler.
+    float tc = m.timeConstant < 2.f*dt ? 2.f*dt : m.timeConstant;
+    float damping = 2.f/(tc*m.impedance);
+    float spring = 1.f/(tc*tc*m.dampingRatio*m.dampingRatio*m.impedance);
     for (int b = 0; b < m.nc; ++b) {
         XP_PTR const X3Capsule& c = m.cap[b];
         XP_PTR const X3Frame& u = k.frame[c.body];
@@ -252,59 +261,60 @@ XP_INLINE bool x3contacts(XP_PTR const X3Model& m, XP_PTR const X3Motion& k,
         if (tip < 0) continue;
         X3Vec p = u.p + x3mul(u.rot, c.center) - x3v(0,0,c.radius);
         X3Vec r = c.halfLength*x3mul(u.rot, c.axis);
-        for (int side = -1; side <= 1; side += 2) {
-            if (side == 1 && c.halfLength == 0.f) break;
+        // Always visit the deepest end first. At exact tangency choose one
+        // canonical support point (independent of capsule axis sign). Only
+        // add a second point if it actually penetrates the plane.
+        if (r.z > 0.f || (r.z == 0.f && (r.x < 0.f || (r.x == 0.f && r.y < 0.f)))) r = -r;
+        if (p.z+r.z > 0.f) continue;
+        for (int side = 1; side >= -1; side -= 2) {
             X3Vec point = p + (float)side*r;
             float gap = point.z;
-            if (gap > 0.f) {
-                float speed = 0.f;
-                for (int j = tip; j >= 0; j = m.joint[j].parent)
-                    speed += x3jac(k,j,point).z*s.v[j];
-                if (gap + dt*speed > 0.0001f) continue;
-            }
+            if (side < 0 && (c.halfLength == 0.f || gap >= 0.f)) break;
             if (count == X3_CONTACTS) return false;
+            point.z *= 0.5f; // midway between the two surfaces
             XP_PTR X3Contact& a = out[count++];
             a.tip = tip;
             a.cap = b;
             a.impulse = x3v(0,0,0);
-            // As in xp_solve_ground, don't convert old overlap to a large
-            // launch velocity. Recover at most 0.2 m/s of existing error.
-            a.gapRate = gap >= 0.f ? gap/dt : x3clip(0.2f*gap/dt,-0.2f,0.f);
+            a.regularizer = (1.f-m.impedance)/(m.impedance*c.mass);
+            X3Vec before = x3v(0,0,0);
             for (int j = m.begin; j < m.n; ++j) a.response[j] = x3v(0,0,0);
-            for (int j = tip; j >= 0; j = m.joint[j].parent)
-                a.response[j] = a.jac[j] = x3jac(k,j,point);
-            x3solve(m, f, a.response);
-            X3Vec diag = x3v(0,0,0);
-            float xy = 0.f;
             for (int j = tip; j >= 0; j = m.joint[j].parent) {
-                diag += a.jac[j]*a.response[j];
-                xy += a.jac[j].x*a.response[j].y;
+                a.response[j] = a.jac[j] = x3jac(k,j,point);
+                before += a.jac[j]*s.v[j];
             }
-            // A shared step size in tangent space preserves the direction
-            // of sliding friction. Use 1/largest eigenvalue of the XY block.
-            float d = diag.x-diag.y;
-            float t = diag.x+diag.y+XP_SQRT(d*d+4.f*xy*xy);
-            a.invNormal = diag.z > 1e-10f ? 1.f/diag.z : 0.f;
-            a.invTangent = t > 1e-10f ? 2.f/t : 0.f;
+            a.bias = (dt*damping-1.f)*before + x3v(0,0,dt*spring*gap);
+            x3solve(m, f, a.response);
+            X3Vec diag = x3v(0,0,0), off = x3v(0,0,0);
+            for (int j = tip; j >= 0; j = m.joint[j].parent) {
+                X3Vec v = a.jac[j], w = a.response[j];
+                diag += v*w;
+                off += x3v(v.x*w.y,v.x*w.z,v.y*w.z);
+            }
+            // Symmetric K. Bound its spectral norm by the max row sum.
+            float sx = diag.x + XP_FABS(off.x) + XP_FABS(off.y);
+            float sy = diag.y + XP_FABS(off.x) + XP_FABS(off.z);
+            float sz = diag.z + XP_FABS(off.y) + XP_FABS(off.z);
+            float largest = sx > sy ? sx : sy;
+            a.step = 1.f/(a.regularizer + (largest > sz ? largest : sz));
         }
     }
     return true;
 }
 
+XP_INLINE X3Vec x3cone(X3Vec p, float mu) {
+    float t = XP_SQRT(p.x*p.x+p.y*p.y);
+    if (t <= mu*p.z) return p;
+    if (p.z + mu*t <= 0.f) return x3v(0,0,0);
+    float normal = (p.z+mu*t)/(1.f+mu*mu);
+    float scale = mu*normal/t;
+    return x3v(scale*p.x,scale*p.y,normal);
+}
+
 XP_INLINE void x3project(XP_PTR const X3Model& m, XP_PTR X3Contact& a, XP_PTR float* v) {
-    X3Vec slip = x3v(0,0,a.gapRate);
-    for (int j = a.tip; j >= 0; j = m.joint[j].parent) slip += a.jac[j]*v[j];
-    X3Vec next = a.impulse;
-    next.z -= a.invNormal*slip.z;
-    if (next.z < 0.f) next.z = 0.f;
-    next.x -= a.invTangent*slip.x;
-    next.y -= a.invTangent*slip.y;
-    float bound = m.mu*next.z, t2 = next.x*next.x + next.y*next.y;
-    if (t2 > bound*bound) {
-        float scale = bound/XP_SQRT(t2);
-        next.x *= scale;
-        next.y *= scale;
-    }
+    X3Vec gradient = a.bias + a.regularizer*a.impulse;
+    for (int j = a.tip; j >= 0; j = m.joint[j].parent) gradient += a.jac[j]*v[j];
+    X3Vec next = x3cone(a.impulse-a.step*gradient,m.mu);
     X3Vec change = next-a.impulse;
     a.impulse = next;
     for (int j = m.begin; j < m.n; ++j) v[j] += x3dot(change,a.response[j]);
@@ -329,7 +339,8 @@ XP_INLINE void x3limits(XP_PTR const X3Model& m, XP_PTR const X3Factor& f,
 struct X3Report { float normal[X3_CAPS]; };
 XP_INLINE bool x3step(XP_PTR const X3Model& m, XP_PTR X3State& s, XP_PTR const X3Drive& drive,
                       float dt, XP_PTR X3Report& report) {
-    if (m.invalid || !(dt > 0.f)) return false;
+    if (m.invalid || !(dt > 0.f) || !(m.impedance > 0.f && m.impedance < 1.f) ||
+        !(m.timeConstant > 0.f && m.dampingRatio > 0.f)) return false;
     // xp_sincos reduces the angle by repeated subtraction. Reject corrupt
     // states before range reduction can stall a GPU lane.
     for (int i = 6; i < m.n; ++i)
@@ -341,12 +352,12 @@ XP_INLINE bool x3step(XP_PTR const X3Model& m, XP_PTR X3State& s, XP_PTR const X
     for (int i = m.begin; i < m.n; ++i) acc[i] = i < 6 ? 0.f : drive.torque[i];
     if (!x3factor(m,k,f,acc)) return false;
     x3solve(m,f,acc);
-    for (int i = m.begin; i < m.n; ++i) s.v[i] += dt*acc[i];
 
     X3Contact contacts[X3_CONTACTS];
     int count;
     if (!x3contacts(m,k,f,s,dt,contacts,count)) return false;
-    for (int pass = 0; pass < (count ? 10 : 2); ++pass) {
+    for (int i = m.begin; i < m.n; ++i) s.v[i] += dt*acc[i];
+    for (int pass = 0; pass < (count ? 20 : 2); ++pass) {
         for (int i = 0; i < count; ++i) x3project(m,contacts[i],s.v);
         x3limits(m,f,s,dt);
     }

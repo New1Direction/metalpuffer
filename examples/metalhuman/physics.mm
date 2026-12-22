@@ -6,20 +6,25 @@
 
 int main(int argc, char** argv) {
     @autoreleasepool {
-        if (argc != 2) return 2;
+        if (argc < 2 || argc > 3) return 2;
+        int first = argc == 3 ? std::atoi(argv[2]) : 0;
+        if (first < 0 || first >= MH_CASES) return 2;
+        int end = argc == 3 ? first+1 : MH_CASES;
         std::vector<Sample> rows(MH_CASES * MH_SAMPLES);
         if (!std::strcmp(argv[1],"cpu")) {
-            for (int id = 0; id < MH_CASES; ++id)
+            for (int id = first; id < end; ++id)
                 simulate(id, rows.data() + MH_SAMPLES*id);
         } else if (!std::strcmp(argv[1],"metal") || !std::strcmp(argv[1],"compile")) {
             MetalRunner runner(@"physics_cases", {"physics_sizes.h","physics_cases.h"});
             if (!std::strcmp(argv[1],"compile")) return 0;
             size_t bytes = rows.size()*sizeof(Sample);
             auto output = runner.buffer(bytes);
-            runner.run(MH_CASES,{output});
+            auto start = runner.buffer(sizeof(first));
+            std::memcpy(start.contents, &first, sizeof(first));
+            runner.run(end-first,{output,start});
             std::memcpy(rows.data(), output.contents, bytes);
         } else return 2;
-        for (int id = 0; id < MH_CASES; ++id) {
+        for (int id = first; id < end; ++id) {
             for (int i = 0; i < steps(id); ++i) {
                 const auto& a = rows[id*MH_SAMPLES+i];
                 if (!a.ok) {

@@ -66,7 +66,9 @@ XP_INLINE void simulate(int id, OUT_PTR Sample* out) {
 }
 
 #ifdef __METAL_VERSION__
-kernel void physics_cases(device Sample* out [[buffer(0)]], uint tid [[thread_position_in_grid]]) {
-    if (tid < MH_CASES) simulate((int)tid, out + tid*MH_SAMPLES);
+kernel void physics_cases(device Sample* out [[buffer(0)]],
+                          constant int& first [[buffer(1)]], uint tid [[thread_position_in_grid]]) {
+    int id = first + int(tid);
+    if (id < MH_CASES) simulate(id, out + id*MH_SAMPLES);
 }
 #endif
