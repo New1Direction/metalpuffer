@@ -109,16 +109,80 @@ def recheck_studies(lab):
     )
     match_table("archived-attribution", ablations, rows)
     from .assessment import interview_review
-    from .legacy_replay import verify_legacy
+    from .fusion_check import verify as verify_fusion
+    from .quarantine import RETIRED, admissible
+    from .repair import verify_repair
+    from .rounding import explain
 
-    supplemental, more = verify_legacy(rebuilt, raw / "additional-exports")
     require(
-        supplemental == read(raw / "additional-exports/analysis.json"), "additional export evidence differs"
+        explain(raw) == read(folder / "wall-rounding.json"), "collision arithmetic or object trace changed"
     )
-    match_table("additional-exports", supplemental, more)
-    from .queue_load import characterize
 
-    occupancy, load_rows = characterize(raw / "additional-exports", more)
+    repair, all_rows, supplemental, occupancy, load_rows, rejection = verify_repair(raw, raw / "repair")
+    require(
+        rejection == read(folder / "disqualification.json")
+        and rejection["binaries"] == RETIRED
+        and sha(rebuilt / "packed/release") == RETIRED["release"],
+        "missing scorer disqualification",
+    )
+    match_table("repair", repair, all_rows)
+    if (raw / "fusion/analysis.json").exists():
+        fusion, compiled = verify_fusion(raw, raw / "fusion")
+        require(fusion == read(raw / "fusion/analysis.json"), "kernel checks changed")
+        match_table("fusion", fusion, compiled)
+    match_table("additional-exports", supplemental, all_rows[:330])
+    fixed = raw / "repaired-study"
+    measured = raw / "repaired-timing"
+    n_fixed = n_ablation = 0
+    final_ref = None
+    if (fixed / "build/reference.json").is_file():
+        final_ref = read(fixed / "build/reference.json")
+        verify_manifest(final_ref, full=True)
+        admissible(fixed / "packed/release", fixed / "packed/check")
+        require(
+            sha(fixed / "packed/release") == repair["release"]
+            and sha(fixed / "packed/check") == repair["probe"],
+            "independent build did not reproduce replacement binaries",
+        )
+        from .archive_metrics import collect
+
+        summary, old_table, new_table = collect(fixed / "published", fixed / "replays")
+        require(
+            len(old_table) == len(new_table) == 30
+            and all(
+                r["scorer_sha256"] == repair["release"] and r["probe_sha256"] == repair["probe"]
+                for r in new_table
+            )
+            and summary == read(fixed / "tables/historical-metrics.json"),
+            "incomplete independent build",
+        )
+    if (measured / "verified.json").is_file():
+        require(final_ref is not None, "repaired timing lacks a reference build")
+        fixed_report, paired_rows = verify_scores(
+            final_ref, fixed / "packed", fixed / "published", measured
+        )
+        require(
+            fixed_report == read(measured / "verified.json")
+            and read(measured / "plan.json") == read(folder / "repaired-plan.json")
+            and operating_conditions(measured, paired_rows) == read(folder / "repaired-conditions.json"),
+            "updated matched comparison differs",
+        )
+        match_table("repaired-scorers", fixed_report, paired_rows)
+        n_fixed = fixed_report["completed_pairs"]
+    updated = raw / "repaired-attribution"
+    if (updated / "analysis.json").is_file():
+        require(final_ref is not None, "repaired ablation lacks a reference build")
+        fixed_block, block_rows = audit_block(final_ref, fixed / "published", updated)
+        require(
+            fixed_block == read(updated / "analysis.json")
+            and read(updated / "plan.json") == read(folder / "repaired-attribution-plan.json"),
+            "updated ablation differs",
+        )
+        for arm in ("packed", "dense", "generic", "both"):
+            arm_dir = updated / "builds" / arm / "scorer"
+            admissible(arm_dir / "release", arm_dir / "check")
+        match_table("repaired-attribution", fixed_block, block_rows)
+        n_ablation = fixed_block["timed"]
     match_table("archive-workload", occupancy, load_rows)
     require(
         occupancy["all_policies"]["live_decisions"] == supplemental["unique_decisions"],
@@ -132,6 +196,11 @@ def recheck_studies(lab):
     )
     return dict(
         historical_paths=len(gates["paths"]),
+        withdrawn_physics=True,
+        withdrawn_rows=rejection["disagreeing_launches"],
+        corrected_archived_policies=repair["distinct_policies"],
+        corrected_pairs=n_fixed,
+        corrected_ablations=n_ablation,
         full_release_exports=whole["fully_verified_exports"],
         full_release_decisions=whole["live_decisions"],
         replicated=replication["unchanged"],
@@ -245,8 +314,15 @@ def assemble(lab, output):
         "interview_tokens": "role-interview/observations/token-replay.json",
         "extra_policy_archive": "records/additional-exports/source.zip",
         "extra_policy_order": "records/additional-exports/plan.json",
-        "extra_replay_results": "records/additional-exports/analysis.json",
-        "extra_replay_table": "records/additional-exports/replays.csv",
+        "extra_replay_aborted": "records/additional-exports/progress.json",
+        "diagnostic_crossover": "records/disagreements/trace/analysis.json",
+        "withdrawn": "records/repair/disqualification.json",
+        "corrected_schedule": "records/repair/schedule.json",
+        "corrected_inputs": "records/repair/plan.json",
+        "corrected_verdict": "records/repair/analysis.json",
+        "corrected_table": "records/repair/replays.csv",
+        "extra_replay_results": "records/repair/additional-exports.json",
+        "extra_replay_table": "records/repair/additional-exports.csv",
         "baseline_commands": "records/baseline-01/outcomes.json",
         "baseline_failure": "records/baseline-01/command-1.log",
         "seed42_failure": "records/baseline-01/replay/process.log",
@@ -275,6 +351,12 @@ def assemble(lab, output):
         ("independent_cpu_replication", "records/replication30/comparison.json"),
         ("replication_control", "records/replication30/build/reference.json"),
         ("all_archive_scorers", "records/all-archive-scoring/verified.json"),
+        ("updated_reference", "records/repaired-study/build/reference.json"),
+        ("updated_results", "records/repaired-timing/result.json"),
+        ("updated_score", "records/repaired-timing/verified.json"),
+        ("updated_ablation", "records/repaired-attribution/analysis.json"),
+        ("compiler_plan", "records/fusion/plan.json"),
+        ("compiler_verdict", "records/fusion/analysis.json"),
         ("suite", "jobs/suite_01/output.log"),
     ):
         if candidate in entries:

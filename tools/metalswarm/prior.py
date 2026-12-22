@@ -123,14 +123,13 @@ def install_lessons(j):
     table = git(REPO, "show", j.get("engine") + ":bench/metalswarm/prior-trials.csv")
     rows = list(csv.DictReader(StringIO(table)))
     require([int(r["trial"]) for r in rows] == list(range(1, 15)), "historical table incomplete")
+    # Both arms of a historical pair can agree with each other and disagree
+    # with the frozen reference. No speed estimate from that build is a prior.
     notes = [
         dict(
             old_experiment=r["description"],
-            outcome=r["outcome"],
-            reason=r["reason"],
-            prior_cpu_saving_ms=round(float(r["verification_paired_saving_ms"]), 2)
-            if r["verification_paired_saving_ms"]
-            else None,
+            outcome="ineligible",
+            reason="A different physics translation changed ordered episodes. Keep the frozen object and remeasure.",
         )
         for r in rows
     ]

@@ -104,6 +104,17 @@ def parser():
     mode.add_argument("--prepare-only", action="store_true")
     mode.add_argument("--resume-pending", action="store_true")
     mode.add_argument("--audit-only", action="store_true")
+    fuse = command("check-fusion", "build and verify three generated CPU kernels on stored exports")
+    fuse.add_argument("records", type=Path)
+    fuse.add_argument("out", type=Path)
+    fuse.add_argument("--timeout", default=7200, type=int)
+    steps = fuse.add_mutually_exclusive_group()
+    for opt in ("--prepare-only", "--resume-pending", "--audit-only"):
+        steps.add_argument(opt, action="store_true")
+    witness = command(
+        "explain-collision", "recompute both stored collision differences from code and binary evidence"
+    )
+    witness.add_argument("records", type=Path)
     repair = command(
         "recheck-physics", "verify the withdrawn CPU study and separately audit its replacement"
     )
@@ -342,6 +353,28 @@ def dispatch(a):
                 a.study, a.out, resume=a.resume_pending, prepare=a.prepare_only, timeout=a.timeout
             )
         print(json.dumps(result, indent=2))
+        return 0
+    if command == "check-fusion":
+        from .fusion_check import run
+
+        print(
+            json.dumps(
+                run(
+                    a.records,
+                    a.out,
+                    prepare_only=a.prepare_only,
+                    resume=a.resume_pending,
+                    audit=a.audit_only,
+                    timeout=a.timeout,
+                ),
+                indent=2,
+            )
+        )
+        return 0
+    if command == "explain-collision":
+        from .rounding import explain
+
+        print(json.dumps(explain(a.records), indent=2))
         return 0
     if command == "recheck-physics":
         from .repair import repair, verify_repair

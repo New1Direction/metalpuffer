@@ -17,6 +17,10 @@ button,select{border:1px solid #364353;border-radius:8px;padding:8px 13px;font:i
 @media(max-width:970px){.card.third,.card.two{grid-column:span 6}.stat{grid-column:span 6}.grid{gap:12px}.controls{gap:7px}}@media(max-width:690px){.card,.card.two,.card.third{grid-column:span 12}.stat{grid-column:span 6;padding:15px 13px;min-height:120px}.stat strong{font-size:26px}.label,h3{font-size:10px}.chart{min-height:130px}.grid{gap:10px}header{gap:16px}.right{text-align:left}nav{gap:14px}.brand span{font-size:13px}.section{margin-top:18px}button{padding:7px 10px}.card:not(.stat){padding:16px}.intro{align-items:flex-start;gap:14px}.intro .right{width:100%}.time{font-size:19px}}@media(max-width:370px){.stat{grid-column:span 12}.brand span{display:none}}
 .pairs{display:grid;gap:12px;margin:19px 0 14px;max-height:245px;overflow-y:auto;padding-right:6px;scrollbar-color:var(--soft) var(--panel)}.pair{display:grid;grid-template-columns:60px minmax(40px,1fr) auto;gap:12px;align-items:center;font:12px var(--mono)}.pair>div{display:grid;gap:3px}.pair i{height:6px;border-radius:2px;background:var(--cyan)}.pair i+i{background:var(--teal)}.pair b{font-weight:500;color:var(--soft)}.pair:hover b{color:var(--ink)}
 #oldBudgets table{min-width:350px}#oldBudgets table td{padding-block:7px;white-space:nowrap}#oldBudgets td:not(:first-child),#oldBudgets th:not(:first-child){text-align:right}#weakPolicy{display:block;margin-top:10px}#lengthMap{margin-top:17px}
+#correction{border-left:3px solid var(--amber)}
+#correction .flag, #correction em{color:var(--amber);font-style:normal}
+#correction .finding{max-width:95ch;margin:10px 0 12px;color:var(--soft)}
+#correction .scroll{max-height:250px}#correction td{white-space:nowrap}
 </style>
 </head>
 <body>
@@ -37,6 +41,11 @@ button,select{border:1px solid #364353;border-radius:8px;padding:8px 13px;font:i
 <div class="grid">
 <section class="card"><div class="row"><h2>Launch to verified score</h2><small>Milliseconds · lower is faster</small></div><div id="latency" class="chart"></div><div id="latencyHint" class="legend"></div></section>
 <section class="card"><div class="row"><h2>Playing strength</h2><small>Mean raw score · 1,024 games</small></div><div id="quality" class="chart"></div><div id="scoreHint" class="legend"></div></section>
+<section class="card wide" id="correction" hidden>
+<div class="row"><h2>Scorer integrity</h2><small class="flag" id="withdrawal"></small></div>
+<p id="correctedStatus" class="finding"></p>
+<details><summary id="changedLabel"></summary><div id="differences"></div></details>
+</section>
 <section id="scorers" class="card" hidden><div class="row"><h2>Matched CPU evaluations</h2><small id="matchCount">Archived policies · ms</small></div><div id="scoreBars" class="pairs" tabindex="0" role="region" aria-label="All CPU scorer pairs"></div><div id="scoreKeys" class="legend"></div><small id="matchedStats"></small></section>
 <section id="profilePanel" class="card" hidden><div class="row"><h2>Original queue estimates</h2><small id="profileCount"></small></div><div id="queueTimes"></div><small>Instrumented proportions applied to clean CPU runs. These estimates exclude training.</small></section>
 <section class="card" id="exportPanel" hidden><div class="row"><h2>Score and game length</h2><select id="exportFilter" aria-label="Archived training budget"><option value="">All budgets</option><option value="172">172 rollouts</option><option value="short">Short schedules</option><option value="confirm">Earlier confirmation</option></select></div><div class="chart" id="lengthMap"></div><div id="exportCount" class="legend"></div></section>
@@ -120,10 +129,29 @@ function workload(){
  const cohort=study.occupancy?.by_budget?.find(b=>b.rollouts===172);
  if(cohort)set("queueWidth","At 172 rollouts, the original queue averaged "+num(cohort.mean_active_lanes,2)+" live lanes per batch of four. Only one game remained active on "+num(cohort.percent_calls_one_live,1)+"% of calls. Counts come from the ordered games.");
  const weak=study.confirmation_below_700;
- set("weakPolicy",study.verified_exports+" archived exports replayed · "+study.policies+" distinct policies. "+weak.map(p=>"Confirmation seed "+p.seed+" scored "+num(p.score,2)+" on all scorers.").join(" "));
+ set("weakPolicy",study.verified_exports+" archived exports replayed · "+study.policies+" distinct policies. "+weak.map(p=>"Confirmation seed "+p.seed+" scored "+num(p.score,2)+" with the frozen evaluator.").join(" "));
+}
+function correctionPanel(d){
+ const withdrawn=d?.withdrawal, audited=d?.repair;
+ $("correction").hidden=!withdrawn;
+ if(!withdrawn)return;
+ set("withdrawal","Earlier scorer disqualified · timings withdrawn");
+ const mismatches=withdrawn.records||[], rows=[];
+ for(const m of mismatches)for(const r of m.differences){
+   let a=r.archived,b=r.frozen;
+   rows.push([m.seed,m.original_arm||"—",r.lane,a.score+" → "+b.score,a.frames+" → "+b.frames,
+     a.decisions+" → "+b.decisions,a.truncated+" → "+b.truncated]);
+ }
+ set("correctedStatus",audited?"The replacement links frozen physics. All "+num(audited.games,0)+
+    " ordered games across "+num(audited.repaired_replays,0)+" archived launches matched the independent evaluator. "+
+    num(audited.repeated_pairs,0)+" repeat pairs are counted once when summarizing policies. No fresh training.":withdrawn.reason);
+ set("changedLabel",rows.length?rows.length+" earlier game records differed across "+withdrawn.disagreeing_policies+
+    " policies · archived → frozen":"Earlier failures");
+ $("differences").innerHTML=rows.length?table(["Seed","Arm","Lane","Score","Frames","Decisions","Capped"],rows)
+    :empty("No replacement comparison available");
 }
 function pairedPanel(s){
- const pairs=s?.pairs||[], a=s?.summary, estimates=s?.estimates_ms;
+ const pairs=s?.physics==="frozen object"?(s.pairs||[]):[], a=s?.summary, estimates=s?.estimates_ms;
  $("scorers").hidden=!pairs.length;
  $("profilePanel").hidden=!estimates;
  if(!pairs.length)return;
@@ -132,7 +160,7 @@ function pairedPanel(s){
  $("scoreBars").innerHTML=pairs.map(r=>'<div class="pair"><span>'+esc(r.seed)+'</span><div>'+
    ["queue","packed"].map(arm=>'<i title="'+arm+' '+unit(r[arm+"_ms"],"ms",2)+'" style="width:'+100*r[arm+"_ms"]/peak+'%"></i>').join("")+
    '</div><b>'+num(r.queue_ms,1)+' / '+num(r.packed_ms,1)+'</b></div>').join("");
- $("scoreKeys").innerHTML='<b class="cyan">Original '+unit(a.queue_ms.median,"ms",2)+'</b> · <b class="green">Packed '+unit(a.packed_ms.median,"ms",2)+'</b>';
+ $("scoreKeys").innerHTML='<b class="cyan">Original '+unit(a.queue_ms.median,"ms",2)+'</b> · <b class="green">Repaired '+unit(a.packed_ms.median,"ms",2)+'</b>';
  const ci=a.paired_saving_ms.descriptive_median_95;
  set("matchedStats", "Median paired saving "+unit(a.paired_saving_ms.median,"ms",2)+" · descriptive 95% interval "+num(ci.low,2)+"–"+unit(ci.high,"ms",2)+". CPU only. "+s.resources.postflight_warnings.length+" post-run sensor warnings.");
  if(estimates){
@@ -154,7 +182,7 @@ function render(){
  $("banner").hidden=!message;set("banner",message);
  $("metrics").innerHTML=hasArchive?[
  stat("Published median",num(hist.aggregate.wall_ms,2),"ms","Archived training and evaluation"),
- stat("CPU replays",num(d.replay?.completed,0),"/ "+hist.rows.length,num(d.replay?.games,0)+" ordered game records"),
+ stat("CPU replays",num(d.replay?.completed,0),"policies",num(d.replay?.games,0)+" distinct ordered game records"),
  stat("Published mean",num(hist.aggregate.mean_points,2),"points",hist.aggregate.passed+" / "+hist.rows.length+" policies reached 700"),
  stat("Campaign agents",v.agents.credited,"/ 32","Pilot required before launch")].join(""):[
  stat(complete?"Final median":"Best reviewed median",num(display,2),display!=null?"ms":"",good?"Verified at 100 pairs":complete?"See final acceptance checks":dev?"Development pairs only":"No eligible result yet"),
@@ -165,8 +193,8 @@ function render(){
  progress.hidden=!(hasArchive||v.coverage.start||v.pilot||display!=null);
  let fraction=0;
  if(hasArchive){
-   fraction=(d.replay?.completed||0)/hist.rows.length;
-   set("progressLabel","Independent CPU replay · historical collection");
+   fraction=d.repair?d.repair.repaired_replays/(d.repair.local+d.repair.published):0;
+   set("progressLabel","Independent CPU replay · distinct historical policies");
    set("progressValue",num(d.replay?.decisions,0)+" decisions");
    set("progressNote","No fresh training. The 500 ms target and learning quality remain unverified.");
  } else if(v.revision){
@@ -185,6 +213,7 @@ function render(){
  set("source",hasArchive?"Published archive · "+rows.length+" seeds":rows.length?"Latest "+rows.length+" verified launches":"No eligible campaign measurements");
  $("archive").hidden=!hasArchive;if(hasArchive){const a=hist.aggregate;set("archive","Historical comparison only. Median "+unit(a.wall_ms,"ms",2)+" · "+num(a.mean_points,2)+" mean points · "+a.passed+"/"+a.launches+" cleared 700.")}
  chart("latency",rows,"wall_ms",500);chart("quality",rows,"score",700);
+ correctionPanel(hasArchive?d:null);
  pairedPanel(hasArchive?d.scorer:null);
  workload();
  $("latencyHint").innerHTML='<b class="cyan">'+(hasArchive?"Published":"Control")+'</b> '+(hasArchive?"":'· <b class="green">Candidate</b> ')+'· <b class="warn">500 ms threshold</b>';
@@ -216,6 +245,8 @@ function render(){
  list("accept",Object.entries(v.gates).map(([k,ok])=>[k,ok?"Passed":"Unverified",ok?"yes":""]));
  let notes=v.memory.map(m=>expand(m.agent,m.topic,JSON.stringify(m.detail,null,2)));
  if(v.capacity)notes.unshift(expand(v.capacity.at_risk?"Timing risk":"Validation",duration(v.coverage.deadline-v.capacity.freeze_by)+" reserved · "+v.capacity.validation_slots+" launches",JSON.stringify(v.capacity,null,2)));
+ if(d.withdrawal)notes.push(expand("Disqualified","Direct physics changed ordered results",JSON.stringify(d.withdrawal,null,2)));
+ if(d.repair)notes.push(expand("Replacement","CPU checks against frozen physics",JSON.stringify(d.repair,null,2)));
  if(d.replay)notes.push(expand("CPU replay",d.replay.completed+" archived policies checked",JSON.stringify(d.replay,null,2)));
  if(d.cold_archive){const r=d.cold_archive;notes.push(expand("Archived builds",r.identical_pairs+" matched first and second launch pairs","First median "+unit(r.medians.first_wall_ms,"ms",2)+" · second median "+unit(r.medians.second_wall_ms,"ms",2)+". Both are historical controls."))}
  if(d.workload)notes.push(expand("Queue",num(d.workload.inactive_percent,2)+"% inactive lane slots",num(d.workload.inactive_slots,0)+" of "+num(d.workload.lane_slots,0)+" slots waited for longer games. This is a count, with no implied speedup."));
@@ -224,7 +255,7 @@ function render(){
  if(d.replication)notes.push(expand("Rebuild",d.replication.unchanged+" policies matched on a second CPU build",JSON.stringify(d.replication,null,2)));
  if(d.small_comparison)notes.push(expand("Earlier timing",d.small_comparison.completed_pairs+" CPU pairs",JSON.stringify(d.small_comparison,null,2)));
  if(d.attribution)notes.push(expand("CPU ablation",unit(d.attribution.statistics.combined_ms.median,"ms",2)+" median saving across "+d.attribution.seeds+" policies",JSON.stringify(d.attribution,null,2)));
- if(d.conditions)notes.push(expand("Workload",num(d.conditions.ns_per_live_decision.packed.median,2)+" ns per decision · packed CPU median",JSON.stringify(d.conditions,null,2)));
+ if(d.conditions)notes.push(expand("Workload",num(d.conditions.ns_per_live_decision.packed.median,2)+" ns per decision · repaired CPU median",JSON.stringify(d.conditions,null,2)));
  if(d.additional)notes.push(expand("Policy replay",num(d.additional.unique_games,0)+" games across "+d.additional.policies+" distinct archived policies",JSON.stringify({...d.additional,points:undefined},null,2)));
  if(d.faults)notes.push(expand("Fault drill","Invalid outcomes and restart checks",JSON.stringify(d.faults,null,2)));
  if(d.all_arms)notes.push(expand("Published study",d.all_arms.fully_verified_exports+" archived launches · 30 paired seeds and 10 consecutive runs",JSON.stringify(d.all_arms,null,2)));

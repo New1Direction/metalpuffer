@@ -1,0 +1,75 @@
+{
+  "eligible": false,
+  "examples": [
+    {
+      "decision_index": 4427,
+      "direct": 3.115724802017212,
+      "factor": 492.8000183105469,
+      "frozen": 3.11572527885437,
+      "fused_position": 5.664529323577881,
+      "lane": 365,
+      "position": 150,
+      "rounded_offset": 8.213334083557129,
+      "split_position": 5.664529800415039,
+      "tick_rate": 0.01666666753590107,
+      "ulp_separation": 2,
+      "velocity": -2.548804521560669
+    },
+    {
+      "decision_index": 7194,
+      "direct": 3.115724802017212,
+      "factor": 492.8000183105469,
+      "frozen": 3.11572527885437,
+      "fused_position": 5.664529323577881,
+      "lane": 182,
+      "position": 182,
+      "rounded_offset": 8.213334083557129,
+      "split_position": 5.664529800415039,
+      "tick_rate": 0.01666666753590107,
+      "ulp_separation": 2,
+      "velocity": -2.548804521560669
+    }
+  ],
+  "frozen": {
+    "instructions": {
+      "0x1568": "ldr s2, [x8, #0x34]",
+      "0x156c": "mov w9, #0xcccd",
+      "0x1570": "movk w9, #0x3f8c, lsl #16",
+      "0x1574": "fmov s0, w9",
+      "0x157c": "fmul s0, s2, s0",
+      "0x1580": "mov w7, #0x8889",
+      "0x1584": "movk w7, #0x3c88, lsl #16",
+      "0x1588": "fmov s2, w7",
+      "0x158c": "fmul s13, s0, s2",
+      "0x1a48": "fadd s2, s13, s11",
+      "0x1a4c": "fcmp s11, #0.0",
+      "0x1a50": "fcsel s2, s2, s11, mi",
+      "0x1a6c": "str s11, [x22, #0x5c]"
+    },
+    "sha256": "a38d8d05a983928ffdc58790396137d7ce458b71b023e3c19113caeb0b144b07",
+    "symbol": "_bref_step_all"
+  },
+  "kind": "Frozen vs withdrawn CPU object, local diagnostic only",
+  "reference": "76994db9dfac494f68de962498444a833a1a05c3",
+  "retired": {
+    "instructions": {
+      "0x1c84": "mov w9, #0x8889",
+      "0x1c88": "movk w9, #0x3c88, lsl #16",
+      "0x1c8c": "fmov s3, w9",
+      "0x1ca8": "ldr s1, [x8, #0x34]",
+      "0x1cac": "mov w8, #0xcccd",
+      "0x1cb0": "movk w8, #0x3f8c, lsl #16",
+      "0x1cb4": "fmov s0, w8",
+      "0x1cbc": "fmul s1, s1, s0",
+      "0x1cc0": "fmul s0, s1, s3",
+      "0x1cc4": "ldr s4, [x0, #0x5c]",
+      "0x1cc8": "fmadd s1, s1, s3, s4",
+      "0x1ccc": "fcmp s4, #0.0",
+      "0x1cd0": "fcsel s1, s1, s4, mi",
+      "0x1cec": "str s4, [x0, #0x5c]"
+    },
+    "sha256": "846761319cebeba8d0f414466936bdb4625898fb859e295b5c86fae18bc886e4",
+    "symbol": "_gpu_breakout_step_frame"
+  },
+  "source_sha256": "d8b4a3cf307f9b467158b9cacd434c8d02297f0fb2b1b48bc71fbfcf05ce85df"
+}

@@ -51,30 +51,25 @@ def inspect_lab(lab):
     profile = records / "tables" / "historical-metrics.json"
     if profile.is_file():
         summary["workload"] = read(profile)
-    results = records / "archived-timing" / "result.json"
-    if results.is_file():
-        data = read(results)
-        summary["scorer"] = {
-            k: data.get(k) for k in ("eligible", "kind", "complete", "issue", "summary", "estimates_ms")
-        }
-    next_probe = records / "archived-probes"
-    if (next_probe / "scorers.json").is_file():
-        from .score_audit import verify_scores
-
-        evidence, pairs = verify_scores(
-            read(records / "baseline-01/reference.json"),
-            records / "baseline-01/packed",
-            records / "published",
-            results.parent,
+    # The first two CPU timing jobs and the initial ablation use a withdrawn
+    # physics build. Their raw records stay in the lab and never fill a chart.
+    cpu["title"] = "Earlier CPU challenger (disqualified)"
+    cpu["eligible"] = False
+    original = records / "additional-exports"
+    if (original / "progress.json").is_file():
+        summary["withdrawal"] = read(original / "progress.json") | dict(
+            eligible=False,
+            reason="Ordered games changed after a collision. All timings from the old scorer were withdrawn.",
         )
-        require(evidence == read(next_probe / "scorers.json"), "score-only receipt drift")
-        summary["scorer"] = evidence | dict(pairs=pairs)
-        if (next_probe / "result.json").is_file():
-            stages = read(next_probe / "result.json")
-            summary["scorer"]["profiles_complete"] = stages["complete"]
-            summary["scorer"]["profile_count"] = len(stages["profiles"])
-            if stages["complete"]:
-                summary["scorer"]["estimates_ms"] = stages["estimates_ms"]
+    next_probe = records / "archived-probes"
+    if (next_probe / "result.json").exists():
+        stages = read(next_probe / "result.json")
+        if stages["complete"]:
+            summary["queue_profiles"] = dict(
+                estimates_ms=stages["estimates_ms"],
+                profile_count=len(stages["profiles"]),
+                profiles_complete=True,
+            )
     complete = records / "complete-published"
     if (complete / "analysis.json").exists():
         from .published_pairs import verify_all
@@ -82,56 +77,55 @@ def inspect_lab(lab):
         all_arms, _ = verify_all(records / "replication30", complete)
         require(all_arms == read(complete / "analysis.json"), "full release check drift")
         summary["all_arms"] = all_arms
-    extra = records / "additional-exports"
+    extra = records / "repair"
     if (extra / "analysis.json").is_file():
-        from .legacy_replay import verify_legacy
+        from .repair import verify_repair
 
-        verified, export_rows = verify_legacy(records / "replication30", extra)
-        require(verified == read(extra / "analysis.json"), "prior archived exports differ")
+        correction, rows, verified, widths, _, rejection = verify_repair(records, extra)
         points = [
             {k: row[k] for k in ("seed", "rollouts", "score", "decisions", "phase")}
-            for row in export_rows
+            for row in rows[:330]
             if row["original_arm"] != "b"
         ]
         require(len(points) == verified["policies"] == len({x["seed"] for x in points}), "duplicate points")
-        from .queue_load import characterize
-
-        widths, _ = characterize(extra, export_rows)
         summary["additional"] = verified | dict(points=points, occupancy=widths)
-    cohort = records / "all-archive-scoring"
-    replicated = records / "replication30"
+        summary["repair"] = correction
+        summary["withdrawal"] = rejection
+    cohort = records / "repaired-timing"
+    replicated = records / "repaired-study"
     if (cohort / "verified.json").is_file():
-        from .score_audit import verify_scores
+        from .quarantine import admissible
+        from .score_audit import operating_conditions, verify_scores
 
+        admissible(replicated / "packed/release", replicated / "packed/check")
         full_verdict, pairs = verify_scores(
             read(replicated / "build/reference.json"),
             replicated / "packed",
             replicated / "published",
             cohort,
         )
-        require(full_verdict == read(cohort / "verified.json"), "full CPU controls drift")
-        from .score_audit import operating_conditions
-
-        summary["conditions"] = operating_conditions(cohort, pairs)
-        previous = summary.get("scorer", {})
-        summary["small_comparison"] = previous
-        summary["scorer"] = (
-            full_verdict
-            | dict(pairs=pairs)
-            | {
-                k: previous[k]
-                for k in ("profiles_complete", "profile_count", "estimates_ms")
-                if k in previous
-            }
+        require(
+            full_verdict == read(cohort / "verified.json")
+            and summary["repair"]["release"] == sha(replicated / "packed/release")
+            and summary["repair"]["probe"] == sha(replicated / "packed/check"),
+            "corrected CPU timing identity changed",
         )
-    if (records / "attribution/analysis.json").is_file():
-        data = read(records / "attribution/analysis.json")
+        summary["conditions"] = operating_conditions(cohort, pairs)
+        summary["scorer"] = (
+            full_verdict | dict(pairs=pairs, physics="frozen object") | summary.get("queue_profiles", {})
+        )
+    if (records / "repaired-attribution/analysis.json").is_file():
+        from .attribution import audit_block
+
+        data, _ = audit_block(
+            read(replicated / "build/reference.json"),
+            replicated / "published",
+            records / "repaired-attribution",
+        )
+        require(data == read(records / "repaired-attribution/analysis.json"), "updated CPU ablation drift")
         summary["attribution"] = {
             k: data[k] for k in ("timed", "seeds", "eligible", "statistics", "resources")
         }
-    if (replicated / "comparison.json").is_file():
-        data = read(replicated / "comparison.json")
-        summary["replication"] = {k: v for k, v in data.items() if k != "semantic_checks"}
     assessment = records / "role-assessment"
     if (assessment / "review.json").is_file():
         summary["role_checks"] = read(assessment / "review.json")
@@ -171,18 +165,18 @@ def inspect_lab(lab):
     cold = records / "cold-archive-checked" / "archived-first-second.json"
     if cold.is_file():
         summary["cold_archive"] = read(cold)
-    full = records / "replay30-audit" / "conclusion.json"
-    if full.exists():
-        summary["replay"] = read(full)
-    else:
-        example = read(records / "cpu42" / "verdict.json")
+    if "repair" in summary:
+        check = summary["repair"]
         summary["replay"] = dict(
-            completed=1,
-            seed=42,
-            decisions=example["audit"]["decisions_checked"],
-            games=1024,
-            raw=example["runs"]["packed"]["score"],
+            completed=check["distinct_policies"],
+            decisions=check["unique_decisions"],
+            games=check["unique_games"],
+            replays=check["repaired_replays"],
+            engine=check["implementation"],
+            eligible=False,
         )
+    else:
+        summary["replay"] = dict(completed=0, games=0, decisions=0, eligible=False)
     for variant in ("probe", "ssd-probe"):
         src = lab / "prerequisites" / "met4l-03" / (variant + ".json")
         if src.exists():
@@ -218,6 +212,8 @@ def inspect_lab(lab):
             "fault_drill": faults,
             "gpu_reproduction": release,
             "scorer_replay": summary["replay"],
+            "withdrawn_scorer": summary.get("withdrawal"),
+            "replacement_audit": summary.get("repair"),
             "model_probe": summary.get("model"),
             "diagnostic_model_calls": summary.get("rehearsal"),
             "build_reproduction": summary.get("builds"),

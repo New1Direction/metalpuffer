@@ -53,9 +53,15 @@ def deadline(j, *, search=False):
 
 
 def boundary(j, *, search=False, margin=0):
-    if j.get("requested") == "stop":
-        raise Interrupted("stop")
-    while j.get("requested") == "pause":
+    # Read the requested state exactly once per iteration. In particular, a
+    # transition from pause directly to stop is never a resume.
+    while True:
+        request = j.get("requested")
+        if request == "stop":
+            raise Interrupted("stop")
+        if request != "pause":
+            require(request == "run", "unrecognized operator state")
+            break
         inactive(j, "operator pause")
         if j.get("deadline", float("inf")) <= time.time():
             raise Interrupted("deadline while paused")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from . import fusion
 from .algebra import apply_changes, validate_changes
 from .common import REPO, finite, require, seal
 
@@ -134,7 +135,11 @@ def loop_catalog(root=REPO):
 
 def validate(config):
     require(isinstance(config, dict) and set(config) == ALL, "unknown or missing edit")
+    fused = type(config["projection"]) is str and config["projection"].startswith("fuse")
     for k, valid in OPTIONS.items():
+        if k == "projection" and fused:
+            fusion.parse(config[k])
+            continue
         require(type(config[k]) is type(valid[0]) and config[k] in valid, "invalid " + k)
     for k, (low, high) in RANGES.items():
         require(low <= finite(config[k], k) <= high, "out of range " + k)
@@ -159,6 +164,10 @@ def validate(config):
                 and pair[1] in (1, 2, 4, 8, 16, 32)
                 and pair[0] not in used,
                 "unknown loop or unroll factor",
+            )
+            require(
+                not fused or not pair[0].startswith(str(SCORER / "projection.h") + ":"),
+                "unroll targets an unused projection",
             )
             used.add(pair[0])
         require(config["loop"] == sorted(config["loop"]), "canonical loop order")
@@ -267,7 +276,12 @@ def prepare_sources(tree, cfg):
         file.write_text(src.replace(old, new))
         files.add(str(SCORER / name))
 
-    if cfg["projection"] == "runtime":
+    if cfg["projection"].startswith("fuse"):
+        file = tree / SCORER / "policy.h"
+        require(file.resolve() == file and file.is_relative_to(tree), "unsafe policy source")
+        file.write_text(fusion.translate(file.read_text(), cfg["projection"]))
+        files.add(str(SCORER / "policy.h"))
+    elif cfg["projection"] == "runtime":
         once(
             "policy.h",
             "projection(n->W_blk[0], n->b_blk[0], x, q);",

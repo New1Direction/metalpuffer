@@ -135,6 +135,9 @@ def paired_scores(ref, packed, source, out, *, count=6, timeout=900, profile=Tru
     packed = Path(packed).resolve()
     frozen = verify_manifest(ref, full=True)
     scorer, probe = packed / "release", packed / "check"
+    from .quarantine import admissible
+
+    admissible(scorer, probe)
     archive = read(source / "historical.json")
     require(archive["release"] == PIN and archive["kind"] == "archive audit only", "wrong source")
     require(sorted(x["seed"] for x in archive["rows"]) == list(range(263201, 263231)), "cohort changed")

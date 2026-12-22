@@ -298,6 +298,10 @@ def tool_sheet(agent, turn):
         for k in sorted(scope)
         if k not in ("loop", "rewrite")
     }
+    if "projection" in options:
+        from .fusion import GUIDE
+
+        options["projection"] = [*options["projection"], GUIDE]
     code = {}
     if "loop" in scope:
         choices = list(loop_catalog().items())

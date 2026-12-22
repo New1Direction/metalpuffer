@@ -408,7 +408,9 @@ def check_evidence(row, planned=None):
     return True
 
 
-def archive_replay(ref, probe, scorer, source, destination, seed, *, timed=False, observe=None):
+def archive_replay(
+    ref, probe, scorer, source, destination, seed, *, timed=False, observe=None, variant=None
+):
     """Untrained scorer validation on an archived export, outside all campaign decisions."""
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=False)
@@ -416,12 +418,17 @@ def archive_replay(ref, probe, scorer, source, destination, seed, *, timed=False
     from .quarantine import admissible
 
     admissible(probe, scorer)
+    recipe = PACKED if variant is None else validate(variant)
+    require(
+        recipe["scorer"] == "packed" and crossed(BASE, recipe) == recipe, "only a CPU scorer is allowed"
+    )
+    require(variant is None or not timed, "generated kernel checks are untimed")
     require(policy(source / "net.mpw"), "bad export")
     runs = {}
     with lock(MACHINE, wait=True) as handle:
         if timed:
             quiet(destination, observe=observe)
-        for name, cfg in (("queue", BASE), ("packed", PACKED)):
+        for name, cfg in (("queue", BASE), ("packed", recipe)):
             file = destination / (name + ".csv.gz")
             spec = dict(
                 reference=str(frozen),
@@ -449,7 +456,15 @@ def archive_replay(ref, probe, scorer, source, destination, seed, *, timed=False
             runs[name] = dict(identical=True, **actual)
             if timed:
                 runs[name]["native_and_parse_ms"] = stat["cpu_seconds"] * 1000
-        info = independent(frozen, source, seed, destination / "audit", probe, pass_fds=(handle.fileno(),))
+        info = independent(
+            frozen,
+            source,
+            seed,
+            destination / "audit",
+            probe,
+            workers=recipe["workers"],
+            pass_fds=(handle.fileno(),),
+        )
     verdict = dict(
         kind="archived scorer check",
         seed=seed,

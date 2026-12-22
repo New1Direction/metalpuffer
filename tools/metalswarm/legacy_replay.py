@@ -224,7 +224,7 @@ def verify_cohort(items):
     return groups
 
 
-def check_one(item, folder, ref, packed, *, area="replays"):
+def check_one(item, folder, ref, packed, *, area="replays", variant=None):
     key = f"{item['position']:03d}"
     src = folder / "inputs" / key
     out = folder / area / key
@@ -237,7 +237,7 @@ def check_one(item, folder, ref, packed, *, area="replays"):
         and verdict["scorer_sha256"] == sha(packed / "release"),
         "wrong archived verdict",
     )
-    for arm, recipe in (("queue", BASE), ("packed", PACKED)):
+    for arm, recipe in (("queue", BASE), ("packed", PACKED if variant is None else variant)):
         file = out / (arm + ".csv.gz")
         spec = read(out / (arm + ".json"))
         log = read(out / (arm + "-result.json"))

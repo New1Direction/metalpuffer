@@ -67,7 +67,24 @@ if (view.diagnostics?.archive) {
             assert.equal((nodes.get("lengthMap").innerHTML.match(/<circle /g) || []).length, n);
         }
     }
+    if (view.diagnostics.repair) {
+        const {repair, withdrawal} = view.diagnostics;
+        assert.equal(withdrawal.eligible, false);
+        assert.equal(repair.training_launches, 0);
+        assert.equal(repair.repaired_replays, 400);
+        assert.equal(repair.distinct_policies, 270);
+        assert.equal(repair.mismatches_vs_frozen, 0);
+        assert.equal(nodes.get("correction").hidden, false);
+        assert(nodes.get("withdrawal").textContent.includes("disqualified"));
+        assert(!nodes.get("correctedStatus").textContent.includes("NaN"));
+        assert.equal(nodes.get("progressLine").style.width,"100%");
+        assert.equal((nodes.get("differences").innerHTML.match(/<tr>/g)||[]).length-1,
+            withdrawal.differing_episode_records);
+        assert(nodes.get("differences").innerHTML.includes("14505 → 15093"));
+        assert(nodes.get("differences").innerHTML.includes("24088 → 23977"));
+    }
     if (view.diagnostics.scorer?.pairs) {
+        assert.equal(view.diagnostics.scorer.physics, "frozen object");
         const scorer = view.diagnostics.scorer;
         assert.equal(nodes.get("scorers").hidden, false);
         assert(nodes.get("matchCount").textContent.includes(scorer.faster+" / "+scorer.completed_pairs));
