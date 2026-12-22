@@ -110,5 +110,7 @@ def build(kind, out, met4l=None):
         hash=sha(binary),
         cmd=list(map(str, cmd)),
     )
+    if kind == "met4l":
+        manifest["hot_slots_per_layer"] = 8
     seal(out / "runtime.json", manifest)
     return manifest

@@ -164,6 +164,7 @@ class LocalModel:
         self.binary = Path(manifest["runtime"]["binary"])
         self.files = {k: Path(d["file"]) for k, d in manifest["files"].items()}
         self.model = self.tokens = self.cache = None
+        self.hot_slots = 0
 
     def stage(self, folder, *, reserve=7, heartbeat=None):
         from .local.stage import cache_shard
@@ -211,6 +212,12 @@ class LocalModel:
                 pass_fds = (fd,)
                 experts = f"/dev/fd/{fd}"
             args.extend((self.files["resident"], experts))
+            self.hot_slots = 0
+            if self.cache is None and self.manifest["runtime"].get("hot_slots_per_layer") == 8:
+                current = sample(self.log.parent, 0.35, pressure=False)
+                if current.get("available_mb", 0) >= 5500 and not problems(current, timing=False):
+                    args.append("--hot8")
+                    self.hot_slots = 8
         elif self.kind == "gguf":
             args.append(self.files["weights"])
         else:
@@ -266,7 +273,7 @@ class LocalModel:
         require(0 < len(ids) <= 2560 and len(ids) + limit <= 3072, "local model context too long")
         output = []
         text = ""
-        traffic = 0
+        traffic = prefill_bytes = 0
         t0 = time.monotonic()
         rng = random.Random(seed)
         for i in range(limit):
@@ -276,6 +283,7 @@ class LocalModel:
             require(len(row) == 65, "short met4L output")
             if i == 0:
                 prefill = time.monotonic() - t0
+                prefill_bytes = int(row[0])
             traffic += int(row[0])
             choices = list(map(int, row[1::2]))
             logits = list(map(float, row[2::2]))
@@ -304,6 +312,10 @@ class LocalModel:
             output_tokens=len(output),
             prefill_s=prefill,
             routed_bytes=traffic,
+            prefill_bytes=prefill_bytes,
+            hot_slots=self.hot_slots,
+            decode_bytes=traffic - prefill_bytes,
+            decode_steps=i,
         )
 
 

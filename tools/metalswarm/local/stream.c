@@ -25,6 +25,19 @@ static struct {
     uint64_t offsets[26*64];
 } shards;
 static void *blob;
+// A bounded, optional cache of immutable expert weights. No activations, KV
+// tensors, completions, policies or benchmark output enter it. The per-request
+// count state is reset together with the decoder so agents cannot share history.
+enum { HOT_SLOTS=8 };
+static void *hot;
+static int slot[26][HOT_SLOTS];
+static unsigned popularity[26][64];
+static unsigned age[26];
+static void clear_history(void) {
+    memset(slot, -1, sizeof(slot));
+    memset(popularity, 0, sizeof(popularity));
+    memset(age, 0, sizeof(age));
+}
 enum { WINDOW=3072, BATCH=2560, BLOCK=512 };
 static float weights[BLOCK*16384] __attribute__((aligned(64)));
 static void read_at(void *buf, size_t n, off_t address) {
@@ -52,6 +65,32 @@ static void open_shards(const char *file, const mn_dsv2_config *c) {
         check(shards.offsets[i]==16384ull+(uint64_t)i*h->expert_blob_bytes &&
               shards.offsets[i]+h->expert_blob_bytes<=(uint64_t)st.st_size,"shard extent");
     check(!posix_memalign(&blob,16384,h->expert_blob_bytes),"expert buffer");
+}
+
+static void *read_expert(int layer, int expert, unsigned count) {
+    const size_t extent=shards.hdr.expert_blob_bytes;
+    const off_t offset=shards.offsets[(layer-1)*64+expert];
+    if (!hot) {
+        read_at(blob,extent,offset);
+        return blob;
+    }
+    const int l=layer-1;
+    unsigned *freq=popularity[l];
+    freq[expert]+=count;
+    int replace=0;
+    char *base=(char *)hot+(size_t)l*HOT_SLOTS*extent;
+    for (int i=0;i<HOT_SLOTS;i++) {
+        int label=slot[l][i];
+        if(label==expert) return base+(size_t)i*extent;
+        if(label<0 || (slot[l][replace]>=0 && freq[label]<freq[slot[l][replace]])) replace=i;
+    }
+    void *dst=blob;
+    if(slot[l][replace]<0 || freq[expert]>freq[slot[l][replace]]) {
+        dst=base+(size_t)replace*extent;
+        slot[l][replace]=expert;
+    }
+    read_at(dst,extent,offset);
+    return dst;
 }
 
 static inline void unpack(float *dst, const mn_dsv2_tensor *w, int first, int n, int cols) {
@@ -126,6 +165,9 @@ static void stream_experts(mn_dsv2_state *s,int l,int n) {
         for(int e=0;e<E;e++)p[e]/=sum;
         route(c,p,selected+(size_t)t*k,coeff[t]);
     }
+    if (hot && ++age[l-1]%32==0) {
+        for (int e=0;e<E;e++) popularity[l-1][e] >>= 1;
+    }
     for(int e=0;e<E;e++){
         int count=0;
         for(int t=0;t<n;t++) for(int r=0;r<k;r++){
@@ -136,12 +178,12 @@ static void stream_experts(mn_dsv2_state *s,int l,int n) {
             count++;
         }
         if(!count)continue;
-        read_at(blob,shards.hdr.expert_blob_bytes,shards.offsets[(l-1)*64+e]);
-        mn_dsv2_tensor gate={.dtype=MN_DT_Q4,.ndim=2,.shape={I,H},.nbytes=1622016,.data=blob};
+        void *expert=read_expert(l,e,(unsigned)count);
+        mn_dsv2_tensor gate={.dtype=MN_DT_Q4,.ndim=2,.shape={I,H},.nbytes=1622016,.data=expert};
         mn_dsv2_tensor up=gate;
-        up.data=(char*)blob+shards.hdr.up_rel_off;
+        up.data=(char*)expert+shards.hdr.up_rel_off;
         mn_dsv2_tensor down={.dtype=MN_DT_Q4,.ndim=2,.shape={H,I},.nbytes=1622016,
-                             .data=(char*)blob+shards.hdr.down_rel_off};
+                             .data=(char*)expert+shards.hdr.down_rel_off};
         swiglu(s,s->y,group,&gate,&up,&down,0,0,count,H,I);
         for(int t=0;t<count;t++){
             float *dst=s->moe_out+(size_t)slots[t]*H;
@@ -156,13 +198,18 @@ static void stream_experts(mn_dsv2_state *s,int l,int n) {
 // Compact line protocol. Each independent agent starts with a cleared KV state.
 // Return top tokens only. No network stack or external service is involved.
 int main(int argc,char **argv) {
-    check(argc==3,"resident and expert files required");
+    check(argc==3 || (argc==4 && !strcmp(argv[3],"--hot8")),"resident and expert files required");
     char error[512]={0};
     mn_dsv2 *m=mn_dsv2_open(argv[1],error,sizeof(error));
     check(m!=NULL,error);
     const mn_dsv2_config *c=mn_dsv2_get_config(m);
     check(!mn_dsv2_has_routed_experts(m),"expected stripped resident file");
     open_shards(argv[2],c);
+    if(argc==4) {
+        const size_t budget=26ull*HOT_SLOTS*shards.hdr.expert_blob_bytes;
+        check(budget<=1024ull*1024*1024 && !posix_memalign(&hot,16384,budget),"model cache allocation");
+    }
+    clear_history();
     mn_dsv2_state *s=mn_dsv2_state_create(m,WINDOW,BATCH,MN_DSV2_ATTN_EXPAND);
     check(s!=NULL,"state allocation");
     int tokens[BATCH], n, reset;
@@ -187,7 +234,7 @@ int main(int argc,char **argv) {
     while(scanf("%d %d",&reset,&n)==2) {
         if(n==0)break;
         check(n>=1 && n<=BATCH,"batch size");
-        if(reset)mn_dsv2_state_reset(s);
+        if(reset) { mn_dsv2_state_reset(s); clear_history(); }
         for(int i=0;i<n;i++)check(scanf("%d",&tokens[i])==1,"short input");
         bytes=0;
         check(!mn_dsv2_forward(s,tokens,n,logits),"invalid model call");
@@ -201,6 +248,6 @@ int main(int argc,char **argv) {
         }
         printf("\n");fflush(stdout);
     }
-    free(logits);free(blob);close(fd);mn_dsv2_state_free(s);mn_dsv2_close(m);
+    free(logits);free(hot);free(blob);close(fd);mn_dsv2_state_free(s);mn_dsv2_close(m);
     return 0;
 }
