@@ -367,7 +367,9 @@ def audit_block(ref, source, out):
                 and observed[seed, name]["games"] == item["games"],
                 "recorded launch changed",
             )
-        results.append(row | contrasts(row, series))
+        effects = contrasts(row, series)
+        require(row.keys().isdisjoint(effects), "a contrast hides an observed arm")
+        results.append(row | effects)
     measures = {}
     for k in results[0]:
         if k.endswith("_ms"):
@@ -385,6 +387,28 @@ def audit_block(ref, source, out):
         segments=segments,
         statistics=measures,
     ), results
+
+
+def check_report(out, report):
+    """Require the raw clocks, current analysis and any original sealed analysis to agree."""
+    from .contrast import JOINT
+
+    out = Path(out)
+    old = read(out / "analysis.json")
+    if old == report:
+        return True
+    plan = read(out / "plan.json")
+    require(
+        study_name(plan) == JOINT and plan["engine"] == "e1fa68175ddf6dc5962f7d3e06dee51f6b19017b",
+        "saved analysis drift",
+    )
+    metrics = report["statistics"].copy()
+    metrics["combined_ms"] = metrics.pop("combined_saving_ms")
+    require(
+        old == report | dict(statistics=metrics) and report == read(out / "analysis-v2.json"),
+        "joint analysis drift",
+    )
+    return True
 
 
 def characterize(ref, source, out, *, count=8, timeout=7200, series=STANDARD):

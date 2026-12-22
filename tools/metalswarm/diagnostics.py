@@ -131,14 +131,14 @@ def inspect_lab(lab):
     for series in (WIDTH, JOINT):
         target = records / ("repaired-" + series)
         if (target / "analysis.json").is_file():
-            from .attribution import audit_block
+            from .attribution import audit_block, check_report
 
             plan = read(target / "plan.json")
             data, table = audit_block(
                 read(replicated / "build/reference.json"), replicated / "published", target
             )
             require(
-                study_name(plan) == series and data == read(target / "analysis.json") and len(table) == 8,
+                study_name(plan) == series and check_report(target, data) and len(table) == 8,
                 "diagnostic CPU comparison changed",
             )
             summary.setdefault("comparison", {})[series] = data | dict(design=plan["design"], rows=table)

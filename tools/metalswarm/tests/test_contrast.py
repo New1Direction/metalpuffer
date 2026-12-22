@@ -36,6 +36,9 @@ class ContrastTests(unittest.TestCase):
             self.assertTrue(seen.isdisjoint(row["seed"] for row in schedule))
             seen.update(row["seed"] for row in schedule)
             arms = VARIANTS[series]
+            example = {name + "_ms": 10 for name in arms}
+            self.assertTrue(example.keys().isdisjoint(contrasts(example, series)))
+            self.assertTrue(set(precommit(series, 8)["expected_ms"]).issubset(contrasts(example, series)))
             for config in arms.values():
                 self.assertEqual(crossed(config, BASE), BASE)
                 self.assertEqual(crossed(BASE, config), config)
@@ -73,7 +76,9 @@ class ContrastTests(unittest.TestCase):
         effects = contrasts(row, JOINT)
         self.assertEqual(effects["width_effect_ms"], 22.5)
         self.assertEqual(effects["fusion_effect_ms"], 8.5)
-        self.assertEqual(effects["combined_ms"], 31)
+        self.assertTrue(row.keys().isdisjoint(effects))
+        self.assertEqual((row | effects)["combined_ms"], 269)
+        self.assertEqual(effects["combined_saving_ms"], 31)
         self.assertEqual(effects["interaction_ms"], 1)
         w = contrasts(dict(width4_ms=300, width8_ms=277, width12_ms=310, width16_ms=344), WIDTH)
         self.assertEqual(w, dict(width8_saving_ms=23, width12_saving_ms=-10, width16_saving_ms=-44))

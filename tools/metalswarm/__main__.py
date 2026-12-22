@@ -479,7 +479,7 @@ def dispatch(a):
         print(json.dumps(verify_lab(a.lab.expanduser()), indent=2))
         return 0
     if command == "cpu-attribution":
-        from .attribution import audit_block, characterize, resume_pending
+        from .attribution import audit_block, characterize, check_report, resume_pending
 
         study = a.study.expanduser().resolve()
         args = (read(study / "build/reference.json"), study / "published", a.out.expanduser())
@@ -490,7 +490,7 @@ def dispatch(a):
             require(a.series is None or existing == a.series, "incorrect study selected")
         if a.audit_only:
             response, _ = audit_block(*args)
-            require(response == read(a.out.expanduser() / "analysis.json"), "saved analysis drift")
+            check_report(a.out.expanduser(), response)
         elif a.resume_pending:
             response = resume_pending(*args, timeout=a.timeout)
         else:

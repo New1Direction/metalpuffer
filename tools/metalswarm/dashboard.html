@@ -260,7 +260,7 @@ function render(){
  if(d.assignment)notes.push(expand("Refill",d.assignment.views.map(x=>x.lanes+" lanes "+num(x.unused_percent,1)+"% unused").join(" · "),JSON.stringify(d.assignment,null,2)));
  if(d.comparison)for(const [series,study] of Object.entries(d.comparison)){
    const width=series==="width", metrics=study.statistics;
-   const contrasts=width?["width8_saving_ms","width12_saving_ms","width16_saving_ms"]:["width_effect_ms","fusion_effect_ms","combined_ms"];
+   const contrasts=width?["width8_saving_ms","width12_saving_ms","width16_saving_ms"]:["width_effect_ms","fusion_effect_ms","combined_saving_ms"];
    const medians=contrasts.map(k=>unit(metrics[k].median,"ms",2)).join(" · ");
    notes.push(expand(width?"Batch width":"Joint effects",(width?"8, 12, 16 vs 4 lanes":"Width, fusion, combined")+" · median savings "+medians,JSON.stringify(study,null,2)));
  }

@@ -1,0 +1,307 @@
+{
+  "archive": "784fe10a50bc70e620d34e918b407d9ad8355149dd52a972578be6f7699dbc5c",
+  "arms": {
+    "both": {
+      "bwd512": false,
+      "clip_coef": 0.81228894,
+      "encoder": "dense",
+      "ent_coef": 0.00489364704,
+      "gae_lambda": 0.982877254,
+      "gains": [
+        16,
+        1,
+        16,
+        4,
+        192,
+        96,
+        1,
+        1,
+        1,
+        1,
+        0.25
+      ],
+      "gamma": 0.96761483,
+      "geometry": 512,
+      "lanes": 4,
+      "loop": [],
+      "lr": 0.1,
+      "max_grad_norm": 1.10759413,
+      "minibatches": 4,
+      "momentum": 0.869982362,
+      "muon_lr": 0.0627130643,
+      "optimization": 2,
+      "projection": "runtime",
+      "rewrite": [],
+      "roll_generic": false,
+      "roll_pin": false,
+      "rollout_path": "mega",
+      "rollouts": 172,
+      "scorer": "packed",
+      "skip_unused_jit": false,
+      "vf_clip_coef": 4.97819614,
+      "vf_coef": 0.5,
+      "workers": 10
+    },
+    "dense": {
+      "bwd512": false,
+      "clip_coef": 0.81228894,
+      "encoder": "dense",
+      "ent_coef": 0.00489364704,
+      "gae_lambda": 0.982877254,
+      "gains": [
+        16,
+        1,
+        16,
+        4,
+        192,
+        96,
+        1,
+        1,
+        1,
+        1,
+        0.25
+      ],
+      "gamma": 0.96761483,
+      "geometry": 512,
+      "lanes": 4,
+      "loop": [],
+      "lr": 0.1,
+      "max_grad_norm": 1.10759413,
+      "minibatches": 4,
+      "momentum": 0.869982362,
+      "muon_lr": 0.0627130643,
+      "optimization": 2,
+      "projection": "ordered",
+      "rewrite": [],
+      "roll_generic": false,
+      "roll_pin": false,
+      "rollout_path": "mega",
+      "rollouts": 172,
+      "scorer": "packed",
+      "skip_unused_jit": false,
+      "vf_clip_coef": 4.97819614,
+      "vf_coef": 0.5,
+      "workers": 10
+    },
+    "generic": {
+      "bwd512": false,
+      "clip_coef": 0.81228894,
+      "encoder": "sparse",
+      "ent_coef": 0.00489364704,
+      "gae_lambda": 0.982877254,
+      "gains": [
+        16,
+        1,
+        16,
+        4,
+        192,
+        96,
+        1,
+        1,
+        1,
+        1,
+        0.25
+      ],
+      "gamma": 0.96761483,
+      "geometry": 512,
+      "lanes": 4,
+      "loop": [],
+      "lr": 0.1,
+      "max_grad_norm": 1.10759413,
+      "minibatches": 4,
+      "momentum": 0.869982362,
+      "muon_lr": 0.0627130643,
+      "optimization": 2,
+      "projection": "runtime",
+      "rewrite": [],
+      "roll_generic": false,
+      "roll_pin": false,
+      "rollout_path": "mega",
+      "rollouts": 172,
+      "scorer": "packed",
+      "skip_unused_jit": false,
+      "vf_clip_coef": 4.97819614,
+      "vf_coef": 0.5,
+      "workers": 10
+    },
+    "packed": {
+      "bwd512": false,
+      "clip_coef": 0.81228894,
+      "encoder": "sparse",
+      "ent_coef": 0.00489364704,
+      "gae_lambda": 0.982877254,
+      "gains": [
+        16,
+        1,
+        16,
+        4,
+        192,
+        96,
+        1,
+        1,
+        1,
+        1,
+        0.25
+      ],
+      "gamma": 0.96761483,
+      "geometry": 512,
+      "lanes": 4,
+      "loop": [],
+      "lr": 0.1,
+      "max_grad_norm": 1.10759413,
+      "minibatches": 4,
+      "momentum": 0.869982362,
+      "muon_lr": 0.0627130643,
+      "optimization": 2,
+      "projection": "ordered",
+      "rewrite": [],
+      "roll_generic": false,
+      "roll_pin": false,
+      "rollout_path": "mega",
+      "rollouts": 172,
+      "scorer": "packed",
+      "skip_unused_jit": false,
+      "vf_clip_coef": 4.97819614,
+      "vf_coef": 0.5,
+      "workers": 10
+    }
+  },
+  "builds": {
+    "both": {
+      "branch": "metalswarm/diagnostics/2d6936c688/both",
+      "check": "a23d554b1889e798883adff10ef492f34ee0aeb2807287824cb9f932e5a43517",
+      "patch": "383647608a98520fe1a6da115922454dc83352edbc3aec3db76201e2ea2afa21",
+      "release": "808261efa59d1b6f6175c97b346fd76cfa016d12fe516b61acb13adbdd17c3c6",
+      "revision": "cbb5609d10bcb5db313ee5adc7ae8f384746b3c5"
+    },
+    "dense": {
+      "branch": "metalswarm/diagnostics/2d6936c688/dense",
+      "check": "de3fe59da9d89485dd2ee9ee75fc8c8b3ca5fdcc13e361d5ad3df6a07d00e86a",
+      "patch": "be83d26e5220c986feb7debb614c790d8b863bd60c56ab9100ea9a0e382763b1",
+      "release": "0e8c75fc72e83419d07d0596973bf46292176d029b36ed333e5729168f3924d4",
+      "revision": "9bf59ec1f97950b4b0dcfb707ebe2111e7ac5101"
+    },
+    "generic": {
+      "branch": "metalswarm/diagnostics/2d6936c688/generic",
+      "check": "429d85b49d731aed72e85d5070239cf9a07655cd7b05a4e35ef3d8af9d4642ff",
+      "patch": "0bcd1c66bed95336dae8eed2377646ccb5d5c56967f442b0d99b8d822c74ba0f",
+      "release": "69c6e689929b9967cbfc345641361e7a0082cafe0e379eb1acc9f84dfab10689",
+      "revision": "b6dbe31a0c03b0712b5bb886aa928e04dc16276c"
+    },
+    "packed": {
+      "branch": "metalswarm/diagnostics/2d6936c688/packed",
+      "check": "0b279e55c7eacf376978589282e758e4f899a2d941e07ccc6f9b601dd24d1080",
+      "patch": "9915b10c9405a4edf14b293b7e8bfd464968d8c317cb5d2c46a1103b3a5a6ebb",
+      "release": "ebb714b64ce3c0464ecc07834d37c2785174f7ceeb1d0d1309fc95de07ffd0ca",
+      "revision": "3cba365fb653f62145581435a0b29fb6709447a0"
+    }
+  },
+  "design": {
+    "expected_ms": {
+      "combined_ms": 20
+    },
+    "exposure": "One fresh CPU evaluation per condition and archived export. Every condition gets a separate outside-clock frozen reference audit.",
+    "falsifier": "Any mismatch disqualifies the scorer. Report zero-spanning intervals as inconclusive. These archival contrasts are exploratory.",
+    "hypothesis": "Sparse encoding and ordered projection may reduce evaluation time together.",
+    "order_rng": 391744,
+    "policies": 8,
+    "risk": "Reordering arithmetic or reusing an uncleared lane can change gameplay.",
+    "series": "mechanisms",
+    "start": 0
+  },
+  "eligible": false,
+  "engine": "e1fa68175ddf6dc5962f7d3e06dee51f6b19017b",
+  "kind": "CPU attribution on unchanged archived Breakout policies",
+  "reference": "4e04ac9a06e7c783144fd1c38e695fa6720474db01b1657fb39d64198ba25fba",
+  "schedule": [
+    {
+      "arms": [
+        "packed",
+        "dense",
+        "generic",
+        "both"
+      ],
+      "games": "958c2762bba478d0969d625edb5612df321696249797b2fa263885377d0b89b9",
+      "policy": "755798c2c606d92fd3a479d246c8ce8db0ae86584189640665fa0e2c6db307a6",
+      "seed": 263227
+    },
+    {
+      "arms": [
+        "dense",
+        "both",
+        "packed",
+        "generic"
+      ],
+      "games": "0bb85655a4c171a3699b6a6582d9ab681506be8d3e1ada1deb3e964160b20662",
+      "policy": "318e4b9d71cf29ffaab9695023f6d074e27db4fcd8380ff3cf3223ab4a7681c4",
+      "seed": 263208
+    },
+    {
+      "arms": [
+        "both",
+        "generic",
+        "dense",
+        "packed"
+      ],
+      "games": "3dc0e8f1d7857ae00e04b263239106f83fc3da46772aa8f726ed1b7e08c945ec",
+      "policy": "0fbf4c401ce227927e6ed60d28b31f5c7bdadb0b37747c9269d21fd4db561263",
+      "seed": 263205
+    },
+    {
+      "arms": [
+        "generic",
+        "packed",
+        "both",
+        "dense"
+      ],
+      "games": "07a2bd161d08785ff09a22f1dfa45747849e8362c1a57357403d86dfe281a18b",
+      "policy": "12d572f03ce21187b89c3ed2802e3f2bc756eb15dfcf6d1b971966e538c12c8d",
+      "seed": 263223
+    },
+    {
+      "arms": [
+        "packed",
+        "generic",
+        "both",
+        "dense"
+      ],
+      "games": "03aedd1890640d06a4bc031760a431b73f5a8fe1248df4c0c777bb6b5778a382",
+      "policy": "6810c05d60226742a73cceb68bd371d16c07e9b02c3610968654a4e1cf0dbdde",
+      "seed": 263207
+    },
+    {
+      "arms": [
+        "generic",
+        "dense",
+        "packed",
+        "both"
+      ],
+      "games": "6610c6e463b62e00e493b88a2c1faaac8c477163607569f43a22359c13cd247e",
+      "policy": "23e9e0185b4a8ea6fa4273e155c16301bf309bf8fb7c2f3c8ec4753a707371c5",
+      "seed": 263222
+    },
+    {
+      "arms": [
+        "dense",
+        "both",
+        "generic",
+        "packed"
+      ],
+      "games": "91f7e6d14c6fc39a45ee08b198f38983794bda5630bfeca29754e447b3d2981a",
+      "policy": "83f74c22dc512e7da59d158751784140bcaf9cfaa4ec674cbb144bfa49ec9a4b",
+      "seed": 263202
+    },
+    {
+      "arms": [
+        "both",
+        "packed",
+        "dense",
+        "generic"
+      ],
+      "games": "efbbffcc86f18e9559742f77fe2264016a9167b81988e69eac5d9b6242c68514",
+      "policy": "0e31cf5767bb5f0b81d229578a890fadc4343df40a82db2acd4a14b5da4c0926",
+      "seed": 263230
+    }
+  ],
+  "timeout": 7200
+}

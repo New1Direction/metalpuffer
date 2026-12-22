@@ -1,0 +1,273 @@
+{
+  "eligible": false,
+  "kind": "CPU attribution on unchanged archived Breakout policies",
+  "plan_sha256": "1a4baebfc1f2f99cab78ea604b31ee72f637805d29842076d65e58ab02e5a5f7",
+  "resources": {
+    "blocked_samples": 6,
+    "postflight_warnings": [
+      {
+        "arm": "both",
+        "issues": [
+          "cpu occupancy 53.3"
+        ],
+        "seed": 263202
+      },
+      {
+        "arm": "generic",
+        "issues": [
+          "cpu occupancy None"
+        ],
+        "seed": 263202
+      },
+      {
+        "arm": "packed",
+        "issues": [
+          "cpu occupancy None"
+        ],
+        "seed": 263202
+      },
+      {
+        "arm": "dense",
+        "issues": [
+          "cpu occupancy None"
+        ],
+        "seed": 263230
+      }
+    ],
+    "preflight_quiet": 32,
+    "readings": 106,
+    "thermal": {
+      "nominal": 106
+    }
+  },
+  "seeds": 8,
+  "segments": [
+    {
+      "attempt": "1642d6381d3681646ca06af1e071fbc4a03c69f74741ffef842b9f3f63646296",
+      "count": 32,
+      "first": 0,
+      "issue": null,
+      "readings": "41ed8cce8682f9f5b05baf89119bf8a7ca0001cc2ebd383fb01471f421ddd68a",
+      "starts": null
+    }
+  ],
+  "statistics": {
+    "both_ms": {
+      "mean": 375.4769845,
+      "median": 353.1401455,
+      "median_interval": {
+        "high": 370.0925,
+        "kind": "seeded",
+        "low": 327.021063,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": 316.688084,
+      "n": 8,
+      "p10": 323.890209,
+      "p90": 432.80779999999993,
+      "p95": 505.97564999999986,
+      "positive": 8,
+      "worst": 579.1435
+    },
+    "combined_ms": {
+      "mean": 26.714453374999984,
+      "median": 26.711583999999988,
+      "median_interval": {
+        "high": 32.999123999999995,
+        "kind": "seeded",
+        "low": 18.768249999999966,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": 18.27804299999997,
+      "n": 8,
+      "p10": 18.621187899999967,
+      "p90": 34.94239919999999,
+      "p95": 37.20955359999998,
+      "positive": 8,
+      "worst": 39.476707999999974
+    },
+    "dense_ms": {
+      "mean": 371.988203125,
+      "median": 354.004771,
+      "median_interval": {
+        "high": 369.794208,
+        "kind": "seeded",
+        "low": 335.290833,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": 304.990833,
+      "n": 8,
+      "p10": 326.20083300000005,
+      "p90": 425.51632079999996,
+      "p95": 490.5254523999999,
+      "positive": 8,
+      "worst": 555.534584
+    },
+    "generic_ms": {
+      "mean": 386.90748437499997,
+      "median": 367.84675,
+      "median_interval": {
+        "high": 382.683833,
+        "kind": "seeded",
+        "low": 344.74475,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": 327.236542,
+      "n": 8,
+      "p10": 339.4922876,
+      "p90": 440.17945819999994,
+      "p95": 507.2576875999999,
+      "positive": 8,
+      "worst": 574.335917
+    },
+    "interaction_ms": {
+      "mean": 34.656171874999984,
+      "median": 40.86939549999997,
+      "median_interval": {
+        "high": 44.823833000000036,
+        "kind": "seeded",
+        "low": 27.30733299999997,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": -9.648249000000078,
+      "n": 8,
+      "p10": 16.22065839999996,
+      "p90": 48.39625790000002,
+      "p95": 52.56408695000002,
+      "positive": 7,
+      "worst": 56.73191600000001
+    },
+    "mean_projection_effect_ms": {
+      "mean": 20.816867312499987,
+      "median": 20.956416749999974,
+      "median_interval": {
+        "high": 25.25589549999998,
+        "kind": "seeded",
+        "low": 18.296167000000025,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": 13.865979999999979,
+      "n": 8,
+      "p10": 16.967110900000012,
+      "p90": 25.28440209999998,
+      "p95": 25.31765979999998,
+      "positive": 8,
+      "worst": 25.35091749999998
+    },
+    "mean_sparse_effect_ms": {
+      "mean": 5.897586062499997,
+      "median": 4.238146249999986,
+      "median_interval": {
+        "high": 9.930770499999994,
+        "kind": "seeded",
+        "low": 3.1052085000000034,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": -0.01654150000001664,
+      "n": 8,
+      "p10": 2.1686834999999975,
+      "p90": 11.981489199999997,
+      "p95": 14.37399435,
+      "positive": 7,
+      "worst": 16.76649950000001
+    },
+    "packed_ms": {
+      "mean": 348.762531125,
+      "median": 321.501396,
+      "median_interval": {
+        "high": 342.307166,
+        "kind": "seeded",
+        "low": 308.698791,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": 288.231958,
+      "n": 8,
+      "p10": 302.5587411,
+      "p90": 407.7275912,
+      "p95": 484.0514205999999,
+      "positive": 8,
+      "worst": 560.37525
+    },
+    "projection_dense_ms": {
+      "mean": 3.488781374999995,
+      "median": 3.043374999999969,
+      "median_interval": {
+        "high": 11.697250999999994,
+        "kind": "seeded",
+        "low": -8.313999000000024,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": -9.163333000000023,
+      "n": 8,
+      "p10": -8.568799200000024,
+      "p90": 15.2707505,
+      "p95": 19.439833250000007,
+      "positive": 5,
+      "worst": 23.608916000000022
+    },
+    "projection_sparse_ms": {
+      "mean": 38.14495324999998,
+      "median": 39.3671875,
+      "median_interval": {
+        "high": 45.12212499999998,
+        "kind": "seeded",
+        "low": 36.04595899999998,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": 13.960666999999944,
+      "n": 8,
+      "p10": 29.420371399999972,
+      "p90": 45.856062399999985,
+      "p95": 46.71232269999999,
+      "positive": 8,
+      "worst": 47.56858299999999
+    },
+    "sparse_ordered_ms": {
+      "mean": 23.22567199999999,
+      "median": 25.227333499999986,
+      "median_interval": {
+        "high": 34.130375000000015,
+        "kind": "seeded",
+        "low": 16.75887499999999,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": -4.840666000000056,
+      "n": 8,
+      "p10": 10.279012699999978,
+      "p90": 35.64478730000002,
+      "p95": 37.41160165000002,
+      "positive": 7,
+      "worst": 39.17841600000003
+    },
+    "sparse_runtime_ms": {
+      "mean": -11.430499874999995,
+      "median": -12.975832999999994,
+      "median_interval": {
+        "high": -5.645417000000009,
+        "kind": "seeded",
+        "low": -18.247915999999975,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": -22.601540999999997,
+      "n": 8,
+      "p10": -19.554003499999983,
+      "p90": -2.5095170000000016,
+      "p95": 1.1490330000000055,
+      "positive": 1,
+      "worst": 4.807583000000022
+    }
+  },
+  "timed": 32
+}

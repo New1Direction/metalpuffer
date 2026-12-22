@@ -38,7 +38,7 @@ RANDOM_SEED = {STANDARD: 391744, WIDTH: 428391, JOINT: 650591}
 FORECAST = {
     STANDARD: {"combined_ms": 20},
     WIDTH: {"width8_saving_ms": 15, "width12_saving_ms": 8, "width16_saving_ms": -8},
-    JOINT: {"combined_ms": 20, "width_effect_ms": 15, "fusion_effect_ms": 5},
+    JOINT: {"combined_saving_ms": 20, "width_effect_ms": 15, "fusion_effect_ms": 5},
 }
 RATIONALE = {
     STANDARD: "Sparse encoding and ordered projection may reduce evaluation time together.",
@@ -74,7 +74,14 @@ def study_name(plan):
     name = STANDARD if meta is None else meta["series"]
     require(name in STUDIES and plan["arms"] == VARIANTS[name], "unregistered variant set")
     if meta is not None:
-        require(meta == precommit(name, len(plan["schedule"])), "changed diagnostic preregistration")
+        expected = precommit(name, len(plan["schedule"]))
+        if name == JOINT and plan.get("engine") == "e1fa68175ddf6dc5962f7d3e06dee51f6b19017b":
+            # This sealed forecast predates the distinction between the last
+            # arm's clock and the paired saving. The number is unchanged.
+            prediction = expected["expected_ms"].copy()
+            prediction["combined_ms"] = prediction.pop("combined_saving_ms")
+            expected = expected | dict(expected_ms=prediction)
+        require(meta == expected, "changed diagnostic preregistration")
     require(set(plan["builds"]) == set(VARIANTS[name]), "missing variant build")
     return name
 
@@ -92,7 +99,7 @@ def contrasts(row, series=STANDARD):
             fusion_eight_ms=b - d,
             width_effect_ms=((a - b) + (c - d)) / 2,
             fusion_effect_ms=((a - c) + (b - d)) / 2,
-            combined_ms=a - d,
+            combined_saving_ms=a - d,
             interaction_ms=(a - b) - (c - d),
         )
     return dict(

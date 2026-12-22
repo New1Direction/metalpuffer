@@ -47,7 +47,7 @@ def recheck_studies(lab):
 
     from .archive_metrics import replication_check
     from .assessment import verify_role_history
-    from .attribution import audit_block
+    from .attribution import audit_block, check_report
     from .score_audit import operating_conditions, verify_scores
 
     folder = REPO / "bench/metalswarm"
@@ -229,7 +229,7 @@ def recheck_studies(lab):
             study_name(plan) == series
             and "design" in plan
             and plan == read(folder / (stem + "-plan.json"))
-            and block == read(data / "analysis.json")
+            and check_report(data, block)
             and block["timed"] == 32
             and len(block_rows) == 8,
             "wrong CPU comparison " + series,
@@ -442,7 +442,9 @@ def assemble(lab, output):
         ("updated_ablation", "records/repaired-attribution/analysis.json"),
         ("batch_width", "records/repaired-width/analysis.json"),
         ("untimed_queue_assignments", "records/assignment/analysis.json"),
-        ("fusion_ablation", "records/repaired-joint/analysis.json"),
+        ("fusion_ablation", "records/repaired-joint/analysis-v2.json"),
+        ("fusion_original", "records/repaired-joint/analysis.json"),
+        ("fusion_arms_and_effects", "records/repaired-joint/effects-v2.csv"),
         ("compiler_plan", "records/fusion/plan.json"),
         ("compiler_verdict", "records/fusion/analysis.json"),
         ("suite", "jobs/suite_01/output.log"),

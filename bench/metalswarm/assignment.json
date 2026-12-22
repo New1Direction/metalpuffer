@@ -1,0 +1,111 @@
+{
+  "eligible": false,
+  "kind": "Untimed assignment census on archived policy exports",
+  "observations": 32,
+  "plan": "2af215a8332549215519578bfbdcd153e6ae59319c39bd5a1f48c5b99021b691",
+  "scope": "Loop positions count iterations in the frozen source. No cycle or speed estimate is implied.",
+  "timed": false,
+  "training_launches": 0,
+  "views": [
+    {
+      "assigned_slots": 50962724,
+      "calls": 12740681,
+      "calls_by_width": [
+        260860,
+        101373,
+        100690,
+        12277758
+      ],
+      "decisions": 49876708,
+      "empty_block_positions": 2853912544,
+      "half_or_less": 362233,
+      "lanes": 4,
+      "loop_positions": 3261614336,
+      "tail_calls": 462923,
+      "tail_percent": 3.633424304399427,
+      "unused": 1086016,
+      "unused_percent": 2.131000689837537
+    },
+    {
+      "assigned_slots": 52796608,
+      "calls": 6599576,
+      "calls_by_width": [
+        229475,
+        68160,
+        73570,
+        55546,
+        48431,
+        52580,
+        64128,
+        6007686
+      ],
+      "decisions": 49876708,
+      "empty_block_positions": 1267118592,
+      "half_or_less": 426751,
+      "lanes": 8,
+      "loop_positions": 1689491456,
+      "tail_calls": 591890,
+      "tail_percent": 8.968606468051886,
+      "unused": 2919900,
+      "unused_percent": 5.53046892709471
+    },
+    {
+      "assigned_slots": 55157520,
+      "calls": 4596460,
+      "calls_by_width": [
+        261051,
+        51933,
+        55910,
+        41207,
+        40909,
+        37092,
+        36715,
+        36169,
+        39955,
+        33439,
+        33166,
+        3928914
+      ],
+      "decisions": 49876708,
+      "empty_block_positions": 735433600,
+      "half_or_less": 488102,
+      "lanes": 12,
+      "loop_positions": 1176693760,
+      "tail_calls": 667546,
+      "tail_percent": 14.523045996266692,
+      "unused": 5280812,
+      "unused_percent": 9.574056266489139
+    },
+    {
+      "assigned_slots": 57425136,
+      "calls": 3589071,
+      "calls_by_width": [
+        223844,
+        104399,
+        34240,
+        33011,
+        28365,
+        31278,
+        27319,
+        28259,
+        30786,
+        26606,
+        24958,
+        27775,
+        29240,
+        32279,
+        27886,
+        2878826
+      ],
+      "decisions": 49876708,
+      "empty_block_positions": 459401088,
+      "half_or_less": 510715,
+      "lanes": 16,
+      "loop_positions": 918802176,
+      "tail_calls": 710245,
+      "tail_percent": 19.789104199944777,
+      "unused": 7548428,
+      "unused_percent": 13.144815190337555
+    }
+  ]
+}
