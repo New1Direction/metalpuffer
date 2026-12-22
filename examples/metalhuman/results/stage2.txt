@@ -1,0 +1,25 @@
+2026-12-22T11:47:11+00:00 running with GPU job list clear, waited 2971.48 s
+./build/plugins
+PASS MetalPuffer CPU and Metal plugins, 4 resets and first control intervals
+.venv/bin/python check_walk.py
+Frozen actor SHA-256 707494eae632f29032b895f410e91fe2f1c2ac459ca5e6c7eea42f3eb5042fdf
+rollout on Apple M4
+metal 104729       up  20/20  walk  20/20  median 20.00 s  14.96 m  41.0 steps  100.0% support  {'walk': 20}
+metal 130363       up  20/20  walk  20/20  median 20.00 s  14.96 m  41.0 steps  100.0% support  {'walk': 20}
+metal 155921       up  20/20  walk  20/20  median 20.00 s  14.95 m  40.0 steps  100.0% support  {'walk': 20}
+metal 181081       up  20/20  walk  20/20  median 20.00 s  14.95 m  41.0 steps  100.0% support  {'walk': 20}
+metal 206369       up  20/20  walk  20/20  median 20.00 s  14.96 m  41.0 steps  100.0% support  {'walk': 20}
+metal              up 100/100  walk 100/100  median 20.00 s  14.96 m  41.0 steps  100.0% support  {'walk': 100}
+mujoco 104729      up  20/20  walk  20/20  median 20.00 s  15.25 m  41.0 steps  100.0% support  {'walk': 20}
+mujoco 130363      up  20/20  walk  20/20  median 20.00 s  15.26 m  41.0 steps  100.0% support  {'walk': 20}
+mujoco 155921      up  20/20  walk  20/20  median 20.00 s  15.25 m  40.0 steps  100.0% support  {'walk': 20}
+mujoco 181081      up  20/20  walk  20/20  median 20.00 s  15.24 m  41.0 steps  100.0% support  {'walk': 20}
+mujoco 206369      up  20/20  walk  20/20  median 20.00 s  15.25 m  41.0 steps  100.0% support  {'walk': 20}
+mujoco             up 100/100  walk 100/100  median 20.00 s  15.25 m  41.0 steps  100.0% support  {'walk': 100}
+STAGE 2 PASS
+2026-12-22T11:47:21+00:00 other GPU jobs detected during test [] exit 0
+Identical walk.json
+Identical walk-metal.csv
+Identical walk-mujoco.csv
+Identical stride-metal.csv
+Identical stride-mujoco.csv

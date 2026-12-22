@@ -63,3 +63,18 @@ passed a row with an already computed string label to the numeric classifier.
 It raised a TypeError before scoring. The corrected [unit test](../test_protocol.py)
 starts with the raw CSV fields, as the evaluator does. The classifier and
 bounds are unchanged. This was a script error, independent of both simulators.
+
+## Stage 2, excluded evaluation · 2026-12-22 10:57 UTC
+
+The [first held-out evaluation](stage2-excluded.txt) passed all walking
+criteria. The GPU isolation guard returned 78 because another session
+started a MiniGrid run at 10:57:13 UTC. The Metal output file closed at
+10:57:14. We excluded this run. The guard previously allowed a short gap
+between two jobs to trigger the evaluation. For the isolated repeat it
+requires 25 continuous seconds of idle observations and checks processes
+throughout the run at 0.2 s intervals. All seeds, thresholds, dynamics,
+inference code and policy weights were kept fixed. There was no timeout.
+
+**Isolated repeat accepted.** At 11:47 UTC the [complete run](stage2.txt)
+finished with no competing GPU job detected. The aggregate JSON, both
+per-trial CSVs and both stride CSVs were byte-identical to the excluded run.

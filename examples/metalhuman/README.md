@@ -5,6 +5,37 @@ Apple Metal and native C++. MuJoCo supplies an independent reference. It is
 never called from the solver. This directory has its own optional test
 dependencies. The MiniGrid demo is unchanged.
 
+## Walking results
+
+**One frozen policy walked for 20 seconds in every held-out trial.** Each
+of the five seeds contributed 20 trials per engine. Each engine simulated
+the same starts independently on a base Apple M4 (10 GPU cores, 16 GB).
+Training used the CPU. The Metal test ran physics on the GPU and used the
+same host inference runtime as MuJoCo. The [accepted test](results/stage2.txt)
+on 2026-12-22 at 11:47 UTC detected no other GPU compute job.
+
+| Engine | Up for 20 s | Passed walking criteria | Median distance | Median alternating landings |
+|---|---:|---:|---:|---:|
+| [Metal](results/walk-metal.csv) | 100/100 | 100/100 | 14.96 m | 41 |
+| [MuJoCo 4.2.0](results/walk-mujoco.csv) | 100/100 | 100/100 | 15.25 m | 41 |
+
+The [per-seed summary](results/walk.json) uses the [predeclared test](STAGE2.md)
+and the [frozen actor digest](results/walk.sha256). The slowest five-second
+segment across all trials still covered 3.03 m. Both feet were unloaded for
+at most one 20 ms interval per trial. The comparison tests one body on
+level ground with small initial perturbations. Five evaluation seeds do
+not represent five independent training runs.
+
+![Measured sagittal capsule poses and left and right foot clearance and load traces for one stride](results/stride.svg)
+
+The figure shows the first held-out trial from 4.80 through 5.76 seconds.
+Each pose uses the simulated capsule endpoints and radii. The plotted
+samples come from [Metal](results/stride-metal.csv) and
+[MuJoCo](results/stride-mujoco.csv). Small negative clearances reflect
+contact compliance. See the [failure log](results/FAILURES.md) for the
+initial slide mismatch, early falls and the evaluation excluded due to
+overlapping GPU work.
+
 ## Reproduce the checks
 
 Use an Apple silicon Mac with Command Line Tools and Python 3.13. Close other
