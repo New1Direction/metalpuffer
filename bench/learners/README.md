@@ -87,3 +87,10 @@ Trained weights are omitted.
 
 See [trainer design](ARCHITECTURE.md), [parallel search](SEARCH.md) and
 [implementation credits and licenses](../../envs/minigrid/NOTICE.md).
+
+## Scaling to 2,048 policies
+
+The [scaling report](experiments/CAPACITY.md) covers 12 population sizes
+on six tasks. It separates PPO training from environment stepping and
+fixed-input inference. The [audit instructions](experiments/CAPACITY.md#check-the-archived-runs)
+reproduce the tables from the compressed records without a GPU.

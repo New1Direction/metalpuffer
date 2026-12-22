@@ -29,6 +29,12 @@ digests at all seven checkpoints for all 8,192 pairs.
 The optimized build reproduced the original results on the same seeds.
 [Run MiniGrid](bench/learners/README.md) · [See results by task](bench/learners/QUALITY.md) · [Verify the replication](bench/learners/experiments/REPLICATION.md)
 
+The [scaling study](bench/learners/experiments/CAPACITY.md) tested up to
+**2,048 policies and 32,768 environments** on six tasks. On Empty 8×8,
+median training throughput reached 176.16 million decisions per second
+at 1,024 policies and 173.87 million at 2,048. These rates exclude setup
+and evaluation. The report also gives end-to-end times for each task.
+
 ### Upstream Breakout on a base M4
 
 The [GPU-only recipe](bench/learning/README.md)
