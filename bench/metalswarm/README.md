@@ -51,6 +51,19 @@ check=$(mktemp -d "$HOME/MetalSwarm-model.XXXXXXXX")
 python3 -m tools.metalswarm assess-model "$check/field" --backend met4l --interview --stage-experts
 ```
 
+For the final evidence worksheet, inspect or repeat the met4L challenge from the same local evidence directory. The replay below checks actual response fields against raw tokens with an independent tokenizer and does not invoke the model.
+
+```bash
+python3 -B - <<'PY'
+from pathlib import Path
+from tools.metalswarm.local.worksheet import audit
+lab = Path.home() / "MetalSwarm-lab"
+print(audit(lab, lab / "records/worksheet", redecode=True))
+PY
+```
+
+To repeat generation in a fresh output directory, call `tools.metalswarm.local.worksheet.run(lab, out)` with `pathlib.Path` arguments. The run requires the staged met4L inputs and model manifest used for the interview.
+
 ## Inspect and control
 
 Run commands from this checkout.
@@ -88,43 +101,61 @@ bash bench/learning/check_m4.sh "$scratch/baseline"
 python3 bench/learning/run_one.py 42 "$scratch/replay" --preset gpu-short
 ```
 
-From the engine checkout, reproduce the historical audit and CPU comparisons with a fresh output path. The study needs the existing research object `1152c7c2b2dc8c345a9c324f2cfcad61ee863277`. The earlier CPU contrasts require local object `4ab252af0f919161a65938949ba0d90431fb90c9`. The score-archive command is optional for historical correctness and requires an idle machine. The two timing studies below use the first six and then all 30 published rows. Each fixes arm order before scoring and keeps all failures.
+The historical studies require Git objects `1152c7c2b2dc8c345a9c324f2cfcad61ee863277` and `4ab252af0f919161a65938949ba0d90431fb90c9`. The following commands run locally on a fresh output path. They rebuild the judge, verify the 30 short policies and then replay the remaining 40 published exports. The 10 consecutive launches stay separate. All timings here cover CPU evaluation on existing exports only.
 
 ```bash
+set -euo pipefail
 work=$(mktemp -d "$HOME/MetalSwarm-cpu.XXXXXXXX")
 python3 -m tools.metalswarm audit-gates > "$work/historical-gates.json"
 python3 -m tools.metalswarm audit-cold "$work/old-first-launches"
 python3 -m tools.metalswarm audit-prior "$work/old-cpu-study"
 python3 -m tools.metalswarm cpu-study "$work/study"
-python3 -m tools.metalswarm score-archive "$work/study" "$work/scorers" --count 6 --timeout 900
-python3 -m tools.metalswarm audit-scores "$work/study" "$work/scorers"
-python3 -m tools.metalswarm cpu-study "$work/rebuilt"
-python3 -m tools.metalswarm replay-published "$work/rebuilt" "$work/complete" --prepare-only
-python3 -m tools.metalswarm replay-published "$work/rebuilt" "$work/complete" --resume-pending --timeout 7200
-python3 -m tools.metalswarm replay-published "$work/rebuilt" "$work/complete" --audit-only
-python3 -m tools.metalswarm score-archive "$work/rebuilt" "$work/scorers30" --count 30 --timeout 28800 --scorers-only
-python3 -m tools.metalswarm audit-scores "$work/rebuilt" "$work/scorers30" --conditions
-python3 -m tools.metalswarm cpu-attribution "$work/study" "$work/contrast" --count 8 --timeout 7200
-python3 -m tools.metalswarm cpu-attribution "$work/study" "$work/contrast" --audit-only
+python3 -m tools.metalswarm replay-published "$work/study" "$work/complete" --prepare-only
+python3 -m tools.metalswarm replay-published "$work/study" "$work/complete" --resume-pending --timeout 7200
+python3 -m tools.metalswarm replay-published "$work/study" "$work/complete" --audit-only
 python3 -m tools.metalswarm drill "$work/study/published/42" "$work/drill"
 ```
 
-The three `replay-published` commands check every source row against the corresponding archive, bind the 30 selected models to their existing CPU replays in the same clean study and check the other 40 exports on the identical binaries. The comparison preserves the order in `bench/learning/heldout.csv`. The ten consecutive launches stay separate from the paired block. The archived clocks are never replaced by CPU replay durations.
+### Scoring controls and ablations
 
-For the additional local archive, use the clean reference from the second CPU study above. The original local input lives under `~/metalpuffer/bench/verification/work/20261221.zip`. The retained copy has the same SHA-256. Each launch below uses an archived export. It earns no timing or training credit.
+Run timed diagnostics with no other controlled work on the Mac. The order of both arms is fixed before launch. Every timing includes evaluation, encoding, writing and hashing, followed by a separate frozen split/unsplit and policy audit. The three four-arm experiments use a balanced order on successive disjoint groups of eight historical policies. The first tests the sparse encoder and projection independently. The second varies the number of active slots per worker. The third crosses four and eight slots with one generated projection schedule. The instrumentation in `trace-assignments` records actual worker assignments, reports no clocks and reconstructs every occupancy count independently.
 
 ```bash
-archive="$HOME/MetalSwarm-lab/records/additional-exports/source.zip"
-python3 -m tools.metalswarm replay-exports "$work/rebuilt" "$work/additional" --archive "$archive" --prepare-only
-python3 -m tools.metalswarm replay-exports "$work/rebuilt" "$work/additional" --resume-pending --timeout 21600
-python3 -m tools.metalswarm replay-exports "$work/rebuilt" "$work/additional" --audit-only --workload "$work/widths"
+python3 -m tools.metalswarm score-archive "$work/study" "$work/scorers" --count 30 --timeout 28800 --scorers-only
+python3 -m tools.metalswarm audit-scores "$work/study" "$work/scorers" --conditions
+for series in mechanisms width joint
+do
+  python3 -m tools.metalswarm cpu-attribution "$work/study" "$work/$series" --series "$series" --count 8 --timeout 7200
+  python3 -m tools.metalswarm cpu-attribution "$work/study" "$work/$series" --series "$series" --audit-only
+done
+python3 -m tools.metalswarm trace-assignments "$work/study" "$work/width" "$work/census"
+python3 -m tools.metalswarm trace-assignments "$work/study" "$work/width" "$work/census" --audit-only
 ```
 
-The first command checks the source against committed launch metadata, verifies the policy and ordered game hashes and writes the complete plan. The second starts only untouched slots. Interrupted or failed launches remain failures. The last command checks the receipts against all source files and outputs again. It reconstructs active lane counts in each four-lane batch from the original 1,024 ordered game lengths. The tracked workload table includes one row per distinct policy. The historical metadata key `logged_updates` counts logged rollouts. Each full training run has 172 rollout entries and 688 optimizer updates.
+After an idle timeout, a `cpu-attribution` run can continue from its original plan using `--resume-pending --timeout 7200`. It verifies the retained measurements and refuses any attempted or interrupted slot. To obtain original-queue stage profiles on a new archive comparison, omit `--scorers-only`. If all its pairs completed before an idle timeout, `finish-profiles` can run the remaining probes in a fresh directory.
 
-If the six pairs completed but the host became busy before all stage probes, the original job records an idle timeout. Use `python3 -m tools.metalswarm finish-profiles "$work/study" "$work/scorers" "$work/pending" --timeout 2400` to execute only pending profiles on the original scheduled policies. A missing or changed pair blocks the continuation. The original outcome stays untouched. Use `--scorers-only` on a new score-only study to omit profiles altogether.
+### Recheck the failure and repair
 
-The four-way CPU diagnostic changes the encoder and projection independently in isolated branches. It has a separate schedule from the campaign's crossed trainer and scorer trials. If the system stays busy, continue only the unstarted launches with `python3 -m tools.metalswarm cpu-attribution "$work/study" "$work/contrast" --resume-pending --timeout 21600`. This verifies the existing files before proceeding. A prior launch or a failed parity check cannot be replaced.
+The earlier branch produced a local archive of 330 exports. Its original measurements remain sealed, including three failed comparisons before the early stop. The archive and the two frozen studies in `~/MetalSwarm-lab/records` are inputs to the commands below. The local zip digest is `1aaacf8588179282bc1637f526461b5cc26aeb876628d506ab80304c407afa57`. Its metadata field `logged_updates` counts rollout rows. There are four optimizer updates per full-budget rollout.
+
+```bash
+raw="$HOME/MetalSwarm-lab/records"
+python3 -m tools.metalswarm explain-collision "$raw"
+python3 -m tools.metalswarm recheck-physics "$raw" "$raw/repair" --audit-only
+python3 -m tools.metalswarm check-fusion "$raw" "$raw/fusion" --audit-only
+```
+
+To repeat the new scorer checks against the same archived inputs, use new paths. The frozen study revalidates the original prefix and all failed receipts. It compares the original queue with the stored episodes, preserves both versions of every disagreement and checks all 400 exports against the frozen output. A new directory does not change any earlier verdict.
+
+```bash
+python3 -m tools.metalswarm recheck-physics "$raw" "$work/physics" --prepare-only
+python3 -m tools.metalswarm recheck-physics "$raw" "$work/physics" --resume-pending --timeout 32400
+python3 -m tools.metalswarm recheck-physics "$raw" "$work/physics" --audit-only
+python3 -m tools.metalswarm check-fusion "$raw" "$work/fusion" --timeout 7200
+python3 -m tools.metalswarm check-fusion "$raw" "$work/fusion" --audit-only
+```
+
+The `replay-exports` command checks agreement with the earlier archived *scorer* output. It will flag actual differences in that output. Do not use its result to override a frozen-reference failure. The repair study uses each policy's independently regenerated frozen games and labels the earlier scorer as disqualified.
 
 For archive integrity alone, run `python3 -m tools.metalswarm audit-archive "$work/archive"`. To reproduce a real development experiment after it exists, set `ID` to its ledger ID and use `python3 -m tools.metalswarm replay --experiment "$ID"`. Replays require a clean checkout of the recorded candidate commit and a known development seed. They have a separate journal and cannot repair failed launches.
 
@@ -149,7 +180,7 @@ PY
 1. The release check, seed-42 replay, 30 new controls, resource readings and separate profiling builds precede research. The four roles investigate one mechanism, implement a scoped change, integrate it and review the evidence. Each pilot includes invalid-data and interruption drills, the four trainer/scorer combinations, new paired controls and an independent clean rebuild.
 2. Only after a passed pilot can the engine register the full roster. The 32 agents have independent responsibilities, memories, model calls and histories. The shared decoder services one short context at a time. It resets context between decisions. The completion budget is 1,200,000 tokens, with at most 512 per decision. Reviewer identities cannot author changes. Duplicate or invalid submissions earn no credit.
 3. The initial allocation is eight CPU, six Metal, five PPO, four sample efficiency, three startup, four review and two integration agents. Four protected explorers retain their roles. Hourly reassessment considers measured stage cost and verified gains. Rejected and inconclusive evidence stays searchable. Compatible parent suggestions, controlled mutation, ranked turns and fresh comparison of reduced variants support integration.
-4. Executable changes use bounded recipe edits, approved loop annotations and model-written scalar Metal expressions. The expression compiler checks the polynomial and source inputs before generating shader code. This is only a source-level check. Each patch still needs numerical, learning and independent replay tests. An idea beyond the editing tools enters a separate queue. A different coordinator challenges it and defines a test. A recommended design returns to its author for a scoped implementation attempt. Duplicate, rejected and unrealized designs remain in `designs.csv` with their history. A recommendation earns no performance credit and cannot bypass integration or experimental review. Raw model text cannot execute shell commands, edit the evaluator or read seeds.
+4. Executable changes use bounded recipe edits, approved loop annotations, typed MinGRU projection schedules and model-written scalar Metal expressions. The expression compiler checks the polynomial and source inputs before generating shader code. This is only a source-level check. Each patch still needs numerical, learning and independent replay tests. An idea beyond the editing tools enters a separate queue. A different coordinator challenges it and defines a test. A recommended design returns to its author for a scoped implementation attempt. Duplicate, rejected and unrealized designs remain in `designs.csv` with their history. A recommendation earns no performance credit and cannot bypass integration or experimental review. Raw model text cannot execute shell commands, edit the evaluator or read seeds.
 5. All owned builds, inference and timed trials share a machine lock. A second lock serializes builds. Two idle samples must pass CPU, GPU, swap, thermal and memory checks before timing. External processes remain under the owner's control. If they are busy the launch waits. Each fresh trainer has PSO caching disabled. The original parent clock includes the export, exit, 1,024 stochastic CPU games, output and hash. Every export is independently rescored and its ordered rows and deterministic probes are compared. The additional audit has its own clock.
 6. A private, read-only 100-pair order is committed by hash before the fleet clock. Search agents have no file or database tools. The final seed domain is disjoint from all development seeds. Within each ten pairs exactly five controls run first. The planned phases are 0–2 hours for controls, 2–16 for search and 16–20 for integration. Pilot timing covers waits for quiet conditions and full independent audits. The scheduler budgets 220 launches, including ten first and second launches, and adds a build allowance. From ten development launches onward it rechecks up to the latest 40 completed slots. It can move the freeze earlier within the unchanged deadline. An estimated need exceeding 20 hours raises a timing warning. Missing outcomes stay missing. Once the finalist is fixed, the schedule opens, search stops and no selection changes are allowed.
 7. Every candidate must reach 700. Only complete pairs count. Exact identity of policy and game bytes qualifies for playing strength. Otherwise the one-sided lower 95% bound on paired mean score change must be nonnegative, with no drop in observed p10 or success rate. Both median latency and its upper one-sided 95% bound must fall strictly below the target. The final bootstrap uses 20,000 resamples of training seeds. Ten independent rebuilds with first and second launches are reported separately.

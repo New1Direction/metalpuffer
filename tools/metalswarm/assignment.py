@@ -301,3 +301,75 @@ def trace(study, paired, out, *, audit_only=False, resume=False, timeout=3600):
         seal(out / "analysis.json", verdict)
         export_table(out / "assignments.csv", rows)
         return verdict
+
+
+def witness(records):
+    """Check the score-changing witness against every instrumented geometry."""
+    from .collision import verify_matrix
+
+    records = Path(records).resolve()
+    target = records / "dispatch-sanity"
+    schedule = read(target / "plan.json")
+    plan = read(records / "repair/plan.json")
+    item = plan["rows"][280]
+    src = records / "repair/inputs/280"
+    reference = read(records / "replication30/build/reference.json")
+    builds = verify_matrix(records, extended=True)
+    check = read(target / "result.json")
+    require(
+        item["seed"] == 8100066
+        and policy(src / "net.mpw") == item["policy"]
+        and not item["archive_match"]
+        and item["score"] != item["archive_score"]
+        and schedule
+        == dict(
+            engine=schedule["engine"],
+            reference=reference["digest"],
+            position=280,
+            seed=item["seed"],
+            eligibility=False,
+            widths=list(WIDTHS),
+            prior=builds,
+        )
+        and check["plan"] == sha(target / "plan.json")
+        and not check["timed"]
+        and check["campaign_credit"] == 0
+        and check["unchanged"] == 16,
+        "changed score witness",
+    )
+    records_checked = []
+    for n in WIDTHS:
+        folder = target / str(n)
+        for opt in (2, 3):
+            key = f"lanes{n}-O{opt}"
+            binary = read(target / (key + ".json"))
+            proof = f"Frozen collision regression passed for {n} lanes and 3 witnesses"
+            require(
+                (target / (key + "-build.log")).read_text().splitlines() == [proof, proof]
+                and all(
+                    sha(target / key / k) == binary[k][0] == builds[key][k] for k in ("check", "release")
+                ),
+                "diagnostics changed standard builds",
+            )
+        actual = check["widths"][str(n)]
+        counts = unpack(folder / "trace.bin", src / "episodes.csv.gz", n)
+        require(
+            counts == actual["census"]
+            and counts["decisions"] == item["decisions"]
+            and actual["probe"] == sha(folder / "loads")
+            and actual["trace"] == sha(folder / "trace.bin")
+            and not problems(actual["before"], timing=False),
+            "assignment witness drift",
+        )
+        records_checked.append(dict(lanes=n, probe=actual["probe"], trace=actual["trace"], **counts))
+    return dict(
+        kind="Scheduling probe on the historical score discrepancy",
+        eligible=False,
+        seed=item["seed"],
+        policy=item["policy"],
+        games=item["games"],
+        timed=False,
+        training_launches=0,
+        independent_builds=check["unchanged"],
+        records=records_checked,
+    )

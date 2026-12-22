@@ -1,0 +1,423 @@
+{
+  "binaries": {
+    "both": "a045bc88644a3c9c012bc943e332d41753a5e9aee12877ca891faa0d89a401cc",
+    "both_check": "d4964d719296031fdaa2f4246cf1586319c8683c4b8bd17b808bfe693cb38b4a",
+    "check": "005727f82995e2a6c5c188e89f5ae61da51d593d691772aa39919535f39d66d5",
+    "dense": "893d9beef371fd5b59d5a00fb88cd4419561c6a4fe2ace5a38a3ead891938901",
+    "dense_check": "25bda2bd039ef61d60c0f7a625a1668b69f82af568d38860b75f2b67701e8c45",
+    "generic": "996399e9c35c57af73cc63fe12ed9f388771cf5819ea5563497b5bb8f7032f22",
+    "generic_check": "d2b66593f31ab372a4e2433ee84ff6c9b0fc256485c8ed0833730577da4e31d1",
+    "release": "68f8b4f3f9edad9c7c10226b0ab25bea1f378745a89f9a717393a3cda9ebb1f7"
+  },
+  "comparisons": 330,
+  "differing_episode_records": 6,
+  "disagreeing_launches": 6,
+  "disagreeing_policies": 3,
+  "eligible": false,
+  "first_differences": {
+    "150": {
+      "lane": 365,
+      "paths": {
+        "both": {
+          "count": 4835,
+          "differences": [
+            {
+              "challenger": 3.115724802017212,
+              "entry": "ball_x",
+              "field": "state",
+              "frozen": 3.11572527885437,
+              "step": 4427
+            },
+            {
+              "challenger": -0.006622314453125,
+              "entry": 4,
+              "field": "observation",
+              "frozen": -0.00665283203125,
+              "step": 4540
+            },
+            {
+              "challenger": -0.14829963445663452,
+              "entry": 0,
+              "field": "logit",
+              "frozen": -0.14804518222808838,
+              "step": 4540
+            },
+            {
+              "challenger": 2.0,
+              "entry": 0,
+              "field": "action",
+              "frozen": 0.0,
+              "step": 4602
+            },
+            {
+              "challenger": 0.0,
+              "entry": 0,
+              "field": "reward",
+              "frozen": 7.0,
+              "step": 4649
+            },
+            {
+              "challenger": 1.0,
+              "entry": 0,
+              "field": "log",
+              "frozen": 0.0,
+              "step": 4834
+            },
+            {
+              "challenger": 1.0,
+              "entry": 0,
+              "field": "terminal",
+              "frozen": 0.0,
+              "step": 4834
+            }
+          ],
+          "hash": "8534f1c117f08b7f215815872999127d0007186c26ce75ad16f7a14f64b7978d"
+        },
+        "direct": {
+          "count": 4835,
+          "differences": [
+            {
+              "challenger": 3.115724802017212,
+              "entry": "ball_x",
+              "field": "state",
+              "frozen": 3.11572527885437,
+              "step": 4427
+            },
+            {
+              "challenger": -0.006622314453125,
+              "entry": 4,
+              "field": "observation",
+              "frozen": -0.00665283203125,
+              "step": 4540
+            },
+            {
+              "challenger": -0.14829963445663452,
+              "entry": 0,
+              "field": "logit",
+              "frozen": -0.14804518222808838,
+              "step": 4540
+            },
+            {
+              "challenger": 2.0,
+              "entry": 0,
+              "field": "action",
+              "frozen": 0.0,
+              "step": 4602
+            },
+            {
+              "challenger": 0.0,
+              "entry": 0,
+              "field": "reward",
+              "frozen": 7.0,
+              "step": 4649
+            },
+            {
+              "challenger": 1.0,
+              "entry": 0,
+              "field": "log",
+              "frozen": 0.0,
+              "step": 4834
+            },
+            {
+              "challenger": 1.0,
+              "entry": 0,
+              "field": "terminal",
+              "frozen": 0.0,
+              "step": 4834
+            }
+          ],
+          "hash": "8534f1c117f08b7f215815872999127d0007186c26ce75ad16f7a14f64b7978d"
+        },
+        "frozen": {
+          "count": 5031,
+          "differences": [],
+          "hash": "792fb81609543e9d6c0938f836effdd149318f0a308c718fede64a372d2b6c28"
+        },
+        "policy": {
+          "count": 5031,
+          "differences": [],
+          "hash": "792fb81609543e9d6c0938f836effdd149318f0a308c718fede64a372d2b6c28"
+        }
+      },
+      "policy": "1e401d76bf0b97833fba402b41418f13435b2dc3976e36f3bd742b98fc2c1a2c",
+      "seed": 8100131
+    },
+    "182": {
+      "lane": 182,
+      "paths": {
+        "both": {
+          "count": 8030,
+          "differences": [
+            {
+              "challenger": 3.115724802017212,
+              "entry": "ball_x",
+              "field": "state",
+              "frozen": 3.11572527885437,
+              "step": 7194
+            },
+            {
+              "challenger": 0.486328125,
+              "entry": 3,
+              "field": "observation",
+              "frozen": 0.484375,
+              "step": 7296
+            },
+            {
+              "challenger": 1.2405898571014404,
+              "entry": 0,
+              "field": "logit",
+              "frozen": 1.24662446975708,
+              "step": 7296
+            },
+            {
+              "challenger": 2.0,
+              "entry": 0,
+              "field": "action",
+              "frozen": 1.0,
+              "step": 7419
+            },
+            {
+              "challenger": 0.0,
+              "entry": 0,
+              "field": "log",
+              "frozen": 1.0,
+              "step": 7992
+            },
+            {
+              "challenger": 0.0,
+              "entry": 0,
+              "field": "reward",
+              "frozen": 4.0,
+              "step": 7992
+            },
+            {
+              "challenger": 0.0,
+              "entry": 0,
+              "field": "terminal",
+              "frozen": 1.0,
+              "step": 7992
+            }
+          ],
+          "hash": "e0953cf816a98562332787a43e2920db663b58aa2ddb0e2777de57d474efcfc7"
+        },
+        "direct": {
+          "count": 8030,
+          "differences": [
+            {
+              "challenger": 3.115724802017212,
+              "entry": "ball_x",
+              "field": "state",
+              "frozen": 3.11572527885437,
+              "step": 7194
+            },
+            {
+              "challenger": 0.486328125,
+              "entry": 3,
+              "field": "observation",
+              "frozen": 0.484375,
+              "step": 7296
+            },
+            {
+              "challenger": 1.2405898571014404,
+              "entry": 0,
+              "field": "logit",
+              "frozen": 1.24662446975708,
+              "step": 7296
+            },
+            {
+              "challenger": 2.0,
+              "entry": 0,
+              "field": "action",
+              "frozen": 1.0,
+              "step": 7419
+            },
+            {
+              "challenger": 0.0,
+              "entry": 0,
+              "field": "log",
+              "frozen": 1.0,
+              "step": 7992
+            },
+            {
+              "challenger": 0.0,
+              "entry": 0,
+              "field": "reward",
+              "frozen": 4.0,
+              "step": 7992
+            },
+            {
+              "challenger": 0.0,
+              "entry": 0,
+              "field": "terminal",
+              "frozen": 1.0,
+              "step": 7992
+            }
+          ],
+          "hash": "e0953cf816a98562332787a43e2920db663b58aa2ddb0e2777de57d474efcfc7"
+        },
+        "frozen": {
+          "count": 7993,
+          "differences": [],
+          "hash": "fd9d02af2a60d80d75e28e0050945c0f14a7b15f05d9a492241b8cbaef4092b2"
+        },
+        "policy": {
+          "count": 7993,
+          "differences": [],
+          "hash": "fd9d02af2a60d80d75e28e0050945c0f14a7b15f05d9a492241b8cbaef4092b2"
+        }
+      },
+      "policy": "3c9de5464fd2e7b950ca37db431b62a9f73a3db76f63f70563ce3e6c04828257",
+      "seed": 8100017
+    }
+  },
+  "kind": "Earlier direct physics scorer is disqualified",
+  "original_failed": [
+    "150",
+    "151",
+    "182"
+  ],
+  "previously_unstarted": 147,
+  "previously_verified": 180,
+  "records": [
+    {
+      "differences": [
+        {
+          "archived": {
+            "decisions": 4835,
+            "frames": 14505,
+            "score": 864,
+            "truncated": 0
+          },
+          "frozen": {
+            "decisions": 5031,
+            "frames": 15093,
+            "score": 864,
+            "truncated": 0
+          },
+          "lane": 365
+        }
+      ],
+      "original_arm": "a",
+      "policy": "1e401d76bf0b97833fba402b41418f13435b2dc3976e36f3bd742b98fc2c1a2c",
+      "position": 150,
+      "seed": 8100131
+    },
+    {
+      "differences": [
+        {
+          "archived": {
+            "decisions": 4835,
+            "frames": 14505,
+            "score": 864,
+            "truncated": 0
+          },
+          "frozen": {
+            "decisions": 5031,
+            "frames": 15093,
+            "score": 864,
+            "truncated": 0
+          },
+          "lane": 365
+        }
+      ],
+      "original_arm": "b",
+      "policy": "1e401d76bf0b97833fba402b41418f13435b2dc3976e36f3bd742b98fc2c1a2c",
+      "position": 151,
+      "seed": 8100131
+    },
+    {
+      "differences": [
+        {
+          "archived": {
+            "decisions": 8030,
+            "frames": 24088,
+            "score": 864,
+            "truncated": 0
+          },
+          "frozen": {
+            "decisions": 7993,
+            "frames": 23977,
+            "score": 864,
+            "truncated": 0
+          },
+          "lane": 182
+        }
+      ],
+      "original_arm": "a",
+      "policy": "3c9de5464fd2e7b950ca37db431b62a9f73a3db76f63f70563ce3e6c04828257",
+      "position": 182,
+      "seed": 8100017
+    },
+    {
+      "differences": [
+        {
+          "archived": {
+            "decisions": 8030,
+            "frames": 24088,
+            "score": 864,
+            "truncated": 0
+          },
+          "frozen": {
+            "decisions": 7993,
+            "frames": 23977,
+            "score": 864,
+            "truncated": 0
+          },
+          "lane": 182
+        }
+      ],
+      "original_arm": "b",
+      "policy": "3c9de5464fd2e7b950ca37db431b62a9f73a3db76f63f70563ce3e6c04828257",
+      "position": 183,
+      "seed": 8100017
+    },
+    {
+      "differences": [
+        {
+          "archived": {
+            "decisions": 4848,
+            "frames": 14543,
+            "score": 787,
+            "truncated": 0
+          },
+          "frozen": {
+            "decisions": 5495,
+            "frames": 16485,
+            "score": 864,
+            "truncated": 0
+          },
+          "lane": 514
+        }
+      ],
+      "original_arm": "a",
+      "policy": "dfc37946446aac2e09aab9230635a0ea0a15a873f39f5b1a89afecb3dc384590",
+      "position": 280,
+      "seed": 8100066
+    },
+    {
+      "differences": [
+        {
+          "archived": {
+            "decisions": 4848,
+            "frames": 14543,
+            "score": 787,
+            "truncated": 0
+          },
+          "frozen": {
+            "decisions": 5495,
+            "frames": 16485,
+            "score": 864,
+            "truncated": 0
+          },
+          "lane": 514
+        }
+      ],
+      "original_arm": "b",
+      "policy": "dfc37946446aac2e09aab9230635a0ea0a15a873f39f5b1a89afecb3dc384590",
+      "position": 281,
+      "seed": 8100066
+    }
+  ],
+  "timed_claims_withdrawn": true,
+  "unequal_scores": 2
+}

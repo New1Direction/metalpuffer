@@ -126,6 +126,9 @@ def recheck_studies(lab):
         and matrix["eligible"] is False,
         "the third regression fixture changed an executable",
     )
+    from .assignment import witness
+
+    require(witness(raw) == read(folder / "dispatch-sanity.json"), "reconstructed schedules differ")
     from .quarantine import RETIRED, admissible
     from .repair import verify_repair
     from .rounding import explain
@@ -383,6 +386,7 @@ def assemble(lab, output):
         "diagnostic_crossover": "records/disagreements/trace/analysis.json",
         "scoring_error": "records/disagreements/score-trace/analysis.json",
         "collision_coverage": "records/score-build-matrix/verdict.json",
+        "scheduling_witness": "records/dispatch-sanity/result.json",
         "withdrawn": "records/repair/disqualification.json",
         "corrected_schedule": "records/repair/schedule.json",
         "corrected_inputs": "records/repair/plan.json",

@@ -1,6 +1,6 @@
 # MetalSwarm execution report
 
-**The campaign has not started.** This execution authenticated archived measurements and compared two CPU scorers on 30 saved policies. The existing packed scorer saved a median **243.520 ms per policy** and preserved every ordered game record. These measurements cover scoring only. Both fresh GPU commands stopped before learning. The measured M4 time limit remains unknown. No candidate has been promoted.
+**No fresh GPU baseline, campaign or verified speed win.** The frozen CPU evaluator exposed six incorrect archived game records from a previously promising optimization. We withdrew every timing from that scorer and replaced its physics code with the upstream evaluator’s compiled object. The release archive still supports a historical 893.631 ms median. A new launch-to-verified result requires the full GPU and policy checks below.
 
 The work is local on `metalswarm/engine-20261221`. The original working copy and its branch are separate. The [launch and reproduction guide](README.md) contains the exact commands. Use the private lab at `~/MetalSwarm-lab` for the raw logs, read-only files, build artifacts and journal.
 
@@ -59,98 +59,41 @@ The mean was **853.39453125 points** with 30/30 at or above 700. Each policy use
 
 A separate [historical first-launch audit](archived-first-second.csv) reconciled 20 more records from ten earlier builds of `a89fdcdd2b6f0b521319e1c46631c458a6e9bf55`. Policies and ordered games matched in all ten pairs. First launches had a 1,309.588 ms median and second launches 898.370 ms. The median paired difference was 400.705 ms. This older source used a different timing wrapper. The ten new first and second launches on a frozen finalist remain required.
 
-## New independent CPU work
+### Paired and consecutive historical training
 
-All [30 archival exports](replays.csv) were replayed through the original queue, the local packed scorer and a clean `evaluate.py --crosscheck` running both the sharded and unsplit CPU reference. All **30,720 ordered game records** agreed after decompression. All 39 truncated games were retained at their raw scores. A separate native diagnostic compared the recurrent state, encoder, projection, logits, sampled actions, environment state, observations, reward and terminal behavior across **180,433,480 live decisions**. The seed-42 example was separate, with 863.4921875 points and 5,887,083 decisions.
+The [complete release study](published-all.csv) covers all 70 archived exports in their original order, 71,680 games and 417,328,952 live decisions. It reconciles 13,270 logged rollouts with 53,080 optimizer updates. The 30 short launches above are already included. Ten consecutive short launches had an 878.147 ms median and remain separate from the paired block.
 
-The median cost of the extra independent reference and lockstep audits was **13.751 seconds per archived policy** under other system activity. That is an operational cost outside the primary clock. Its distribution is retained for planning. The timed campaign uses pilot measurements to reserve its actual validation window.
+Across the same 30 training seeds, shortening 213 rollouts to 172 saved a median 83.834 ms per pair. The paired one-sided lower 95% bound was 68.704 ms. Mean raw score rose 2.893 points, but its lower bound was **−7.905 points**. Thirteen policies scored lower, 16 higher and one tied. Both arms cleared 700 on all 30 seeds. The [20,000-resample analysis](published-all.json) leaves zero loss unproven. These historical comparisons cannot certify another reduction in training.
 
-The original queue waited for each four-lane group's longest game. Ordered game lengths imply 217,915,328 lane slots, including 37,481,848 idle slots, or 17.20%. This is a count of unused lanes. It cannot predict an equal percentage latency improvement.
+## Why the earlier CPU result was withdrawn
 
-Two independently built checkouts of the existing packed recipe produced identical SHA-256 digests for the trainer, packed release binary and checker. The archived diagnostic source commit is `15167b4e661aefdad27bf4b17a962aeefe5f66ee`. Build manifests are under `records/native-validation/build-1` and `build-2`. Separate profiling builds do not contribute timing results.
+The [earlier local branch](prior-study.json) used a separately translated copy of the game code. A 30-policy replay missed a rare error. Extending the check to a separate, authenticated archive of 330 exports exposed it. The first study stopped at the prespecified third failed comparison, after 180 passes and three failures. Every failure remains in the journal. Only the remaining 147 untouched original-queue comparisons ran in the follow-up.
 
-### Full 30-policy comparison
+The archive contained two records of each affected policy. The [six discrepancies](disqualification.json) below represent three unique episodes. Frame and decision counts matter for parity even when the final game score matches.
 
-The [second CPU build](replication.json) used a separate frozen checkout of the same reference. All 1,709 common files and the packed release and diagnostic binaries matched byte for byte. Three additional artifacts from the original Metal gate are itemized separately. The second replay reproduced the game records and live decision checks on all 30 policies. The first comparison of entire receipts found different hashes because each job has its own paths and clocks. The corrected comparison checks each receipt against its own hash before comparing the fields that describe the policy and its execution. No measurement was repeated to make two hashes agree.
+| Training seed | Lane | First differing step, zero-based | Archived points / frames / decisions | Frozen points / frames / decisions |
+|---:|---:|---:|---:|---:|
+| 8100131 | 365 | 4,427 | 864 / 14,505 / 4,835 | 864 / 15,093 / 5,031 |
+| 8100017 | 182 | 7,194 | 864 / 24,088 / 8,030 | 864 / 23,977 / 7,993 |
+| 8100066 | 514 | 2,530 | 787 / 14,543 / 4,848 | 864 / 16,485 / 5,495 |
 
-I then timed **60 new scorer processes** on that second build. Each pair used identical weights, seeds, lane IDs and 1,024 games. The [fixed schedule](full-archive-plan.json) balanced which process went first. The [full table](full-archive-scorers.csv) retains every launch. Each timer covered evaluation through compression and hashing. Training, independent audits and waiting for quiet conditions were outside this CPU-only clock.
+The last error changed the 1,024-game mean from 802.270508 to 802.345703. All affected policies shared a paddle bounce followed by a left-wall correction. Four-way traces exchanged the physics and policy implementations independently. Changing the policy alone preserved the reference trajectory. Changing the physics reproduced the discrepancy.
 
-| CPU scoring | Median | Descriptive 95% interval | p90 | p95 | Slowest |
-|---|---:|---:|---:|---:|---:|
-| Original queue | 519.270 ms | 502.278–535.856 ms | 573.414 ms | 591.280 ms | 603.059 ms |
-| Existing packed scorer | 271.420 ms | 263.130–284.571 ms | 303.273 ms | 314.271 ms | 338.868 ms |
+The [instruction and rounding audit](wall-rounding.json) showed that the frozen build rounds a product before adding velocity. The other build fused the multiply and add. The resulting ball positions were 3.115725279 and 3.115724802, two single-precision steps apart. On seed 8100066, observations and logits diverged at decision 2,665, sampled action at 2,687 and reward at 2,728. The correct fix was to link the original physics object. No tolerance or environment setting changed.
 
-The packed scorer finished faster on **30/30** policies. Its paired median saving was **243.520 ms** with a descriptive 95% interval of **230.925–265.858 ms**. The median percentage saving was **47.71%**. The median saving was 241.067 ms on the 15 queue-first pairs and 251.716 ms on the 15 packed-first pairs. These are within-policy comparisons. The [analysis](full-archive-scorers.json) resamples 30 policy pairs 20,000 times. The two columns of separate medians need not differ by the median saving.
+**Withdrawn evidence** includes the [six-policy timing](archived-scorers.csv), [30-policy timing](full-archive-scorers.csv), [original ablation](archived-attribution.csv) and earlier branch claims dependent on that physics build. In particular, the previously reported 243.520 ms median saving has no standing. Hashes for the disqualified scorer and its ablations block further use. Raw files remain available for audit.
 
-The independent diagnostic cost a median 13.898 seconds per policy and 351.884 seconds in total. The 30,720 ordered game records and 180,433,480 live decisions all agreed. Reusing the same policies across studies does not increase the training sample size or establish fresh learning quality.
+## Frozen CPU evaluations
 
-Each launch passed two quiet checks first. Of 4,549 resource samples, 4,352 indicated activity that delayed a launch. All thermal samples were nominal. Thirteen post-run samples raised CPU or GPU warnings, including three missing CPU readings. I kept every pair. The full job occupied about 6 h 56 min including idle waits. Before a 24-hour run, make sustained idle time a priority. Audit cost alone understates the wall time needed for the final window when other workloads are active.
+The replacement uses the immutable `breakout_ref_fma.o` for every reset and step. It initializes all 1,024 games in each new invocation, refills slots by global lane ID and keeps each recurrent state private to that game. It retains the original sampler, zero initial state, 36,000-decision limit, actual scores at truncation, and ordered output. Independent `--crosscheck` evaluations and step-by-step policy, action and environment probes are separate from any scorer clock.
 
-The [operating conditions](operating-conditions.json) help explain this gap. GPU occupancy alone accounted for 3,845 failed preflight readings, high CPU and GPU activity together accounted for 429 and CPU alone accounted for 78. The median gap between the 60 postflight samples was 10.924 seconds. The six longest gaps accounted for 94.95% of the total interval, including one gap of 7,168 seconds. These gaps include waiting, audits and the next launch. They cannot be credited as scoring time.
+The build regression covers all three collision states. It checks the upstream cooperative observation layout at reset and after a step. The [instrumentation check](dispatch-sanity.json) reproduced all 16 release and check binaries for four batch widths and two optimization levels. On the score-changing witness, all four probes matched 6,057,726 decisions. Four lanes required 1,532,331 calls with 1.17% unused slots. Sixteen lanes required 419,990 calls with 9.85% unused slots. Fewer calls can increase the work left idle at the end. These counts alone cannot establish speed.
 
-A typical policy required 5,978,183 live decisions by the median. Dividing each launch's full scoring clock by its own decision count gave a median of 86.376 ns for the queue and 45.451 ns for the packed scorer. The median paired saving was 40.430 ns per decision. These averages include all scoring overhead. **None of the 30 packed launches finished below the planning budget of 230 ms.**
+The [generated policy checks](fusion.csv) exercised three programs generated from typed MinGRU and actor schedules. Twelve untimed comparisons on four stored policies matched all 12,288 games and 52,659,186 live decisions, including repeats. The distinct workload was 4,096 games and 17,553,062 decisions. These engineering checks earn no agent, training or holdout credit.
 
-### Initial six-policy comparison
+### Where to measure next
 
-The [six matched policies](archived-scorers.csv) are the first six in the published order. The plan fixed three original-first pairs and three packed-first pairs before timing. Both arms used new scorer processes with the same archived weights and 1,024 game streams. The clock includes parsing, compression, output and hashing. It excludes training, so a result under 500 ms here cannot satisfy the end-to-end target.
-
-| CPU scoring measure | Median | Descriptive 95% interval |
-|---|---:|---:|
-| Original queue | 446.279 ms | 417.528–486.956 ms |
-| Packed implementation | 246.798 ms | 233.587–267.154 ms |
-| Within-policy saving | **202.473 ms** | **180.738–220.011 ms** |
-| Independent audit outside the clock | 8,911.582 ms | 5,991.269–14,530.566 ms |
-
-The packed path was faster in 6/6 comparisons, with a median relative saving of **45.08%**. Every ordered row in 6,144 games agreed with the independent judge. The recurrent and action probes covered 35,194,861 live decisions. These are a subset of the 30 policies above. The [analysis](archived-scorers.json) enumerates all 46,656 bootstrap resamples of six policy pairs. It is exploratory and cannot establish the gain on fresh training.
-
-All 12 launches had two quiet pre-run readings. The CPU occupancy sensor did not return a value immediately after the packed run for seed 263222. We retained the run and flagged the missing reading. All 184 thermal readings were nominal. A separate initial profiling attempt timed out after 120 seconds with no measurements. The six-pair job then exhausted its 900-second window waiting for quiet conditions **after all six pairs and their audits**. Its failure is retained in `records/archived-timing/result.json`.
-
-Only the three unstarted diagnostic profiles resumed. The [per-policy traces](archived-profiles.json) passed the original ordered game checks. Their median stage estimates are 114.34 ms for input encoding, 113.42 ms for the simulation, 76.96 ms for projection, 55.97 ms for recurrence and 32.14 ms for observations. Loading the policy contributed about 0.54 ms. Instrumentation changes execution, so the estimates use instrumented proportions and each corresponding clean queue runtime. The longest and shortest worker completion times differed by 10.48–16.77 ms in the instrumented runs. All 177 thermal readings in the continuation were nominal.
-
-The matched comparison tests the existing packed implementation as a whole. It cannot attribute a gain to any one mechanism. Once fresh controls pass, the highest-value checks are isolated ablations of the encoder and lane refill code, paired with the frozen judge. Any change touching observation transforms or floating-point reductions must still pass every per-step and ordered-output comparison. The game dynamics remain frozen.
-
-### Separating two existing CPU changes
-
-I tested four builds from the same source revision on the first eight policies in the published order. The [fixed schedule and binary identities](archived-attribution-plan.json) balance the order within each group of four policies. Each build appears in each position once per group. Each ordered pair of builds occurs as consecutive launches once per group. The trainer, game, saved policies, lane refill code and worker count stayed fixed.
-
-All 32 launches passed fresh independent checks. Each implementation scored **8,192 games** and **47,653,148 live decisions** across eight archived policies. The [complete table](archived-attribution.csv) contains the individual measurements and their order. The [analysis](archived-attribution.json) includes all outcomes and 20,000 descriptive bootstrap resamples of policy pairs. None of these policies belongs to the final 100-seed study.
-
-| Encoder | Projection | Median CPU time | Descriptive 95% interval |
-|---|---|---:|---:|
-| Sparse | Specialized ordered | 279.970 ms | 245.881–292.471 ms |
-| Dense | Specialized ordered | 295.656 ms | 270.970–315.540 ms |
-| Sparse | Generic runtime | 288.739 ms | 268.042–335.936 ms |
-| Dense | Generic runtime | 312.033 ms | 270.292–348.280 ms |
-
-Within each policy I averaged the effect of the sparse encoder over both projection choices and the projection effect over both encoders. The table reports the medians of these within-policy differences. Positive values favor the specialization.
-
-| Contrast | Median saving | Descriptive 95% interval | Positive pairs |
-|---|---:|---:|---:|
-| Sparse encoder | 16.871 ms | 7.402–25.729 ms | 8/8 |
-| Specialized projection | 16.193 ms | 10.742–23.999 ms | 7/8 |
-| Both compared with neither | **31.323 ms** | **24.411–51.644 ms** | 7/8 |
-| Change in encoder saving across projections | 3.677 ms | −26.491–22.839 ms | 4/8 |
-
-The estimated interaction is inconclusive. The differences also cannot explain the entire original-to-packed improvement because the lane scheduler, observation handling and output path were common to all four builds. Do not subtract medians from the earlier six-policy study to estimate those contributions.
-
-The first two-hour window expired after 16 launches. The continuation verified each completed arm and used the same committed binaries, weights and remaining schedule. All 32 launches passed two quiet readings before timing. Of 3,652 resource readings, 3,542 were busy enough to defer a launch. All thermal readings were nominal. Eleven post-run samples had warnings, including five missing CPU readings. The slow first policy, with CPU times from 516 to 698 ms, remains in the analysis. Background activity and the small historical cohort limit the causal interpretation. Repeat the contrasts with fresh controls on an idle system before making a promotion decision.
-
-## Earlier local CPU research
-
-The existing local revision `4ab252af0f919161a65938949ba0d90431fb90c9` recorded **664.171 ms** median launch to verified output and **279.528 ms** for verification. It used different confirmation seeds from the published study. Only 29 of 30 reached 700. Seed 266002 scored 670.9638671875 with the same output across its three scorers. The historical result is 164.171 ms over the first target and does not establish zero learning loss.
-
-The earlier evidence audit passed 41 reference cases, 130 contemporaneous development pairs and 30 dual cross-checks. The [recomputed historical comparisons](prior-trials.csv) retain all 14 proposals. Thirteen reached paired testing. Ten paired seeds per tested change supply exploratory estimates. Each trial used the previous accepted implementation, so individual gains must not be added to predict a total.
-
-| Earlier change | Paired evaluation saving | Interpretation |
-|---|---:|---|
-| Refill completed lanes | 56.999 ms | Faster on all ten pairs |
-| Update binary inputs on mask changes | 48.309 ms | Faster on all ten pairs |
-| Limit projection unrolling | 24.349 ms | Prior study's last retained change |
-| Sixteen-lane SME projection | −115.407 ms | Slower on all ten pairs |
-| Fully unroll sparse chains | −11.937 ms | Reverted |
-| Scheduling request | No eligible launch | All 41 identity outputs missing after a denied request |
-
-Two historically retained changes, per-process setup reuse and the sparse encoder, had nonpositive descriptive lower bounds on paired end-to-end savings in the reanalysis. The new scheduler receives prior summaries only as context, after a fresh baseline. Earlier choices cannot authorize promotion.
+The published 30 policies occupied 217,915,328 four-lane slots, of which 37,481,848 were inactive. The [original queue profiles](archived-profiles.json) estimated median costs of 114.34 ms for encoding, 113.42 ms for simulation, 76.96 ms for projection, 55.97 ms for recurrence and 32.14 ms for observation handling. These estimates apply the stage proportions of instrumented runs to three clean queue clocks. Loading the policy contributed about 0.54 ms. The initial profiling timeout and the later wait for an idle machine remain in the raw logs.
 
 ## Local model evidence
 
@@ -179,24 +122,18 @@ Decoder calls took 289.08 seconds in total. The job took 966.00 seconds includin
 
 The production checks now require a falsifying test and a review tied to the actual signed evidence. The prompt builder keeps the contract, the latest three relevant experiment IDs and the review measurements, shortening older notes to fit. If that still fails, no decision is credited. The engine independently reconciles contributions with the model transcripts, per-agent notes and append-only event hashes. These changes have yet to demonstrate a successful pilot.
 
+A final [evidence worksheet](worksheet.json) gave the model the real score disagreement and two confidence bounds with different units. An independent tokenizer recovered all 132 tokens across 16 responses. No role passed screening. For example, the proposed code was an empty bracket pair, and the review confused a timing bound with a score bound. All three sets of four challenges are disjoint from the pilot. This decoder has not demonstrated the judgment the campaign requires.
+
 ## Failure handling and remaining work
 
 The evidence drills rejected missing episodes, duplicated lanes, wrong seeds, stale output and a nonfinite metric. A killed worker lost its lease. A separate killed supervisor was replaced with a new PID while the interrupted launch remained one recorded failure and the deadline did not move. Additional tests detected a changed lockstep row, a false reference result and a missing frozen runtime header. The real campaign still requires interruption and recovery during a four-agent pilot.
 
 The raw clock validation caught a four-decimal logging tie in the earlier second launch for seed 264010. The step count and throughput put the updates about 57.8 microseconds apart. The revised validator checks that the rounding intervals imply strictly increasing times. It reconciled 8,600 historical rollout entries and rejected three deliberately inconsistent rates. The parent nanosecond clock remains strict.
 
-The largest published time cost was CPU verification. On the prior faster path, trainer exit alone had a median of 387.953 ms. The earlier ten-policy profile attributed about 95 ms to the encoder, 81 ms to projection and 59 ms to recurrence. These are historical component estimates. Reproduce controls first, then test the same-policy queue comparison and the crossed trainer/scorer design. Investigate recurrent math, dispatch and synchronization using separate profiling builds. Preserve the exact CPU judge and keep launch costs visible. There is insufficient evidence to set a practical lower bound for the base M4.
+### What is still unknown
 
-### What the time budget allows
+The historical 893.631 ms median exceeds the first target by 393.631 ms. The historical trainer alone at 398.485 ms would leave less than 101.515 ms for all subsequent work in a single 500 ms launch. A measured median cannot be constructed by adding stage medians from different runs. No experiment here establishes the practical performance limit of the base M4.
 
-For a **single launch** whose measured CPU phase happens to take 271.420 ms, the remaining time before each threshold follows directly from subtraction. These budgets do not predict the median of an unmeasured combined system.
-
-| End-to-end threshold | Trainer exit must be earlier than | Allowance with 20 ms reserved |
-|---|---:|---:|
-| 500 ms | 228.580 ms | 208.580 ms |
-| 400 ms | 128.580 ms | 108.580 ms |
-| 300 ms | 28.580 ms | 8.580 ms |
-
-Use paired, interleaved controls to learn which stage limits future progress. For example, an original trainer taking 398.485 ms leaves less than 101.515 ms for CPU scoring on the same launch to meet 500 ms. A scientific win needs the complete joint result with a one-sided confidence bound. Combining separately observed medians would not establish it.
+A live run must first reproduce the release and a fresh multi-seed baseline. Then measure the same-policy CPU comparison, cross trainers and scorers, and profile dispatch, synchronization and recurrent math with separate builds. Reserve the final window using measured service time, including waits for the machine to be idle. If the GPU, memory or local inference checks fail, the campaign must stay unarmed.
 
 The [private lab manifest](manifest.json) identifies the recorded inputs and outputs. No original project file, benchmark rule, user workload or system protection was changed. Nothing was published.
