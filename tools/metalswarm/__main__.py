@@ -103,7 +103,11 @@ def parser():
     at.add_argument("out", type=Path)
     at.add_argument("--count", type=int, default=8)
     at.add_argument("--timeout", type=int, default=7200)
-    at.add_argument("--audit-only", action="store_true")
+    mode = at.add_mutually_exclusive_group()
+    mode.add_argument("--audit-only", action="store_true")
+    mode.add_argument(
+        "--resume-pending", action="store_true", help="after idle timeout, run only the unstarted arms"
+    )
     vm = command("verify-lab", "verify the local archive evidence and frozen CPU reference")
     vm.add_argument("lab", type=Path, nargs="?", default=Path.home() / "MetalSwarm-lab")
     t = command("drill", "isolate and test invalid data and process interruption")
@@ -284,13 +288,15 @@ def dispatch(a):
         print(json.dumps(verify_lab(a.lab.expanduser()), indent=2))
         return 0
     if command == "cpu-attribution":
-        from .attribution import audit_block, characterize
+        from .attribution import audit_block, characterize, resume_pending
 
         study = a.study.expanduser().resolve()
         args = (read(study / "build/reference.json"), study / "published", a.out.expanduser())
         if a.audit_only:
             response, _ = audit_block(*args)
             require(response == read(a.out.expanduser() / "analysis.json"), "saved analysis drift")
+        elif a.resume_pending:
+            response = resume_pending(*args, timeout=a.timeout)
         else:
             response = characterize(*args, count=a.count, timeout=a.timeout)
         print(json.dumps(response, indent=2))

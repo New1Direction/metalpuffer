@@ -166,3 +166,30 @@ class GuardTests(unittest.TestCase):
         atomic(self.root / "proof", b"changed")
         with self.assertRaises(Invalid):
             check_files(self.root, evidence)
+
+    def test_continuation_rejects_replacement(self):
+        from tools.metalswarm.attribution import IDLE_EXPIRED, schedule_log
+
+        plan = {"schedule": [{"seed": 5, "arms": ["packed", "dense", "generic", "both"]}]}
+        seal(self.root / "plan.json", plan)
+
+        def write(folder, name, err):
+            seal(
+                folder / "attempt.json",
+                dict(eligible=False, issue=err, launches=[dict(variant=name, seed=5)]),
+            )
+            seal(folder / "resources.json", [quiet(), quiet(), quiet() | dict(step=name, seed=5)])
+
+        write(self.root, "packed", IDLE_EXPIRED)
+        segments, records, _ = schedule_log(self.root, plan)
+        self.assertEqual(len(records), 1)
+        follow = self.root / "segment-0001"
+        seal(follow / "start.json", dict(parents=segments, offset=1, plan=sha(self.root / "plan.json")))
+        write(follow, "dense", IDLE_EXPIRED)
+        self.assertEqual(len(schedule_log(self.root, plan)[1]), 2)
+        atomic(
+            follow / "attempt.json",
+            dict(eligible=False, issue=IDLE_EXPIRED, launches=[dict(variant="packed", seed=5)]),
+        )
+        with self.assertRaises(Invalid):
+            schedule_log(self.root, plan)

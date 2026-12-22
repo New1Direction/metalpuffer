@@ -157,6 +157,153 @@ def check_arm(folder, name, seed, source, receipt):
     return result["archive_eval_ns"] / 1e6
 
 
+IDLE_EXPIRED = "Blocked: diagnostic expired before the host was idle"
+
+
+def schedule_log(out, plan):
+    """Accept only an exact prefix and a chain of idle-timeout continuations."""
+    parts = [out, *sorted(out.glob("segment-*"))]
+    sequence = [(r["seed"], name) for r in plan["schedule"] for name in r["arms"]]
+    results = []
+    readings = []
+    receipts = []
+    prior = None
+    for i, folder in enumerate(parts):
+        if i:
+            require(
+                prior["issue"] == IDLE_EXPIRED and folder == out / f"segment-{i:04d}",
+                "invalid continuation",
+            )
+            marker = read(folder / "start.json")
+            require(
+                marker["plan"] == sha(out / "plan.json")
+                and marker["offset"] == len(results)
+                and marker["parents"] == receipts,
+                "continuation chain changed",
+            )
+        session = read(folder / "attempt.json")
+        items = session["launches"]
+        expected = sequence[len(results) : len(results) + len(items)]
+        require(
+            session["eligible"] is False and [(r["seed"], r["variant"]) for r in items] == expected,
+            "unplanned or repeated launch",
+        )
+        sensors = read(folder / "resources.json")
+        if items:
+            resource_check(sensors, [], expected=expected)
+        else:
+            require(not any("step" in r for r in sensors), "unreported launch")
+        readings.extend(sensors)
+        results.extend(items)
+        receipts.append(
+            dict(
+                first=len(results) - len(items),
+                count=len(items),
+                issue=session["issue"],
+                starts=sha(folder / "start.json") if i else None,
+                attempt=sha(folder / "attempt.json"),
+                readings=sha(folder / "resources.json"),
+            )
+        )
+        prior = session
+    return receipts, results, readings
+
+
+def resume_pending(ref, source, out, *, timeout):
+    """A stopped diagnostic may finish previously unstarted arms. No measurements are overwritten."""
+    out = Path(out).expanduser().resolve()
+    src = Path(source).resolve()
+    require(out.is_dir() and timeout > 0, "need an existing incomplete diagnostic")
+    with lock(out / "continuation.lock"):
+        plan = read(out / "plan.json")
+        receipts, prior, _ = schedule_log(out, plan)
+        slots = plan["schedule"]
+        require(
+            receipts[-1]["issue"] == IDLE_EXPIRED
+            and len(prior) < 4 * len(slots)
+            and plan["eligible"] is False
+            and not (out / "analysis.json").exists(),
+            "only unstarted score arms following an idle timeout are resumable",
+        )
+        require(
+            plan["archive"] == sha(src / "historical.json")
+            and plan["arms"] == ARMS
+            and ref["digest"] == plan["reference"]
+            and slots == order_for(read(src / "historical.json"), len(slots)),
+            "different study",
+        )
+        frozen = verify_manifest(ref, full=True)
+        head = source_check()
+        require(
+            not git(REPO, "status", "--porcelain", "--", "tools/metalswarm")
+            and not git(
+                REPO,
+                "diff",
+                "--name-only",
+                plan["engine"],
+                head,
+                "--",
+                *[
+                    "tools/metalswarm/" + f
+                    for f in (
+                        "common.py",
+                        "timed.py",
+                        "bench.py",
+                        "cpu_study.py",
+                        "monitor.py",
+                        "validate.py",
+                        "recipes.py",
+                        "scorers",
+                    )
+                ],
+            ),
+            "diagnostic measurement path drift",
+        )
+        for name, b in plan["builds"].items():
+            folder = out / "builds" / name
+            require(
+                b["patch"] == sha(folder / "source.patch")
+                and all(b[k] == sha(folder / "scorer" / k) for k in ("release", "check")),
+                "scorer changed",
+            )
+        for i, entry in enumerate(prior):
+            seed, name = entry["seed"], entry["variant"]
+            if i // 4 < len(prior) // 4:
+                require(
+                    check_arm(out, name, seed, src, plan["builds"][name]) == entry["ms"],
+                    "prior timing drift",
+                )
+            else:
+                # There is no independent audit until all four clocks for a policy finish.
+                directory = out / str(seed) / name
+                require(
+                    not (directory / "audit").exists()
+                    and read(directory / "packed-result.json")["archive_eval_ns"] / 1e6 == entry["ms"]
+                    and audit_games(directory / "packed.csv.gz", src / str(seed) / "episodes.csv.gz")[
+                        "games"
+                    ]
+                    == entry["games"],
+                    "incomplete block drift",
+                )
+        for i, (seed, name) in enumerate((r["seed"], a) for r in slots for a in r["arms"]):
+            if i >= len(prior):
+                require(not (out / str(seed) / name).exists(), "unrecorded attempt cannot be retried")
+        destination = out / f"segment-{len(receipts):04d}"
+        destination.mkdir(mode=0o700)
+        seal(
+            destination / "start.json",
+            dict(
+                engine=head,
+                plan=sha(out / "plan.json"),
+                offset=len(prior),
+                parents=receipts,
+                timeout=timeout,
+                created=time.time(),
+            ),
+        )
+        return run_remaining(ref, src, out, frozen, slots, plan["builds"], destination, len(prior), timeout)
+
+
 def audit_block(ref, source, out):
     out = Path(out).resolve()
     source = Path(source).resolve()
@@ -177,17 +324,13 @@ def audit_block(ref, source, out):
             and git(REPO, "rev-parse", data["revision"] + "^") == plan["engine"],
             "CPU diagnostic sources changed",
         )
-    readings = read(out / "resources.json")
+    segments, launches, readings = schedule_log(out, plan)
     requested = [(r["seed"], k) for r in runs for k in r["arms"]]
     sensors = resource_check(readings, [], expected=requested)
-    original = read(out / "attempt.json")
     require(
-        original["issue"] is None
-        and original["eligible"] is False
-        and [(r["seed"], r["variant"]) for r in original["launches"]] == requested,
-        "recorded launch order",
+        segments[-1]["issue"] is None and len(launches) == len(requested), "incomplete CPU characterization"
     )
-    observed = {(entry["seed"], entry["variant"]): entry for entry in original["launches"]}
+    observed = {(entry["seed"], entry["variant"]): entry for entry in launches}
     results = []
     for item in runs:
         seed = item["seed"]
@@ -227,6 +370,7 @@ def audit_block(ref, source, out):
         timed=len(requested),
         plan_sha256=sha(out / "plan.json"),
         resources=sensors,
+        segments=segments,
         statistics=measures,
     ), results
 
@@ -259,15 +403,23 @@ def characterize(ref, source, out, *, count=8, timeout=7200):
                 falsifier="Reject on any probe or episode mismatch. Report weak effects when the paired interval includes zero.",
             ),
         )
+    return run_remaining(ref, src, out, frozen, schedule, builds, out, 0, timeout)
+
+
+def run_remaining(ref, src, out, frozen, schedule, builds, destination, offset, timeout):
     end = time.monotonic() + timeout
     readings = []
     launches = []
     issue = None
     try:
-        for item in schedule:
+        for index, item in enumerate(schedule):
+            if (index + 1) * 4 <= offset:
+                continue
             seed = item["seed"]
             policy_dir = src / str(seed)
-            for name in item["arms"]:
+            for place, name in enumerate(item["arms"]):
+                if index * 4 + place < offset:
+                    continue
                 folder = out / str(seed) / name
                 binary = out / "builds" / name / "scorer" / "release"
                 with lock(MACHINE, wait=True) as handle:
@@ -286,7 +438,7 @@ def characterize(ref, source, out, *, count=8, timeout=7200):
                     readings.append(sample(out, 0.35, pressure=False) | dict(step=name, seed=seed))
                     require(info["games"] == item["games"], "episode drift")
                     launches.append(dict(seed=seed, variant=name, ms=info["ms"], games=info["games"]))
-                    atomic(out / "progress.json", dict(readings=readings, launches=launches))
+                    atomic(destination / "progress.json", dict(readings=readings, launches=launches))
             # Audit independently on the archived export, after all clocks in the block.
             for name in item["arms"]:
                 probe = out / "builds" / name / "scorer" / "check"
@@ -305,8 +457,8 @@ def characterize(ref, source, out, *, count=8, timeout=7200):
         issue = f"{type(exc).__name__}: {exc}"
         raise
     finally:
-        seal(out / "resources.json", readings)
-        seal(out / "attempt.json", dict(eligible=False, issue=issue, launches=launches))
+        seal(destination / "resources.json", readings)
+        seal(destination / "attempt.json", dict(eligible=False, issue=issue, launches=launches))
     data, rows = audit_block(ref, src, out)
     seal(out / "analysis.json", data)
     export_table(out / "effects.csv", rows)
