@@ -1,7 +1,7 @@
 CXX := clang++
 CXXFLAGS := -I../../shaders -std=c++20 -O3 -Wall -Wextra -fobjc-arc -ffp-contract=off
 LDLIBS := -framework Metal -framework Foundation
-PYTHON ?= python3
+PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 PHYSICS := ../../shaders/xpbd.h ../../shaders/xpbd3.h ../../src/metal_ctx.hpp metal_runner.hpp
 
 .PHONY: check-physics
@@ -38,3 +38,17 @@ build/assess: assess.mm reference.hpp rollout.metal $(HUMAN) ../../runtime/puffe
 .PHONY: check-walk
 check-walk: build/assess
 	$(PYTHON) check_walk.py
+
+.PHONY: check-plugins
+check-plugins: build/plugins
+	./build/plugins
+
+build/plugins: plugins.mm walk.metal build/walk.dylib $(HUMAN) | build
+	$(CXX) $(CXXFLAGS) $< $(LDLIBS) -o $@
+
+.PHONY: train check-score
+train: build/walk.dylib
+	VECLIB_MAXIMUM_THREADS=1 OMP_NUM_THREADS=1 $(PYTHON) train.py --updates 100
+
+check-score:
+	$(PYTHON) -m unittest -v test_protocol

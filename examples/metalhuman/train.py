@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import struct
 
-import numpy as np
 import torch
 from torch import nn
 

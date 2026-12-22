@@ -5,7 +5,7 @@ Apple Metal and native C++. MuJoCo supplies an independent reference. It is
 never called from the solver. This directory has its own optional test
 dependencies. The MiniGrid demo is unchanged.
 
-## Reproduce the physical checks
+## Reproduce the checks
 
 Use an Apple silicon Mac with Command Line Tools and Python 3.13. Close other
 GPU compute jobs before collecting results. From the checkout root, run
@@ -14,18 +14,98 @@ GPU compute jobs before collecting results. From the checkout root, run
 cd examples/metalhuman
 python3.13 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-make check-physics PYTHON=.venv/bin/python
+make check-physics
+make check-plugins
+make check-score
+make check-walk
 ```
 
 The [failure log](results/FAILURES.md) records earlier attempts.
 The [protocol](STAGE1.md) fixes the error limits and initial conditions.
-The command builds the CPU reference client and compiles the Metal kernel
+The physics command builds the host solver and compiles the Metal kernel
 at runtime. It exits unsuccessfully on a failed comparison or unavailable
 Metal device. Full substep records are written to `build/cpu.csv` and
 `build/metal.csv`. Each row contains fixture number (drop, swing, slide,
 motor starting at 0), one-based step, base position and velocity (XYZ),
 up to three joint angles and rates, and normal impulse. `build/physics.json`
 contains the measured values, thresholds and individual decisions.
+
+The plugin smoke test loads `walk.cpp` via the CPU ABI and `walk.metal`
+through the actual MetalPuffer shader loader. It compares four resets and
+one zero-action interval. The scoring unit tests include stationary, falling,
+sliding and incomplete records. The [walking check](STAGE2.md) reads the
+[frozen actor](results/walk.mpw), checks its SHA-256, and runs a fresh
+closed-loop test in each engine. Expect `STAGE 2 PASS` only if every
+seed group clears both survival and walking criteria. The raw records,
+aggregate JSON and static stride samples go to `build/`. Run
+`.venv/bin/python plot_stride.py` to rebuild the stride figure.
+
+## Average body and controller
+
+The fixed model is 1.708 m tall in neutral stance and weighs 70 kg.
+It has a free root, 11 links, 15 capsule shapes and 16 motor axes.
+The hips have three axes each. Knees, shoulders and elbows have one each
+and ankles have two. Paired sole capsules give each foot width. Pelvis,
+trunk and head are rigidly connected. [The generated MJCF](results/metalhuman.xml)
+describes the same geometry. The evaluator supplies the initial free pose,
+joint angles, velocities and motor torques at runtime.
+
+The GNM preview's zero-identity skeleton informed the rounded 0.411 m
+thigh, 0.390 m shin, 0.193 m hip spacing and 0.352 m shoulder spacing.
+The masses, radii, rotor inertias, gains, strength limits and sole shapes
+are design choices for this simplified human. They have no claim to
+individual biomechanical accuracy.
+
+[The controller](../../shaders/metalhuman.h) uses a fixed 0.96 s stride
+prior to set nominal joint angles. A shared neural policy learns closed-loop
+angle corrections. It sees 88 values including body orientation and velocity,
+joint state, previous filtered actions, phase, foot velocities, load,
+clearance and eight fixed measurements. Side-specific signals are reflected
+and exchanged at half strides so the network sees the intended stance leg
+first. It controls 16 bounded targets at 50 Hz. Proportional-derivative motors
+apply limited torques at 500 Hz. The root is never actuated. There are no
+position overrides or external stabilizing forces. With the neural corrections
+disabled, all 20 development starts in each of the host solver and MuJoCo
+fell within 1.28 s.
+
+## Reproduce training
+
+From this directory after the setup above, run
+
+```sh
+.venv/bin/python -m pip install -r requirements-train.txt
+make train
+.venv/bin/python check_walk.py build/ppo/actor-00100.mpw --dev cpu
+.venv/bin/python check_walk.py build/ppo/actor-00100.mpw --dev mujoco
+```
+
+The recorded run used Python 3.13, PyTorch 2.16.0 on the M4 CPU and the
+native host build of the shared physics. The GPU is needed for the Metal
+test. Training uses 64 parallel replicas of **one body and one policy**.
+Training seed 7, development seed 8801 and the five test seeds are disjoint.
+The training script writes `build/ppo/` and refuses to overwrite an existing
+checkpoint. Set a new `--out` directory for a separate run or resume an
+interrupted run with `train.py --resume --updates 100`.
+
+[The PPO implementation](train.py) uses the discount, GAE, clip,
+minibatch, epoch, horizon and KL settings in the sources below. Changes
+include separate actor and critic networks, three 128-unit SiLU layers,
+initial log standard deviation −0.8, a 1e-3 critic learning rate and a
+0.1 reward scale on top of the environment reward. The training objective
+rewards forward motion, upright posture, alternate support and clearance
+and penalizes control effort. The actor exports to the repository's MPW v3
+inference format with frozen observation normalization. The training-only
+critic is omitted and its unused inference head is zero. Every export is
+compared to [the C11 runtime](../../runtime/puffernet.h) on 64 observations.
+Both evaluation engines run this runtime with deterministic actions.
+No optimizer, critic or PyTorch installation is required to test the actor.
+
+The native trainer can also load `--env-metal examples/metalhuman/walk.metal`
+or, after `make -C examples/metalhuman trainer`, the host plugin
+`--env-lib examples/metalhuman/build/walk.dylib`. Those alternate training
+paths have different optimizer and rollout details. The reported walking
+results use the frozen MPW above. The dashboard, multiple morphologies,
+running, skins and throughput experiments are outside this stage.
 
 ## Solver
 

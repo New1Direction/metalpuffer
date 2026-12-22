@@ -61,8 +61,9 @@ def summary(rows):
                 median_support=median(r["support"] for r in rows)/1000)
 
 
-def assess(backend, policy, seeds, n):
-    proc = subprocess.run(["./build/assess", backend, str(policy), str(n), *map(str, seeds)],
+def assess(backend, policy, seeds, n, trace=None):
+    flags = ["--trace", str(trace)] if trace else []
+    proc = subprocess.run(["./build/assess", *flags, backend, str(policy), str(n), *map(str, seeds)],
                           text=True, stdout=subprocess.PIPE, check=True)
     records = read_output(proc.stdout, seeds, n)
     return records, proc.stdout
@@ -91,9 +92,13 @@ def main():
         raise RuntimeError("use requirements.txt for the pinned reference")
     report = dict(sha256=digest(args.policy), mujoco_version=mj.mj_versionString(),
                   seeds=SEEDS, count=COUNT, passed=True)
+    if args.policy.resolve() == Path("results/walk.mpw").resolve():
+        expected = Path("results/walk.sha256").read_text().split()[0]
+        if report["sha256"] != expected:
+            raise ValueError("committed actor differs from the frozen digest")
     print("Frozen actor SHA-256", report["sha256"], flush=True)
     for backend in ("metal", "mujoco"):
-        records, raw = assess(backend, args.policy, SEEDS, COUNT)
+        records, raw = assess(backend, args.policy, SEEDS, COUNT, f"build/stride-{backend}.csv")
         if digest(args.policy) != report["sha256"]:
             raise RuntimeError("actor changed between runs")
         Path(f"build/walk-{backend}.csv").write_text(raw)

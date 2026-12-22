@@ -57,3 +57,9 @@ UndefinedBehaviorSanitizer reported no errors there.
   Updates 75 and 100 walked in all 20 host starts. The final update walked
   in 20/20 independent MuJoCo development starts. We froze update 100
   before the held-out comparison.
+
+During the preflight of the score tests, an ad hoc negative-control script
+passed a row with an already computed string label to the numeric classifier.
+It raised a TypeError before scoring. The corrected [unit test](../test_protocol.py)
+starts with the raw CSV fields, as the evaluator does. The classifier and
+bounds are unchanged. This was a script error, independent of both simulators.

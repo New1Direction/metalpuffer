@@ -1,7 +1,5 @@
-#include <array>
 #include <cmath>
 #include <cstring>
-#include <memory>
 #include <vector>
 #include <dispatch/dispatch.h>
 
@@ -12,7 +10,30 @@
 
 static_assert(sizeof(MhState) == 352);
 
+// A single preselected stride from trial zero. Record the geometry and
+// loads of the actual trajectory, after a completed control interval.
+static void sample_stride(FILE* file, const X3Model& m, const MhState& s, const X3Motion& k) {
+    if (s.tick < 240 || s.tick > 288) return;
+    if (s.tick == 240) {
+        std::fprintf(file,"time_s,pelvis_x,pelvis_z,left_clearance,right_clearance,left_load,right_load");
+        for (int j = 0; j < m.nc; ++j)
+            std::fprintf(file,",c%d_ax,c%d_az,c%d_bx,c%d_bz,c%d_radius",j,j,j,j,j);
+        std::fputc('\n',file);
+    }
+    std::fprintf(file,"%.2f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f",s.tick/50.,s.body.pos.x,s.body.pos.z,
+                 mh_lift(m,k,0),mh_lift(m,k,1),s.load[0],s.load[1]);
+    for (int j = 0; j < m.nc; ++j) {
+        const auto& c = m.cap[j];
+        const auto& f = k.frame[c.body];
+        X3Vec p = f.p+x3mul(f.rot,c.center);
+        X3Vec r = c.halfLength*x3mul(f.rot,c.axis);
+        std::fprintf(file,",%.7f,%.7f,%.7f,%.7f,%.7f",p.x-r.x,p.z-r.z,p.x+r.x,p.z+r.z,c.radius);
+    }
+    std::fputc('\n',file);
+}
+
 struct Trial {
+    FILE* trace = nullptr;
     unsigned seed;
     int index;
     MPInferState inference = {};
@@ -57,6 +78,7 @@ struct Trial {
         if (state.failure) return;
         X3Motion k;
         x3forward(m,b,k);
+        if (trace) sample_stride(trace,m,state,k);
         bool support = false;
         for (int side = 0; side < 2; ++side) {
             float x = k.frame[mh_foot(side)].p.x;
@@ -151,6 +173,12 @@ int main(int argc, char** argv) {
             on_metal(m,nullptr,empty);
             return 0;
         }
+        const char* traceFile = nullptr;
+        if (argc >= 7 && !std::strcmp(argv[1],"--trace")) {
+            traceFile = argv[2];
+            argc -= 2;
+            argv += 2;
+        }
         if (argc < 5) {
             std::fprintf(stderr,"assess cpu|metal|mujoco policy.mpw|- trials_per_seed seed...\n");
             return 2;
@@ -178,6 +206,10 @@ int main(int argc, char** argv) {
                 trial.start(m,net);
             }
         }
+        if (traceFile) {
+            trials[0].trace = std::fopen(traceFile,"w");
+            if (!trials[0].trace) return 2;
+        }
         if (backend == "metal") on_metal(m,net,trials);
         else if (backend == "cpu" || backend == "mujoco") on_host(m,net,trials,backend == "mujoco");
         else return 2;
@@ -186,6 +218,7 @@ int main(int argc, char** argv) {
             t.print();
             if (net) mp_infer_state_free(&t.inference);
         }
+        if (traceFile && std::fclose(trials[0].trace)) return 2;
         if (net) mp_infer_free(net);
     }
 }

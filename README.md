@@ -12,7 +12,7 @@ MetalPuffer is a standalone reinforcement learning engine for Apple Silicon, wri
 
 Train a policy, evaluate a checkpoint or add your own simulation in C11 or Metal. The trainer uses only macOS system frameworks.
 
-[Build](#build) · [Training examples](#training-examples) · [CLI reference](#cli-flag-reference) · [Benchmark results](bench/RESULTS.md) · [Self-play study](bench/logs/h2h-b48/README.md)
+[Build](#build) · [Training examples](#training-examples) · [CLI reference](#cli-flag-reference) · [Benchmark results](bench/RESULTS.md) · [Self-play study](bench/logs/h2h-b48/README.md) · [MetalHuman](examples/metalhuman/README.md)
 
 ## Try the demo
 
