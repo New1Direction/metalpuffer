@@ -1,0 +1,13 @@
+diff --git a/src/learners/train.mm b/src/learners/train.mm
+index d9827ee..66f533d 100644
+--- a/src/learners/train.mm
++++ b/src/learners/train.mm
+@@ -57,4 +56,0 @@ static int runIndependent(const Config& c, double begin) {
+-                // Keep monotonic timestamps for sensor integration. Bound
+-                // the steady-clock train duration on a separate raw clock.
+-                uint64_t startUptime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+-                uint64_t doneUptime = startUptime;
+@@ -65 +60,0 @@ static int runIndependent(const Config& c, double begin) {
+-                    doneUptime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+@@ -85 +79,0 @@ static int runIndependent(const Config& c, double begin) {
+-                           @"uptime_from_ns":@(startUptime),@"uptime_done_ns":@(doneUptime),

@@ -76,9 +76,14 @@ against a separate double-precision implementation. Run
 `python3 bench/learners/tests/search.py` for grouped search, including
 standalone replay, halving and population-based training.
 
-The recorded checks address reproducibility and correctness. They do not
-establish a learning threshold or a speed comparison. The branch includes
-compact check results and omits trained weights and long benchmark campaigns.
+## Learning and replication
+
+The [original study](QUALITY.md) and [optimized run](experiments/REPLICATION.md)
+used the same 512 seeds per task. Read the [protocol](PLAN.md) for the
+thresholds and confidence intervals. The [source notes](experiments/SOURCES.md)
+identify the measured builds. The two sets of compressed records are
+included so you can check the results with Python and NumPy on a CPU.
+Trained weights are omitted.
 
 See [trainer design](ARCHITECTURE.md), [parallel search](SEARCH.md) and
 [implementation credits and licenses](../../envs/minigrid/NOTICE.md).

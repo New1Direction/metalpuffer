@@ -14,7 +14,24 @@ Train a policy, evaluate a checkpoint or add your own simulation in C11 or Metal
 
 [Build](#build) · [Training examples](#training-examples) · [CLI reference](#cli-flag-reference) · [Benchmark results](bench/RESULTS.md) · [Self-play study](bench/logs/h2h-b48/README.md)
 
-**Upstream Breakout on a base M4.** The [GPU-only recipe](bench/learning/README.md)
+### Independent MiniGrid training on a base M4
+
+We trained 512 policies together on each of 16 tasks and repeated every
+seed in its own process. The weights and evaluation results had matching
+digests at all seven checkpoints for all 8,192 pairs.
+
+| Check | Result |
+|---|---:|
+| Task-level quality checks at 100K and 1M decisions | 32/32 passed |
+| Paired checkpoints with matching records | 57,344/57,344 |
+| Individual policies meeting their final task target | 8,173/8,192 |
+
+The optimized build reproduced the original results on the same seeds.
+[Run MiniGrid](bench/learners/README.md) · [See results by task](bench/learners/QUALITY.md) · [Verify the replication](bench/learners/experiments/REPLICATION.md)
+
+### Upstream Breakout on a base M4
+
+The [GPU-only recipe](bench/learning/README.md)
 averaged **853.39 raw points** across 30 fresh policies. Each scored at least
 700 over 1,024 independent CPU games. On an already used build, launching
 the trainer, saving the policy and scoring it took **0.894 s median, 0.961 s
