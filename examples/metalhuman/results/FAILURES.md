@@ -34,3 +34,26 @@ and then [full run](stage1.txt) passed after the change. Reversing the two
 capsule endpoints in a separate CPU slide diagnostic left all 300 position,
 velocity and normal impulse samples unchanged. AddressSanitizer and
 UndefinedBehaviorSanitizer reported no errors there.
+
+## Stage 2, development · 2026-12-22 UTC
+
+* The zero-residual stride prior fell on all 20 development starts in each
+  engine, with median duration 1.14 s on the host solver and 1.12 s on
+  MuJoCo. All crossed the tilt limit. See [host](control-cpu.csv) and
+  [MuJoCo](control-mujoco.csv).
+* At 09:31 UTC a separate GPU job started during setup of a native Metal
+  PPO smoke run. The launcher suspended the smoke run and we terminated
+  it before it produced any checkpoint or training results. There was no
+  test timeout. No result from this launch is used. To avoid more GPU
+  contention the training run used only the CPU implementation.
+* [Training](training.csv) includes all 100 PPO updates. Of 5,062 completed
+  exploratory episodes, 4,490 ended on torso tilt, 340 on pelvis height
+  and 232 ran to the time limit. No invalid states or non-foot touchdowns
+  were recorded. These stochastic training episodes include the untrained
+  policy and are separate from the frozen-policy test.
+* Development controls used seed 8801, never a held-out evaluation seed.
+  In the [development summary](development.json), the deterministic actor
+  after updates 1, 25 and 50 still fell. The median at update 50 was 10.04 s.
+  Updates 75 and 100 walked in all 20 host starts. The final update walked
+  in 20/20 independent MuJoCo development starts. We froze update 100
+  before the held-out comparison.

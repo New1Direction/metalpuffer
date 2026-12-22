@@ -17,3 +17,24 @@ build/physics: physics.mm physics_sizes.h physics_cases.h $(PHYSICS) | build
 
 build:
 	mkdir -p $@
+
+HUMAN := ../../shaders/metalhuman.h ../../shaders/common.h $(PHYSICS)
+
+build/walk.dylib: walk.cpp batch.cpp $(HUMAN) ../../envs/plugin_abi.h ../../runtime/puffernet.h | build
+	$(CXX) $(CXXFLAGS) -shared -fPIC -fblocks walk.cpp batch.cpp -o $@
+
+.PHONY: trainer
+trainer: build/walk.dylib
+	$(MAKE) -C ../.. metalpuffer
+
+MJ = $(shell $(PYTHON) -c 'import mujoco,os; print(os.path.dirname(mujoco.__file__))')
+MJLIB := libmujoco.4.2.0.dylib
+
+build/assess: assess.mm reference.hpp rollout.metal $(HUMAN) ../../runtime/puffernet.h | build
+	mkdir -p build/mujoco.framework/Versions/A
+	ln -sf "$(MJ)/$(MJLIB)" build/mujoco.framework/Versions/A/$(MJLIB)
+	$(CXX) $(CXXFLAGS) -I"$(MJ)/include" $< "$(MJ)/$(MJLIB)" $(LDLIBS) -Wl,-rpath,@executable_path -o $@
+
+.PHONY: check-walk
+check-walk: build/assess
+	$(PYTHON) check_walk.py

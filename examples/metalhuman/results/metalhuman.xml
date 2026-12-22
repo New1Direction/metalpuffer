@@ -1,0 +1,62 @@
+<mujoco model="MetalHuman">
+<compiler angle="radian"/>
+<option integrator="Euler" timestep="0.002" gravity="0 0 -9.81" cone="elliptic"/>
+<default><geom condim="3" friction="0.800000012 0 0" solref="0.00400000019 2" solimp="0.99000001 0.99000001 0.001"/></default>
+<worldbody>
+<geom name="floor" type="plane" size="0 0 0.1" contype="0" conaffinity="1"/>
+<body name="body0" pos="0 0 0">
+<freejoint/>
+<geom type="capsule" name="cap0" contype="1" conaffinity="0" fromto="0 -0.0869999975 0.0450000018 0 0.0869999975 0.0450000018" size="0.0949999988" mass="8"/>
+<geom type="capsule" name="cap1" contype="1" conaffinity="0" fromto="0 0 0.120000005 0 0 0.476000011" size="0.126000002" mass="25"/>
+<geom type="capsule" name="cap2" contype="1" conaffinity="0" fromto="0 0 0.622999966 0 0 0.73299998" size="0.0949999988" mass="5.19999981"/>
+<body name="body1" pos="0 0.0965000018 0">
+<joint type="hinge" name="axis6" axis="0 0 1" range="-0.649999976 0.649999976" armature="0.0549999997" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<joint type="hinge" name="axis7" axis="1 0 0" range="-0.649999976 0.649999976" armature="0.0700000003" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<joint type="hinge" name="axis8" axis="0 1 0" range="-1.79999995 0.850000024" armature="0.0850000009" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<geom type="capsule" name="cap3" contype="1" conaffinity="0" fromto="-0 -0 -0.361500025 0 0 -0.0495000035" size="0.0790000036" mass="7.80000019"/>
+<body name="body2" pos="-0 -0 -0.411000013">
+<joint type="hinge" name="axis9" axis="0 1 0" range="0 2.4000001" armature="0.0700000003" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<geom type="capsule" name="cap4" contype="1" conaffinity="0" fromto="-0 -0 -0.343999982 0 0 -0.0459999889" size="0.0520000011" mass="3.5"/>
+<body name="body3" pos="-0 -0 -0.389999986">
+<joint type="hinge" name="axis10" axis="0 1 0" range="-0.800000012 0.899999976" armature="0.0460000001" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<joint type="hinge" name="axis11" axis="1 0 0" range="-0.479999989 0.479999989" armature="0.0399999991" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<geom type="capsule" name="cap5" contype="1" conaffinity="0" fromto="-0.0549999997 -0.0299999993 -0.0419999994 0.136999995 -0.0299999993 -0.0419999994" size="0.0370000005" mass="0.550000012"/>
+<geom type="capsule" name="cap6" contype="1" conaffinity="0" fromto="-0.0549999997 0.0299999993 -0.0419999994 0.136999995 0.0299999993 -0.0419999994" size="0.0370000005" mass="0.550000012"/>
+</body>
+</body>
+</body>
+<body name="body4" pos="0 0.175999999 0.497999996">
+<joint type="hinge" name="axis12" axis="0 1 0" range="-1.79999995 1.20000005" armature="0.0350000001" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<geom type="capsule" name="cap7" contype="1" conaffinity="0" fromto="-0 -0 -0.2245 0 0 -0.0345000029" size="0.0430000015" mass="1.89999998"/>
+<body name="body5" pos="-0 -0 -0.259000003">
+<joint type="hinge" name="axis13" axis="0 1 0" range="-2.29999995 0" armature="0.0219999999" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<geom type="capsule" name="cap8" contype="1" conaffinity="0" fromto="0 0 -0.306999981 0 0 -0.0330000073" size="0.0379999988" mass="1.60000002"/>
+</body>
+</body>
+<body name="body6" pos="-0 -0.0965000018 -0">
+<joint type="hinge" name="axis14" axis="0 0 1" range="-0.649999976 0.649999976" armature="0.0549999997" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<joint type="hinge" name="axis15" axis="1 0 0" range="-0.649999976 0.649999976" armature="0.0700000003" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<joint type="hinge" name="axis16" axis="0 1 0" range="-1.79999995 0.850000024" armature="0.0850000009" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<geom type="capsule" name="cap9" contype="1" conaffinity="0" fromto="-0 -0 -0.361500025 0 0 -0.0495000035" size="0.0790000036" mass="7.80000019"/>
+<body name="body7" pos="-0 -0 -0.411000013">
+<joint type="hinge" name="axis17" axis="0 1 0" range="0 2.4000001" armature="0.0700000003" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<geom type="capsule" name="cap10" contype="1" conaffinity="0" fromto="-0 -0 -0.343999982 0 0 -0.0459999889" size="0.0520000011" mass="3.5"/>
+<body name="body8" pos="-0 -0 -0.389999986">
+<joint type="hinge" name="axis18" axis="0 1 0" range="-0.800000012 0.899999976" armature="0.0460000001" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<joint type="hinge" name="axis19" axis="1 0 0" range="-0.479999989 0.479999989" armature="0.0399999991" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<geom type="capsule" name="cap11" contype="1" conaffinity="0" fromto="-0.0549999997 -0.0299999993 -0.0419999994 0.136999995 -0.0299999993 -0.0419999994" size="0.0370000005" mass="0.550000012"/>
+<geom type="capsule" name="cap12" contype="1" conaffinity="0" fromto="-0.0549999997 0.0299999993 -0.0419999994 0.136999995 0.0299999993 -0.0419999994" size="0.0370000005" mass="0.550000012"/>
+</body>
+</body>
+</body>
+<body name="body9" pos="0 -0.175999999 0.497999996">
+<joint type="hinge" name="axis20" axis="0 1 0" range="-1.79999995 1.20000005" armature="0.0350000001" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<geom type="capsule" name="cap13" contype="1" conaffinity="0" fromto="-0 -0 -0.2245 0 0 -0.0345000029" size="0.0430000015" mass="1.89999998"/>
+<body name="body10" pos="-0 -0 -0.259000003">
+<joint type="hinge" name="axis21" axis="0 1 0" range="-2.29999995 0" armature="0.0219999999" solreflimit="0.004 2" solimplimit="0.99 0.99 0.001"/>
+<geom type="capsule" name="cap14" contype="1" conaffinity="0" fromto="0 0 -0.306999981 0 0 -0.0330000073" size="0.0379999988" mass="1.60000002"/>
+</body>
+</body>
+</body>
+</worldbody>
+</mujoco>

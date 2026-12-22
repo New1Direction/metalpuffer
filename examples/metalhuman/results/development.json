@@ -1,0 +1,107 @@
+{
+  "control-cpu": {
+    "median_landings": 0.0,
+    "median_lateral_m": 0.462162465,
+    "median_m": -0.043401069949999996,
+    "median_s": 1.14,
+    "median_support": 0.055,
+    "n": 20,
+    "outcomes": {
+      "tilt": 20
+    },
+    "survived": 0,
+    "walks": 0
+  },
+  "control-mujoco": {
+    "median_landings": 0.0,
+    "median_lateral_m": 0.451788187,
+    "median_m": -0.04236401805,
+    "median_s": 1.12,
+    "median_support": 0.055,
+    "n": 20,
+    "outcomes": {
+      "tilt": 20
+    },
+    "survived": 0,
+    "walks": 0
+  },
+  "dev-cpu-1": {
+    "median_landings": 0.0,
+    "median_lateral_m": 0.465082571,
+    "median_m": -0.0503169894,
+    "median_s": 1.14,
+    "median_support": 0.056,
+    "n": 20,
+    "outcomes": {
+      "tilt": 20
+    },
+    "survived": 0,
+    "walks": 0
+  },
+  "dev-cpu-100": {
+    "median_landings": 41.0,
+    "median_lateral_m": 0.0523569733,
+    "median_m": 14.963838599999999,
+    "median_s": 20.0,
+    "median_support": 1.0,
+    "n": 20,
+    "outcomes": {
+      "walk": 20
+    },
+    "survived": 20,
+    "walks": 20
+  },
+  "dev-cpu-25": {
+    "median_landings": 3.0,
+    "median_lateral_m": 0.6279272435000001,
+    "median_m": 0.6482733190000001,
+    "median_s": 2.26,
+    "median_support": 0.1115,
+    "n": 20,
+    "outcomes": {
+      "height": 3,
+      "tilt": 17
+    },
+    "survived": 0,
+    "walks": 0
+  },
+  "dev-cpu-50": {
+    "median_landings": 6.0,
+    "median_lateral_m": 0.411585435,
+    "median_m": 6.09137106,
+    "median_s": 10.04,
+    "median_support": 0.501,
+    "n": 20,
+    "outcomes": {
+      "tilt": 20
+    },
+    "survived": 0,
+    "walks": 0
+  },
+  "dev-cpu-75": {
+    "median_landings": 41.0,
+    "median_lateral_m": 0.062047064299999996,
+    "median_m": 14.83715725,
+    "median_s": 20.0,
+    "median_support": 1.0,
+    "n": 20,
+    "outcomes": {
+      "walk": 20
+    },
+    "survived": 20,
+    "walks": 20
+  },
+  "dev-mujoco-100": {
+    "median_landings": 41.0,
+    "median_lateral_m": 0.059473792100000006,
+    "median_m": 15.2616668,
+    "median_s": 20.0,
+    "median_support": 1.0,
+    "n": 20,
+    "outcomes": {
+      "walk": 20
+    },
+    "survived": 20,
+    "walks": 20
+  }
+}

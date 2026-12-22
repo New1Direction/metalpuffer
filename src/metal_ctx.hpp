@@ -579,7 +579,7 @@ struct MetalCtx {
     }
 
     static std::string strip_common_include(const std::string& src, const std::string& sdir = "") {
-        static const char* kLibHeaders[] = {"physics2d.h", "xpbd.h", "xpbd3.h"};
+        static const char* kLibHeaders[] = {"physics2d.h", "xpbd.h", "xpbd3.h", "metalhuman.h"};
         std::string out;
         out.reserve(src.size() + 1024);
         std::istringstream iss(src);
@@ -602,8 +602,9 @@ struct MetalCtx {
                         if (!inlined[k]) {
                             std::string body = read_text_file(sdir + "/" + hn);
                             if (!body.empty()) {
-                                // xpbd3 shares the 2D primitives in xpbd.h.
-                                if (hn == "xpbd3.h") body = strip_common_include(body, sdir);
+                                // MetalHuman -> xpbd3 -> the shared xpbd primitives.
+                                if (hn == "xpbd3.h" || hn == "metalhuman.h")
+                                    body = strip_common_include(body, sdir);
                                 out += "// [inlined " + hn + "]\n" + body + "\n";
                                 inlined[k] = true;
                             } else {
