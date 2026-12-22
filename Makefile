@@ -11,13 +11,20 @@ OBJS     := $(SRCS:.mm=.o)
 XC_METAL    := $(shell xcrun -sdk macosx -f metal 2>/dev/null)
 XC_METALLIB := $(shell xcrun -sdk macosx -f metallib 2>/dev/null)
 
-.PHONY: all clean shaders examples demo
+.PHONY: all clean shaders examples demo reproduce reproduce-fourrooms
 
 all: metalpuffer shaders
 
 # Keep the demo self-contained. MiniGrid compiles its Metal sources at runtime.
 demo:
 	@bash scripts/demo.sh
+
+# Rerun the README numbers with a separate scorer. See bench/reproduce/README.md.
+reproduce:
+	@python3 bench/reproduce/run.py breakout
+
+reproduce-fourrooms:
+	@python3 bench/reproduce/run.py fourrooms
 
 metalpuffer: $(OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $(OBJS) $(LDFLAGS)

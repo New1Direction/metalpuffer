@@ -6,7 +6,7 @@
 |---|---:|---:|---:|---:|
 | A · Squared | 32.96M | **63.71M** | 63.71M | 3 |
 | B · Duel Arena self-play | 38.02M | **66.80M** | 33.40M | 48 |
-| C · Breakout | 27.34M | **49.06M** | 49.06M | 3 |
+| C · Mini Breakout (built-in) | 27.34M | **49.06M** | 49.06M | 3 |
 
 These are medians against [the previous version](https://github.com/New1Direction/metalpuffer/commit/cb1ab54ebbcdaca7097742d92f1cc468cf8b2299).
 Duel Arena counts steps by both players. The learner trains on half of them.
@@ -23,6 +23,10 @@ The development notes below call the last experimental build **final** (1132756)
 `MP_CPU_LAG=1` on this release. The other short hashes identify intermediate experiments in the local
 benchmark history. The [study guide](logs/h2h-b48/README.md) maps each experiment to its runtime options.
 The paired analysis at the end supersedes the initial unpaired tests.
+
+These are throughput figures on our own small games, and Squared and Duel Arena ran slower in
+[a later 48-pair check](flash_regression/README.md): 58.6M and 63.4M. See [throughput](THROUGHPUT.md)
+for both sets and the benchmark rules they don't meet.
 
 ## Test machine
 

@@ -39,6 +39,7 @@ million decisions per second, and do those policies win?
 | Item | Choice |
 |---|---|
 | Game | MiniGrid-FourRooms-v0, rebuilt in Metal and [checked against Farama](../learners/ENVIRONMENTS.md) |
+| What a policy sees | The whole board, a 5×5 patch around itself and the offset to the goal. This is easier than MiniGrid's usual 7×7 view, so scores cannot be compared with results that use it |
 | Recipe | `fourrooms` in [confirm.json](../learners/configs/confirm.json), unchanged. It was tuned for FourRooms |
 | Budget | 1,000,000 decisions and 16 environments per policy |
 | Target | Mean win rate of at least 99% over 100 final games per policy |

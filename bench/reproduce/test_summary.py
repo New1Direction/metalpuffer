@@ -1,0 +1,79 @@
+"""Tests for the pass/fail and reporting rules. No GPU or build is needed."""
+import unittest
+
+from summary import breakout, fourrooms, slower
+
+
+def launch(seed, score=850.0, trained=0.4, scored=0.9, ok=True):
+    if not ok:
+        return dict(seed=seed, ok=False, error="exit 1")
+    return dict(seed=seed, ok=True, score=score, launch_to_exit_s=trained,
+                launch_to_score_s=scored, truncated=0)
+
+
+def population(seed, sps=32e6, success=1.0, wins=(1.0, 1.0), ok=True):
+    if not ok:
+        return dict(seed=seed, ok=False, error="timeout")
+    return dict(seed=seed, ok=True, sps=sps, success=success, wins=list(wins),
+                train_s=64.0, launch_to_exit_s=66.0, faults=0)
+
+
+class Breakout(unittest.TestCase):
+    def test_reports_median_worst_and_pass_count(self):
+        rows = [launch(1, trained=0.3), launch(2, trained=0.4), launch(3, trained=0.8, score=701)]
+        got = breakout(rows, target=700)
+        self.assertEqual((got["runs"], got["reached_target"]), (3, 3))
+        self.assertEqual(got["launch_to_exit_s"], dict(median=0.4, worst=0.8))
+        self.assertEqual(got["score"]["lowest"], 701)
+        self.assertTrue(got["passed"])
+
+    def test_a_failed_launch_stays_in_the_count(self):
+        got = breakout([launch(1), launch(2, ok=False)], target=700)
+        self.assertEqual((got["runs"], got["finished"], got["reached_target"]), (2, 1, 1))
+        self.assertFalse(got["passed"])
+
+    def test_a_score_just_below_the_target_fails(self):
+        got = breakout([launch(1), launch(2, score=699.99)], target=700)
+        self.assertEqual(got["reached_target"], 1)
+        self.assertFalse(got["passed"])
+
+    def test_every_launch_failing_gives_no_times(self):
+        got = breakout([launch(1, ok=False)], target=700)
+        self.assertIsNone(got["launch_to_exit_s"])
+        self.assertFalse(got["passed"])
+
+    def test_no_launches_is_an_error(self):
+        with self.assertRaises(ValueError):
+            breakout([], target=700)
+
+    def test_a_repeated_seed_is_an_error(self):
+        with self.assertRaises(ValueError):
+            breakout([launch(1), launch(1)], target=700)
+
+
+class FourRooms(unittest.TestCase):
+    def test_counts_policies_across_launches(self):
+        rows = [population(1, wins=[1.0, 0.95]), population(3, wins=[0.94, 1.0], sps=30e6)]
+        got = fourrooms(rows, target=0.99, policy_target=0.95)
+        self.assertEqual((got["policies"], got["policies_at_target"]), (4, 3))
+        self.assertEqual(got["decisions_per_s"], dict(median=31e6, worst=30e6))
+        self.assertEqual(got["lowest_policy"], 0.94)
+
+    def test_one_weak_launch_fails_the_block(self):
+        got = fourrooms([population(1), population(3, success=0.98)], target=0.99, policy_target=0.95)
+        self.assertFalse(got["passed"])
+
+    def test_a_failed_launch_fails_the_block(self):
+        got = fourrooms([population(1), population(3, ok=False)], target=0.99, policy_target=0.95)
+        self.assertEqual((got["runs"], got["finished"]), (2, 1))
+        self.assertFalse(got["passed"])
+
+
+class Publish(unittest.TestCase):
+    def test_keeps_the_worse_value(self):
+        self.assertEqual(slower(0.40, 0.42, higher_is_better=False), 0.42)
+        self.assertEqual(slower(853.4, 860.0, higher_is_better=True), 853.4)
+
+
+if __name__ == "__main__":
+    unittest.main()
