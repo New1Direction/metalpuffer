@@ -144,7 +144,7 @@ function correctionPanel(d){
  }
  set("correctedStatus",audited?"The replacement links frozen physics. All "+num(audited.games,0)+
     " ordered games across "+num(audited.repaired_replays,0)+" archived launches matched the independent evaluator. "+
-    num(audited.repeated_pairs,0)+" repeat pairs are counted once when summarizing policies. No fresh training.":withdrawn.reason);
+    num(audited.repeated_pairs,0)+" repeat pairs are counted once when summarizing policies. "+withdrawn.unequal_scores+" earlier records also had different raw scores. No fresh training.":withdrawn.reason);
  set("changedLabel",rows.length?rows.length+" earlier game records differed across "+withdrawn.disagreeing_policies+
     " policies · archived → frozen":"Earlier failures");
  $("differences").innerHTML=rows.length?table(["Seed","Arm","Lane","Score","Frames","Decisions","Capped"],rows)
