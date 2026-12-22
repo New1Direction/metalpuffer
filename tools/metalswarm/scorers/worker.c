@@ -22,9 +22,21 @@ _Static_assert(LANES % 4 == 0 && LANES <= 16, "batches of four");
 
 typedef struct { int32_t lane, score, frames, steps, capped; } Row;
 _Static_assert(sizeof(Row) == 20, "check the Python reader");
+#ifdef MS_LOAD_TRACE
+// Separate, untimed probe only. No assignment data in the timed binaries.
+typedef struct { uint32_t owner, slot, begin; } Assignment;
+typedef struct { uint32_t widths[LANES+1]; } Distribution;
+static unsigned owner, cycle;
+static Distribution activity;
+#endif
+
 typedef struct {
     atomic_uint next;
     Row rows[GAMES];
+#ifdef MS_LOAD_TRACE
+    Assignment lanes[GAMES];
+    Distribution load[32];
+#endif
 } Shared;
 
 int init_games(uint64_t seed);
@@ -38,6 +50,9 @@ void step_slots(const float* actions, float* obs);
 static int take(Shared* s, unsigned slot, unsigned* game, float* obs) {
     *game = atomic_fetch_add_explicit(&s->next, 1u, memory_order_relaxed);
     if (*game >= GAMES) return 0;
+#ifdef MS_LOAD_TRACE
+    s->lanes[*game] = (Assignment){owner,slot,cycle};
+#endif
     reset_slot(slot, *game, obs);
     return 1;
 }
@@ -68,6 +83,10 @@ static int work(Shared* s, const char* spec, uint64_t seed) {
         left += take(s, i, &game[i], obs);
     }
     while (left) {
+#ifdef MS_LOAD_TRACE
+        ++activity.widths[left];
+        ++cycle;
+#endif
         forward(&net, obs, first, logits);
 #ifdef CHECK_BITS
         check_policy(&net, obs, first, logits);
@@ -109,6 +128,9 @@ static int work(Shared* s, const char* spec, uint64_t seed) {
 #ifdef CHECK_BITS
     check_free(&net);
 #endif
+#ifdef MS_LOAD_TRACE
+    s->load[owner] = activity;
+#endif
     close_scorer(&net);
     bref_destroy();
     return 0;
@@ -131,7 +153,12 @@ int main(int argc, char** argv) {
     for (int i = 0; i < count; ++i) {
         pid_t pid = fork();
         if (pid < 0) { rc = 4; break; }
-        if (!pid) _exit(work(s, argv[1], seed));
+        if (!pid) {
+#ifdef MS_LOAD_TRACE
+            owner = (unsigned)i;
+#endif
+            _exit(work(s, argv[1], seed));
+        }
         started++;
     }
     while (started) {
@@ -144,6 +171,11 @@ int main(int argc, char** argv) {
         --started;
     }
     if (!rc && (fwrite(s->rows, sizeof(Row), GAMES, stdout) != GAMES || fflush(stdout))) rc = 5;
+#ifdef MS_LOAD_TRACE
+    if (!rc && (fwrite(s->lanes, sizeof(Assignment), GAMES, stdout) != GAMES ||
+                fwrite(s->load, sizeof(Distribution), count, stdout) != (size_t)count ||
+                fflush(stdout))) rc = 5;
+#endif
     munmap(s, sizeof(*s));
     return rc;
 }

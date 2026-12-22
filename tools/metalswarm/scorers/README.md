@@ -17,7 +17,12 @@ writes and hashes all ordered games before the verified timestamp.
 
 Each build tests the linked physics wrapper against the three recorded collision
 states. The fixture runs in a separate executable and never enters a timed
-binary. The independent check build compares policy logits against the
+binary. It also verifies the pinned cooperative observation layout. Eight
+CUDA lanes write scalar entries 0 through 7. Slots 8 and 9 remain zero in
+this upstream path, and all 108 brick entries are binary. The sparse encoder
+relies on these facts. No observations are overwritten to enforce them.
+
+The independent check build compares policy logits against the
 separately compiled frozen policy object, checks the recurrent state,
 encoder, projection and sampled actions, and replays each step to compare
 observations, rewards, environment state and logs. Every export must also

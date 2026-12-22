@@ -231,6 +231,7 @@ function render(){
  list("inference",[["Model",m.name||probe?.name||"Unconfirmed"],["Active requests",num(m.active||0,0)+" / 1"],["Calls",num(m.calls,0)],["Decisions",num(m.decisions||0,0)],["Failed or invalid",num(m.failures||0,0)],["Output tokens",num(m.tokens,0)],["Tokens per second",m.seconds&&m.tokens?num(m.tokens/m.seconds,2):"—"],["Local probe",probe?unit(probe.time_s,"s",2):"—"]]);
  if(d.role_checks)$("inference").innerHTML+=expand("Role checks",d.role_checks.qualified+" / "+d.role_checks.calls.length+" qualified · diagnostic only",JSON.stringify(d.role_checks,null,2));
  if(d.interview)$("inference").innerHTML+=expand("Interview",d.interview.qualified+" / "+d.interview.prompts+" qualified · "+d.interview.tokens+" decoded tokens checked",JSON.stringify(d.interview,null,2));
+ if(d.worksheet)$("inference").innerHTML+=expand("Evidence tasks",d.worksheet.guards_passed+" / "+d.worksheet.calls.length+" passed screening · "+d.worksheet.checked_tokens+" tokens checked",JSON.stringify(d.worksheet,null,2));
  if(probe?.rate)$("inference").innerHTML+=expand("Decoder",num(probe.rate,3)+" tokens/s · external drive",JSON.stringify(d.probes.bounded,null,2));
  if(d.rehearsal)$("inference").innerHTML+=expand("Diagnostic",d.rehearsal.calls+" local model attempts outside the campaign",JSON.stringify(d.rehearsal,null,2));
  if(v.model_budget&&m.calls)$("inference").innerHTML+=expand("Budget","Recorded and reserved tokens",num(v.model_budget.used,0)+" / "+num(v.model_budget.limit,0));
@@ -247,6 +248,7 @@ function render(){
  if(v.capacity)notes.unshift(expand(v.capacity.at_risk?"Timing risk":"Validation",duration(v.coverage.deadline-v.capacity.freeze_by)+" reserved · "+v.capacity.validation_slots+" launches",JSON.stringify(v.capacity,null,2)));
  if(d.withdrawal)notes.push(expand("Disqualified","Direct physics changed ordered results",JSON.stringify(d.withdrawal,null,2)));
  if(d.repair)notes.push(expand("Replacement","CPU checks against frozen physics",JSON.stringify(d.repair,null,2)));
+ if(d.fusion)notes.push(expand("NEON schedules",d.fusion.programs+" programs · "+num(d.fusion.checked_games,0)+" games · "+d.fusion.mismatches+" mismatches · untimed",JSON.stringify(d.fusion,null,2)));
  if(d.replay)notes.push(expand("CPU replay",d.replay.completed+" archived policies checked",JSON.stringify(d.replay,null,2)));
  if(d.cold_archive){const r=d.cold_archive;notes.push(expand("Archived builds",r.identical_pairs+" matched first and second launch pairs","First median "+unit(r.medians.first_wall_ms,"ms",2)+" · second median "+unit(r.medians.second_wall_ms,"ms",2)+". Both are historical controls."))}
  if(d.workload)notes.push(expand("Queue",num(d.workload.inactive_percent,2)+"% inactive lane slots",num(d.workload.inactive_slots,0)+" of "+num(d.workload.lane_slots,0)+" slots waited for longer games. This is a count, with no implied speedup."));
@@ -255,6 +257,13 @@ function render(){
  if(d.replication)notes.push(expand("Rebuild",d.replication.unchanged+" policies matched on a second CPU build",JSON.stringify(d.replication,null,2)));
  if(d.small_comparison)notes.push(expand("Earlier timing",d.small_comparison.completed_pairs+" CPU pairs",JSON.stringify(d.small_comparison,null,2)));
  if(d.attribution)notes.push(expand("CPU ablation",unit(d.attribution.statistics.combined_ms.median,"ms",2)+" median saving across "+d.attribution.seeds+" policies",JSON.stringify(d.attribution,null,2)));
+ if(d.assignment)notes.push(expand("Refill",d.assignment.views.map(x=>x.lanes+" lanes "+num(x.unused_percent,1)+"% unused").join(" · "),JSON.stringify(d.assignment,null,2)));
+ if(d.comparison)for(const [series,study] of Object.entries(d.comparison)){
+   const width=series==="width", metrics=study.statistics;
+   const contrasts=width?["width8_saving_ms","width12_saving_ms","width16_saving_ms"]:["width_effect_ms","fusion_effect_ms","combined_ms"];
+   const medians=contrasts.map(k=>unit(metrics[k].median,"ms",2)).join(" · ");
+   notes.push(expand(width?"Batch width":"Joint effects",(width?"8, 12, 16 vs 4 lanes":"Width, fusion, combined")+" · median savings "+medians,JSON.stringify(study,null,2)));
+ }
  if(d.conditions)notes.push(expand("Workload",num(d.conditions.ns_per_live_decision.packed.median,2)+" ns per decision · repaired CPU median",JSON.stringify(d.conditions,null,2)));
  if(d.additional)notes.push(expand("Policy replay",num(d.additional.unique_games,0)+" games across "+d.additional.policies+" distinct archived policies",JSON.stringify({...d.additional,points:undefined},null,2)));
  if(d.faults)notes.push(expand("Fault drill","Invalid outcomes and restart checks",JSON.stringify(d.faults,null,2)));

@@ -68,8 +68,11 @@ def original_command(reference, trainer, seed, trial, cfg):
 
 
 def lockstep_rows(output):
+    return ordered_rows(output.read_bytes())
+
+
+def ordered_rows(blob):
     record = struct.Struct("<5i")
-    blob = output.read_bytes()
     require(len(blob) == record.size * N, "truncated lockstep check")
     body = [b"env,episode,score,frames,steps,truncated\n"]
     for lane, (i, s, f, t, z) in enumerate(record.iter_unpack(blob)):

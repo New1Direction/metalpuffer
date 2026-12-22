@@ -260,20 +260,21 @@ def render(data, *, token=None):
     return template.replace("__METALSWARM_STATE__", payload).encode()
 
 
+def sheet_value(value):
+    if isinstance(value, (list, dict)):
+        value = canonical(value)
+    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + value
+    return "" if value is None else value
+
+
 def export_table(file, rows, columns=None):
     buf = io.StringIO()
     cols = columns or list(dict.fromkeys(k for r in rows for k in r))
     w = csv.DictWriter(buf, fieldnames=cols, lineterminator="\n", extrasaction="ignore")
     w.writeheader()
     for row in rows:
-        clean = {}
-        for k, v in row.items():
-            if isinstance(v, (list, dict)):
-                v = canonical(v)
-            if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")):
-                v = "'" + v
-            clean[k] = v
-        w.writerow(clean)
+        w.writerow({key: sheet_value(value) for key, value in row.items()})
     atomic(file, buf.getvalue().encode())
 
 

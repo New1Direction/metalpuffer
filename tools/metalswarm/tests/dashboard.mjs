@@ -67,6 +67,15 @@ if (view.diagnostics?.archive) {
             assert.equal((nodes.get("lengthMap").innerHTML.match(/<circle /g) || []).length, n);
         }
     }
+    if (view.diagnostics.worksheet) {
+        assert.equal(view.diagnostics.worksheet.campaign_credit,0);
+        assert(nodes.get("inference").innerHTML.includes("Evidence tasks"));
+    }
+    if (view.diagnostics.fusion) {
+        assert.equal(view.diagnostics.fusion.agent_credit,0);
+        assert.equal(view.diagnostics.fusion.timed,false);
+        assert(nodes.get("knowledge").innerHTML.includes("NEON schedules"));
+    }
     if (view.diagnostics.repair) {
         const {repair, withdrawal} = view.diagnostics;
         assert.equal(withdrawal.eligible, false);
@@ -83,6 +92,14 @@ if (view.diagnostics?.archive) {
         assert(nodes.get("differences").innerHTML.includes("14505 → 15093"));
         assert(nodes.get("differences").innerHTML.includes("24088 → 23977"));
         assert(nodes.get("differences").innerHTML.includes("787 → 864"));
+    }
+    if (view.diagnostics.comparison) {
+        for (const [key,data] of Object.entries(view.diagnostics.comparison)) {
+            assert.equal(data.eligible,false);
+            assert.equal(data.timed,32);
+            assert.equal(data.rows.length,8);
+            assert(nodes.get("knowledge").innerHTML.includes(key==="width"?"Batch width":"Joint effects"));
+        }
     }
     if (view.diagnostics.scorer?.pairs) {
         assert.equal(view.diagnostics.scorer.physics, "frozen object");

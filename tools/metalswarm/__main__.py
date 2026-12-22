@@ -145,17 +145,30 @@ def parser():
     pr.add_argument("--timeout", type=int, default=1800)
     at = command(
         "cpu-attribution",
-        "recheck the existing packed scorer's encoder and projection on archived policies",
+        "characterize CPU encoder, projection and batch width on archived policies",
     )
     at.add_argument("study", type=Path)
     at.add_argument("out", type=Path)
     at.add_argument("--count", type=int, default=8)
+    from .contrast import STUDIES
+
+    at.add_argument(
+        "--series", choices=STUDIES, help="preregistered comparison, defaults to mechanisms for new studies"
+    )
     at.add_argument("--timeout", type=int, default=7200)
     mode = at.add_mutually_exclusive_group()
     mode.add_argument("--audit-only", action="store_true")
     mode.add_argument(
         "--resume-pending", action="store_true", help="after idle timeout, run only the unstarted arms"
     )
+    load = command("trace-assignments", "reconstruct worker scheduling on the untimed width probes")
+    load.add_argument("study", type=Path)
+    load.add_argument("paired", type=Path, help="completed --series width study")
+    load.add_argument("out", type=Path)
+    load.add_argument("--timeout", type=int, default=3600)
+    mode = load.add_mutually_exclusive_group()
+    mode.add_argument("--resume-pending", action="store_true")
+    mode.add_argument("--audit-only", action="store_true")
     mc = command(
         "assess-model", "challenge a local decoder with four archival prompts without starting a campaign"
     )
@@ -455,14 +468,27 @@ def dispatch(a):
 
         study = a.study.expanduser().resolve()
         args = (read(study / "build/reference.json"), study / "published", a.out.expanduser())
+        from .contrast import STANDARD, study_name
+
+        if a.audit_only or a.resume_pending:
+            existing = study_name(read(a.out.expanduser() / "plan.json"))
+            require(a.series is None or existing == a.series, "incorrect study selected")
         if a.audit_only:
             response, _ = audit_block(*args)
             require(response == read(a.out.expanduser() / "analysis.json"), "saved analysis drift")
         elif a.resume_pending:
             response = resume_pending(*args, timeout=a.timeout)
         else:
-            response = characterize(*args, count=a.count, timeout=a.timeout)
+            response = characterize(*args, count=a.count, timeout=a.timeout, series=a.series or STANDARD)
         print(json.dumps(response, indent=2))
+        return 0
+    if command == "trace-assignments":
+        from .assignment import trace
+
+        data = trace(
+            a.study, a.paired, a.out, audit_only=a.audit_only, resume=a.resume_pending, timeout=a.timeout
+        )
+        print(json.dumps(data, indent=2))
         return 0
     if command == "drill":
         print(json.dumps(drill(a.source, a.out), indent=2))

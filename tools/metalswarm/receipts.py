@@ -60,11 +60,16 @@ def recheck_studies(lab):
             verdict == read(folder / (stem + ".json")) and not verdict["eligible"],
             "analysis differs " + stem,
         )
-        with (folder / (stem + ".csv")).open() as fp:
+        from .report import sheet_value
+
+        with (folder / (stem + ".csv")).open(newline="") as fp:
             reader = csv.DictReader(fp)
+            fields = {k for r in rows for k in r}
             require(
-                len(set(reader.fieldnames)) == len(reader.fieldnames)
-                and list(reader) == [{k: str(v) for k, v in row.items()} for row in rows],
+                reader.fieldnames
+                and len(reader.fieldnames) == len(fields)
+                and set(reader.fieldnames) == fields
+                and list(reader) == [{k: str(sheet_value(row.get(k))) for k in fields} for row in rows],
                 "table differs " + stem,
             )
 
@@ -112,8 +117,13 @@ def recheck_studies(lab):
     from .collision import verify_matrix
     from .fusion_check import verify as verify_fusion
 
+    matrix = read(raw / "score-build-matrix/verdict.json")
     require(
-        verify_matrix(raw, extended=True) == verify_matrix(raw),
+        matrix["builds"] == verify_matrix(raw, extended=True) == verify_matrix(raw)
+        and matrix["binaries"] == 2 * len(matrix["builds"]) == 16
+        and matrix["fixtures"] == 3
+        and matrix["unchanged"] is True
+        and matrix["eligible"] is False,
         "the third regression fixture changed an executable",
     )
     from .quarantine import RETIRED, admissible
@@ -175,12 +185,15 @@ def recheck_studies(lab):
         )
         match_table("repaired-scorers", fixed_report, paired_rows)
         n_fixed = fixed_report["completed_pairs"]
+    from .contrast import JOINT, STANDARD, WIDTH, study_name
+
     updated = raw / "repaired-attribution"
     if (updated / "analysis.json").is_file():
         require(final_ref is not None, "repaired ablation lacks a reference build")
         fixed_block, block_rows = audit_block(final_ref, fixed / "published", updated)
         require(
-            fixed_block == read(updated / "analysis.json")
+            study_name(read(updated / "plan.json")) == STANDARD
+            and fixed_block == read(updated / "analysis.json")
             and read(updated / "plan.json") == read(folder / "repaired-attribution-plan.json"),
             "updated ablation differs",
         )
@@ -189,6 +202,36 @@ def recheck_studies(lab):
             admissible(arm_dir / "release", arm_dir / "check")
         match_table("repaired-attribution", fixed_block, block_rows)
         n_ablation = fixed_block["timed"]
+    extra_contrasts = {}
+    for series in (WIDTH, JOINT):
+        stem = "repaired-" + series
+        data = raw / stem
+        if not (data / "analysis.json").exists():
+            continue
+        require(final_ref is not None, "missing renewed CPU study")
+        plan = read(data / "plan.json")
+        block, block_rows = audit_block(final_ref, fixed / "published", data)
+        require(
+            study_name(plan) == series
+            and "design" in plan
+            and plan == read(folder / (stem + "-plan.json"))
+            and block == read(data / "analysis.json")
+            and block["timed"] == 32
+            and len(block_rows) == 8,
+            "wrong CPU comparison " + series,
+        )
+        match_table(stem, block, block_rows)
+        extra_contrasts[series] = block["timed"]
+    if (raw / "assignment/analysis.json").is_file():
+        from .assignment import audit as audit_assignment
+
+        assignment, rows = audit_assignment(fixed, raw / "repaired-width", raw / "assignment")
+        require(
+            assignment == read(raw / "assignment/analysis.json") and not assignment["timed"],
+            "assignment record changed",
+        )
+        match_table("assignment", assignment, rows)
+        extra_contrasts["untimed_assignments"] = assignment["observations"]
     match_table("archive-workload", occupancy, load_rows)
     require(
         occupancy["all_policies"]["live_decisions"] == supplemental["unique_decisions"],
@@ -200,13 +243,25 @@ def recheck_studies(lab):
         diagnostic == read(folder / "interview.json") == read(Path(lab) / "role-interview/review.json"),
         "interview drift",
     )
+    from .local.worksheet import audit as audit_worksheet
+
+    worksheet = audit_worksheet(Path(lab), raw / "worksheet")
+    require(
+        worksheet == read(raw / "worksheet/analysis.json") == read(folder / "worksheet.json")
+        and worksheet["campaign_credit"] == 0,
+        "diagnostic worksheet drift",
+    )
     return dict(
+        worksheet_cases=len(worksheet["calls"]),
+        worksheet_passed=worksheet["guards_passed"],
+        worksheet_tokens=worksheet["checked_tokens"],
         historical_paths=len(gates["paths"]),
         withdrawn_physics=True,
         withdrawn_rows=rejection["disagreeing_launches"],
         corrected_archived_policies=repair["distinct_policies"],
         corrected_pairs=n_fixed,
         corrected_ablations=n_ablation,
+        contrast_launches=extra_contrasts,
         full_release_exports=whole["fully_verified_exports"],
         full_release_decisions=whole["live_decisions"],
         replicated=replication["unchanged"],
@@ -305,6 +360,7 @@ def assemble(lab, output):
         role_checks=case_report["calls"],
         role_verdict=verdict,
         interview=read(lab / "role-interview/review.json"),
+        worksheet=read(raw / "worksheet/analysis.json"),
         decoder_performance=read(deps / "met4l-04/probe.json"),
     )
     host = read(deps / "host-before.json")["hardware"]
@@ -318,6 +374,9 @@ def assemble(lab, output):
         "interview_command": "role-interview/command.json",
         "interview_review": "role-interview/review.json",
         "interview_tokens": "role-interview/observations/token-replay.json",
+        "worksheet_plan": "records/worksheet/plan.json",
+        "worksheet_tokens": "records/worksheet/token-replay.json",
+        "worksheet_guards": "records/worksheet/analysis.json",
         "extra_policy_archive": "records/additional-exports/source.zip",
         "extra_policy_order": "records/additional-exports/plan.json",
         "extra_replay_aborted": "records/additional-exports/progress.json",
@@ -363,6 +422,9 @@ def assemble(lab, output):
         ("updated_results", "records/repaired-timing/result.json"),
         ("updated_score", "records/repaired-timing/verified.json"),
         ("updated_ablation", "records/repaired-attribution/analysis.json"),
+        ("batch_width", "records/repaired-width/analysis.json"),
+        ("untimed_queue_assignments", "records/assignment/analysis.json"),
+        ("fusion_ablation", "records/repaired-joint/analysis.json"),
         ("compiler_plan", "records/fusion/plan.json"),
         ("compiler_verdict", "records/fusion/analysis.json"),
         ("suite", "jobs/suite_01/output.log"),

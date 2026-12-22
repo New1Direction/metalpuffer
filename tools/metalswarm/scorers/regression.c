@@ -28,9 +28,25 @@ static const BrefState after[] = {
 enum { CASES=sizeof(before)/sizeof(before[0]) };
 _Static_assert(sizeof(before)==sizeof(after) && MS_LANES >= CASES, "incomplete coverage");
 
+// Sparse encoding relies on the exact cooperative observation writer in
+// the pinned CUDA source. It writes eight scalar slots and the brick bits.
+// Check the unassigned slots at reset and after a real step. A changed
+// reference must stop this build, never be "fixed" by changing observations.
+static int compatible_obs(int i) {
+    const uint16_t* obs=bref_obs_bits()+i*BREF_OBS_SIZE;
+    if (obs[8] || obs[9]) return 0;
+    for (int j=10;j<118;j++) if (obs[j]!=0 && obs[j]!=0x3f80) return 0;
+    return 1;
+}
+
 int main(void) {
     if (bref_create(LANES,"bench/cross-platform/reference/pufferlib/config/default.ini",
                     "bench/cross-platform/reference/pufferlib/config/breakout.ini")) return 2;
+    bref_reset_all();
+    for (int i=0;i<LANES;i++) if (!compatible_obs(i)) {
+        fprintf(stderr, "Sparse encoder incompatible with frozen reset observations\n");
+        return 79;
+    }
     const BrefLog zero = {0};
     float obs[LANES*BREF_OBS_SIZE], actions[LANES];
     for (int i=0;i<LANES;i++) {
@@ -40,6 +56,10 @@ int main(void) {
     }
     step_slots(actions,obs);
     for (int i=0;i<LANES;i++) {
+        if (!compatible_obs(i)) {
+            fprintf(stderr, "Sparse encoder incompatible with frozen step observations\n");
+            return 79;
+        }
         BrefState state;
         BrefLog log;
         bref_get_state(i,&state);

@@ -13,9 +13,15 @@ mkdir "$out"
 cd "$ref"
 flags=(-DMS_LANES="$lanes" -std=c11 "-O$opt" -Wall -Wextra
        -I"$xp/reference" -I"$xp/eval" -I"$ref/runtime")
-for mode in release check; do
+case "${6:-standard}" in
+    standard) modes=(release check);;
+    loads) modes=(loads);;
+    *) exit 2;;
+esac
+for mode in "${modes[@]}"; do
     extra=-DMS_RELEASE=1
     if [[ "$mode" = check ]]; then extra=-DCHECK_BITS; fi
+    if [[ "$mode" = loads ]]; then extra=-DMS_LOAD_TRACE; fi
     # Use the exact object from the frozen evaluator for all physics.
     # Test the same wrapper object that will go into this scorer.
     cc "${flags[@]}" "$extra" -c "$src/frozen.c" -o "$out/wrapper.o"

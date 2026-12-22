@@ -126,6 +126,31 @@ def inspect_lab(lab):
         summary["attribution"] = {
             k: data[k] for k in ("timed", "seeds", "eligible", "statistics", "resources")
         }
+    from .contrast import JOINT, WIDTH, study_name
+
+    for series in (WIDTH, JOINT):
+        target = records / ("repaired-" + series)
+        if (target / "analysis.json").is_file():
+            from .attribution import audit_block
+
+            plan = read(target / "plan.json")
+            data, table = audit_block(
+                read(replicated / "build/reference.json"), replicated / "published", target
+            )
+            require(
+                study_name(plan) == series and data == read(target / "analysis.json") and len(table) == 8,
+                "diagnostic CPU comparison changed",
+            )
+            summary.setdefault("comparison", {})[series] = data | dict(design=plan["design"], rows=table)
+    if (records / "assignment/analysis.json").is_file():
+        from .assignment import audit as audit_assignment
+
+        summary["assignment"], _ = audit_assignment(
+            replicated, records / "repaired-width", records / "assignment"
+        )
+        require(
+            summary["assignment"] == read(records / "assignment/analysis.json"), "assignment record changed"
+        )
     assessment = records / "role-assessment"
     if (assessment / "review.json").is_file():
         summary["role_checks"] = read(assessment / "review.json")
@@ -135,6 +160,18 @@ def inspect_lab(lab):
 
         summary["interview"] = interview_review(lab / "role-interview")
         require(summary["interview"] == read(lab / "role-interview/review.json"), "interview drift")
+    if (records / "worksheet/analysis.json").is_file():
+        from .local.worksheet import audit as audit_worksheet
+
+        summary["worksheet"] = audit_worksheet(lab, records / "worksheet")
+        require(
+            summary["worksheet"] == read(records / "worksheet/analysis.json"), "diagnostic worksheet drift"
+        )
+    if (records / "fusion/analysis.json").is_file():
+        from .fusion_check import verify as verify_fusion
+
+        summary["fusion"], _ = verify_fusion(records, records / "fusion")
+        require(summary["fusion"] == read(records / "fusion/analysis.json"), "schedule tests changed")
     model = records / "model-rehearsal"
     if (model / "journal.sqlite3").is_file():
         with Journal(model, readonly=True) as rehearsal:
@@ -161,6 +198,8 @@ def inspect_lab(lab):
         reasons.append("The fresh seed-42 trainer stopped for the same reason.")
     if not access["loopback"]["ready"]:
         reasons.append("Localhost binding was denied.")
+    if summary.get("worksheet", {}).get("guards_passed") == 0:
+        reasons.append("The local CPU model failed all four evidence tasks.")
     reasons.append("The pilot and campaign have not started.")
     cold = records / "cold-archive-checked" / "archived-first-second.json"
     if cold.is_file():
@@ -224,6 +263,10 @@ def inspect_lab(lab):
             "additional_replays": {k: v for k, v in summary.get("additional", {}).items() if k != "points"},
             "diagnostic_conditions": summary.get("conditions"),
             "diagnostic_interview": summary.get("interview"),
+            "diagnostic_worksheet": summary.get("worksheet"),
+            "generated_scorers": summary.get("fusion"),
+            "additional_cpu_studies": summary.get("comparison"),
+            "queue_assignments": summary.get("assignment"),
         }
         for name, item in keys.items():
             if item and j.get("diagnostic:" + name) != item:

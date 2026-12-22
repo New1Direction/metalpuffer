@@ -1,7 +1,7 @@
 """Measure the behavior of the existing CPU scorer on fixed, archived policies.
 
 This module cannot start a trainer, propose or promote a revision, or unseal a
-holdout. It reverses two existing mechanisms in the previously tested scorer.
+holdout. Each study changes at most two CPU implementation factors.
 """
 
 from __future__ import annotations
@@ -25,25 +25,35 @@ from .common import (
     seal,
     sha,
 )
+from .contrast import (
+    ARMS as ARMS,
+)
+from .contrast import (
+    OFFSET as BLOCK_OFFSET,
+)
+from .contrast import (
+    RANDOM_SEED,
+    STANDARD,
+    VARIANTS,
+    precommit,
+    study_name,
+)
+from .contrast import (
+    contrasts as contrasts,
+)
 from .cpu_study import score_once, wait_for_idle
 from .monitor import sample
-from .recipes import PACKED, SCORER, edit, prepare_sources
+from .quarantine import admissible
+from .recipes import SCORER, prepare_sources
 from .report import export_table
 from .score_audit import median_interval, resource_check
 from .statistics import summary
 from .validate import OFFSET, audit_games, episode_bytes, episodes, policy, reconcile
 from .workspace import build_cpu, discard_tree, source_check, verify_manifest, worktree
 
-# The same application and GPU training records for every arm. No tuning.
-ARMS = {
-    "packed": PACKED,
-    "dense": edit(PACKED, {"encoder": "dense"}),
-    "generic": edit(PACKED, {"projection": "runtime"}),
-    "both": edit(PACKED, {"encoder": "dense", "projection": "runtime"}),
-}
 
-
-def order_for(archive, count):
+def order_for(archive, count, series=STANDARD):
+    precommit(series, count)
     require(
         count in (4, 8, 12, 16, 20, 24, 28)
         and archive["release"] == PIN
@@ -51,10 +61,11 @@ def order_for(archive, count):
         and sorted(r["seed"] for r in archive["rows"]) == list(range(263201, 263231)),
         "need a published four-policy block",
     )
-    rng = random.Random(391744)
+    rng = random.Random(RANDOM_SEED[series])
+    offset = BLOCK_OFFSET[series]
     schedule = []
-    for block in range(0, count, 4):
-        labels = list(ARMS)
+    for block in range(offset, offset + count, 4):
+        labels = list(VARIANTS[series])
         rng.shuffle(labels)
         orders = [[labels[(i + k) % 4] for k in (0, 1, 3, 2)] for i in range(4)]
         rng.shuffle(orders)
@@ -63,27 +74,12 @@ def order_for(archive, count):
     return schedule
 
 
-def contrasts(row):
-    """Positive savings favor the sparse encoder and specialized projection."""
-    packed, dense, generic, both = (row[k + "_ms"] for k in ARMS)
-    return dict(
-        sparse_ordered_ms=dense - packed,
-        sparse_runtime_ms=both - generic,
-        projection_sparse_ms=generic - packed,
-        projection_dense_ms=both - dense,
-        mean_sparse_effect_ms=((dense - packed) + (both - generic)) / 2,
-        mean_projection_effect_ms=((generic - packed) + (both - dense)) / 2,
-        combined_ms=both - packed,
-        interaction_ms=(dense - packed) - (both - generic),
-    )
-
-
-def build_block(root, frozen, engine):
+def build_block(root, frozen, engine, series=STANDARD):
     require(not git(REPO, "status", "--porcelain", "--", "tools/metalswarm"), "dirty engine")
     uid = secrets.token_hex(5)
     (root / "trees").mkdir()
     builds = {}
-    for name, cfg in ARMS.items():
+    for name, cfg in VARIANTS[series].items():
         branch = f"metalswarm/diagnostics/{uid}/{name}"
         tree = worktree(root / "trees" / name, engine, branch)
         files = prepare_sources(tree, cfg)
@@ -110,7 +106,7 @@ def build_block(root, frozen, engine):
     return builds
 
 
-def check_arm(folder, name, seed, source, receipt):
+def check_arm(folder, name, seed, source, receipt, series=STANDARD, reference=None):
     folder = Path(folder)
     src = Path(source) / str(seed)
     probe = folder / "builds" / name / "scorer" / "check"
@@ -123,7 +119,9 @@ def check_arm(folder, name, seed, source, receipt):
     actual = audit_games(scored, original)
     reconcile(actual, result)
     require(
-        params["config"] == ARMS[name]
+        params["config"] == VARIANTS[series][name]
+        and (reference is None or params["reference"] == params["trainer"] == reference)
+        and params["folder"] == str(scored)
         and params["seed"] == seed
         and params["scorer_path"] == str(binary)
         and params["archived_policy"] == str(src / "net.mpw")
@@ -216,6 +214,7 @@ def resume_pending(ref, source, out, *, timeout):
     require(out.is_dir() and timeout > 0, "need an existing incomplete diagnostic")
     with lock(out / "continuation.lock"):
         plan = read(out / "plan.json")
+        series = study_name(plan)
         receipts, prior, _ = schedule_log(out, plan)
         slots = plan["schedule"]
         require(
@@ -227,9 +226,8 @@ def resume_pending(ref, source, out, *, timeout):
         )
         require(
             plan["archive"] == sha(src / "historical.json")
-            and plan["arms"] == ARMS
             and ref["digest"] == plan["reference"]
-            and slots == order_for(read(src / "historical.json"), len(slots)),
+            and slots == order_for(read(src / "historical.json"), len(slots), series),
             "different study",
         )
         frozen = verify_manifest(ref, full=True)
@@ -253,6 +251,8 @@ def resume_pending(ref, source, out, *, timeout):
                         "monitor.py",
                         "validate.py",
                         "recipes.py",
+                        "fusion.py",
+                        "contrast.py",
                         "scorers",
                     )
                 ],
@@ -261,6 +261,7 @@ def resume_pending(ref, source, out, *, timeout):
         )
         for name, b in plan["builds"].items():
             folder = out / "builds" / name
+            admissible(folder / "scorer/release", folder / "scorer/check")
             require(
                 b["patch"] == sha(folder / "source.patch")
                 and all(b[k] == sha(folder / "scorer" / k) for k in ("release", "check")),
@@ -270,7 +271,8 @@ def resume_pending(ref, source, out, *, timeout):
             seed, name = entry["seed"], entry["variant"]
             if i // 4 < len(prior) // 4:
                 require(
-                    check_arm(out, name, seed, src, plan["builds"][name]) == entry["ms"],
+                    check_arm(out, name, seed, src, plan["builds"][name], series, ref["root"])
+                    == entry["ms"],
                     "prior timing drift",
                 )
             else:
@@ -301,17 +303,19 @@ def resume_pending(ref, source, out, *, timeout):
                 created=time.time(),
             ),
         )
-        return run_remaining(ref, src, out, frozen, slots, plan["builds"], destination, len(prior), timeout)
+        return run_remaining(
+            ref, src, out, frozen, slots, plan["builds"], destination, len(prior), timeout, series
+        )
 
 
 def audit_block(ref, source, out):
     out = Path(out).resolve()
     source = Path(source).resolve()
     plan = read(out / "plan.json")
+    series = study_name(plan)
     runs = plan["schedule"]
     require(
-        runs == order_for(read(source / "historical.json"), len(runs))
-        and plan["arms"] == ARMS
+        runs == order_for(read(source / "historical.json"), len(runs), series)
         and plan["archive"] == sha(source / "historical.json")
         and plan["reference"] == ref["digest"]
         and plan["eligible"] is False,
@@ -319,6 +323,9 @@ def audit_block(ref, source, out):
     )
     verify_manifest(ref, full=True)
     for name, data in plan["builds"].items():
+        if "design" in plan:
+            base = out / "builds" / name / "scorer"
+            admissible(base / "release", base / "check")
         require(
             sha(out / "builds" / name / "source.patch") == data["patch"]
             and git(REPO, "rev-parse", data["revision"] + "^") == plan["engine"],
@@ -348,14 +355,16 @@ def audit_block(ref, source, out):
             policy=item["policy"],
             games=actual["games"],
         )
-        for name in ARMS:
-            row[name + "_ms"] = check_arm(out, name, seed, source, plan["builds"][name])
+        for name in VARIANTS[series]:
+            row[name + "_ms"] = check_arm(
+                out, name, seed, source, plan["builds"][name], series, ref["root"]
+            )
             require(
                 row[name + "_ms"] == observed[seed, name]["ms"]
                 and observed[seed, name]["games"] == item["games"],
                 "recorded launch changed",
             )
-        results.append(row | contrasts(row))
+        results.append(row | contrasts(row, series))
     measures = {}
     for k in results[0]:
         if k.endswith("_ms"):
@@ -375,17 +384,17 @@ def audit_block(ref, source, out):
     ), results
 
 
-def characterize(ref, source, out, *, count=8, timeout=7200):
+def characterize(ref, source, out, *, count=8, timeout=7200, series=STANDARD):
     """Run only this preregistered, counterbalanced, CPU-only characterization."""
     require(timeout > 0, "positive time allowance")
     out = Path(out).expanduser().resolve()
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     src = Path(source).resolve()
-    schedule = order_for(read(src / "historical.json"), count)
+    schedule = order_for(read(src / "historical.json"), count, series)
     frozen = verify_manifest(ref, full=True)
     engine = source_check()
     with lock(MACHINE):
-        builds = build_block(out, frozen, engine)
+        builds = build_block(out, frozen, engine, series)
         seal(
             out / "plan.json",
             dict(
@@ -394,19 +403,17 @@ def characterize(ref, source, out, *, count=8, timeout=7200):
                 reference=ref["digest"],
                 archive=sha(src / "historical.json"),
                 engine=engine,
-                arms=ARMS,
+                arms=VARIANTS[series],
                 schedule=schedule,
                 builds=builds,
                 timeout=timeout,
-                hypothesis="Removing sparse encoding and ordered projection specialization increases CPU evaluation cost.",
-                risk="Different reduction order or recurrent state could change gameplay.",
-                falsifier="Reject on any probe or episode mismatch. Report weak effects when the paired interval includes zero.",
+                design=precommit(series, count),
             ),
         )
-    return run_remaining(ref, src, out, frozen, schedule, builds, out, 0, timeout)
+    return run_remaining(ref, src, out, frozen, schedule, builds, out, 0, timeout, series)
 
 
-def run_remaining(ref, src, out, frozen, schedule, builds, destination, offset, timeout):
+def run_remaining(ref, src, out, frozen, schedule, builds, destination, offset, timeout, series=STANDARD):
     end = time.monotonic() + timeout
     readings = []
     launches = []
@@ -433,7 +440,14 @@ def run_remaining(ref, src, out, frozen, schedule, builds, destination, offset, 
                     folder.mkdir(parents=True, exist_ok=False)
                     with lock(MEASURING, wait=True):
                         info = score_once(
-                            frozen, binary, policy_dir, seed, folder, "packed", handle, config=ARMS[name]
+                            frozen,
+                            binary,
+                            policy_dir,
+                            seed,
+                            folder,
+                            "packed",
+                            handle,
+                            config=VARIANTS[series][name],
                         )
                     readings.append(sample(out, 0.35, pressure=False) | dict(step=name, seed=seed))
                     require(info["games"] == item["games"], "episode drift")
