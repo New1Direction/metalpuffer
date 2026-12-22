@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PUBLIC = ["README.md", "RELEASE.md", *sorted(str(p.relative_to(ROOT)) for p in (ROOT / "docs").glob("*.md"))]
 LINKED = PUBLIC + ["AGENTS.md", "BENCHMARK_RULES.md", "bench/NEXT.md", "bench/THROUGHPUT.md", "bench/DEMOS.md",
                    "bench/ENGINE_CHECKS.md", "bench/RESULTS.md", "bench/BREAKOUT_UNDER_1S.md",
-                   "bench/reproduce/README.md", "bench/reproduce/PLAN.md"]
+                   "bench/reproduce/README.md", "bench/reproduce/PLAN.md", "bench/transfer/README.md"]
 HYPE = re.compile(r"\b(fastest|record-breaking|world record|beats?|blazing|ultra-high|unmatched|state-of-the-art)\b", re.I)
 SPEED = re.compile(r"\d[\d.,]*\s?[MKB]?\s?(?:SPS|steps/s|steps per second)", re.I)
 README_WORDS = 800
@@ -85,6 +85,23 @@ def breakout_numbers():
                 first=(median(first), max(first), len(first)))
 
 
+def all_breakout_scores():
+    """Mean score of every recorded seed of the published recipe that wasn't used for tuning."""
+    sources = [("bench/learning/heldout.csv", "raw_score", lambda r: r["arm"] == "p3v2"),
+               ("bench/learning/first_launch/observations.csv", "score", lambda r: True),
+               ("bench/verification/evidence/launches.csv", "raw_score", lambda r: True),
+               ("bench/verification/evidence/pairs.csv", "raw_score", lambda r: True)]
+    scores = {}
+    for name, column, wanted in sources:
+        with (ROOT / name).open() as f:
+            for r in filter(wanted, csv.DictReader(f)):
+                score = float(r[column])
+                # A seed that was run again must have trained the same policy.
+                if abs(scores.setdefault(int(r["seed"]), score) - score) > 0.001:
+                    raise ValueError(f"seed {r['seed']} has two scores")
+    return list(scores.values())
+
+
 def fourrooms_numbers():
     with gzip.open(ROOT / "bench/learners/raw/capacity/fourrooms.jsonl.gz", "rt") as f:
         runs = [r for r in map(json.loads, f) if r["event"] == "run"
@@ -98,13 +115,14 @@ def fourrooms_numbers():
 
 def expected():
     """Every measured number in the README, rebuilt from the raw files."""
-    b, r = breakout_numbers(), fourrooms_numbers()
+    b, r, scores = breakout_numbers(), fourrooms_numbers(), all_breakout_scores()
     return [
         f"| Launch to trained policy | {b['trained'][0]:.2f} s | {b['trained'][1]:.2f} s |",
         f"| Launch to trained and scored policy | {b['scored'][0]:.2f} s | {b['scored'][1]:.2f} s |",
         f"through scoring ({b['first'][2]} builds) | {b['first'][0]:.2f} s | {b['first'][1]:.2f} s |",
-        f"**{b['reached']} of {b['runs']} policies averaged at least 700 points.**",
-        f"The mean was {b['mean']:.0f} and the lowest was {b['lowest']:.0f}.",
+        f"All {b['reached']} of these policies averaged at least 700 points, our own target.",
+        f"**{sum(s >= 700 for s in scores)} of {len(scores)} reached it.** The mean was {mean(scores):.0f} "
+        f"and the lowest was {min(scores):.0f}.",
         f"for one million decisions each in {r['seconds']:.0f} seconds, about {r['rate'] / 1e6:.0f} million decisions per second.",
         f"They won {r['success']:.1%} of their final games, against {r['untrained']:.1%} before training.",
     ]

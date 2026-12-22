@@ -26,12 +26,17 @@ each one over 1,024 games with a separate CPU program.
 | Launch to trained and scored policy | 0.89 s | 0.96 s |
 | First launch after a rebuild, through scoring (10 builds) | 1.31 s | 3.04 s |
 
-**30 of 30 policies averaged at least 700 points.** The mean was 853 and the
-lowest was 731.
+All 30 of these policies averaged at least 700 points, our own target. We have
+trained this recipe on other new seeds too, and some fell short. Counting every
+seed not used for tuning, **219 of 223 reached it.** The mean was 847 and the
+lowest was 622.
 
-- The recipe was tuned for Breakout, including separate learning rates for
-  groups of inputs. The same kind of input tuning made two of three other games
-  worse.
+- The recipe is tuned for this game. Most of its learning settings are
+  PufferLib's own for Breakout. We added separate learning rates for groups of
+  inputs, and that kind of tuning [made two of three other games
+  worse](bench/transfer/README.md).
+- Every game starts from the same position. Only the side each new ball goes
+  varies, and training sees the same pattern of sides in every run.
 - The times leave out compiling. The first two rows use a build that had already
   run once.
 
@@ -53,10 +58,16 @@ trained 2,048 policies for one million decisions each in 66 seconds, about 32
 million decisions per second. They won 99.9% of their final games, against 3.4%
 before training.
 
-- These policies see the whole board and are told where the goal is. MiniGrid
-  normally shows only a 7×7 window, so this is an easier version of the task.
-- The recipe was tuned for FourRooms. The speed is the median of three launches
-  and leaves out setup and scoring.
+- This is easier than standard MiniGrid. Each policy gets the 5×5 area around it,
+  its own position, and the direction and distance to the goal. MiniGrid
+  normally shows a 7×7 window and nothing beyond it.
+- The recipe was tuned for FourRooms, and the trainer scored these games itself.
+- Both figures are medians of three launches. The 66 seconds cover everything
+  from launch to exit. The speed leaves out setup and scoring. The untrained
+  score comes from a separate run of 512 policies.
+
+Rerun it with `make -C metalpuffer reproduce-fourrooms`, which takes about 12
+minutes.
 
 [Results for all six tasks](bench/learners/experiments/CAPACITY.md) ·
 [MiniGrid guide](bench/learners/README.md)
@@ -90,6 +101,7 @@ make
 - [Features](docs/features.md), [training guides](docs/guides.md) and [command-line options](docs/cli.md)
 - [How the engine works](docs/architecture.md) and [how to check it](bench/ENGINE_CHECKS.md)
 - [Benchmark rules](BENCHMARK_RULES.md), [what we plan to test next](bench/NEXT.md) and [release notes](RELEASE.md)
+- PufferLib on an NVIDIA RTX 5090 trained faster and scored higher in [our last comparison](bench/cross-platform/RESULTS.md)
 - Results that don't meet our rules for this page: [throughput](bench/THROUGHPUT.md) and [demo games](bench/DEMOS.md)
 
 [License](LICENSE)

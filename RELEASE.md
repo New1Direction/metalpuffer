@@ -28,11 +28,13 @@ native arm64 terminal. If the compiler is missing, run
   episode outcomes. Replaying the exported models requires the original
   weights, which are outside this checkout.
 - **Rerun the Breakout result.** `make reproduce` trains 30 policies on
-  PufferLib's Breakout and scores them with a separate CPU program. See
+  PufferLib's Breakout and scores them with a separate CPU program. About 1 in
+  50 seeds of this recipe has missed our target of 700. See
   [what it checks](bench/reproduce/README.md).
 - **Inspect the scorer study.** A [faster CPU scorer](bench/VERIFY_UNDER_100MS.md)
-  gave identical games but missed both of its timing goals. It is a separate
-  tool, and the published times don't use it. The audit checks the original
+  gave identical games but missed both of its timing goals. One of the 30
+  policies in its final test averaged 671, below our target of 700. It is a
+  separate tool, and the published times don't use it. The audit checks the original
   README against its frozen digest using a [study copy](bench/verification/evidence/README.b97b089.txt).
 
 ## Checks
@@ -60,6 +62,7 @@ make demo DEMO_VIEW=terminal
 make reproduce
 python3 bench/reproduce/test_summary.py
 python3 bench/reproduce/check_public.py
+python3 bench/transfer/check.py
 bash bench/head_to_head/tests/check_repository.sh
 python3 bench/verification/test_verification.py
 python3 bench/verification/audit.py --check

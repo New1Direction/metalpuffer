@@ -45,8 +45,10 @@ See [network.mm](../src/network.mm) and
   FlashPPO can split a minibatch between the CPU and GPU. A shared event tells
   the CPU when its inputs are ready, and the trainer adds up the gradients once
   the CPU has written its part.
-- CPU sharing needs a half-precision FlashPPO network, one policy and one
-  machine. It is off for `--async`, KL reference policies and distributed runs.
+- CPU sharing works for FlashPPO networks. `--cpu-mingru` and `--m4-maxout` add it
+  for MinGRU networks. Both need half precision, one policy and one machine. It is
+  off for `--async`, KL reference policies and distributed runs. MinGRU sharing is
+  also off for self-play.
 - **`--backend cpu`** runs the game on the CPU and the policy on the GPU. The two
   halves of the games take turns inside one command buffer, with a shared event
   between them, so there is no round trip to the driver at every step.
