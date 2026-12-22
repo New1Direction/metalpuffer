@@ -76,6 +76,32 @@ Only the three unstarted diagnostic profiles resumed. The [per-policy traces](ar
 
 The matched comparison tests the existing packed implementation as a whole. It cannot attribute a gain to any one mechanism. Once fresh controls pass, the highest-value checks are isolated ablations of the encoder and lane refill code, paired with the frozen judge. Any change touching observation transforms or floating-point reductions must still pass every per-step and ordered-output comparison. The game dynamics remain frozen.
 
+### Separating two existing CPU changes
+
+I tested four builds from the same source revision on the first eight policies in the published order. The [fixed schedule and binary identities](archived-attribution-plan.json) balance the order within each group of four policies. Each build appears in each position once per group. Each ordered pair of builds occurs as consecutive launches once per group. The trainer, game, saved policies, lane refill code and worker count stayed fixed.
+
+All 32 launches passed fresh independent checks. Each implementation scored **8,192 games** and **47,653,148 live decisions** across eight archived policies. The [complete table](archived-attribution.csv) contains the individual measurements and their order. The [analysis](archived-attribution.json) includes all outcomes and 20,000 descriptive bootstrap resamples of policy pairs. None of these policies belongs to the final 100-seed study.
+
+| Encoder | Projection | Median CPU time | Descriptive 95% interval |
+|---|---|---:|---:|
+| Sparse | Specialized ordered | 279.970 ms | 245.881–292.471 ms |
+| Dense | Specialized ordered | 295.656 ms | 270.970–315.540 ms |
+| Sparse | Generic runtime | 288.739 ms | 268.042–335.936 ms |
+| Dense | Generic runtime | 312.033 ms | 270.292–348.280 ms |
+
+Within each policy I averaged the effect of the sparse encoder over both projection choices and the projection effect over both encoders. The table reports the medians of these within-policy differences. Positive values favor the specialization.
+
+| Contrast | Median saving | Descriptive 95% interval | Positive pairs |
+|---|---:|---:|---:|
+| Sparse encoder | 16.871 ms | 7.402–25.729 ms | 8/8 |
+| Specialized projection | 16.193 ms | 10.742–23.999 ms | 7/8 |
+| Both compared with neither | **31.323 ms** | **24.411–51.644 ms** | 7/8 |
+| Change in encoder saving across projections | 3.677 ms | −26.491–22.839 ms | 4/8 |
+
+The estimated interaction is inconclusive. The differences also cannot explain the entire original-to-packed improvement because the lane scheduler, observation handling and output path were common to all four builds. Do not subtract medians from the earlier six-policy study to estimate those contributions.
+
+The first two-hour window expired after 16 launches. The continuation verified each completed arm and used the same committed binaries, weights and remaining schedule. All 32 launches passed two quiet readings before timing. Of 3,652 resource readings, 3,542 were busy enough to defer a launch. All thermal readings were nominal. Eleven post-run samples had warnings, including five missing CPU readings. The slow first policy, with CPU times from 516 to 698 ms, remains in the analysis. Background activity and the small historical cohort limit the causal interpretation. Repeat the contrasts with fresh controls on an idle system before making a promotion decision.
+
 ## Earlier local CPU research
 
 The existing local revision `4ab252af0f919161a65938949ba0d90431fb90c9` recorded **664.171 ms** median launch to verified output and **279.528 ms** for verification. It used different confirmation seeds from the published study. Only 29 of 30 reached 700. Seed 266002 scored 670.9638671875 with the same output across its three scorers. The historical result is 164.171 ms over the first target and does not establish zero learning loss.
@@ -93,6 +119,16 @@ The earlier evidence audit passed 41 reference cases, 130 contemporaneous develo
 
 Two historically retained changes, per-process setup reuse and the sparse encoder, had nonpositive descriptive lower bounds on paired end-to-end savings in the reanalysis. The new scheduler receives prior summaries only as context, after a fresh baseline. Earlier choices cannot authorize promotion.
 
+## Local model evidence
+
+Direct adapters were compiled for Apple Foundation Models, llama.cpp and the local met4L checkout. The system model reported availability, then generation returned `ModelManagerServices.ModelManagerError` code 1008. The first Swift probe terminated on an unhandled generation error. The updated adapter handles the error and compiled. No suitable local coding GGUF was found. No model server or external inference API was used.
+
+The installed DeepSeek-V2-Lite Q4 weights were available through a 751,108,096-byte resident model and an 8,097,120,256-byte expert file. The initial CPU decoder used the same 352-token prompt as the local reference, matched all four greedy outputs and matched all 32 tokens in the first-step shortlist. It took 178.50 seconds from the external drive and 26.88 seconds with the temporary internal copy. These observations describe two individual diagnostics.
+
+The bounded CPU cache kept up to eight experts per layer in 1,012,137,984 bytes. It matched the first **12** greedy tokens and all 32 initial shortlist tokens. It read 6,831,931,392 of 8,350,138,368 logical expert bytes over the 11 decode steps after prefill. This is an 18.18% reduction in requested file bytes. The monitored run took 140.97 seconds to produce the first token and averaged 0.091 tokens/s thereafter. All 54 thermal samples were nominal, available memory stayed above 5,200 MiB, and no swapouts were observed during the samples. The measured peak child RSS was 1,448 MiB. No benchmark workload uses this cache.
+
+The initial model rehearsal produced six invalid decisions and one resource interruption. The release checks now reject copied explanations, repeated fields, placeholder text, ungrounded observations and forecasts exceeding the cited interval. A 1,207-second external-drive response repeated the assignment and cited no measured median. Two temporary SSD responses took 77.63 and 41.80 seconds. One predicted 637.56 ms of savings from a 356.05 ms cost. Another copied an unrelated pixel test. A free-space guard interrupted the next call at 4.09 GiB. Temporary staging was released and the original weights were preserved. A separate staging attempt stopped before generation because partially reloaded Python modules disagreed. The dependency is now loaded up front and the diagnostic pins its entire engine.
+
 ## Failure handling and remaining work
 
 The evidence drills rejected missing episodes, duplicated lanes, wrong seeds, stale output and a nonfinite metric. A killed worker lost its lease. A separate killed supervisor was replaced with a new PID while the interrupted launch remained one recorded failure and the deadline did not move. Additional tests detected a changed lockstep row, a false reference result and a missing frozen runtime header. The real campaign still requires interruption and recovery during a four-agent pilot.
@@ -100,5 +136,17 @@ The evidence drills rejected missing episodes, duplicated lanes, wrong seeds, st
 The raw clock validation caught a four-decimal logging tie in the earlier second launch for seed 264010. The step count and throughput put the updates about 57.8 microseconds apart. The revised validator checks that the rounding intervals imply strictly increasing times. It reconciled 8,600 historical updates and rejected three deliberately inconsistent rates. The parent nanosecond clock remains strict.
 
 The largest published time cost was CPU verification. On the prior faster path, trainer exit alone had a median of 387.953 ms. The earlier ten-policy profile attributed about 95 ms to the encoder, 81 ms to projection and 59 ms to recurrence. These are historical component estimates. Reproduce controls first, then test the same-policy queue comparison and the crossed trainer/scorer design. Investigate recurrent math, dispatch and synchronization using separate profiling builds. Preserve the exact CPU judge and keep launch costs visible. There is insufficient evidence to set a practical lower bound for the base M4.
+
+### What the time budget allows
+
+For a **single launch** whose measured CPU phase happens to take 246.798 ms, the remaining time before each threshold follows directly from subtraction. These budgets do not predict the median of an unmeasured combined system.
+
+| End-to-end threshold | Trainer exit must be earlier than | Allowance with 20 ms reserved |
+|---|---:|---:|
+| 500 ms | 253.202 ms | 233.202 ms |
+| 400 ms | 153.202 ms | 133.202 ms |
+| 300 ms | 53.202 ms | 33.202 ms |
+
+Use paired, interleaved controls to learn which stage limits future progress. For example, an original trainer taking 398.485 ms leaves less than 101.515 ms for CPU scoring on the same launch to meet 500 ms. A scientific win needs the complete joint result with a one-sided confidence bound. Combining separately observed medians would not establish it.
 
 The [private lab manifest](manifest.json) identifies the recorded inputs and outputs. No original project file, benchmark rule, user workload or system protection was changed. Nothing was published.

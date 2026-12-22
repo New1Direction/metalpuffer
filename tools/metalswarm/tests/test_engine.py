@@ -94,6 +94,12 @@ class EngineTests(unittest.TestCase):
             with self.assertRaises(Invalid):
                 substantive(entry | change, "analysis", context)
         original_explanation("A new hypothesis about CPU evaluation.", "analysis", entry)
+        for role, key in (("integration", "test"), ("review", "next_test")):
+            prompt = "Reproduce independent controls, exact game fields and sampled actions."
+            with self.assertRaises(Invalid):
+                original_explanation(
+                    prompt, role, {"reason": "These cases lack all ordered outputs.", key: prompt}
+                )
         with self.assertRaises(Invalid):
             original_explanation(
                 "Example. Reject if median frame time increases or pixel hashes differ.",

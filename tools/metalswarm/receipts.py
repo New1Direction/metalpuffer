@@ -61,10 +61,10 @@ def assemble(lab, output):
     )
     require(all(not p.stat().st_size for p in raw.rglob("*-wal")), "checkpoint evidence journals first")
     runtimes = {}
-    for name in ("met4l-03", "apple-02", "gguf-01"):
+    for name in ("met4l-03", "met4l-04", "apple-02", "gguf-01"):
         rec = read(deps / name / "runtime.json")
         require(sha(deps / name / "inference") == rec["hash"], "runtime drift")
-        runtimes[rec["kind"]] = dict(
+        runtimes["met4l_uncached" if name == "met4l-03" else rec["kind"]] = dict(
             directory="prerequisites/" + name,
             sha256=rec["hash"],
             source_hashes={Path(k).name: v for k, v in rec["inputs"].items()},
@@ -90,6 +90,20 @@ def assemble(lab, output):
         states=dict(Counter(r["state"] for r in calls)),
         campaign_credit=0,
     )
+    assessment = raw / "role-assessment"
+    case_report = read(assessment / "result.json")
+    verdict = read(assessment / "review.json")
+    require(
+        verdict["report"] == sha(assessment / "result.json")
+        and verdict["qualified"] == 0
+        and case_report["campaign_credit"] == 0,
+        "role assessment changed",
+    )
+    models.update(
+        role_checks=case_report["calls"],
+        role_verdict=verdict,
+        decoder_performance=read(deps / "met4l-04/probe.json"),
+    )
     host = read(deps / "host-before.json")["hardware"]
     entries = list_inputs(lab)
     index = lab / "manifest.json"
@@ -106,6 +120,9 @@ def assemble(lab, output):
         "survey": "prerequisites/host-before.json",
         "Apple_generation": "prerequisites/apple-01/probe.json",
         "decoder": "prerequisites/met4l-03/probe.json",
+        "bounded_decoder": "prerequisites/met4l-04/probe.json",
+        "model_roles": "records/role-assessment/result.json",
+        "role_review": "records/role-assessment/review.json",
         "staged_decoder": "prerequisites/met4l-03/ssd-probe.json",
         "reproduction": "records/native-validation/build-summary.json",
         "clock_build": "records/native-validation/uptime-compiled.json",

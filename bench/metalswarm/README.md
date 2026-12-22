@@ -27,6 +27,8 @@ The default backend tries the local macOS Foundation Models framework and then t
 
 The GGUF adapter expects llama.cpp headers and libraries in `/opt/homebrew`. The met4L adapter expects a local checkout at `~/met4L`, the strip-resident DeepSeek-V2-Lite Q4 weights and expert shard under `/Volumes/Untitled/met4l_streaming`, and a local tokenizer. Override those locations with `--backend met4l --met4l "$CHECKOUT" --model "$WEIGHT_DIR" --tokenizer "$TOKENIZER_JSON" --tokenizer-python "$PYTHON_WITH_TOKENIZERS"`. No model endpoint or remote provider is supported. The met4L adapter streams the original expert file. A slow drive can make this impractical. The measured decoder tests in the report do not establish agent competence.
 
+On a host with sufficient available memory the external-file decoder uses a bounded, in-memory cache of up to eight experts per layer. It clears request history before every independent prompt and reports the traffic per call. No research answer is cached.
+
 With sufficient free disk space, `--backend met4l --stage-experts` copies the expert shard into an anonymous temporary file under the private lab and verifies both digests. The campaign requires 7 GiB of free space after the copy. It releases the file on exit or freeze. The system also reclaims it if all holders crash. The default reads directly from the external volume.
 
 For another independent study use a new private directory via `--root` and, if necessary, another loopback `--port`. Use the same root on subsequent commands. Resume preserves the existing model and deadline.
@@ -50,6 +52,7 @@ To end a campaign permanently, use `python3 -m tools.metalswarm stop`. Pause tak
 For the evidence from this execution, use the following commands. This lab is deliberately separate from the live campaign.
 
 ```bash
+python3 -m tools.metalswarm verify-lab
 python3 -m tools.metalswarm status --root ~/MetalSwarm-lab/inspection
 python3 -m tools.metalswarm report --root ~/MetalSwarm-lab/inspection
 ```
@@ -76,10 +79,14 @@ python3 -m tools.metalswarm audit-prior "$work/old-cpu-study"
 python3 -m tools.metalswarm cpu-study "$work/study"
 python3 -m tools.metalswarm score-archive "$work/study" "$work/scorers" --count 6 --timeout 900
 python3 -m tools.metalswarm audit-scores "$work/study" "$work/scorers"
+python3 -m tools.metalswarm cpu-attribution "$work/study" "$work/contrast" --count 8 --timeout 7200
+python3 -m tools.metalswarm cpu-attribution "$work/study" "$work/contrast" --audit-only
 python3 -m tools.metalswarm drill "$work/study/published/42" "$work/drill"
 ```
 
 If the six pairs completed but the host became busy before all stage probes, the original job records an idle timeout. Use `python3 -m tools.metalswarm finish-profiles "$work/study" "$work/scorers" "$work/pending" --timeout 2400` to execute only pending profiles on the original scheduled policies. A missing or changed pair blocks the continuation. The original outcome stays untouched. Use `--scorers-only` on a new score-only study to omit profiles altogether.
+
+The four-way CPU diagnostic changes the encoder and projection independently in isolated branches. It has a separate schedule from the campaign's crossed trainer and scorer trials. If the system stays busy, continue only the unstarted launches with `python3 -m tools.metalswarm cpu-attribution "$work/study" "$work/contrast" --resume-pending --timeout 21600`. This verifies the existing files before proceeding. A prior launch or a failed parity check cannot be replaced.
 
 For archive integrity alone, run `python3 -m tools.metalswarm audit-archive "$work/archive"`. To reproduce a real development experiment after it exists, set `ID` to its ledger ID and use `python3 -m tools.metalswarm replay --experiment "$ID"`. Replays require a clean checkout of the recorded candidate commit and a known development seed. They have a separate journal and cannot repair failed launches.
 

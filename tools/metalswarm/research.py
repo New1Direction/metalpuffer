@@ -88,14 +88,18 @@ def substantive(data, task, observations):
 
 def original_explanation(prompt, task, data):
     """A benchmark detail may be quoted. Copied examples and assignment text earn no credit."""
-    if task not in ("analysis", "proposal"):
-        return
+    keys = {
+        "analysis": ("hypothesis", "risk", "falsifier"),
+        "proposal": ("hypothesis", "risk", "falsifier"),
+        "integration": ("reason", "test"),
+        "review": ("reason", "next_test"),
+    }[task]
 
     def normalize(value):
         return " ".join(re.findall(r"[a-z0-9_]+", value.lower()))
 
     source = normalize(prompt)
-    for k in ("hypothesis", "risk", "falsifier"):
+    for k in keys:
         sentence = normalize(data[k])
         n = len(sentence.split())
         require(n < 5 or sentence not in source, f"{k} copies the prompt")
@@ -311,7 +315,7 @@ def completion_prompt(context, task, evidence):
         request = (
             "Examine the measured evidence independently. Require positive lower95_saving_ms, no quality "
             "loss, reproducibility and audit parity. Choose accept, reject or inconclusive in decision. "
-            "Include a reason and a concrete next_test. Use only these three JSON fields."
+            "Cite the numerical lower bound, saving or paired count in reason. Include a concrete next_test. Use only these three JSON fields."
         )
         prefix = '{"decision":"'
     else:
@@ -416,6 +420,8 @@ def analyze(j, model, agent, *, heartbeat=None):
         note = {k: plain(data[k], k) for k in ("observation", "hypothesis", "falsifier", "risk")}
         note["saving_ms"] = finite(data["saving_ms"], "estimate")
         require(0 <= note["saving_ms"] < 5000, "implausible estimate")
+        if family not in ("coord", "review"):
+            require(note["saving_ms"] > 0, "a performance diagnosis needs a positive forecast")
         return note, note, False
 
     return think(
@@ -490,7 +496,10 @@ def propose(j, model, agent, *, heartbeat=None, pilot=False):
     def apply(data):
         common = {k: plain(data[k], k) for k in ("hypothesis", "risk", "falsifier")}
         saving = finite(data["saving_ms"], "estimate")
-        require(0 < saving < 5000, "expected saving must be positive")
+        require(
+            0 < saving < j.get("bottlenecks")["wall_ms"]["median"],
+            "forecast must fit the measured wall clock",
+        )
         if "research" in data:
             require(not pilot, "pilot needs an executable proposal")
             idea = common | dict(research=plain(data["research"], "design", 1200), saving_ms=saving)
@@ -599,7 +608,8 @@ def review(j, model, eid, *, heartbeat=None):
     agent = exp["reviewer"]
     measured = strict_loads(exp["outcome"])
     request = (
-        "Independently challenge the evidence. Require an isolated rebuild, exact CPU audits and "
+        "Independently challenge the evidence. Cite the numerical lower bound, paired count or saving in reason. "
+        "Treat a missing measurement as unknown. Require an isolated rebuild, exact CPU audits and "
         "non-regressing learning. No approval based on predicted savings. Return "
         '{"decision":"accept" or "reject" or "inconclusive","reason":"...","next_test":"..."}.'
     )
@@ -607,6 +617,17 @@ def review(j, model, eid, *, heartbeat=None):
     def apply(data):
         v = data["decision"]
         require(v in ("accept", "reject", "inconclusive"), "unknown review result")
+        reason = plain(data["reason"], "reason")
+        observed = [float(n) for n in re.findall(r"(?<![a-zA-Z])-?\d+(?:\.\d+)?", reason.replace(",", ""))]
+        cited = [
+            measured[k]
+            for k in ("lower95_saving_ms", "saving_ms", "paired_seeds", "successes")
+            if type(measured.get(k)) in (int, float)
+        ]
+        require(
+            any(abs(n - x) <= max(0.005 * abs(x), 0.01) for n in observed for x in cited),
+            "review must cite an actual paired count, saving or lower bound",
+        )
         note = {k: plain(data[k], k) for k in ("reason", "next_test")} | dict(id=eid, decision=v)
         eligible = (
             measured["passed"]
