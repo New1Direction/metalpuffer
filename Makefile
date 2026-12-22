@@ -11,9 +11,13 @@ OBJS     := $(SRCS:.mm=.o)
 XC_METAL    := $(shell xcrun -sdk macosx -f metal 2>/dev/null)
 XC_METALLIB := $(shell xcrun -sdk macosx -f metallib 2>/dev/null)
 
-.PHONY: all clean shaders examples
+.PHONY: all clean shaders examples demo
 
 all: metalpuffer shaders
+
+# Keep the demo self-contained. MiniGrid compiles its Metal sources at runtime.
+demo:
+	@bash scripts/demo.sh
 
 metalpuffer: $(OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $(OBJS) $(LDFLAGS)

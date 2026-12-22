@@ -45,7 +45,12 @@ def load(directory):
     for name, digest in manifest["files"].items():
         require(sha(directory / name) == digest, "modified " + name)
     for name, digest in manifest["frozen"].items():
-        require(sha(ROOT / name) == digest, "frozen source " + name)
+        # The integrated release has its own README. Verify the exact study
+        # copy even in source archives and shallow clones without BASE.
+        source = ROOT / name
+        if name == "README.md" and (directory / "README.b97b089.txt").is_file():
+            source = directory / "README.b97b089.txt"
+        require(sha(source) == digest, "frozen source " + name)
     records = json.loads(
         gzip.decompress((directory / "measurements.json.gz").read_bytes())
     )

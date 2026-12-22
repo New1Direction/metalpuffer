@@ -14,6 +14,37 @@ Train a policy, evaluate a checkpoint or add your own simulation in C11 or Metal
 
 [Build](#build) · [Training examples](#training-examples) · [CLI reference](#cli-flag-reference) · [Benchmark results](bench/RESULTS.md) · [Self-play study](bench/logs/h2h-b48/README.md)
 
+## Try the release candidate
+
+On an Apple silicon Mac with Xcode Command Line Tools, run this in the
+checkout to build the trainer locally and watch 512 policies learn
+to reach the goal in MiniGrid Empty 8×8.
+
+```bash
+make demo
+```
+
+Starting from scratch? This single command downloads the candidate
+into a new directory and runs the same demo.
+
+```bash
+git clone --depth 1 --branch release/v0.1.0-rc.1 https://github.com/New1Direction/metalpuffer.git metalpuffer-rc && make -C metalpuffer-rc demo
+```
+
+Click a policy or use the arrow keys. Press **Space** to replay its
+latest rollout, **L** to go live and **Esc** to close the window.
+The dashboard stays open after training. In an SSH session or with
+redirected output, the demo prints progress and exits automatically.
+Use `make demo DEMO_VIEW=terminal` to choose that mode locally.
+
+The final summary should show **512,000,000 training samples**.
+The success column measures wins on separate evaluation games.
+The trainer and its build files stay in the checkout. No Python,
+server, package manager or administrator privileges are needed for
+the demo. Keep the shader sources alongside the executable.
+
+[Release notes and checks](RELEASE.md) · [MiniGrid guide](bench/learners/README.md)
+
 ### Independent MiniGrid training on a base M4
 
 We trained 512 policies together on each of 16 tasks and repeated every
