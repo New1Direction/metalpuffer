@@ -79,6 +79,17 @@ def parser():
     a.add_argument("out", type=Path)
     c = command("cpu-study", "rebuild the frozen judge and verify all 30 historical exports on CPU")
     c.add_argument("out", type=Path)
+    ar = command(
+        "replay-exports", "independently check all 330 archived launch exports in the earlier local study"
+    )
+    ar.add_argument("study", type=Path, help="completed cpu-study with frozen reference")
+    ar.add_argument("out", type=Path)
+    ar.add_argument("--archive", type=Path, help="path to the local 20261221.zip")
+    ar.add_argument("--timeout", type=int, default=21600)
+    mode = ar.add_mutually_exclusive_group()
+    mode.add_argument("--prepare-only", action="store_true")
+    mode.add_argument("--resume-pending", action="store_true")
+    mode.add_argument("--audit-only", action="store_true")
     sc = command("score-archive", "measure two CPU scorers only, without training or campaign credit")
     sc.add_argument("study", type=Path, help="completed cpu-study directory")
     sc.add_argument("out", type=Path)
@@ -284,6 +295,27 @@ def dispatch(a):
         else:
             response = finish_profiles(*args, a.out.expanduser(), timeout=a.timeout)
         print(json.dumps(response, indent=2))
+        return 0
+    if command == "replay-exports":
+        from .legacy_replay import DEFAULT_SOURCE, replay_exports, verify_legacy
+
+        require(
+            a.timeout > 0 and (not a.archive or not (a.resume_pending or a.audit_only)),
+            "unexpected archive or timeout",
+        )
+        if a.audit_only:
+            result, _ = verify_legacy(a.study, a.out)
+            require(read(a.out.expanduser() / "analysis.json") == result, "legacy replay analysis drift")
+        else:
+            result = replay_exports(
+                a.study,
+                a.out,
+                source=a.archive or DEFAULT_SOURCE,
+                resume=a.resume_pending,
+                prepare=a.prepare_only,
+                timeout=a.timeout,
+            )
+        print(json.dumps(result, indent=2))
         return 0
     if command == "score-archive":
         from .cpu_study import paired_scores
