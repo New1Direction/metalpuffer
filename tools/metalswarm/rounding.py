@@ -1,4 +1,4 @@
-"""Explain the two stored CPU divergences. Never linked into a scorer."""
+"""Explain the three stored CPU divergences. Never linked into a scorer."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import subprocess
 from fractions import Fraction
 from pathlib import Path
 
-from .collision import verify_traces
+from .collision import fields, verify_traces
 from .common import PIN, read, require, sha
 from .workspace import verify_manifest
 
@@ -21,7 +21,7 @@ def f32(x):
 def recover_x(velocity, speed):
     """Reproduce the wall correction with one or two single-precision roundings.
 
-    Both witnesses start on the wall, reflect off the paddle, then advance by
+    All three witnesses start on the wall, reflect off the paddle, then advance by
     one negative horizontal velocity. The final frame corrects a negative x
     before advancing by the same velocity again.
     """
@@ -108,6 +108,52 @@ def instructions(obj, symbol, expected):
     )
 
 
+def verify_third(root):
+    """The remaining queue comparison revealed a third policy with a different raw score."""
+    target = root / "disagreements/score-trace"
+    source = root / "disagreements/trace"
+    plan = read(target / "plan.json")
+    old = read(root / "repair/disqualification.json")
+    pair = [row for row in old["records"] if row["seed"] == plan["seed"]]
+    require(
+        [r["position"] for r in pair] == [280, 281]
+        and pair[0]["differences"] == pair[1]["differences"]
+        and all(r["policy"] == plan["policy"] for r in pair)
+        and plan["prior"] == sha(root / "repair/disqualification.json")
+        and plan["source"] == sha(source / "trace.c")
+        and plan["eligible"] is False,
+        "new collision plan drift",
+    )
+    (example,) = pair[0]["differences"]
+    require(example["lane"] == plan["lane"], "incorrect scoring discrepancy lane")
+    expected = (target / "frozen.dat").read_bytes()
+    records = {}
+    for name in ("frozen", "direct", "policy", "both"):
+        raw = (target / (name + ".dat")).read_bytes()
+        game = example["archived" if name in ("direct", "both") else "frozen"]
+        require(
+            len(raw) == game["decisions"] * 588 and sha(source / name) == plan["builds"][name],
+            "third trace length or binary differs",
+        )
+        log = struct.unpack_from("<5f", raw, len(raw) - 28)
+        terminal = struct.unpack_from("<f", raw, len(raw) - 4)[0]
+        require(
+            log[1] == game["score"] and log[3] == game["frames"] and log[4] == terminal == 1,
+            "third trace final reward or length changed",
+        )
+        records[name] = dict(
+            steps=len(raw) // 588, hash=sha(target / (name + ".dat")), differences=fields(expected, raw)
+        )
+    require(
+        records == read(target / "analysis.json")
+        and records["frozen"] == records["policy"]
+        and records["both"] == records["direct"]
+        and records["direct"]["differences"][0]["entry"] == "ball_x",
+        "third physics attribution changed",
+    )
+    return dict(lane=plan["lane"], seed=plan["seed"], policy=plan["policy"], paths=records)
+
+
 def explain(root):
     root = Path(root).expanduser().resolve()
     study = root / "replication30"
@@ -117,6 +163,7 @@ def explain(root):
     frozen = original / "bench/cross-platform/build/breakout_ref_fma.o"
     direct = study / "packed/release.o"
     paths = verify_traces(root, read(root / "additional-exports/plan.json"), ref)
+    paths["280"] = verify_third(root)
     config = configparser.ConfigParser(interpolation=None)
     inputs = original / "bench/cross-platform/reference/pufferlib"
     config.read(inputs / "config/breakout.ini")
@@ -141,7 +188,12 @@ def explain(root):
     for key, item in paths.items():
         first = item["paths"]["direct"]["differences"][0]
         step = first["step"]
-        data = (root / "disagreements/trace" / (key + "-frozen.dat")).read_bytes()
+        trace_file = (
+            root / "disagreements/score-trace/frozen.dat"
+            if key == "280"
+            else root / "disagreements/trace" / (key + "-frozen.dat")
+        )
+        data = trace_file.read_bytes()
         prev = struct.unpack_from("<8f5i5I", data, (step - 1) * 588 + 488)
         end = struct.unpack_from("<8f5i5I", data, step * 588 + 488)
         require(
@@ -160,7 +212,16 @@ def explain(root):
             and predicted["ulp_separation"] > 0,
             "arithmetic does not explain this witness",
         )
-        examples.append(dict(position=int(key), lane=item["lane"], decision_index=step, **predicted))
+        examples.append(
+            dict(
+                position=int(key),
+                seed=item["seed"],
+                lane=item["lane"],
+                decision_index=step,
+                changes=item["paths"]["direct"]["differences"],
+                **predicted,
+            )
+        )
     return dict(
         kind="Frozen vs withdrawn CPU object, local diagnostic only",
         eligible=False,

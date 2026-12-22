@@ -139,10 +139,13 @@ def setup(root, dest, *, create=False):
         verify_manifest(ref, full=True)
     admissible(packed / "release", packed / "check")
     builds = {key: sha(packed / key) for key in ("release", "check")}
+    earlier = (
+        not create and read(dest / "schedule.json")["engine"] == "808be4f93ec8679730a568a482acc82242e8feb5"
+    )
+    message = "Frozen collision regression passed for 4 lanes" + ("" if earlier else " and 3 witnesses")
     require(
         builds == matrix["lanes4-O2"]
-        and (dest / "packed-build.log").read_text().splitlines()
-        == ["Frozen collision regression passed for 4 lanes"] * 2,
+        and (dest / "packed-build.log").read_text().splitlines() == [message] * 2,
         "clean rebuild differs",
     )
     choices = []

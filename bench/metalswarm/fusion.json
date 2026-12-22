@@ -1,0 +1,16 @@
+{
+  "agent_credit": 0,
+  "checked_decisions": 52659186,
+  "checked_games": 12288,
+  "distinct_decisions": 17553062,
+  "distinct_games": 4096,
+  "eligible": false,
+  "independent_audits": 12,
+  "kind": "Typed NEON schedule compiler qualification",
+  "mismatches": 0,
+  "plan": "82ae4820552fecbd908b7e4d228d1062b193591e0ad81b256d3b9f506a0ae67b",
+  "programs": 3,
+  "source_policies": 4,
+  "timed": false,
+  "training_launches": 0
+}

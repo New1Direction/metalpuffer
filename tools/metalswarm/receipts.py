@@ -109,7 +109,13 @@ def recheck_studies(lab):
     )
     match_table("archived-attribution", ablations, rows)
     from .assessment import interview_review
+    from .collision import verify_matrix
     from .fusion_check import verify as verify_fusion
+
+    require(
+        verify_matrix(raw, extended=True) == verify_matrix(raw),
+        "the third regression fixture changed an executable",
+    )
     from .quarantine import RETIRED, admissible
     from .repair import verify_repair
     from .rounding import explain
@@ -316,6 +322,8 @@ def assemble(lab, output):
         "extra_policy_order": "records/additional-exports/plan.json",
         "extra_replay_aborted": "records/additional-exports/progress.json",
         "diagnostic_crossover": "records/disagreements/trace/analysis.json",
+        "scoring_error": "records/disagreements/score-trace/analysis.json",
+        "collision_coverage": "records/score-build-matrix/verdict.json",
         "withdrawn": "records/repair/disqualification.json",
         "corrected_schedule": "records/repair/schedule.json",
         "corrected_inputs": "records/repair/plan.json",

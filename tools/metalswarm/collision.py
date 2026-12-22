@@ -135,8 +135,9 @@ def verify_traces(root, prior, ref):
     return records
 
 
-def verify_matrix(root):
-    matrix = root / "repair-build-matrix"
+def verify_matrix(root, *, extended=False):
+    matrix = root / ("score-build-matrix" if extended else "repair-build-matrix")
+    suffix = " and 3 witnesses" if extended else ""
     builds = {}
     for n in (4, 8, 12, 16):
         for opt in (2, 3):
@@ -144,7 +145,7 @@ def verify_matrix(root):
             info = read(matrix / (key + ".json"))
             require(
                 (matrix / (key + "-build.log")).read_text().splitlines()
-                == [f"Frozen collision regression passed for {n} lanes"] * 2,
+                == [f"Frozen collision regression passed for {n} lanes{suffix}"] * 2,
                 "collision coverage missing",
             )
             builds[key] = {}

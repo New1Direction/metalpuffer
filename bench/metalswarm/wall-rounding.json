@@ -2,6 +2,57 @@
   "eligible": false,
   "examples": [
     {
+      "changes": [
+        {
+          "challenger": 3.115724802017212,
+          "entry": "ball_x",
+          "field": "state",
+          "frozen": 3.11572527885437,
+          "step": 4427
+        },
+        {
+          "challenger": -0.006622314453125,
+          "entry": 4,
+          "field": "observation",
+          "frozen": -0.00665283203125,
+          "step": 4540
+        },
+        {
+          "challenger": -0.14829963445663452,
+          "entry": 0,
+          "field": "logit",
+          "frozen": -0.14804518222808838,
+          "step": 4540
+        },
+        {
+          "challenger": 2.0,
+          "entry": 0,
+          "field": "action",
+          "frozen": 0.0,
+          "step": 4602
+        },
+        {
+          "challenger": 0.0,
+          "entry": 0,
+          "field": "reward",
+          "frozen": 7.0,
+          "step": 4649
+        },
+        {
+          "challenger": 1.0,
+          "entry": 0,
+          "field": "log",
+          "frozen": 0.0,
+          "step": 4834
+        },
+        {
+          "challenger": 1.0,
+          "entry": 0,
+          "field": "terminal",
+          "frozen": 0.0,
+          "step": 4834
+        }
+      ],
       "decision_index": 4427,
       "direct": 3.115724802017212,
       "factor": 492.8000183105469,
@@ -10,12 +61,64 @@
       "lane": 365,
       "position": 150,
       "rounded_offset": 8.213334083557129,
+      "seed": 8100131,
       "split_position": 5.664529800415039,
       "tick_rate": 0.01666666753590107,
       "ulp_separation": 2,
       "velocity": -2.548804521560669
     },
     {
+      "changes": [
+        {
+          "challenger": 3.115724802017212,
+          "entry": "ball_x",
+          "field": "state",
+          "frozen": 3.11572527885437,
+          "step": 7194
+        },
+        {
+          "challenger": 0.486328125,
+          "entry": 3,
+          "field": "observation",
+          "frozen": 0.484375,
+          "step": 7296
+        },
+        {
+          "challenger": 1.2405898571014404,
+          "entry": 0,
+          "field": "logit",
+          "frozen": 1.24662446975708,
+          "step": 7296
+        },
+        {
+          "challenger": 2.0,
+          "entry": 0,
+          "field": "action",
+          "frozen": 1.0,
+          "step": 7419
+        },
+        {
+          "challenger": 0.0,
+          "entry": 0,
+          "field": "log",
+          "frozen": 1.0,
+          "step": 7992
+        },
+        {
+          "challenger": 0.0,
+          "entry": 0,
+          "field": "reward",
+          "frozen": 4.0,
+          "step": 7992
+        },
+        {
+          "challenger": 0.0,
+          "entry": 0,
+          "field": "terminal",
+          "frozen": 1.0,
+          "step": 7992
+        }
+      ],
       "decision_index": 7194,
       "direct": 3.115724802017212,
       "factor": 492.8000183105469,
@@ -24,6 +127,73 @@
       "lane": 182,
       "position": 182,
       "rounded_offset": 8.213334083557129,
+      "seed": 8100017,
+      "split_position": 5.664529800415039,
+      "tick_rate": 0.01666666753590107,
+      "ulp_separation": 2,
+      "velocity": -2.548804521560669
+    },
+    {
+      "changes": [
+        {
+          "challenger": 3.115724802017212,
+          "entry": "ball_x",
+          "field": "state",
+          "frozen": 3.11572527885437,
+          "step": 2530
+        },
+        {
+          "challenger": 0.2373046875,
+          "entry": 3,
+          "field": "observation",
+          "frozen": 0.236328125,
+          "step": 2665
+        },
+        {
+          "challenger": 5.765181541442871,
+          "entry": 0,
+          "field": "logit",
+          "frozen": 5.767354965209961,
+          "step": 2665
+        },
+        {
+          "challenger": 2.0,
+          "entry": 0,
+          "field": "action",
+          "frozen": 1.0,
+          "step": 2687
+        },
+        {
+          "challenger": 0.0,
+          "entry": 0,
+          "field": "reward",
+          "frozen": 7.0,
+          "step": 2728
+        },
+        {
+          "challenger": 0.9108796119689941,
+          "entry": 0,
+          "field": "log",
+          "frozen": 0.0,
+          "step": 4847
+        },
+        {
+          "challenger": 1.0,
+          "entry": 0,
+          "field": "terminal",
+          "frozen": 0.0,
+          "step": 4847
+        }
+      ],
+      "decision_index": 2530,
+      "direct": 3.115724802017212,
+      "factor": 492.8000183105469,
+      "frozen": 3.11572527885437,
+      "fused_position": 5.664529323577881,
+      "lane": 514,
+      "position": 280,
+      "rounded_offset": 8.213334083557129,
+      "seed": 8100066,
       "split_position": 5.664529800415039,
       "tick_rate": 0.01666666753590107,
       "ulp_separation": 2,

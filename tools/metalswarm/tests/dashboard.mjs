@@ -82,6 +82,7 @@ if (view.diagnostics?.archive) {
             withdrawal.differing_episode_records);
         assert(nodes.get("differences").innerHTML.includes("14505 → 15093"));
         assert(nodes.get("differences").innerHTML.includes("24088 → 23977"));
+        assert(nodes.get("differences").innerHTML.includes("787 → 864"));
     }
     if (view.diagnostics.scorer?.pairs) {
         assert.equal(view.diagnostics.scorer.physics, "frozen object");
