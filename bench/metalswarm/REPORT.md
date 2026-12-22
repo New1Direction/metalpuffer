@@ -190,6 +190,12 @@ The evidence drills rejected missing episodes, duplicated lanes, wrong seeds, st
 
 The raw clock validation caught a four-decimal logging tie in the earlier second launch for seed 264010. The step count and throughput put the updates about 57.8 microseconds apart. The revised validator checks that the rounding intervals imply strictly increasing times. It reconciled 8,600 historical rollout entries and rejected three deliberately inconsistent rates. The parent nanosecond clock remains strict.
 
+### Engineering test record
+
+The one full MetalSwarm suite at `9f08e95` completed 115 tests in 3.344 seconds. It recorded 114 passes and one error in `test_deadline_never_moves_freeze_only_advances`. That test tried to change a launch directly from planned to verified. SQLite correctly rejected the invalid transition. The test now explicitly checks this rejection and uses the real reservation and completion operations with controlled timestamps. The corrected case passed in 0.044 seconds. Both invocations had a 300-second limit. Neither timed out. Only the corrected case ran again. The full-suite failure and focused result are retained in `jobs/suite_01` and `jobs/capacity_fixture_fixed`. The production rule stayed intact.
+
+The 32-agent launcher passed `--validate-only`. That check only verifies arguments, the role allocation and source pins. An offline dashboard smoke test exercised saved measurements, comparison menus, selected budgets, the preserved outlier, inactive controls and zero agent credit. HTTP handler tests used in-memory requests. Neither test established that this session can bind a port.
+
 ### What is still unknown
 
 The replacement scorer is 111.639 ms above the 230 ms planning budget at its median. Reaching that budget would require about a further 33% reduction. The historical 893.631 ms median exceeds the first target by 393.631 ms. The historical trainer alone at 398.485 ms would leave less than 101.515 ms for all subsequent work in a single 500 ms launch. A measured median cannot be constructed by adding stage medians from different runs. No experiment here establishes the practical performance limit of the base M4.

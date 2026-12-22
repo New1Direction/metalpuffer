@@ -1,7 +1,9 @@
+import sqlite3
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tools.metalswarm.capacity import (
     MAX_RESERVE,
@@ -61,14 +63,18 @@ class CapacityTests(unittest.TestCase):
         j.set("pilot_passed", dict(reserve_s=14400))
         j.set("freeze_by", deadline - 14400)
         j.plan("development", [dict(arm="test", seed=i, revision="fixture") for i in range(50)])
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "launch is immutable"):
+            j.db.execute("UPDATE launches SET state='verified' WHERE id=1")
         for i in range(1, 51):
             # Artificial times in a throwaway scheduling test. No model, policy, or benchmark.
             begin = start + i * 230 if i <= 10 else start + 2300 + (i - 10) * 16
             j.set(f"arrival:{i}", begin - (200 if i <= 10 else 1))
-            j.db.execute(
-                "UPDATE launches SET started=?,finished=?,state='verified' WHERE id=?",
-                (begin, begin + 14, i),
-            )
+            # Use the production reservation and settlement transitions. Direct
+            # planned -> verified writes must fail even in a disposable journal.
+            with patch("tools.metalswarm.store.time.time", return_value=begin):
+                j.begin(i)
+            with patch("tools.metalswarm.store.time.time", return_value=begin + 14):
+                j.finish(i, evidence={"fixture": True})
             if i == 9:
                 reassess(j)
                 self.assertIsNone(j.get("capacity"))

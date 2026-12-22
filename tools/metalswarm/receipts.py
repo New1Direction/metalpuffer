@@ -505,6 +505,7 @@ def assemble(lab, output):
         ("compiler_plan", "records/fusion/plan.json"),
         ("compiler_verdict", "records/fusion/analysis.json"),
         ("suite", "jobs/suite_01/output.log"),
+        ("capacity_fixture_correction", "jobs/capacity_fixture_fixed/output.log"),
     ):
         if candidate in entries:
             locations[n] = candidate
