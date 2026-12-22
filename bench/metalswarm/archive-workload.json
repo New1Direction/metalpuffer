@@ -1,0 +1,253 @@
+{
+  "all_policies": {
+    "batch_calls": 337142513,
+    "calls_by_active_width": [
+      55827666,
+      25000231,
+      25691467,
+      230623149
+    ],
+    "games": 204800,
+    "games_at_864": 164195,
+    "live_decisions": 1105395125,
+    "mean_active_lanes": 3.2787177006063306,
+    "mean_score": 769.3817333984375,
+    "median_cpu_budget_ns_per_decision": 38.583654901248394,
+    "median_live_decisions": 5961074.5,
+    "minimum_score": 0.50390625,
+    "p10_score": 663.4079101562501,
+    "percent_calls_half_or_less": 23.974400700987836,
+    "percent_calls_one_live": 16.559070377457857,
+    "percent_live_after_half_cap": 0.5985206421097614,
+    "percent_unused_slots": 18.032057484841737,
+    "policies": 200,
+    "successes": 177,
+    "truncated": 251
+  },
+  "by_budget": [
+    {
+      "batch_calls": 359126,
+      "calls_by_active_width": [
+        70546,
+        34161,
+        13609,
+        240810
+      ],
+      "games": 6144,
+      "games_at_864": 0,
+      "live_decisions": 1142935,
+      "mean_active_lanes": 3.1825459587999756,
+      "mean_score": 0.8269856770833334,
+      "median_cpu_budget_ns_per_decision": 1254.4900450309963,
+      "median_live_decisions": 183350.5,
+      "minimum_score": 0.50390625,
+      "p10_score": 0.56396484375,
+      "percent_calls_half_or_less": 29.15606221771746,
+      "percent_calls_one_live": 19.6438018968273,
+      "percent_live_after_half_cap": 0.0,
+      "percent_unused_slots": 20.43635103000061,
+      "policies": 6,
+      "rollouts": 1,
+      "successes": 0,
+      "training_steps": 16384,
+      "truncated": 0
+    },
+    {
+      "batch_calls": 709065,
+      "calls_by_active_width": [
+        138233,
+        100186,
+        102482,
+        368164
+      ],
+      "games": 6144,
+      "games_at_864": 0,
+      "live_decisions": 2118707,
+      "mean_active_lanes": 2.9880293061990084,
+      "mean_score": 4.252278645833333,
+      "median_cpu_budget_ns_per_decision": 606.131374161765,
+      "median_live_decisions": 381863.5,
+      "minimum_score": 2.11328125,
+      "p10_score": 2.3828125,
+      "percent_calls_half_or_less": 33.624420892301835,
+      "percent_calls_one_live": 19.495109757215488,
+      "percent_live_after_half_cap": 0.0,
+      "percent_unused_slots": 25.299267345024788,
+      "policies": 6,
+      "rollouts": 8,
+      "successes": 0,
+      "training_steps": 131072,
+      "truncated": 0
+    },
+    {
+      "batch_calls": 1508144,
+      "calls_by_active_width": [
+        215024,
+        164107,
+        180624,
+        948389
+      ],
+      "games": 6144,
+      "games_at_864": 0,
+      "live_decisions": 4878666,
+      "mean_active_lanes": 3.2348807540924476,
+      "mean_score": 38.71240234375,
+      "median_cpu_budget_ns_per_decision": 317.3884146028917,
+      "median_live_decisions": 726143.5,
+      "minimum_score": 5.412109375,
+      "p10_score": 11.505859375,
+      "percent_calls_half_or_less": 25.13891246459224,
+      "percent_calls_one_live": 14.257524480420967,
+      "percent_live_after_half_cap": 0.0,
+      "percent_unused_slots": 19.12798114768881,
+      "policies": 6,
+      "rollouts": 40,
+      "successes": 0,
+      "training_steps": 655360,
+      "truncated": 0
+    },
+    {
+      "batch_calls": 12383460,
+      "calls_by_active_width": [
+        2669498,
+        1239633,
+        1283429,
+        7190900
+      ],
+      "games": 6144,
+      "games_at_864": 4327,
+      "live_decisions": 37762651,
+      "mean_active_lanes": 3.0494426436553272,
+      "mean_score": 791.3177083333334,
+      "median_cpu_budget_ns_per_decision": 37.60383958533811,
+      "median_live_decisions": 6118446.5,
+      "minimum_score": 667.0849609375,
+      "p10_score": 689.54541015625,
+      "percent_calls_half_or_less": 31.567356780738177,
+      "percent_calls_one_live": 21.55696388569915,
+      "percent_live_after_half_cap": 1.0340137401900094,
+      "percent_unused_slots": 23.76393390861682,
+      "policies": 6,
+      "rollouts": 100,
+      "successes": 5,
+      "training_steps": 1638400,
+      "truncated": 10
+    },
+    {
+      "batch_calls": 11654173,
+      "calls_by_active_width": [
+        2022721,
+        861379,
+        866965,
+        7903108
+      ],
+      "games": 6144,
+      "games_at_864": 5695,
+      "live_decisions": 37958806,
+      "mean_active_lanes": 3.257099924636437,
+      "mean_score": 854.0743815104166,
+      "median_cpu_budget_ns_per_decision": 36.64458221156777,
+      "median_live_decisions": 6278639.5,
+      "minimum_score": 822.6376953125,
+      "p10_score": 837.98486328125,
+      "percent_calls_half_or_less": 24.747358735793608,
+      "percent_calls_one_live": 17.356195072786374,
+      "percent_live_after_half_cap": 0.7288348321598946,
+      "percent_unused_slots": 18.57250188408908,
+      "policies": 6,
+      "rollouts": 140,
+      "successes": 6,
+      "training_steps": 2293760,
+      "truncated": 11
+    },
+    {
+      "batch_calls": 310528545,
+      "calls_by_active_width": [
+        50711644,
+        22600765,
+        23244358,
+        213971778
+      ],
+      "games": 174080,
+      "games_at_864": 154173,
+      "live_decisions": 1021533360,
+      "mean_active_lanes": 3.2896600858384857,
+      "mean_score": 845.5367302389706,
+      "median_cpu_budget_ns_per_decision": 38.494027007803766,
+      "median_live_decisions": 5974953.0,
+      "minimum_score": 622.1005859375,
+      "p10_score": 806.6083984375,
+      "percent_calls_half_or_less": 23.60891138043364,
+      "percent_calls_one_live": 16.33075117136172,
+      "percent_live_after_half_cap": 0.5823490678757667,
+      "percent_unused_slots": 17.75849785403786,
+      "policies": 170,
+      "rollouts": 172,
+      "successes": 166,
+      "training_steps": 2818048,
+      "truncated": 230
+    }
+  ],
+  "eligible": false,
+  "fixed_scorer_budget_ms": 230,
+  "full_budget_misses": [
+    {
+      "decisions": 5315817,
+      "phase": "confirm",
+      "score": 670.9638671875,
+      "seed": 266002
+    },
+    {
+      "decisions": 4527943,
+      "phase": "development",
+      "score": 622.1005859375,
+      "seed": 8100101
+    },
+    {
+      "decisions": 5426298,
+      "phase": "development",
+      "score": 687.431640625,
+      "seed": 8100028
+    },
+    {
+      "decisions": 5003407,
+      "phase": "development",
+      "score": 630.314453125,
+      "seed": 8100074
+    }
+  ],
+  "full_budget_passes": {
+    "batch_calls": 303780056,
+    "calls_by_active_width": [
+      49359658,
+      21748503,
+      22284349,
+      210387546
+    ],
+    "games": 169984,
+    "games_at_864": 153592,
+    "live_decisions": 1001259895,
+    "mean_active_lanes": 3.2960027336356803,
+    "mean_score": 850.1833349021084,
+    "median_cpu_budget_ns_per_decision": 38.47435344752303,
+    "median_live_decisions": 5978009.0,
+    "minimum_score": 716.224609375,
+    "p10_score": 819.54052734375,
+    "percent_calls_half_or_less": 23.40777796156572,
+    "percent_calls_one_live": 16.248485384438798,
+    "percent_live_after_half_cap": 0.5839022444816887,
+    "percent_unused_slots": 17.59993165910799,
+    "policies": 166,
+    "successes": 166,
+    "truncated": 228
+  },
+  "interpretation": "Observed decision counts only. The budget groups use different seeds. Slot counts do not predict wall time.",
+  "kind": "Historical lane occupancy, 200 distinct policies",
+  "live_lanes_per_batch": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "training_launches": 0
+}

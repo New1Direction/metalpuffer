@@ -1,0 +1,97 @@
+{
+  "archive_disagreements": 6,
+  "confirmation": {
+    "mean_score": 847.1074869791667,
+    "median_decisions": 5988496.5,
+    "minimum": 670.9638671875,
+    "policies": 30,
+    "successes": 29,
+    "truncations": 45
+  },
+  "confirmation_below_700": [
+    {
+      "decisions": 5315817,
+      "score": 670.9638671875,
+      "seed": 266002
+    }
+  ],
+  "decisions": 1885577454,
+  "distinct_policy_summary": {
+    "mean_score": 769.3817333984375,
+    "median_decisions": 5961074.5,
+    "minimum": 0.50390625,
+    "policies": 200,
+    "successes": 177,
+    "truncations": 251
+  },
+  "eligible": false,
+  "full_budget": {
+    "mean_score": 845.5367302389706,
+    "median_decisions": 5974953.0,
+    "minimum": 622.1005859375,
+    "policies": 170,
+    "successes": 166,
+    "truncations": 230
+  },
+  "games": 337920,
+  "historical_revision": "4ab252af0f919161a65938949ba0d90431fb90c9",
+  "kind": "Additional archived policy replay only",
+  "logged_rollouts": 53334,
+  "policies": 200,
+  "reference": "76994db9dfac494f68de962498444a833a1a05c3",
+  "repeated_pairs": 130,
+  "scorer": "ebb714b64ce3c0464ecc07834d37c2785174f7ceeb1d0d1309fc95de07ffd0ca",
+  "scorer_audit": "replacement vs frozen judge, original disagreements retained",
+  "short_budgets": [
+    {
+      "mean_score": 0.8269856770833334,
+      "median_decisions": 183350.5,
+      "minimum": 0.50390625,
+      "policies": 6,
+      "rollouts": 1,
+      "successes": 0,
+      "truncations": 0
+    },
+    {
+      "mean_score": 4.252278645833333,
+      "median_decisions": 381863.5,
+      "minimum": 2.11328125,
+      "policies": 6,
+      "rollouts": 8,
+      "successes": 0,
+      "truncations": 0
+    },
+    {
+      "mean_score": 38.71240234375,
+      "median_decisions": 726143.5,
+      "minimum": 5.412109375,
+      "policies": 6,
+      "rollouts": 40,
+      "successes": 0,
+      "truncations": 0
+    },
+    {
+      "mean_score": 791.3177083333334,
+      "median_decisions": 6118446.5,
+      "minimum": 667.0849609375,
+      "policies": 6,
+      "rollouts": 100,
+      "successes": 5,
+      "truncations": 10
+    },
+    {
+      "mean_score": 854.0743815104166,
+      "median_decisions": 6278639.5,
+      "minimum": 822.6376953125,
+      "policies": 6,
+      "rollouts": 140,
+      "successes": 6,
+      "truncations": 11
+    }
+  ],
+  "source_zip": "1aaacf8588179282bc1637f526461b5cc26aeb876628d506ab80304c407afa57",
+  "training_launches": 0,
+  "unique_decisions": 1105395125,
+  "unique_games": 204800,
+  "verified_exports": 330
+}
