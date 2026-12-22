@@ -43,6 +43,8 @@ The trainer and its build files stay in the checkout. No Python,
 server, package manager or administrator privileges are needed for
 the demo. Keep the shader sources alongside the executable.
 
+![Completed Empty 8×8 demo showing 512 trained policies, a replay and the learning curve](assets/minigrid-demo.png)
+
 [Release notes and checks](RELEASE.md) · [MiniGrid guide](bench/learners/README.md)
 
 ### Independent MiniGrid training on a base M4

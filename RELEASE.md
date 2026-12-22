@@ -33,6 +33,17 @@ native arm64 terminal. If the compiler is missing, run
 
 ## Checks
 
+The demo and the offline audits work in the shallow clone from the README.
+The repository suite also builds historical snapshots and compares parity
+code with the first commit. For that suite, fetch the remaining history
+once if the checkout is shallow.
+
+```bash
+if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+  git fetch --unshallow origin
+fi
+```
+
 From a clean checkout on Apple silicon, the following check the demo,
 native engines, archived Breakout evidence and MiniGrid search.
 The Python commands require Python 3.13 or later. The comparison
