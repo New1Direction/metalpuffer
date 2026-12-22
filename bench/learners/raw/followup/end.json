@@ -1,0 +1,14 @@
+{
+  "binary": "c6a6fdf618712f20b3411dd2f1564b94654d1c23270f25ae130c67a1af638b26",
+  "commit": "c04a457ed6cb1596b793a06a2169832d470f30d9",
+  "compiler": "Apple clang version 21.0.0 (clang-2100.1.1.101)\nTarget: arm64-apple-darwin25.5.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin",
+  "cpu": "Apple M4",
+  "event": "machine",
+  "power": "Now drawing from 'AC Power'",
+  "ram": "17179869184",
+  "sources": "5a425a85d7fc1ea99054944d52c8fa1fc0e762a74da7c7495c977ec5fee30f80",
+  "swap": "vm.swapusage: total = 3072.00M  used = 1571.94M  free = 1500.06M  (encrypted)",
+  "system": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80",
+  "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+  "time": 1797950704.3888052
+}

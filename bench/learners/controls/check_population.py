@@ -14,8 +14,9 @@ from validate import insist
 ROOT = Path(__file__).resolve().parents[1] / "raw" / "population"
 
 
-def compare(x,y,before,task,budget):
-    seed = 8_701_001+10*task+(BUDGETS.index(budget) if budget in BUDGETS else 2)
+def compare(x,y,before,task,budget,*,seed=None):
+    if seed is None:
+        seed = 8_701_001+10*task+(BUDGETS.index(budget) if budget in BUDGETS else 2)
     base = before["uniform"][:,0].mean()
     gate = GATES[task]
     quality = bool(min(x[:,1].mean(),y[:,1].mean())>=gate and min(x[:,0].mean(),y[:,0].mean())>base)
