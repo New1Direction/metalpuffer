@@ -413,6 +413,9 @@ def archive_replay(ref, probe, scorer, source, destination, seed, *, timed=False
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=False)
     frozen = verify_manifest(ref)
+    from .quarantine import admissible
+
+    admissible(probe, scorer)
     require(policy(source / "net.mpw"), "bad export")
     runs = {}
     with lock(MACHINE, wait=True) as handle:

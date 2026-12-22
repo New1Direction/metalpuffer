@@ -28,6 +28,7 @@ from .common import (
     seal,
     sha,
 )
+from .quarantine import admissible
 from .recipes import BASE, SCORER, prepare_sources, validate
 
 CORE = (
@@ -51,7 +52,12 @@ REFERENCE_OUTPUTS = (
     "bench/cross-platform/build/breakout_eval",
     "bench/learning/build/gate/audit_metal",
 )
+OBJECTS = tuple(
+    f"bench/cross-platform/build/{name}.o"
+    for name in ("breakout_ref_fma", "eval_policy", "eval_policy_mpw", "eval_policy_puffer")
+)
 KEYS = (
+    *OBJECTS,
     "runtime/puffernet.h",
     "bench/learning/run_one.py",
     "bench/learning/queue_eval.py",
@@ -360,6 +366,13 @@ def verify_qualification(manifest):
 def build_cpu(ref, target, config=BASE, *, source=None, deadline=None):
     target = Path(target)
     source = source or HERE / "scorers"
+    for name in OBJECTS:
+        obj = Path(ref) / name
+        require(
+            obj.resolve() == obj and obj.is_file() and not obj.stat().st_mode & 0o222,
+            "unfrozen evaluator object",
+        )
+    objects = {name: sha(Path(ref) / name) for name in OBJECTS}
     with lock(BUILDER, wait=True) as handle:
         run(
             [
@@ -376,6 +389,11 @@ def build_cpu(ref, target, config=BASE, *, source=None, deadline=None):
             deadline=deadline,
             pass_fds=(handle.fileno(),),
         )
+    require(
+        objects == {name: sha(Path(ref) / name) for name in OBJECTS},
+        "reference object changed during build",
+    )
+    admissible(target / "release", target / "check")
     return record_files(target, ["release", "check"])
 
 

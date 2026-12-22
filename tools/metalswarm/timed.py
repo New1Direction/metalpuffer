@@ -61,7 +61,10 @@ def configure(reference, trainer, scorer, cfg):
     run_one.command = configure_command
     run_one.ROLLOUTS["gpu-short"] = cfg["rollouts"]
     if cfg["scorer"] == "packed":
+        from .quarantine import admissible
+
         require(scorer and scorer.is_file(), "no packed scorer")
+        admissible(scorer)
         queue_eval.scheduled = packed
     run_one.select = select
     return run_one, evaluate

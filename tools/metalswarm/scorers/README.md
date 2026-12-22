@@ -1,17 +1,25 @@
-# Exact CPU challenger
+# CPU challenger and regression checks
 
-The six C sources here are derived from the existing local MetalPuffer revision
-`4ab252af0f919161a65938949ba0d90431fb90c9` in `bench/verification`.
-The separate build consumes the frozen reference runtime, policy objects,
-upstream source and sampler. The default worker reuses the policy within a
-single invocation and refills each retired lane with its global game ID.
-It returns 1,024 ordered five-integer records to the original CSV writer.
-The launcher still writes and hashes the compressed game file before it stops
-the clock.
+The worker and policy kernels derive from the local MetalPuffer revision
+`4ab252af0f919161a65938949ba0d90431fb90c9` under `bench/verification`.
+The earlier direct build failed an ordered episode comparison. Its faster
+timings are disqualified. In two full single-game traces the first difference
+was in ball position after a paddle collision. Substituting the packed policy
+alone preserved all bits. Substituting the other physics translation alone
+reproduced the difference.
 
-The check build compares every step to the reference recurrent state, encoder,
-projection, logits, action, observation, reward, environment state and log.
-MetalSwarm additionally checks sampled actions and supports controlled multiples
-of four lanes. A mismatch invalidates the scorer. The independent frozen
-`evaluate.py --crosscheck` is still required on each export. A historical
-speedup is not an acceptance result.
+This version links the frozen evaluator's existing `breakout_ref_fma.o`.
+The parent performs all 1,024 upstream resets in the new scorer process and
+preserves the global lane seed, state, log and observation. Each child reuses
+its own loaded policy within that invocation and refills retired slots. No
+state survives into the next measured launch. The original Python code still
+writes and hashes all ordered games before the verified timestamp.
+
+Each build tests the linked physics wrapper against the two recorded collision
+states. The fixture runs in a separate executable and never enters a timed
+binary. The independent check build compares policy logits against the
+separately compiled frozen policy object, checks the recurrent state,
+encoder, projection and sampled actions, and replays each step to compare
+observations, rewards, environment state and logs. Every export must also
+pass an independent frozen `evaluate.py --crosscheck`. Identical scores
+alone cannot qualify the scorer.

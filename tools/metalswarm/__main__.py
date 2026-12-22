@@ -104,6 +104,15 @@ def parser():
     mode.add_argument("--prepare-only", action="store_true")
     mode.add_argument("--resume-pending", action="store_true")
     mode.add_argument("--audit-only", action="store_true")
+    repair = command(
+        "recheck-physics", "verify the withdrawn CPU study and separately audit its replacement"
+    )
+    repair.add_argument("records", type=Path, help="local diagnostic records including the failed study")
+    repair.add_argument("out", type=Path)
+    repair.add_argument("--timeout", type=int, default=28800)
+    steps = repair.add_mutually_exclusive_group()
+    for opt in ("--prepare-only", "--resume-pending", "--audit-only"):
+        steps.add_argument(opt, action="store_true")
     sc = command("score-archive", "measure two CPU scorers only, without training or campaign credit")
     sc.add_argument("study", type=Path, help="completed cpu-study directory")
     sc.add_argument("out", type=Path)
@@ -331,6 +340,17 @@ def dispatch(a):
         else:
             result = replay_all(
                 a.study, a.out, resume=a.resume_pending, prepare=a.prepare_only, timeout=a.timeout
+            )
+        print(json.dumps(result, indent=2))
+        return 0
+    if command == "recheck-physics":
+        from .repair import repair, verify_repair
+
+        if a.audit_only:
+            result = verify_repair(a.records, a.out)[0]
+        else:
+            result = repair(
+                a.records, a.out, prepare=a.prepare_only, resume=a.resume_pending, timeout=a.timeout
             )
         print(json.dumps(result, indent=2))
         return 0

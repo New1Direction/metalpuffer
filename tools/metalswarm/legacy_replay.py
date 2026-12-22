@@ -224,10 +224,10 @@ def verify_cohort(items):
     return groups
 
 
-def check_one(item, folder, ref, packed):
+def check_one(item, folder, ref, packed, *, area="replays"):
     key = f"{item['position']:03d}"
     src = folder / "inputs" / key
-    out = folder / "replays" / key
+    out = folder / area / key
     verdict = read(out / "verdict.json")
     require(
         verdict["kind"] == "archived scorer check"

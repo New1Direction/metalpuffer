@@ -11,19 +11,28 @@ static void same_bits(const void* a, const void* b, size_t size, int lane, const
     }
 }
 
-static void check_init(const Scorer* p) {
-    if (p->fallback) return;
+static EvalPolicy *independent;
+static void check_init(const Scorer* p,const char* spec) {
+    if (p->fallback) _exit(78);
+    EvalPolicyOptions options={32,1};
+    char err[512]={0};
+    independent=eval_policy_open(spec,LANES,&options,err,sizeof err);
+    if (!independent) _exit(78);
     for (int i=0; i<LANES; ++i)
         if (!mp_infer_state_init(&p->net, &expected_states[i], i+1)) _exit(78);
 }
 
 static void check_free(const Scorer* p) {
     if (p->fallback) return;
+    eval_policy_close(independent);
     for (int i=0; i<LANES; ++i) mp_infer_state_free(&expected_states[i]);
 }
 
 static void check_policy(const Scorer* p, const float* obs, const uint8_t* first, const float* logits) {
     if (p->fallback) return;
+    float original[LANES*EVAL_ACTIONS];
+    eval_policy_forward(independent,obs,first,original);
+    same_bits(logits,original,sizeof original,-1,"frozen policy object logits");
     mp_infer_step_batch(&p->net, expected_states, obs, NULL, first, LANES, 1, expected_heads);
     for (int i=0; i<LANES; ++i) {
         same_bits(p->state[i], expected_states[i].h, sizeof(p->state[i]), i, "recurrent state");
