@@ -33,3 +33,14 @@ with the pinned reference packages. The required last line is
 `STAGE 1 PASS`. Keep failures and their diagnostics with the results.
 Stop on three different failure modes in this stage. No walking work starts
 before both physical backends pass.
+
+## Additional assembly check
+
+Before using the floating base for an articulated character, check the
+instantaneous generalized accelerations of a suspended asymmetric, branched
+four-capsule tree with nonzero base and joint velocities. Use MuJoCo
+`mj_forward` and the C++ sparse factorization, with identical geometry, angles,
+velocities, motor torques and rotor inertia. The maximum component error must
+be at most 0.0005 m/s² or rad/s² as applicable. No integration or contact
+is involved. This is a separate check of inertial coupling, gyroscopic terms
+and indexing, added before measuring accelerations.
