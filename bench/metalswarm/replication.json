@@ -1,0 +1,144 @@
+{
+  "additional_original_gate_files": [
+    "bench/cross-platform/build/breakout_ref_strict.o",
+    "bench/learning/build/gate/audit_metal",
+    "bench/learning/build/gate/breakout_parity.mm"
+  ],
+  "decisions": 180433480,
+  "eligible": false,
+  "games": 30720,
+  "kind": "Historical policies only, two separate builds",
+  "receipts": [
+    "e56fc813e9ec4b25a3534076871b1d8f9834a2e1d19476550dc1ed4004038233",
+    "8747ce7c5cf1a3358984c23151348bd73636230629f4ee13393e0917b5751b2b"
+  ],
+  "reference": "76994db9dfac494f68de962498444a833a1a05c3",
+  "scorers": {
+    "check": "005727f82995e2a6c5c188e89f5ae61da51d593d691772aa39919535f39d66d5",
+    "release": "68f8b4f3f9edad9c7c10226b0ab25bea1f378745a89f9a717393a3cda9ebb1f7"
+  },
+  "semantic_checks": [
+    {
+      "seed": 263227,
+      "semantic_sha256": "7dc9afbd7eea7238490b677df6b0b1006c713feda5cafaf505e42b73df938773"
+    },
+    {
+      "seed": 263208,
+      "semantic_sha256": "e2fbb5db70303bbcfd7aeea47046e6d123fe383f99668768095fe97afc80b144"
+    },
+    {
+      "seed": 263205,
+      "semantic_sha256": "a4ca4b01826a615e7efbae31928d6d2a25226b5c0784a7f1f807b246a3f2b84a"
+    },
+    {
+      "seed": 263223,
+      "semantic_sha256": "5f3546e694a4e09fa656fec45bce9fabddd6f1129baca209be4276aef48a2069"
+    },
+    {
+      "seed": 263207,
+      "semantic_sha256": "893fb7bb711aa77ab74903d1e67b837e1e319adccc019eff3183bce90863d397"
+    },
+    {
+      "seed": 263222,
+      "semantic_sha256": "2da99eb2705428fbe27984c8a3ad2da79580b64a165462bda20c35177a225886"
+    },
+    {
+      "seed": 263202,
+      "semantic_sha256": "f453cb597ac2aedd9016454f801c66dcf1265f2916236ea04d64774acbd1493b"
+    },
+    {
+      "seed": 263230,
+      "semantic_sha256": "5f9331de5b8530971d65978ac321fea33338559db34a3cde618c2d6dcb1cc3ff"
+    },
+    {
+      "seed": 263212,
+      "semantic_sha256": "c400e96064b51290d1806176b7400ce53d15dd4034f53c30bb5bc90840ad6584"
+    },
+    {
+      "seed": 263213,
+      "semantic_sha256": "c7e8ba6b02822279fffeca0ffb68e346b6cac1b7ff12a1fe2f554d2b14a84172"
+    },
+    {
+      "seed": 263226,
+      "semantic_sha256": "69c92f5fd3f084c135bab3e7dd833c7194e0cb50f697c4206fda791fa15f0ee8"
+    },
+    {
+      "seed": 263229,
+      "semantic_sha256": "cdf8757a16a2c99dd51167764124256a75c7175d5666556a21769ea9428edb77"
+    },
+    {
+      "seed": 263215,
+      "semantic_sha256": "44986dd736c32f8013bfa6cdd9621d5237391e393d72912c039f5078ab98939b"
+    },
+    {
+      "seed": 263218,
+      "semantic_sha256": "15bb99930e39fe0344b0fb7da359bfd26011088e5f6fe815913dc2cd5b9e0fb8"
+    },
+    {
+      "seed": 263201,
+      "semantic_sha256": "fac72e38f6ee5c10a44b6c21163865ce23da8e8ba6c89fbaa10c9b2ac7209bf3"
+    },
+    {
+      "seed": 263206,
+      "semantic_sha256": "a778b6e4d93d538f933621a0bb7c6c4ee4d3b7413afb15f20a9a22bfc1b976e7"
+    },
+    {
+      "seed": 263217,
+      "semantic_sha256": "37c8d2f36d77718cc0e10bee8543967a95ea37838fbac71912f6b9ca34f5a725"
+    },
+    {
+      "seed": 263209,
+      "semantic_sha256": "bb5aef09097111320f7416ff39128a5ffa63917fca55b72ee1bf9f0c53e18eb7"
+    },
+    {
+      "seed": 263228,
+      "semantic_sha256": "c5eb24b6f9ad9f723537c2372f9a1c0e2a3f2cb15f39f87b9efb71d8c4e0999f"
+    },
+    {
+      "seed": 263219,
+      "semantic_sha256": "34d55bb068982a12d3cf3de697143e63cf0db35845454fa678cabeeeca48dda3"
+    },
+    {
+      "seed": 263210,
+      "semantic_sha256": "e57daa128039d9db86439a1b1e8350b79abec5c579930280e276cdfc4b2835f9"
+    },
+    {
+      "seed": 263203,
+      "semantic_sha256": "f608419ad18aad83377598346d536fb37b0111a1a278f8abe6b8d468565df8d1"
+    },
+    {
+      "seed": 263211,
+      "semantic_sha256": "0a305ed8cbb4831dc9ea8537a6b73853d1f094ea324dc44248bb1387078ce225"
+    },
+    {
+      "seed": 263221,
+      "semantic_sha256": "7b84649a93770960b60ef4c12053a778a8acb804ee9208dcf306ea3c752b84fb"
+    },
+    {
+      "seed": 263216,
+      "semantic_sha256": "175bf03d5de6fb4f4cbe2ede880a4dad559612d2deda8f2906e9408b4507f15c"
+    },
+    {
+      "seed": 263204,
+      "semantic_sha256": "dd622f64ef900782485e470ef2d25592e3108340cfe3f1d5b0cdbbfc30e0063c"
+    },
+    {
+      "seed": 263214,
+      "semantic_sha256": "5469edd0ba43ed6995007ad90ca463aadaff0cf8c15219d05f5359b0ce96a421"
+    },
+    {
+      "seed": 263225,
+      "semantic_sha256": "e668fe237a2f3b7f3aaea875c97d3c59f8935c227336647e51fe1fa116b8a837"
+    },
+    {
+      "seed": 263220,
+      "semantic_sha256": "bce99d49053c2e6f8e6b4ea77dea49c442820c72b93831d1d48226b9fea701ad"
+    },
+    {
+      "seed": 263224,
+      "semantic_sha256": "1531a5f98da367f7701f630d1338827be355a0ec83fbbe08146168c699bda463"
+    }
+  ],
+  "shared_build_files": 1709,
+  "unchanged": 30
+}

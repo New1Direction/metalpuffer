@@ -143,3 +143,88 @@ def collect(source, replays=None):
         audit_cost=stage_budgets(observed).get("audit_ms"),
     )
     return report, values, observed
+
+
+def verified_semantics(source, replays, tables):
+    """Authenticate each receipt against its own path and timing before comparing runs."""
+    from .common import finite
+
+    facts, _, refreshed = collect(source, replays)
+    with (tables / "replays.csv").open() as fp:
+        stored = list(csv.DictReader(fp))
+    identities = []
+    for raw, recomputed in zip(stored, refreshed, strict=True):
+        require(raw == {k: str(v) for k, v in recomputed.items()}, "CSV does not match its own raw replay")
+        seed = str(recomputed["seed"])
+        output = replays / seed
+        record = read(output / "verdict.json")
+        audit = record["audit"]
+        cmd = audit["command"]
+        require(
+            cmd[3] == "mpw:" + str(source / seed / "net.mpw")
+            and cmd[14] == str(output / "audit/reference.csv.gz"),
+            "incorrect replay path",
+        )
+        require(
+            audit["audit_ms"] == recomputed["audit_ms"]
+            and audit["reference_ms"] == recomputed["crosscheck_ms"]
+            and finite(audit["lockstep"]["seconds"], "probe duration") > 0
+            and 0 < audit["reference_ms"] <= audit["audit_ms"],
+            "invalid audit timers",
+        )
+        # Absolute paths and durations describe this particular invocation.
+        cmd[3] = "mpw:{source}/" + seed + "/net.mpw"
+        cmd[14] = "{replay}/" + seed + "/audit/reference.csv.gz"
+        del audit["audit_ms"], audit["reference_ms"], audit["lockstep"]["seconds"]
+        identities.append(dict(seed=int(seed), semantic_sha256=digest(record)))
+    require(len(identities) == 30 and facts["verified"] == 30, "replication cohort incomplete")
+    return facts, identities
+
+
+def replication_check(records):
+    """Match every archival receipt after a separate build and CPU replay."""
+    from .workspace import verify_manifest
+
+    records = Path(records).resolve()
+    again = records / "replication30"
+    original = read(records / "baseline-01/reference.json")
+    repeat = read(again / "build/reference.json")
+    left = verify_manifest(original, full=True)
+    right = verify_manifest(repeat, full=True)
+    require(left != right and original["revision"] == repeat["revision"] == PIN, "no independent build")
+    common = set(original["files"]) & set(repeat["files"])
+    require(all(original["files"][x][0] == repeat["files"][x][0] for x in common), "frozen build changed")
+    extra = sorted(set(original["files"]) - common)
+    require(
+        len(common) == len(repeat["files"])
+        and set(extra)
+        == {
+            "bench/learning/build/gate/audit_metal",
+            "bench/learning/build/gate/breakout_parity.mm",
+            "bench/cross-platform/build/breakout_ref_strict.o",
+        },
+        "unexpected build coverage",
+    )
+    scorer = {}
+    for name in ("release", "check"):
+        scorer[name] = sha(records / "baseline-01/packed" / name)
+        require(scorer[name] == sha(again / "packed" / name), "independent packed binary changed")
+    first, a = verified_semantics(records / "published", records / "replay30-audit", records / "tables")
+    second, b = verified_semantics(again / "published", again / "replays", again / "tables")
+    require(
+        a == b and all(first[k] == second[k] for k in first if k != "audit_cost"),
+        "independent replay changed a scientific outcome",
+    )
+    return dict(
+        kind="Historical policies only, two separate builds",
+        eligible=False,
+        semantic_checks=a,
+        scorers=scorer,
+        shared_build_files=len(common),
+        additional_original_gate_files=extra,
+        games=second["episodes"],
+        decisions=second["decisions"],
+        unchanged=second["verified"],
+        reference=PIN,
+        receipts=[sha(p / "replays.csv") for p in (records / "tables", again / "tables")],
+    )

@@ -13,6 +13,7 @@ from .archive_metrics import collect
 from .bench import independent
 from .common import (
     MACHINE,
+    MEASURING,
     PIN,
     REPO,
     Blocked,
@@ -178,7 +179,8 @@ def paired_scores(ref, packed, source, out, *, count=6, timeout=900, profile=Tru
                     wait_for_idle(out, end, readings)
                     verify_manifest(ref)
                     require(sha(scorer) == manifest["scorer"], "scorer drift")
-                    data = score_once(frozen, scorer, src, seed, dest, arm, handle)
+                    with lock(MEASURING, wait=True):
+                        data = score_once(frozen, scorer, src, seed, dest, arm, handle)
                     require(data["games"] == slot["games"], "wrong episodes")
                     timing.append(data)
                     readings.append(sample(out, 0.35, pressure=False) | {"step": arm, "seed": seed})

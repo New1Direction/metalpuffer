@@ -138,6 +138,9 @@ def assemble(lab, output):
     }
     for n, candidate in (
         ("attribution", "records/attribution/analysis.json"),
+        ("independent_cpu_replication", "records/replication30/comparison.json"),
+        ("replication_control", "records/replication30/build/reference.json"),
+        ("all_archive_scorers", "records/all-archive-scoring/verified.json"),
         ("suite", "jobs/suite_01/output.log"),
     ):
         if candidate in entries:
