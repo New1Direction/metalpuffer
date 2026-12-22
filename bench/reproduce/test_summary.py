@@ -1,7 +1,7 @@
 """Tests for the pass/fail and reporting rules. No GPU or build is needed."""
 import unittest
 
-from summary import breakout, fourrooms, slower
+from summary import breakout, fourrooms, problems, slower
 
 
 def launch(seed, score=850.0, trained=0.4, scored=0.9, ok=True):
@@ -15,7 +15,7 @@ def population(seed, sps=32e6, success=1.0, wins=(1.0, 1.0), ok=True):
     if not ok:
         return dict(seed=seed, ok=False, error="timeout")
     return dict(seed=seed, ok=True, sps=sps, success=success, wins=list(wins),
-                train_s=64.0, launch_to_exit_s=66.0, faults=0)
+                untrained=0.03, train_s=64.0, launch_to_exit_s=66.0, faults=0)
 
 
 class Breakout(unittest.TestCase):
@@ -36,6 +36,12 @@ class Breakout(unittest.TestCase):
         got = breakout([launch(1), launch(2, score=699.99)], target=700)
         self.assertEqual(got["reached_target"], 1)
         self.assertFalse(got["passed"])
+
+    def test_the_pass_mark_is_nine_in_ten(self):
+        def block(misses):
+            return [launch(i, score=600 if i < misses else 850) for i in range(30)]
+        self.assertTrue(breakout(block(3), target=700)["passed"])
+        self.assertFalse(breakout(block(4), target=700)["passed"])
 
     def test_every_launch_failing_gives_no_times(self):
         got = breakout([launch(1, ok=False)], target=700)
@@ -67,6 +73,22 @@ class FourRooms(unittest.TestCase):
         got = fourrooms([population(1), population(3, ok=False)], target=0.99, policy_target=0.95)
         self.assertEqual((got["runs"], got["finished"]), (2, 1))
         self.assertFalse(got["passed"])
+
+
+class Verdict(unittest.TestCase):
+    good = dict(passed=True, first_launch=dict(ok=True), original_scorer=dict(policies=1, identical=1))
+
+    def test_passes_when_everything_agrees(self):
+        self.assertEqual(problems(self.good), [])
+
+    def test_a_crashed_first_launch_is_a_problem(self):
+        self.assertEqual(len(problems(dict(self.good, first_launch=dict(ok=False)))), 1)
+
+    def test_a_scorer_mismatch_is_a_problem(self):
+        self.assertEqual(len(problems(dict(self.good, original_scorer=dict(policies=1, identical=0)))), 1)
+
+    def test_nothing_checked_by_the_original_scorer_is_a_problem(self):
+        self.assertEqual(len(problems(dict(self.good, original_scorer=dict(policies=0, identical=0)))), 1)
 
 
 class Publish(unittest.TestCase):

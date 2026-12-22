@@ -29,7 +29,7 @@ def breakout(rows, target):
         finished=len(done),
         target=target,
         reached_target=reached,
-        passed=reached == len(rows),
+        passed=reached * 10 >= len(rows) * 9,
         score=dict(mean=mean(scores), lowest=min(scores)) if scores else None,
         launch_to_exit_s=spread([r["launch_to_exit_s"] for r in done], False),
         launch_to_score_s=spread([r["launch_to_score_s"] for r in done], False),
@@ -51,10 +51,25 @@ def fourrooms(rows, target, policy_target):
         lowest_policy=min(wins) if wins else None,
         success=dict(mean=mean(r["success"] for r in done), lowest=min(r["success"] for r in done))
         if done else None,
+        untrained=mean(r["untrained"] for r in done) if done else None,
         decisions_per_s=spread([r["sps"] for r in done], True),
         train_s=spread([r["train_s"] for r in done], False),
         launch_to_exit_s=spread([r["launch_to_exit_s"] for r in done], False),
     )
+
+
+def problems(result):
+    """Reasons a block does not count as reproduced. Times are reported, never judged."""
+    found = []
+    if not result["passed"]:
+        found.append("too many launches failed or missed the target")
+    if "first_launch" in result and not result["first_launch"]["ok"]:
+        found.append("the first launch failed")
+    if "original_scorer" in result:
+        checked = result["original_scorer"]
+        if not checked["policies"] or checked["identical"] != checked["policies"]:
+            found.append("the original scorer did not confirm the games")
+    return found
 
 
 def slower(old, new, higher_is_better):

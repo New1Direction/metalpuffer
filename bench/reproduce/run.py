@@ -13,6 +13,7 @@ import argparse
 import csv
 import json
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -36,9 +37,16 @@ def text(*command):
     return done.stdout.strip()
 
 
+def cpu_idle():
+    """Percent of CPU left idle by everything on this Mac over one second."""
+    found = re.findall(r"([\d.]+)% idle", text("top", "-l", "2", "-s", "1", "-n", "0"))
+    return float(found[-1]) if found else None
+
+
 def machine():
     """What the result depends on. No user or host names."""
     return dict(
+        cpu_idle_percent=cpu_idle(),
         chip=text("sysctl", "-n", "machdep.cpu.brand_string"),
         model=text("sysctl", "-n", "hw.model"),
         memory_gb=int(text("sysctl", "-n", "hw.memsize")) // 2**30,
@@ -95,11 +103,14 @@ def show_breakout(row, note=""):
 def crosscheck(folder, seed):
     """Replay one policy in the original scorer, which shares no scheduling code."""
     out = folder / str(seed) / "original.csv.gz"
-    subprocess.run([sys.executable, "bench/head_to_head/evaluate.py", "--policy",
+    done = subprocess.run([sys.executable, "bench/head_to_head/evaluate.py", "--policy",
                     f"mpw:{folder / str(seed) / 'net.mpw'}", "--hidden", "32", "--layers", "1",
                     "--episodes", str(BREAKOUT_GAMES), "--seed", str(7_000_000 + seed),
                     "--crosscheck", "--out", str(out)],
-                   cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+                   cwd=ROOT, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if done.returncode:
+        print(f"  original scorer, seed {seed}: {(done.stderr.strip().splitlines() or ['failed'])[-1]}")
+        return False
     return out.read_bytes() == (folder / str(seed) / "episodes.csv.gz").read_bytes()
 
 
@@ -122,7 +133,6 @@ def run_breakout(folder, options):
     checked = [r["seed"] for r in rows if r["ok"]][:options.crosscheck]
     same = [crosscheck(folder, seed) for seed in checked]
     result = dict(result, first_launch=first, original_scorer=dict(policies=len(same), identical=sum(same)))
-    result["passed"] = result["passed"] and all(same)
     print(f"\n{result['reached_target']} of {result['runs']} policies averaged at least "
           f"{BREAKOUT_TARGET} of 864 points.")
     if result["finished"]:
@@ -131,6 +141,7 @@ def run_breakout(folder, options):
         print(f"Launch to trained policy {a['median']:.3f} s median, {a['worst']:.3f} s worst.")
         print(f"Launch to scored policy  {b['median']:.3f} s median, {b['worst']:.3f} s worst.")
     print(f"The original scorer gave the same games for {sum(same)} of {len(same)} policies checked.")
+    print("Every game starts the same way, apart from which side each new ball goes.")
     return before, rows, result
 
 
@@ -138,6 +149,12 @@ def fourrooms_launch(seed, save):
     sys.path.insert(0, str(ROOT / "bench/learners"))
     import quality
     flags = quality.flags(json.loads(quality.FILE.read_text()), FOURROOMS_TASK, seed, FOURROOMS_POLICIES)
+    # The same policies before any training, played over the same games.
+    before = subprocess.run(["./metalpuffer", *map(str, flags), "--mode", "eval", "--jsonl", "-"],
+                            cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if before.returncode:
+        return dict(seed=seed, ok=False, error="scoring the untrained policies failed")
+    untrained = json.loads(before.stdout.splitlines()[-1])["success"]
     command = ["./metalpuffer", *map(str, flags + quality.MARKS), "--jsonl", "-"]
     if save:
         command += ["--save-dir", str(save)]
@@ -156,7 +173,7 @@ def fourrooms_launch(seed, save):
     if last["type"] != "summary" or last["faults"] or len(final) != FOURROOMS_POLICIES:
         return dict(seed=seed, ok=False, error="incomplete or faulty run")
     return dict(
-        seed=seed, ok=True, sps=last["sps"], train_s=last["train_s"], success=last["success"],
+        seed=seed, ok=True, untrained=untrained, sps=last["sps"], train_s=last["train_s"], success=last["success"],
         launch_to_exit_s=seconds, faults=last["faults"], decisions=last["training_decisions"],
         wins=[r["eval_success"] for r in sorted(final, key=lambda r: r["learner"])],
         digests=[r["eval_digest"] for r in sorted(final, key=lambda r: r["learner"])],
@@ -181,6 +198,9 @@ def run_fourrooms(folder, options):
     if result["finished"]:
         print(f"\n{result['policies_at_target']:,} of {result['policies']:,} policies won at least "
               f"{POLICY_TARGET:.0%} of 100 games. Lowest {result['lowest_policy']:.0%}.")
+        print(f"They won {result['success']['mean']:.2%} of their final games, against "
+              f"{result['untrained']:.2%} before training.")
+        print("They see a 5x5 patch, their position and the way to the goal, not MiniGrid's 7x7 view.")
         print(f"Median {result['decisions_per_s']['median'] / 1e6:.2f}M training decisions/s, "
               f"{result['launch_to_exit_s']['median']:.1f} s from launch to exit.")
     return before, rows, result
@@ -220,9 +240,10 @@ def main():
     before, rows, result = job(folder, options)
     save(folder, options.benchmark, before, rows, result)
     print(f"Saved to {folder.relative_to(ROOT) if ROOT in folder.parents else folder}")
-    if not result["passed"]:
-        sys.exit("NOT REPRODUCED. At least one launch failed or missed its target.")
-    print("REPRODUCED. Every launch reached its target. Times depend on your Mac.")
+    found = summary.problems(result)
+    if found:
+        sys.exit(f"NOT REPRODUCED: {'; '.join(found)}.")
+    print("LEARNING REPRODUCED. Times depend on your Mac and are not part of this verdict.")
 
 
 if __name__ == "__main__":

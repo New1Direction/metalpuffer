@@ -66,4 +66,28 @@ seeds are run.
 
 ## Amendments
 
-None.
+**1. December 22, 2026, before the first run.** An independent review of the plan
+and the evidence found these problems. No launch in this plan had started.
+
+- **Earlier results.** "The earlier study" left out later runs of the same Breakout
+  recipe. The comparison now uses every recorded seed that wasn't used for tuning:
+  223 seeds, of which 219 reached 700. The lowest averaged 622. They are in
+  `heldout.csv` and `first_launch/observations.csv` in `bench/learning`, and in
+  `launches.csv` and `pairs.csv` in `bench/verification/evidence`. The README
+  gives the total over all of these and this rerun.
+- **What FourRooms policies see.** The table above is wrong to say "the whole
+  board". They get a 5×5 patch around themselves, their own position and the
+  direction and distance to the goal.
+- **Pass mark.** The command uses the same mark as the plan: at least 9 in 10
+  Breakout policies must reach 700. The first launch must also finish, and the
+  original scorer must confirm the games it checks. 700 is our own target.
+- **Untrained score.** Each FourRooms launch also scores its 2,048 policies before
+  training.
+- **Disturbed blocks.** A block is disturbed if the CPU was less than 90% idle in
+  the reading before or after it. That is decided from those two readings alone. A
+  disturbed block's times are reported here but not in the README, and the block
+  is run again on the next unused seeds. Its scores always count.
+- **Which numbers are published.** For each time, the README gives the worst of the
+  earlier timing study and every block that wasn't disturbed.
+- **The Farama replay** covers the 2,048 policies of the last launch, not all
+  20,480.
