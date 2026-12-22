@@ -35,6 +35,18 @@ median training throughput reached 176.16 million decisions per second
 at 1,024 policies and 173.87 million at 2,048. These rates exclude setup
 and evaluation. The report also gives end-to-end times for each task.
 
+### Metal and CPU JAX on the same M4
+
+In a [separate full-board comparison](bench/learners/controls/POPULATION.md),
+both implementations met all six mean success targets at one million
+decisions per policy. Four tasks passed the paired quality test in both
+directions. Metal compared with JAX was inconclusive on DoorKey and
+KeyCorridor. At 100,000 decisions only Empty 8 passed in both directions.
+
+These timings compare Metal on the integrated GPU with CPU JAX running
+NAVIX PPO and a shared game callback. Each configuration ran once.
+[Check the scores and intervals](bench/learners/controls/README.md).
+
 ### Upstream Breakout on a base M4
 
 The [GPU-only recipe](bench/learning/README.md)
