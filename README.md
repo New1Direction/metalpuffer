@@ -14,7 +14,7 @@ Train a policy, evaluate a checkpoint or add your own simulation in C11 or Metal
 
 [Build](#build) · [Training examples](#training-examples) · [CLI reference](#cli-flag-reference) · [Benchmark results](bench/RESULTS.md) · [Self-play study](bench/logs/h2h-b48/README.md)
 
-## Try the release candidate
+## Try the demo
 
 On an Apple silicon Mac with Xcode Command Line Tools, run this in the
 checkout to build the trainer locally and watch 512 policies learn
@@ -24,11 +24,11 @@ to reach the goal in MiniGrid Empty 8×8.
 make demo
 ```
 
-Starting from scratch? This single command downloads the candidate
+Starting from scratch? This single command clones the default branch
 into a new directory and runs the same demo.
 
 ```bash
-git clone --depth 1 --branch release/v0.1.0-rc.1 https://github.com/New1Direction/metalpuffer.git metalpuffer-rc && make -C metalpuffer-rc demo
+git clone --depth 1 https://github.com/New1Direction/metalpuffer.git && make -C metalpuffer demo
 ```
 
 Click a policy or use the arrow keys. Press **Space** to replay its
