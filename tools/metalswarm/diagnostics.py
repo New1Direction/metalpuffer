@@ -36,6 +36,9 @@ def inspect_lab(lab):
     )
     access = read(lab / "prerequisites" / "access.json")
     summary = dict(archive=published, challenger=cpu, faults=faults, release=release, access=access)
+    from .release_audit import historical
+
+    summary["historical_gates"] = historical()
     monitor = records / "monitor-drill" / "verdict.json"
     if monitor.is_file():
         faults["monitor"] = read(monitor)
@@ -72,6 +75,29 @@ def inspect_lab(lab):
             summary["scorer"]["profile_count"] = len(stages["profiles"])
             if stages["complete"]:
                 summary["scorer"]["estimates_ms"] = stages["estimates_ms"]
+    complete = records / "complete-published"
+    if (complete / "analysis.json").exists():
+        from .published_pairs import verify_all
+
+        all_arms, _ = verify_all(records / "replication30", complete)
+        require(all_arms == read(complete / "analysis.json"), "full release check drift")
+        summary["all_arms"] = all_arms
+    extra = records / "additional-exports"
+    if (extra / "analysis.json").is_file():
+        from .legacy_replay import verify_legacy
+
+        verified, export_rows = verify_legacy(records / "replication30", extra)
+        require(verified == read(extra / "analysis.json"), "prior archived exports differ")
+        points = [
+            {k: row[k] for k in ("seed", "rollouts", "score", "decisions", "phase")}
+            for row in export_rows
+            if row["original_arm"] != "b"
+        ]
+        require(len(points) == verified["policies"] == len({x["seed"] for x in points}), "duplicate points")
+        from .queue_load import characterize
+
+        widths, _ = characterize(extra, export_rows)
+        summary["additional"] = verified | dict(points=points, occupancy=widths)
     cohort = records / "all-archive-scoring"
     replicated = records / "replication30"
     if (cohort / "verified.json").is_file():
@@ -84,6 +110,9 @@ def inspect_lab(lab):
             cohort,
         )
         require(full_verdict == read(cohort / "verified.json"), "full CPU controls drift")
+        from .score_audit import operating_conditions
+
+        summary["conditions"] = operating_conditions(cohort, pairs)
         previous = summary.get("scorer", {})
         summary["small_comparison"] = previous
         summary["scorer"] = (
@@ -107,6 +136,11 @@ def inspect_lab(lab):
     if (assessment / "review.json").is_file():
         summary["role_checks"] = read(assessment / "review.json")
         summary["role_checks"]["calls"] = read(assessment / "result.json")["calls"]
+    if (lab / "role-interview/review.json").exists():
+        from .assessment import interview_review
+
+        summary["interview"] = interview_review(lab / "role-interview")
+        require(summary["interview"] == read(lab / "role-interview/review.json"), "interview drift")
     model = records / "model-rehearsal"
     if (model / "journal.sqlite3").is_file():
         with Journal(model, readonly=True) as rehearsal:
@@ -178,6 +212,8 @@ def inspect_lab(lab):
         j.observe(sample(lab, pressure=False))
         keys = {
             "archive_integrity": published["aggregate"],
+            "historical_parity": summary["historical_gates"],
+            "historical_release_table": summary.get("all_arms"),
             "historical_challenger": cpu,
             "fault_drill": faults,
             "gpu_reproduction": release,
@@ -189,6 +225,9 @@ def inspect_lab(lab):
             "archival_cpu_attribution": summary.get("attribution"),
             "independent_cpu_replication": summary.get("replication"),
             "diagnostic_role_checks": summary.get("role_checks"),
+            "additional_replays": {k: v for k, v in summary.get("additional", {}).items() if k != "points"},
+            "diagnostic_conditions": summary.get("conditions"),
+            "diagnostic_interview": summary.get("interview"),
         }
         for name, item in keys.items():
             if item and j.get("diagnostic:" + name) != item:

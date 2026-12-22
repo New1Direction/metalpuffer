@@ -34,6 +34,7 @@ from .models import LocalModel, describe, files_for
 from .monitor import hardware, metal_device, prevent_sleep, sample
 from .profiling import stage_profile
 from .recipes import BASE
+from .referee import adjudicate
 from .roles import PILOT, ROLES
 from .statistics import paired
 from .store import Journal
@@ -225,14 +226,24 @@ def leased(j, key, agent, task, function, *, priority=1):
         result = function(heartbeat)
     except Interrupted:
         with j.tx():
-            j.db.execute("UPDATE jobs SET state='ready',expires=NULL,lease=NULL WHERE id=?", (job["id"],))
+            j.db.execute(
+                "UPDATE jobs SET state='ready',expires=NULL,lease=NULL WHERE id=? AND state='leased' AND lease=?",
+                (job["id"], job["lease"]),
+            )
         raise
     except Exception as exc:
         j.settle(job["lease"], dict(error=str(exc)), failed=True)
         raise
     finally:
         j.active_lease = None
-    j.settle(job["lease"], result)
+    # A model decision already acknowledged the job with the same commit that
+    # recorded its experiment/credit. Other tools have their own recovery state.
+    settled = j.one("SELECT state,result FROM jobs WHERE id=? AND lease=?", job["id"], job["lease"])
+    require(settled, "task lease changed before return")
+    if settled["state"] == "done":
+        require(settled["result"] == canonical(result), "different committed decision")
+    else:
+        j.settle(job["lease"], result)
     return result
 
 
@@ -573,15 +584,33 @@ def finalize_pairs(j, ref, probe):
         if launch["state"] == "verified":
             check_evidence(launch, spec)
     stats = paired(samples, order, final=True)
-    atomic(j.root / "analyses" / "holdout.json", stats)
-    j.set("holdout", stats)
+    second = adjudicate(samples, order, stats)
+    for name, value in (("holdout", stats), ("independent", second)):
+        location = j.root / "analyses" / (name + ".json")
+        if location.exists():
+            require(read(location) == value, "previous " + name + " analysis changed")
+        else:
+            seal(location, value)
+    with j.tx():
+        j.set("holdout", stats)
+        j.set("independent_stats", second)
+        j.event(
+            "referee",
+            "independent_statistics",
+            dict(verified=second["verified"], digest=digest(second), reason=second.get("reason")),
+        )
     launches = rebuild_pairs(j, exp, ref, probe)
     j.set("cold", launches)
     shared = regression(j, exp, ref)
     verify_manifest(ref, full=True)
     verify_manifest(build, full=True)
     require(digest(shared) == frozen["regression"], "qualification record changed")
-    if stats["complete"] and len(launches) == 10 and all(r["passed"] for r in launches):
+    if (
+        second["verified"]
+        and stats["complete"]
+        and len(launches) == 10
+        and all(r["passed"] for r in launches)
+    ):
         from .report import recheck_final
 
         require(recheck_final(j), "independent recheck did not pass")
@@ -594,6 +623,7 @@ def finalize_pairs(j, ref, probe):
                 regression=shared,
                 eligible=bool(
                     stats["passed"]
+                    and second["verified"]
                     and not frozen["control_only"]
                     and len(launches) == 10
                     and all(r["passed"] for r in launches)

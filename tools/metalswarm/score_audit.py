@@ -185,6 +185,58 @@ def verify_scores(ref, packed, source, folder):
     return report, rows
 
 
+def operating_conditions(folder, rows):
+    """Post-study workload and operating context. Never filter or replace any pair."""
+    readings = read(Path(folder) / "resources.json")
+    plan = read(Path(folder) / "plan.json")
+    resource_check(readings, plan["order"])
+    require(
+        len(rows) == len(plan["order"])
+        and all(
+            r["seed"] == s["seed"] and r["first"] == s["first"]
+            for r, s in zip(rows, plan["order"], strict=True)
+        ),
+        "different measurement order",
+    )
+    require(all(b["at"] > a["at"] for a, b in zip(readings, readings[1:])), "nonmonotone resource record")
+    counts = Counter()
+    for sample in readings:
+        if "step" in sample:
+            continue
+        flags = problems(sample, timing=True)
+        require(flags == sample["issues"], "preflight diagnosis changed")
+        if flags:
+            gpu = any(x.startswith("gpu") for x in flags)
+            cpu = any(x.startswith("cpu") for x in flags)
+            counts["both" if gpu and cpu else "gpu" if gpu else "cpu" if cpu else "other"] += 1
+    completion = [s["at"] for s in readings if "step" in s]
+    gaps = [b - a for a, b in zip(completion, completion[1:])]
+    count = (len(gaps) + 9) // 10
+    by_order = {
+        arm: summary([r["paired_saving_ms"] for r in rows if r["first"] == arm])
+        for arm in ("packed", "queue")
+    }
+    per_decision = {
+        key.removesuffix("_ms"): summary([r[key] * 1e6 / r["decisions"] for r in rows])
+        for key in ("queue_ms", "packed_ms", "paired_saving_ms")
+    }
+    return dict(
+        kind="Post-study context, all archival pairs retained",
+        eligible=False,
+        paired_savings_ms_by_first=by_order,
+        ns_per_live_decision=per_decision,
+        decisions=summary([r["decisions"] for r in rows]),
+        below_cpu_budget_230ms=sum(r["packed_ms"] < 230 for r in rows),
+        resource_log=sha(Path(folder) / "resources.json"),
+        flags_by_processor=dict(counts),
+        postflight_gap_s=summary(gaps),
+        longest_gaps=count,
+        fraction_in_longest_gaps=sum(sorted(gaps)[-count:]) / sum(gaps),
+        sampled_span_s=readings[-1]["at"] - readings[0]["at"],
+        notes="Times between postflight samples include waiting, checks and the next launch. GPU and CPU flags can overlap.",
+    )
+
+
 def finish_profiles(ref, packed, source, paired, out, *, timeout):
     """Resume only a pending probe after the idle gate expired. Never retry or replace a pair."""
     require(timeout > 0, "positive time allowance required")

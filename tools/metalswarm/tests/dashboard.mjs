@@ -9,7 +9,7 @@ for (const match of html.matchAll(/ id="([^"]+)"/g)) {
     assert(!nodes.has(match[1]), "duplicate HTML id");
     nodes.set(match[1], {
         textContent: "", innerHTML: "", value: "", hidden: false, disabled: false,
-        style: {}, addEventListener() {}, querySelector() { return null; },
+        style: {}, listeners: {}, addEventListener(name,cb) { this.listeners[name]=cb; }, querySelector() { return null; },
     });
 }
 const document = {
@@ -39,10 +39,38 @@ if (view.diagnostics?.archive) {
     }
     assert(nodes.get("metrics").innerHTML.includes("Published median"));
     assert(nodes.get("knowledge").innerHTML.includes("CPU replay"));
+    if (view.diagnostics.all_arms) {
+        assert.equal(view.diagnostics.all_arms.fully_verified_exports,70);
+        assert.equal(view.diagnostics.all_arms.training_launches,0);
+        assert(nodes.get("knowledge").innerHTML.includes("Published study"));
+    }
+    if (view.diagnostics.historical_gates) {
+        assert.equal(view.diagnostics.historical_gates.live_metal_runs,0);
+        assert(nodes.get("knowledge").innerHTML.includes("Historical parity"));
+    }
     assert(nodes.get("banner").textContent.includes("read-only"));
+    if (view.diagnostics.additional) {
+        const extra = view.diagnostics.additional;
+        assert.equal(extra.eligible, false);
+        assert.equal(extra.verified_exports, 330);
+        assert.equal(extra.policies, 200);
+        assert.equal(nodes.get("exportPanel").hidden, false);
+        assert.equal((nodes.get("lengthMap").innerHTML.match(/<circle /g) || []).length, extra.policies);
+        assert(nodes.get("weakPolicy").textContent.includes("266002"));
+        assert(nodes.get("queueWidth").textContent.includes("live lanes"));
+        assert.equal(extra.occupancy.all_policies.live_decisions,extra.unique_decisions);
+        assert.equal(extra.occupancy.by_budget.find(b=>b.rollouts===172).policies,170);
+        assert(!nodes.get("lengthMap").innerHTML.includes("NaN"));
+        for (const [choice, n] of [["short",30],["172",170],["confirm",30]]) {
+            nodes.get("exportFilter").value = choice;
+            nodes.get("exportFilter").listeners.change();
+            assert.equal((nodes.get("lengthMap").innerHTML.match(/<circle /g) || []).length, n);
+        }
+    }
     if (view.diagnostics.scorer?.pairs) {
         const scorer = view.diagnostics.scorer;
         assert.equal(nodes.get("scorers").hidden, false);
+        assert(nodes.get("matchCount").textContent.includes(scorer.faster+" / "+scorer.completed_pairs));
         assert.equal((nodes.get("scoreBars").innerHTML.match(/class="pair"/g) || []).length, scorer.pairs.length);
         assert(!nodes.get("scoreBars").innerHTML.includes("NaN"));
         assert(nodes.get("matchedStats").textContent.includes("CPU only"));

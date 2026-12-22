@@ -8,6 +8,7 @@ import statistics
 import time
 from pathlib import Path
 
+from .activity import FIELDS, credited_work, verify_roles
 from .clockwork import campaign_participation, coverage, phase, readiness
 from .common import (
     HERE,
@@ -23,6 +24,7 @@ from .common import (
     strict_loads,
 )
 from .designs import all_designs
+from .referee import adjudicate
 from .research import concise, current_best
 from .statistics import paired
 
@@ -56,6 +58,7 @@ def stale(j):
 
 def gates(j):
     pilot = j.get("pilot_passed")
+    credit_ok = not j.get("activity_error")
     live = readiness(j, False)
     elapsed = coverage(j)
     participation = campaign_participation(j)
@@ -71,21 +74,25 @@ def gates(j):
         and j.get("release")
         and frozen
         and j.get("evidence_rechecked")
+        and j.get("independent_stats", {}).get("verified") is True
         and conclusion["regression"]["passed"]
     )
     reproducible = bool(parity and len(cold) == 10 and all(x["passed"] for x in cold))
     ok = bool(
         reproducible
         and not j.get("stale")
+        and credit_ok
         and not frozen.get("control_only")
         and hold.get("speed")
         and hold.get("quality")
         and conclusion["eligible"]
     )
     return {
-        "Four-agent pilot": bool(pilot),
-        "32 local agents": bool(j.get("start") and not live["missing"] and participation["total"] == 32),
-        "Full 24-hour campaign": elapsed["full"],
+        "Four-agent pilot": bool(pilot and credit_ok),
+        "32 local agents": bool(
+            credit_ok and j.get("start") and not live["missing"] and participation["total"] == 32
+        ),
+        "Full 24-hour campaign": elapsed["full"] and credit_ok,
         "Environment parity": parity,
         "Numerical correctness": parity,
         "Learning quality": bool(complete and hold.get("quality") and parity),
@@ -98,7 +105,7 @@ def truth(j):
     current = time.time()
     book = coverage(j, current)
     result = gates(j)
-    blocking = j.get("blocker")
+    blocking = j.get("activity_error") or j.get("blocker")
     status = phase(j)
     stale_result = j.get("stale", False)
     if j.get("finished"):
@@ -135,6 +142,7 @@ def truth(j):
         url=j.get("url") if j.get("dashboard_ready") else None,
         commitment=j.get("commitment"),
         holdout=j.get("holdout"),
+        referee=j.get("independent_stats"),
         cold=j.get("cold"),
         controls=j.get("initial_baseline"),
         diagnostics=j.get("diagnostics", {}),
@@ -280,6 +288,7 @@ def recheck_final(j):
     from .workspace import verify_engine
 
     verify_engine(j)
+    verify_roles(j)
     freeze = j.get("freeze")
     require(freeze["engine_sources"] == j.get("engine_sources"), "frozen engine drift")
     manifest = read(j.get("build:final"))
@@ -348,7 +357,15 @@ def recheck_final(j):
         if row["state"] == "verified":
             check_evidence(row, expected)
     computed = paired(data, order, final=True)
-    require(j.get("holdout") == computed, "final analysis changed")
+    require(
+        j.get("holdout") == computed == read(j.root / "analyses" / "holdout.json"), "final analysis changed"
+    )
+    second = adjudicate(data, order, computed)
+    require(
+        second.get("verified") is True
+        and j.get("independent_stats") == second == read(j.root / "analyses" / "independent.json"),
+        "raw-tick and episode analysis did not agree",
+    )
     saved_cold = j.get("cold", [])
     require(len(saved_cold) == 10 and len({r["seed"] for r in saved_cold}) == 10, "cold launch count")
     for i in range(10):
@@ -385,6 +402,7 @@ def done(j):
     require(not stale(j), "stale code")
     require(j.get("finished") and j.get("final_complete"), "campaign incomplete")
     require(recheck_final(j), "no finalist")
+    verify_roles(j, final=True)
     result = gates(j)
     require(
         all(result.values()), "unverified objectives: " + ", ".join(k for k, v in result.items() if not v)
@@ -464,6 +482,26 @@ def markdown(data):
             "The paired bootstrap resampled training seeds 20,000 times.",
             "",
         ]
+        second = data.get("referee") or {}
+        if second.get("verified"):
+            bounds = second["two_sided_95"]
+            lines.extend(
+                [
+                    "A separate calculation from integer wall-clock ticks and ordered game records agreed with every decision.",
+                    "Descriptive two-sided 95% intervals follow. Only the preregistered one-sided bounds decide acceptance.",
+                    "",
+                ]
+            )
+            for key, label in (
+                ("median_ms", "Candidate median, ms"),
+                ("paired_median_saving_ms", "Paired median saving, ms"),
+                ("paired_mean_score_difference", "Paired change in mean points"),
+            ):
+                low, high = bounds[key]
+                lines.append(f"- {label} from {low:.5f} to {high:.5f}")
+            lines.append("")
+        else:
+            lines.extend(["**Independent statistical review unverified. No acceptance.**", ""])
         for target, t in h["targets"].items():
             lines.append(
                 f"- {target} ms. Joint fraction {t['joint']:.1%}. Median-only result {t['median_only']}. "
@@ -598,7 +636,15 @@ def report(j):
             j.set("evidence_rechecked", False)
             j.set("blocker", f"Final evidence no longer verifies. {exc}")
             j.log("final_recheck_failed", dict(error=str(exc)), actor="referee")
-    history = j.chain()
+    try:
+        with j.tx():
+            work = credited_work(j)
+            history = j.chain()
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        work = []
+        history = j.chain()
+        j.set("activity_error", "Contribution audit failed. " + str(exc))
+    export_table(folder / "contributions.csv", work, FIELDS)
     data = write_snapshot(j)
     atomic(folder / "summary.json", data)
     atomic(folder / "REPORT.md", markdown(data).encode())
@@ -669,6 +715,8 @@ def report(j):
         atomic(folder / "model.json", read(j.get("model")))
     if j.get("holdout"):
         atomic(folder / "statistics.json", j.get("holdout"))
+    if j.get("independent_stats"):
+        atomic(folder / "independent-statistics.json", j.get("independent_stats"))
     if j.get("freeze"):
         rev = j.get("freeze")["revision"]
         atomic(folder / "candidate.patch", git(REPO, "format-patch", "-1", "--stdout", rev, binary=True))

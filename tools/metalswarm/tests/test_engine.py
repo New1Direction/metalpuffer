@@ -48,6 +48,52 @@ class EngineTests(unittest.TestCase):
                 j.beat()
         self.assertFalse(j.get("heartbeat"))
 
+    def test_death_either_side_of_decision_commit(self):
+        # A distinct process exits inside or immediately after the WAL transaction.
+        # Only the second transaction may retain a note or resolve the lease.
+        source = """
+import os,sys
+from tools.metalswarm.engine import leased
+from tools.metalswarm.store import Journal
+with Journal(sys.argv[1]) as j:
+    def transaction(hb):
+        with j.tx():
+            j.remember("cpu-01", "transaction test", dict(value=19))
+            j.finish_job(j.active_lease,19,agent="cpu-01")
+            if sys.argv[2]=="inside":
+                os._exit(77)
+        os._exit(78)
+    leased(j,"decision","cpu-01","test",transaction)
+"""
+        for stage, rc in (("inside", 77), ("committed", 78)):
+            result = subprocess.run(
+                [sys.executable, "-B", "-c", source, str(self.root), stage], cwd=REPO, timeout=15
+            )
+            self.assertEqual(result.returncode, rc)
+            self.j.recover()
+            self.j.chain()
+            job = self.j.one("SELECT * FROM jobs WHERE name='decision'")
+            self.assertEqual(job["state"], "ready" if stage == "inside" else "done")
+            notes = self.j.rows("SELECT * FROM memory WHERE topic='transaction test'")
+            self.assertEqual(len(notes), int(stage == "committed"))
+
+        def unexpected(hb):
+            self.fail("attempted to rerun a committed task")
+
+        self.assertEqual(leased(self.j, "decision", "cpu-01", "test", unexpected), 19)
+        self.assertEqual(self.j.one("SELECT COUNT(*) n FROM events WHERE kind='job_done'")["n"], 1)
+
+    def test_atomic_job_owner_and_return(self):
+        def task(hb):
+            with self.j.tx():
+                with self.assertRaisesRegex(Invalid, "different agent"):
+                    self.j.finish_job(self.j.active_lease, False, agent="review-01")
+                self.j.finish_job(self.j.active_lease, True, agent="cpu-01")
+            return True
+
+        self.assertTrue(leased(self.j, "one", "cpu-01", "test", task))
+        self.assertEqual(len(self.j.rows("SELECT * FROM events WHERE kind='job_done'")), 1)
+
     def test_lease_failure_recovery_and_idempotence(self):
         count = []
 

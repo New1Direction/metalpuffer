@@ -55,7 +55,7 @@ class EvidenceAccounting(unittest.TestCase):
         with self.assertRaises(Invalid):
             lockstep_rows(file)
 
-    def test_release_recheck_detects_changed_inputs(self):
+    def test_hashes_and_exit_codes_alone_do_not_prove_parity(self):
         root = self.root
         for name in (
             "command-1.log",
@@ -74,7 +74,8 @@ class EvidenceAccounting(unittest.TestCase):
             root / "proof.json",
             dict(verified=True, revision=PIN, seed=42, sha256=rows, policy=rows["replay/net.mpw"]),
         )
-        self.assertTrue(verify_release(root, PIN))
+        with self.assertRaisesRegex(Invalid, "incomplete release proof"):
+            verify_release(root, PIN)
         atomic(root / "baseline/math.json", {"changed": True})
         with self.assertRaises(Invalid):
             verify_release(root, PIN)

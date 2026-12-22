@@ -351,7 +351,19 @@ def infer(j, model, agent, task, prompt, *, prefix="", heartbeat=None):
             j.db.execute(
                 "UPDATE agents SET phase='thinking',calls=calls+1,last_seen=? WHERE id=?", (now, agent)
             )
-            j.event(agent, "inference_started", dict(id=cid, task=task, seed=seed, concurrency=1))
+            j.event(
+                agent,
+                "inference_started",
+                dict(
+                    id=cid,
+                    task=task,
+                    seed=seed,
+                    concurrency=1,
+                    submitted=now,
+                    model_hash=digest(model.manifest),
+                    request_sha256=digest((prompt + prefix).encode()),
+                ),
+            )
         start = time.monotonic()
         last_sample = start
 
@@ -393,7 +405,12 @@ def infer(j, model, agent, task, prompt, *, prefix="", heartbeat=None):
                 j.event(
                     agent,
                     "inference_completed",
-                    dict(id=cid, elapsed=elapsed, **{k: v for k, v in response.items() if k != "text"}),
+                    dict(
+                        id=cid,
+                        elapsed=elapsed,
+                        response_sha256=digest(response["text"].encode()),
+                        **{k: v for k, v in response.items() if k != "text"},
+                    ),
                 )
             return response["text"], cid
         except Exception as exc:

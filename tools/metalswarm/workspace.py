@@ -238,6 +238,7 @@ def check_release(tree, folder, *, diagnostic=False, deadline=None, heartbeat=No
             if not evidence["passed"] and not diagnostic:
                 raise Blocked(evidence["error"])
     if all(r["passed"] for r in records):
+        from .release_audit import live
         from .validate import audit_games, policy
 
         left, right = folder / "baseline" / "short", folder / "replay"
@@ -257,6 +258,7 @@ def check_release(tree, folder, *, diagnostic=False, deadline=None, heartbeat=No
                 revision=git(tree, "rev-parse", "HEAD"),
                 seed=42,
                 policy=sha(left / "net.mpw"),
+                checked=live(folder, Path(tree)),
                 verified=True,
                 scope=[
                     "three-path parity",
@@ -289,6 +291,21 @@ def verify_release(folder, revision):
             "baseline/activation.json",
             "baseline/math.json",
             "replay/net.mpw",
+            "baseline/parity/plugin.json",
+            "baseline/parity/inline.json",
+            "baseline/parity/fp32.json",
+            *[
+                prefix + "/" + name
+                for prefix in ("baseline/short", "replay")
+                for name in (
+                    "result.json",
+                    "command.json",
+                    "train.jsonl",
+                    "episodes.csv.gz",
+                    "process.log",
+                    "ck",
+                )
+            ],
         }
         <= set(files),
         "incomplete release proof",
@@ -308,6 +325,19 @@ def verify_release(folder, revision):
         files["replay/net.mpw"] == files["baseline/short/net.mpw"] == proof["policy"],
         "release exports differ",
     )
+    from .release_audit import live
+
+    tree = Path(commands[0]["cwd"])
+    require(
+        commands[1]["cwd"] == str(tree)
+        and tree.is_absolute()
+        and commands[0]["command"] == ["bash", "bench/learning/check_m4.sh", str(folder / "baseline")]
+        and commands[1]["command"]
+        == ["python3", "bench/learning/run_one.py", "42", str(folder / "replay"), "--preset", "gpu-short"]
+        and git(tree, "rev-parse", "HEAD") == revision,
+        "unexpected release invocation",
+    )
+    require(proof["checked"] == live(folder, tree), "qualification details changed")
     return sha(folder / "proof.json")
 
 

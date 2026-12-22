@@ -44,6 +44,13 @@ python3 -m tools.metalswarm assess-model "$check/roles" --backend gguf --model "
 
 Use `--backend met4l` with the same optional paths as the launcher for the installed CPU decoder, or `--backend apple` for the on-device system model. For a separate met4L diagnostic, the optional `--interview` mode issues each question individually and retains the raw generated fields and token IDs. The staging option `--stage-experts` requires at least 10 GiB of additional disk space during this check. Invalid outputs cause a nonzero exit. A clean exit covers the automated checks only. Inspect the actual responses and tests in `observations/journal.sqlite3` and the timings in `observations/result.json`. A valid diagnostic earns no agent or campaign credit.
 
+The second, field-by-field test on this Mac used the following invocation in its own directory. Its exit code was 2. All four answers failed substantive review.
+
+```bash
+check=$(mktemp -d "$HOME/MetalSwarm-model.XXXXXXXX")
+python3 -m tools.metalswarm assess-model "$check/field" --backend met4l --interview --stage-experts
+```
+
 ## Inspect and control
 
 Run commands from this checkout.
@@ -85,18 +92,35 @@ From the engine checkout, reproduce the historical audit and CPU comparisons wit
 
 ```bash
 work=$(mktemp -d "$HOME/MetalSwarm-cpu.XXXXXXXX")
+python3 -m tools.metalswarm audit-gates > "$work/historical-gates.json"
 python3 -m tools.metalswarm audit-cold "$work/old-first-launches"
 python3 -m tools.metalswarm audit-prior "$work/old-cpu-study"
 python3 -m tools.metalswarm cpu-study "$work/study"
 python3 -m tools.metalswarm score-archive "$work/study" "$work/scorers" --count 6 --timeout 900
 python3 -m tools.metalswarm audit-scores "$work/study" "$work/scorers"
 python3 -m tools.metalswarm cpu-study "$work/rebuilt"
+python3 -m tools.metalswarm replay-published "$work/rebuilt" "$work/complete" --prepare-only
+python3 -m tools.metalswarm replay-published "$work/rebuilt" "$work/complete" --resume-pending --timeout 7200
+python3 -m tools.metalswarm replay-published "$work/rebuilt" "$work/complete" --audit-only
 python3 -m tools.metalswarm score-archive "$work/rebuilt" "$work/scorers30" --count 30 --timeout 28800 --scorers-only
-python3 -m tools.metalswarm audit-scores "$work/rebuilt" "$work/scorers30"
+python3 -m tools.metalswarm audit-scores "$work/rebuilt" "$work/scorers30" --conditions
 python3 -m tools.metalswarm cpu-attribution "$work/study" "$work/contrast" --count 8 --timeout 7200
 python3 -m tools.metalswarm cpu-attribution "$work/study" "$work/contrast" --audit-only
 python3 -m tools.metalswarm drill "$work/study/published/42" "$work/drill"
 ```
+
+The three `replay-published` commands check every source row against the corresponding archive, bind the 30 selected models to their existing CPU replays in the same clean study and check the other 40 exports on the identical binaries. The comparison preserves the order in `bench/learning/heldout.csv`. The ten consecutive launches stay separate from the paired block. The archived clocks are never replaced by CPU replay durations.
+
+For the additional local archive, use the clean reference from the second CPU study above. The original local input lives under `~/metalpuffer/bench/verification/work/20261221.zip`. The retained copy has the same SHA-256. Each launch below uses an archived export. It earns no timing or training credit.
+
+```bash
+archive="$HOME/MetalSwarm-lab/records/additional-exports/source.zip"
+python3 -m tools.metalswarm replay-exports "$work/rebuilt" "$work/additional" --archive "$archive" --prepare-only
+python3 -m tools.metalswarm replay-exports "$work/rebuilt" "$work/additional" --resume-pending --timeout 21600
+python3 -m tools.metalswarm replay-exports "$work/rebuilt" "$work/additional" --audit-only --workload "$work/widths"
+```
+
+The first command checks the source against committed launch metadata, verifies the policy and ordered game hashes and writes the complete plan. The second starts only untouched slots. Interrupted or failed launches remain failures. The last command checks the receipts against all source files and outputs again. It reconstructs active lane counts in each four-lane batch from the original 1,024 ordered game lengths. The tracked workload table includes one row per distinct policy. The historical metadata key `logged_updates` counts logged rollouts. Each full training run has 172 rollout entries and 688 optimizer updates.
 
 If the six pairs completed but the host became busy before all stage probes, the original job records an idle timeout. Use `python3 -m tools.metalswarm finish-profiles "$work/study" "$work/scorers" "$work/pending" --timeout 2400` to execute only pending profiles on the original scheduled policies. A missing or changed pair blocks the continuation. The original outcome stays untouched. Use `--scorers-only` on a new score-only study to omit profiles altogether.
 
@@ -129,7 +153,9 @@ PY
 5. All owned builds, inference and timed trials share a machine lock. A second lock serializes builds. Two idle samples must pass CPU, GPU, swap, thermal and memory checks before timing. External processes remain under the owner's control. If they are busy the launch waits. Each fresh trainer has PSO caching disabled. The original parent clock includes the export, exit, 1,024 stochastic CPU games, output and hash. Every export is independently rescored and its ordered rows and deterministic probes are compared. The additional audit has its own clock.
 6. A private, read-only 100-pair order is committed by hash before the fleet clock. Search agents have no file or database tools. The final seed domain is disjoint from all development seeds. Within each ten pairs exactly five controls run first. The planned phases are 0–2 hours for controls, 2–16 for search and 16–20 for integration. Pilot timing covers waits for quiet conditions and full independent audits. The scheduler budgets 220 launches, including ten first and second launches, and adds a build allowance. From ten development launches onward it rechecks up to the latest 40 completed slots. It can move the freeze earlier within the unchanged deadline. An estimated need exceeding 20 hours raises a timing warning. Missing outcomes stay missing. Once the finalist is fixed, the schedule opens, search stops and no selection changes are allowed.
 7. Every candidate must reach 700. Only complete pairs count. Exact identity of policy and game bytes qualifies for playing strength. Otherwise the one-sided lower 95% bound on paired mean score change must be nonnegative, with no drop in observed p10 or success rate. Both median latency and its upper one-sided 95% bound must fall strictly below the target. The final bootstrap uses 20,000 resamples of training seeds. Ten independent rebuilds with first and second launches are reported separately.
-8. A planned slot can be reserved once. The WAL journal retains every interrupted, invalid or missing launch. Raw evidence is kept outside Git. The final report includes the launch ledger, one row per pair, cold launches, experiment histories, review records, patches, hashes, coverage, uncertainty and downtime. A stale engine blocks certification.
+8. A separate implementation reads the 200 raw launch records, checks each policy and decompressed game stream against its audited counterpart, and resamples integer nanoseconds and raw point sums by training seed. It must agree with the main analysis, including each threshold decision. See `report/independent-statistics.json` for this check and its additional descriptive two-sided intervals.
+9. Every credited decision requires a pinned local model, ordered request and response events, matching transcript hashes and a corresponding note in its owner's history. Integration and review must come from independent agents. Each of the 32 must contribute before launch and again during the campaign. Inspect `report/contributions.csv` alongside the full transcripts and event chain.
+10. The agent's action, memory entry and task completion commit together. A planned slot can be reserved once. The WAL journal retains every interrupted, invalid or missing launch. Raw evidence is kept outside Git. The final report includes the launch ledger, one row per pair, cold launches, experiment histories, review records, patches, hashes, coverage, uncertainty and downtime. A stale engine blocks certification.
 
 ## Checks
 

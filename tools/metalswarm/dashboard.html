@@ -16,6 +16,7 @@ button,select{border:1px solid #364353;border-radius:8px;padding:8px 13px;font:i
 .item{display:flex;gap:10px;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--edge)}.item:last-child{border-bottom:0}.item b{font-weight:540;font-size:13px;overflow-wrap:anywhere}.item span{font-size:13px;color:var(--soft)}.item .yes{color:var(--teal)}.bars{padding-top:8px}.bars .line{height:9px}.bars p{margin-top:12px;font-size:13px}.bars p b{font-weight:500}.bars p .mono{float:right}.rail{height:12px;display:flex;overflow:hidden;border-radius:3px;margin:17px 0}.rail>div{height:100%}.sub{padding-top:12px;border-top:1px solid var(--edge);margin-top:14px}.scroll{overflow:auto;max-height:430px}table{width:100%;border-collapse:collapse;text-align:left;margin-top:10px;min-width:620px}td,th{border-bottom:1px solid var(--edge);padding:11px 12px 11px 0;vertical-align:top}td{font-size:13px;overflow-wrap:anywhere}td:first-child{white-space:nowrap}th{position:sticky;top:0;background:var(--panel);font-size:10px}tr:last-child td{border:none}details{padding:9px 0;border-bottom:1px solid var(--edge)}details:last-child{border:none}summary{cursor:pointer;overflow-wrap:anywhere}details p{margin:8px 0 0;overflow-wrap:anywhere;font-size:13px;white-space:pre-wrap}.tag{color:var(--cyan);font:11px var(--mono);margin-right:8px;white-space:nowrap}#events{max-height:320px;overflow:auto}footer{font-size:11px;color:var(--soft);padding:12px 0;overflow-wrap:anywhere}.footerData{max-width:90ch}.archive{border-left:3px solid #81bcff;padding-left:12px;margin:4px 0 16px}#notify{min-height:14px;color:var(--amber);position:relative}button,summary{-webkit-tap-highlight-color:transparent}
 @media(max-width:970px){.card.third,.card.two{grid-column:span 6}.stat{grid-column:span 6}.grid{gap:12px}.controls{gap:7px}}@media(max-width:690px){.card,.card.two,.card.third{grid-column:span 12}.stat{grid-column:span 6;padding:15px 13px;min-height:120px}.stat strong{font-size:26px}.label,h3{font-size:10px}.chart{min-height:130px}.grid{gap:10px}header{gap:16px}.right{text-align:left}nav{gap:14px}.brand span{font-size:13px}.section{margin-top:18px}button{padding:7px 10px}.card:not(.stat){padding:16px}.intro{align-items:flex-start;gap:14px}.intro .right{width:100%}.time{font-size:19px}}@media(max-width:370px){.stat{grid-column:span 12}.brand span{display:none}}
 .pairs{display:grid;gap:12px;margin:19px 0 14px;max-height:245px;overflow-y:auto;padding-right:6px;scrollbar-color:var(--soft) var(--panel)}.pair{display:grid;grid-template-columns:60px minmax(40px,1fr) auto;gap:12px;align-items:center;font:12px var(--mono)}.pair>div{display:grid;gap:3px}.pair i{height:6px;border-radius:2px;background:var(--cyan)}.pair i+i{background:var(--teal)}.pair b{font-weight:500;color:var(--soft)}.pair:hover b{color:var(--ink)}
+#oldBudgets table{min-width:350px}#oldBudgets table td{padding-block:7px;white-space:nowrap}#oldBudgets td:not(:first-child),#oldBudgets th:not(:first-child){text-align:right}#weakPolicy{display:block;margin-top:10px}#lengthMap{margin-top:17px}
 </style>
 </head>
 <body>
@@ -38,6 +39,8 @@ button,select{border:1px solid #364353;border-radius:8px;padding:8px 13px;font:i
 <section class="card"><div class="row"><h2>Playing strength</h2><small>Mean raw score · 1,024 games</small></div><div id="quality" class="chart"></div><div id="scoreHint" class="legend"></div></section>
 <section id="scorers" class="card" hidden><div class="row"><h2>Matched CPU evaluations</h2><small id="matchCount">Archived policies · ms</small></div><div id="scoreBars" class="pairs" tabindex="0" role="region" aria-label="All CPU scorer pairs"></div><div id="scoreKeys" class="legend"></div><small id="matchedStats"></small></section>
 <section id="profilePanel" class="card" hidden><div class="row"><h2>Original queue estimates</h2><small id="profileCount"></small></div><div id="queueTimes"></div><small>Instrumented proportions applied to clean CPU runs. These estimates exclude training.</small></section>
+<section class="card" id="exportPanel" hidden><div class="row"><h2>Score and game length</h2><select id="exportFilter" aria-label="Archived training budget"><option value="">All budgets</option><option value="172">172 rollouts</option><option value="short">Short schedules</option><option value="confirm">Earlier confirmation</option></select></div><div class="chart" id="lengthMap"></div><div id="exportCount" class="legend"></div></section>
+<section class="card" id="budgetPanel" hidden><div class="row"><h2>Archived training budgets</h2><small>Distinct policies</small></div><div id="oldBudgets"></div><small id="weakPolicy"></small><small id="queueWidth" style="display:block;margin-top:9px"></small></section>
 <section class="card third"><h2>Time by stage</h2><div id="stages"></div></section>
 <section class="card third"><h2>Machine</h2><div id="machine"></div></section>
 <section class="card third"><h2>Local inference</h2><div id="inference"></div></section>
@@ -92,6 +95,32 @@ function ledger(){
  ["Owner "+e.owner+" · review by "+e.reviewer,"Expected "+unit(e.expected,"ms"),"Changes "+JSON.stringify(e.edits),
  "Risk — "+e.risk,"Falsifier — "+e.falsifier,"Parents "+(e.parents.join(", ")||"baseline"),"Outcome "+JSON.stringify(e.result||{}),
  e.review?e.review.reason:"Review pending",e.command||""].join("\n"))).join(""):empty("No experiments in this view");
+}
+function workload(){
+ const study=v.diagnostics?.additional, all=study?.points||[], selected=$("exportFilter").value;
+ $("exportPanel").hidden=$("budgetPanel").hidden=!all.length;
+ if(!all.length)return;
+ const shown=all.filter(p=>!selected||(selected==="short"?p.rollouts<172:selected==="confirm"?p.phase==="confirm":p.rollouts===Number(selected)));
+ const right=Math.ceil(Math.max(...all.map(p=>p.decisions))/1e6), x=d=>47+473*d/(1e6*right), y=s=>176-164*s/900;
+ let graph='<svg viewBox="0 0 542 217" role="img" aria-label="Mean raw score by number of evaluation decisions">';
+ for(const s of [0,300,600,700,864]){
+   graph+='<path d="M47 '+y(s)+' H520" stroke="'+(s===700?"#efbe77":"#28313e")+'" '+(s===700?'stroke-dasharray="5 4"':'')+'/><text x="37" y="'+(y(s)+4)+'" text-anchor="end">'+s+'</text>';
+ }
+ for(const i of [0,right/2,right]){
+   graph+='<text y="193" text-anchor="middle" x="'+x(i*1e6)+'">'+i+'M</text>';
+ }
+ for(const p of shown){
+   const label="Seed "+p.seed+" · "+p.rollouts+" rollouts · "+num(p.score,2)+" points · "+num(p.decisions,0)+" decisions";
+   graph+='<circle cx="'+x(p.decisions)+'" cy="'+y(p.score)+'" r="3.8" fill="'+(p.score<700?"#efbe77":"#5adcbc")+'" opacity=".83"><title>'+esc(label)+'</title></circle>';
+ }
+ $("lengthMap").innerHTML=graph+'<text x="280" text-anchor="middle" y="213">Live decisions across 1,024 games</text></svg>';
+ set("exportCount",shown.length+" archived policies · "+shown.filter(p=>p.score<700).length+" below 700 · one point per distinct policy");
+ const rows=study.short_budgets.concat([{...study.full_budget,rollouts:172}]);
+ $("oldBudgets").innerHTML=table(["Rollouts","Mean score","At least 700","Median decisions"],rows.map(b=>[b.rollouts,num(b.mean_score,2),b.successes+" / "+b.policies,num(b.median_decisions,0)]));
+ const cohort=study.occupancy?.by_budget?.find(b=>b.rollouts===172);
+ if(cohort)set("queueWidth","At 172 rollouts, the original queue averaged "+num(cohort.mean_active_lanes,2)+" live lanes per batch of four. Only one game remained active on "+num(cohort.percent_calls_one_live,1)+"% of calls. Counts come from the ordered games.");
+ const weak=study.confirmation_below_700;
+ set("weakPolicy",study.verified_exports+" archived exports replayed · "+study.policies+" distinct policies. "+weak.map(p=>"Confirmation seed "+p.seed+" scored "+num(p.score,2)+" on all scorers.").join(" "));
 }
 function pairedPanel(s){
  const pairs=s?.pairs||[], a=s?.summary, estimates=s?.estimates_ms;
@@ -157,6 +186,7 @@ function render(){
  $("archive").hidden=!hasArchive;if(hasArchive){const a=hist.aggregate;set("archive","Historical comparison only. Median "+unit(a.wall_ms,"ms",2)+" · "+num(a.mean_points,2)+" mean points · "+a.passed+"/"+a.launches+" cleared 700.")}
  chart("latency",rows,"wall_ms",500);chart("quality",rows,"score",700);
  pairedPanel(hasArchive?d.scorer:null);
+ workload();
  $("latencyHint").innerHTML='<b class="cyan">'+(hasArchive?"Published":"Control")+'</b> '+(hasArchive?"":'· <b class="green">Candidate</b> ')+'· <b class="warn">500 ms threshold</b>';
  set("scoreHint","700 minimum · "+(score==null?"No approved campaign score":num(score,2)+" candidate mean"));
  const b=v.budgets||{}, a=hist.aggregate||{}, archived=!b.wall_ms&&a.wall_ms;
@@ -171,6 +201,7 @@ function render(){
  const m=v.inference,probe=d.model;
  list("inference",[["Model",m.name||probe?.name||"Unconfirmed"],["Active requests",num(m.active||0,0)+" / 1"],["Calls",num(m.calls,0)],["Decisions",num(m.decisions||0,0)],["Failed or invalid",num(m.failures||0,0)],["Output tokens",num(m.tokens,0)],["Tokens per second",m.seconds&&m.tokens?num(m.tokens/m.seconds,2):"—"],["Local probe",probe?unit(probe.time_s,"s",2):"—"]]);
  if(d.role_checks)$("inference").innerHTML+=expand("Role checks",d.role_checks.qualified+" / "+d.role_checks.calls.length+" qualified · diagnostic only",JSON.stringify(d.role_checks,null,2));
+ if(d.interview)$("inference").innerHTML+=expand("Interview",d.interview.qualified+" / "+d.interview.prompts+" qualified · "+d.interview.tokens+" decoded tokens checked",JSON.stringify(d.interview,null,2));
  if(probe?.rate)$("inference").innerHTML+=expand("Decoder",num(probe.rate,3)+" tokens/s · external drive",JSON.stringify(d.probes.bounded,null,2));
  if(d.rehearsal)$("inference").innerHTML+=expand("Diagnostic",d.rehearsal.calls+" local model attempts outside the campaign",JSON.stringify(d.rehearsal,null,2));
  if(v.model_budget&&m.calls)$("inference").innerHTML+=expand("Budget","Recorded and reserved tokens",num(v.model_budget.used,0)+" / "+num(v.model_budget.limit,0));
@@ -181,7 +212,7 @@ function render(){
  $("lineage").innerHTML=(v.ablations||[]).map(x=>expand("Ablation",x.group,JSON.stringify(x.measurement,null,2))).join("");
  $("lineage").innerHTML+=(v.designs||[]).map(x=>expand("Design "+x.id+" · "+x.state,x.author+" → "+x.peer+(x.experiment?" · experiment "+x.experiment:""),JSON.stringify(x,null,2))).join("");
  set("totals",Object.entries(v.counts).map(([k,n])=>n+" "+k).join(" · ")||"No research trials yet");ledger();
- set("holdout",v.final_count+" / 200 final launches verified");
+ set("holdout",v.final_count+" / 200 final launches verified"+(v.referee?(v.referee.verified?" · Raw statistics match":" · Statistical check unverified"):""));
  list("accept",Object.entries(v.gates).map(([k,ok])=>[k,ok?"Passed":"Unverified",ok?"yes":""]));
  let notes=v.memory.map(m=>expand(m.agent,m.topic,JSON.stringify(m.detail,null,2)));
  if(v.capacity)notes.unshift(expand(v.capacity.at_risk?"Timing risk":"Validation",duration(v.coverage.deadline-v.capacity.freeze_by)+" reserved · "+v.capacity.validation_slots+" launches",JSON.stringify(v.capacity,null,2)));
@@ -193,7 +224,11 @@ function render(){
  if(d.replication)notes.push(expand("Rebuild",d.replication.unchanged+" policies matched on a second CPU build",JSON.stringify(d.replication,null,2)));
  if(d.small_comparison)notes.push(expand("Earlier timing",d.small_comparison.completed_pairs+" CPU pairs",JSON.stringify(d.small_comparison,null,2)));
  if(d.attribution)notes.push(expand("CPU ablation",unit(d.attribution.statistics.combined_ms.median,"ms",2)+" median saving across "+d.attribution.seeds+" policies",JSON.stringify(d.attribution,null,2)));
+ if(d.conditions)notes.push(expand("Workload",num(d.conditions.ns_per_live_decision.packed.median,2)+" ns per decision · packed CPU median",JSON.stringify(d.conditions,null,2)));
+ if(d.additional)notes.push(expand("Policy replay",num(d.additional.unique_games,0)+" games across "+d.additional.policies+" distinct archived policies",JSON.stringify({...d.additional,points:undefined},null,2)));
  if(d.faults)notes.push(expand("Fault drill","Invalid outcomes and restart checks",JSON.stringify(d.faults,null,2)));
+ if(d.all_arms)notes.push(expand("Published study",d.all_arms.fully_verified_exports+" archived launches · 30 paired seeds and 10 consecutive runs",JSON.stringify(d.all_arms,null,2)));
+ if(d.historical_gates)notes.push(expand("Historical parity","3 archived paths checked · no new Metal execution",JSON.stringify(d.historical_gates,null,2)));
  if(d.challenger)notes.push(expand("Historical",d.challenger.title,JSON.stringify(d.challenger,null,2)));
  $("knowledge").innerHTML=notes.join("")||empty("No shared findings yet");
  $("events").innerHTML=v.events.map(e=>expand(time(e.at)+"  "+e.actor,e.kind.replaceAll("_"," "),e.detail)).join("")||empty("No events");
@@ -221,7 +256,7 @@ async function control(which){
  finally{busy=false;await refresh();set("notify",note)}
 }
 for(const k of ["pause","resume","stop"])$(k).addEventListener("click",()=>control(k));
-$("filter").addEventListener("change",ledger);render();if(live){setInterval(timer,1000);setInterval(refresh,4000)}
+$("filter").addEventListener("change",ledger);$("exportFilter").addEventListener("change",workload);render();if(live){setInterval(timer,1000);setInterval(refresh,4000)}
 </script>
 </body>
 </html>

@@ -23,20 +23,61 @@ def from_git(name):
     return git(REPO, "show", f"{STUDY}:{PREFIX}{name}", binary=True)
 
 
-def unpack_one(out, row):
+def unpack_one(out, row, *, target=None, create=True):
+    from .bench import original_command
+    from .recipes import BASE
+
     seed = int(row["seed"])
+    require(
+        (row["phase"], row["arm"])
+        in (("axis_pairs", "prior"), ("axis_pairs", "p3v2"), ("axis_consecutive", "p3v2")),
+        "unknown historical recipe",
+    )
+    long = row["arm"] == "prior"
+    rollouts = 213 if long else 172
+    budget = rollouts * 16384
+    runroot = Path("$REPO/bench/learning/build/release")
+    config = original_command(REPO, runroot, seed, Path("$RUN"), BASE)
+    args = config["argv"]
+    if long:
+        args[args.index("--total-steps") + 1] = str(budget)
+        args[args.index("--muon-input-gains") + 1] = "4x8,2x128,4x1,108x0.25"
+    gains = args[args.index("--muon-input-gains") + 1]
+    require(
+        int(row["budget_steps"]) == budget
+        and int(row["updates"]) == rollouts * 4
+        and int(row["eval_seed"]) == seed + OFFSET
+        and int(row["episodes"]) == 1024
+        and row["complete"] == "1"
+        and row["nonfinite"] == "0",
+        "different release record",
+    )
     blob = from_git(row["archive"])
-    target = out / str(seed)
-    target.mkdir()
+    target = out / str(seed) if target is None else target
+    if create:
+        target.mkdir(parents=True, exist_ok=False)
     with ZipFile(io.BytesIO(blob)) as z:
         r = strict_loads(z.read("run.json"))
         j = r["job"]
         require(r["complete"] is True and r["nonfinite"] is False and r["returncode"] == 0, "study failure")
         require(
-            j["seed"] == seed
+            r["command"] == args
+            and r["cwd"] == str(runroot)
+            and b"NaNs=NO" in z.read("process.log")
+            and j["backend"] == "metal"
+            and j["build"] == "release"
+            and j["phase"] == row["phase"]
+            and j["arm"] == row["arm"]
+            and j["id"] == row["id"]
+            and j["extra"] == ["--muon-input-gains", gains]
+            and j["batch"] == 16384
+            and j["seed"] == seed
             and j["eval_seed"] == seed + OFFSET
-            and j["updates"] == 688
-            and j["steps"] == 2818048
+            and j["updates"] == rollouts * 4
+            and j["updates_per_rollout"] == 4
+            and j["decay"] == rollouts
+            and j["budgets"] == [budget]
+            and j["steps"] == budget
             and j["workers"] == 10
             and j["dynamic"] is True,
             "study training contract",
@@ -46,16 +87,19 @@ def unpack_one(out, row):
             "unexpected training configuration",
         )
         logs = gzip.decompress(z.read("train.jsonl.gz"))
-        train = metrics([strict_loads(line) for line in logs.splitlines()])
+        train = metrics([strict_loads(line) for line in logs.splitlines()], rollouts=rollouts)
         evidence = z.read("evidence.zip")
         require(digest(evidence) == r["archive_sha256"], "corrupt archive")
         with ZipFile(io.BytesIO(evidence)) as files:
-            seal(target / "net.mpw", files.read("2818048.mpw"))
-            seal(target / "episodes.csv.gz", files.read("2818048.csv.gz"))
+            for label, entry in (("net.mpw", f"{budget}.mpw"), ("episodes.csv.gz", f"{budget}.csv.gz")):
+                data = files.read(entry)
+                if create:
+                    seal(target / label, data)
+                require((target / label).read_bytes() == data, "archived policy or ordered file changed")
             ck = digest(files.read("native.ck"))
     (record,) = r["checkpoints"]
     require(
-        record["seed"] == seed + OFFSET and record["steps"] == 2818048 and ck == record["native_sha256"],
+        record["seed"] == seed + OFFSET and record["steps"] == budget and ck == record["native_sha256"],
         "checkpoint",
     )
     mpw = policy(target / "net.mpw")
@@ -69,7 +113,11 @@ def unpack_one(out, row):
         and (b - a) / 1e9 == float(row["process_s"])
         and (c - a) / 1e9 == float(row["startup_to_verified_s"])
         and (c - b) / 1e9 == float(row["evaluation_s"])
-        and train["engine_ms"] == float(row["native_log_s"]) * 1000
+        and train["engine_ms"] == float(row["native_log_s"]) * 1000 == r["engine_s"] * 1000
+        and train["sps"] == float(row["sps"]) == r["sps"]
+        and stats["truncated"] == int(row["truncated"])
+        and record["evaluation_s"] == float(row["evaluation_s"])
+        and 0 < record["cpu_seconds"] <= record["evaluation_s"]
         and stats["score"] == float(row["raw_score"]),
         "raw timing or score differs from table",
     )

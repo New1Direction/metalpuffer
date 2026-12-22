@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from statistics import median
 
+from .activity import verify_roles
 from .capacity import forecast, service
 from .common import DAY, require, strict_loads
 from .roles import PILOT, PROTECTED, ROLES
@@ -39,6 +40,7 @@ def campaign_participation(j):
 def pass_pilot(j, eid, drill):
     e = j.one("SELECT * FROM experiments WHERE id=?", eid)
     require(not readiness(j, True)["missing"], "not all pilot roles acted")
+    verify_roles(j, pilot=True)
     require(
         e
         and e["kind"] == "pilot"
@@ -136,6 +138,7 @@ def start_clock(j):
     )
     require(j.one("SELECT id FROM launches WHERE state='verified'"), "no real launches")
     require(j.get("requested") == "run" and j.get("dashboard_ready"), "not ready to launch")
+    verify_roles(j)
     j.seal_schedule()
     with j.tx():
         now = time.time()

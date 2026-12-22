@@ -32,6 +32,18 @@ The published commit was initially missing from the local object database. Its c
 
 A separate native reference test exercised strict and FMA CPU paths, the emulated dispatch checks and CPU Admiral cases. The broader test run failed in ten Metal Admiral subtests. Its complete output is in `records/native-validation/cpu-reference.log`. The coefficient generator reproduced all seven pairs independently. The host pressure counter was unavailable. The lab retained available-memory, compressor, swap, CPU, GPU, free-space and thermal readings where available. There is no defensible per-trial energy measurement.
 
+### Historical environment and numerical checks
+
+The original repository validator and an independent reader both accepted the [archived gate records](historical-gates.json). The reader verified the pinned plugin, protocol, decompressed action tapes, episode counts, log comparisons and event coverage. Each of the three paths covered 11 cases and 30,035,968 transitions. The two archived directories contained byte-identical copies. The table counts them once.
+
+| Archived path | Discrete mismatches | State differences | Observation differences out of 3,549,092,608 | Largest absolute observation error | Violations |
+|---|---:|---:|---:|---:|---:|
+| FP16 plugin | 0 | 0 | 322,919 | 2.98023224 × 10⁻⁸ | 0 |
+| FP16 inlined | 0 | 0 | 322,919 | 2.98023224 × 10⁻⁸ | 0 |
+| FP32 plugin | 0 | 0 | 0 | 0 | 0 |
+
+The FP16 maximum equals the allowed absolute observation error. Neither FP16 path had bitwise equality on every observation. In the archived MinGRU activation test the maximum absolute error was 1.50636 × 10⁻⁷. There were no new nonfinite values, masked NaNs or inner-range changes. The archived sine and cosine histograms showed no corrections over 234,881,024 signed inputs for each function. These are checks of stored measurements. Every live release must still run its own Metal gates, bind the resulting records to its own binaries and reproduce the seed-42 export.
+
 ## Published baseline reconstructed from original records
 
 The [30 training rows](published.csv) were reconciled against archived raw logs, job settings, checkpoint and policy hashes, final games and monotonic timestamps. The historical study object was `1152c7c2b2dc8c345a9c324f2cfcad61ee863277`. These values describe prior training on the fixed GPU-short recipe. The separate medians do not have to add up.
@@ -73,6 +85,10 @@ The packed scorer finished faster on **30/30** policies. Its paired median savin
 The independent diagnostic cost a median 13.898 seconds per policy and 351.884 seconds in total. The 30,720 ordered game records and 180,433,480 live decisions all agreed. Reusing the same policies across studies does not increase the training sample size or establish fresh learning quality.
 
 Each launch passed two quiet checks first. Of 4,549 resource samples, 4,352 indicated activity that delayed a launch. All thermal samples were nominal. Thirteen post-run samples raised CPU or GPU warnings, including three missing CPU readings. I kept every pair. The full job occupied about 6 h 56 min including idle waits. Before a 24-hour run, make sustained idle time a priority. Audit cost alone understates the wall time needed for the final window when other workloads are active.
+
+The [operating conditions](operating-conditions.json) help explain this gap. GPU occupancy alone accounted for 3,845 failed preflight readings, high CPU and GPU activity together accounted for 429 and CPU alone accounted for 78. The median gap between the 60 postflight samples was 10.924 seconds. The six longest gaps accounted for 94.95% of the total interval, including one gap of 7,168 seconds. These gaps include waiting, audits and the next launch. They cannot be credited as scoring time.
+
+A typical policy required 5,978,183 live decisions by the median. Dividing each launch's full scoring clock by its own decision count gave a median of 86.376 ns for the queue and 45.451 ns for the packed scorer. The median paired saving was 40.430 ns per decision. These averages include all scoring overhead. **None of the 30 packed launches finished below the planning budget of 230 ms.**
 
 ### Initial six-policy comparison
 
@@ -148,11 +164,26 @@ The initial model rehearsal produced six invalid decisions and one resource inte
 
 A further four independent diagnostic prompts tested whether the decoder could apply measured evidence to the pilot roles. **Zero of four qualified.** The profiler used the wrong game count and predicted no saving. The implementer supplied no executable edit. The integrator copied an unrelated test and approved a proposal with no eligible output. The reviewer correctly questioned a negative lower bound but asserted an unsupported learning loss and repeated the assignment. The responses took 573, 499, 522 and 545 seconds respectively. The recorded decisions and second review are in `records/role-assessment/`. They carry no campaign credit. A capable local instruction model still needs to demonstrate all four roles.
 
+### A second test under shorter questions
+
+The [field-by-field interview](interview.json) separated each task into questions so the decoder could answer one field at a time. All 328 generated tokens across 16 fields matched the independent tokenizer check. Two answers initially passed the structural checks. **None of the four demonstrated the required work.**
+
+| Role | Decoder time | Substantive finding |
+|---|---:|---|
+| Profiling | 138.63 s | The answer repeated itself and stopped before producing a usable forecast. |
+| Implementation | 75.51 s | It chose a valid packed-scorer edit and supplied no falsifying experiment. |
+| Integration | 41.41 s | It correctly rejected the change and gave no independent test. |
+| Review | 33.54 s | It recommended acceptance using +100 ms in place of a measured lower bound of −23.947 ms. |
+
+Decoder calls took 289.08 seconds in total. The job took 966.00 seconds including setup, staging, monitoring and waits. Staging the 8,097,120,256-byte shard into a temporary anonymous file took 80.03 seconds. All 19 in-run thermal samples were nominal. Sampled available memory reached a minimum of 4,764 MiB. The launcher recorded 766.7 MiB peak child RSS after exit. The smaller in-run child counter excluded the still-running decoder. The temporary file was released. The launch, token audit and raw responses are preserved under `role-interview/`.
+
+The production checks now require a falsifying test and a review tied to the actual signed evidence. The prompt builder keeps the contract, the latest three relevant experiment IDs and the review measurements, shortening older notes to fit. If that still fails, no decision is credited. The engine independently reconciles contributions with the model transcripts, per-agent notes and append-only event hashes. These changes have yet to demonstrate a successful pilot.
+
 ## Failure handling and remaining work
 
 The evidence drills rejected missing episodes, duplicated lanes, wrong seeds, stale output and a nonfinite metric. A killed worker lost its lease. A separate killed supervisor was replaced with a new PID while the interrupted launch remained one recorded failure and the deadline did not move. Additional tests detected a changed lockstep row, a false reference result and a missing frozen runtime header. The real campaign still requires interruption and recovery during a four-agent pilot.
 
-The raw clock validation caught a four-decimal logging tie in the earlier second launch for seed 264010. The step count and throughput put the updates about 57.8 microseconds apart. The revised validator checks that the rounding intervals imply strictly increasing times. It reconciled 8,600 historical updates and rejected three deliberately inconsistent rates. The parent nanosecond clock remains strict.
+The raw clock validation caught a four-decimal logging tie in the earlier second launch for seed 264010. The step count and throughput put the updates about 57.8 microseconds apart. The revised validator checks that the rounding intervals imply strictly increasing times. It reconciled 8,600 historical rollout entries and rejected three deliberately inconsistent rates. The parent nanosecond clock remains strict.
 
 The largest published time cost was CPU verification. On the prior faster path, trainer exit alone had a median of 387.953 ms. The earlier ten-policy profile attributed about 95 ms to the encoder, 81 ms to projection and 59 ms to recurrence. These are historical component estimates. Reproduce controls first, then test the same-policy queue comparison and the crossed trainer/scorer design. Investigate recurrent math, dispatch and synchronization using separate profiling builds. Preserve the exact CPU judge and keep launch costs visible. There is insufficient evidence to set a practical lower bound for the base M4.
 

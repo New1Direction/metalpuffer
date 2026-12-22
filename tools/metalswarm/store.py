@@ -414,17 +414,25 @@ class Journal:
             "expired lease",
         )
 
+    def finish_job(self, token, result, *, failed=False, agent=None):
+        """Inside a decision's own transaction, so its effect and its lease survive together."""
+        require(self.db.in_transaction, "job completion needs a transaction")
+        job = self.one(
+            "SELECT * FROM jobs WHERE lease=? AND state='leased' AND expires>?", token, time.time()
+        )
+        require(job, "expired or stale lease")
+        if agent is not None:
+            require(job["agent"] == agent, "different agent owns lease")
+        state = "failed" if failed else "done"
+        self.db.execute(
+            "UPDATE jobs SET result=?,state=?,expires=NULL WHERE id=?",
+            (canonical(result), state, job["id"]),
+        )
+        self.event(job["agent"], "job_" + state, dict(id=job["id"], result=result))
+
     def settle(self, token, result, *, failed=False):
         with self.tx():
-            now = time.time()
-            job = self.one("SELECT * FROM jobs WHERE lease=? AND state='leased' AND expires>?", token, now)
-            require(job, "expired or stale lease")
-            state = "failed" if failed else "done"
-            self.db.execute(
-                "UPDATE jobs SET result=?,state=?,expires=NULL WHERE id=?",
-                (canonical(result), state, job["id"]),
-            )
-            self.event(job["agent"], "job_" + state, dict(id=job["id"], result=result))
+            self.finish_job(token, result, failed=failed)
 
     def requeue(self, now):
         for r in self.rows("SELECT * FROM jobs WHERE state='leased' AND expires<=?", now):
@@ -446,8 +454,10 @@ class Journal:
                     (now, row["id"]),
                 )
                 self.event("referee", "interrupted_launch", row)
-            self.db.execute("UPDATE agents SET phase='interrupted' WHERE phase='thinking'")
-            self.db.execute("UPDATE inference SET state='interrupted' WHERE state='running'")
+            self.db.execute("UPDATE agents SET phase='interrupted' WHERE phase IN ('thinking','reading')")
+            self.db.execute(
+                "UPDATE inference SET state='interrupted' WHERE state IN ('running','completed')"
+            )
             self.db.execute("UPDATE jobs SET expires=? WHERE state='leased'", (now,))
             self.requeue(now)
             self.set("heartbeat", now)

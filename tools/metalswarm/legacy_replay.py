@@ -425,6 +425,18 @@ def replay_exports(study, folder, *, source=DEFAULT_SOURCE, resume=False, prepar
             logged_updates=plan["logged_updates"],
             eligible=False,
         )
+    run_slots(ref, packed, plan, folder, timeout)
+    summary, checked = verify_legacy(study, folder)
+    export_table(folder / "replays.csv", checked)
+    seal(folder / "analysis.json", summary)
+    return summary
+
+
+def run_slots(ref, packed, plan, folder, timeout):
+    """A prefix with a receipt can be verified, never relabeled or rerun."""
+    require(
+        source_check() == plan["engine"] and plan["rows"] and timeout > 0, "wrong replay runner or schedule"
+    )
     end = time.monotonic() + timeout
     count = 0
     failures = []
@@ -473,8 +485,4 @@ def replay_exports(study, folder, *, source=DEFAULT_SOURCE, resume=False, prepar
         atomic(folder / "progress.json", dict(verified=count, failed=failures, total=len(plan["rows"])))
         if len(failures) >= 3:
             raise Invalid("repeated prior replay failures, inspect receipts")
-    require(not failures and count == 330, "some archival replays failed")
-    summary, checked = verify_legacy(study, folder)
-    export_table(folder / "replays.csv", checked)
-    seal(folder / "analysis.json", summary)
-    return summary
+    require(not failures and count == len(plan["rows"]), "some archival replays failed")

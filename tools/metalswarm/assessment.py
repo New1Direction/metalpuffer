@@ -29,6 +29,7 @@ from .monitor import problems, sample
 from .recipes import BASE, CPU, edit
 from .research import (
     check_contribution,
+    executable_test,
     object_only,
     original_explanation,
     prompt_context,
@@ -130,6 +131,7 @@ def examine(j, agent, task, prompt, reply):
         require(obj["decision"] == "reject", "integration approved an edit with no eligible outputs")
     else:
         require(obj["decision"] in ("inconclusive", "reject"), "review approved uncertain historical data")
+    executable_test(obj, task)
     return obj
 
 
@@ -278,6 +280,17 @@ def assess(lab, root, manifest, *, interview=False, stage=False):
                         continue
                     raise
                 try:
+                    if interview:
+                        detail = j.one(
+                            "SELECT detail FROM events WHERE actor=? AND kind='inference_completed' ORDER BY seq DESC LIMIT 1",
+                            agent,
+                        )
+                        measurement = strict_loads(detail["detail"])
+                        require(
+                            measurement["id"] == cid
+                            and all(x["stop"] in ("line", "eos") for x in measurement["transcript"]),
+                            "truncated or repeating answer",
+                        )
                     examine(j, agent, task, prompt + prefix, text)
                 except (TypeError, KeyError, ValueError, OverflowError) as exc:
                     rejected_decision(j, agent, cid, str(exc))
@@ -319,3 +332,116 @@ def assess(lab, root, manifest, *, interview=False, stage=False):
             seal(root / "result.json", report)
             j.checkpoint()
     return report
+
+
+def interview_review(folder):
+    """Rebuild all typed replies and guards from the uncredited CPU interview."""
+    from .common import HERE, canonical
+    from .local.interview import ORDER, answer
+
+    root = Path(folder) / "observations"
+    run = read(root / "result.json")
+    transcript = read(root / "token-replay.json")
+    manifest = read(root / "manifest.json")
+    plan = read(root / "assessment.json")
+    staging = read(root / "staging.json")
+    command = read(root.parent / "command.json")
+    require(
+        plan["interview"]
+        and plan["stage"]
+        and not plan["credit"]
+        and run["campaign_credit"] == 0
+        and plan["model"] == sha(root / "manifest.json")
+        and manifest["backend"] == "met4l"
+        and manifest["local"] is True
+        and manifest["concurrency"] == 1
+        and sha(root.parent / "runtime/inference") == manifest["runtime"]["hash"]
+        and staging == command["stage"]
+        and staging["anonymous"]
+        and staging["remaining_gib"] >= 10
+        and staging["sha256"] == manifest["files"]["experts"]["sha256"]
+        and command["exit_code"] == 2,
+        "interview adapter or isolation drift",
+    )
+    turns = [field for call in run["measurements"] for field in call["transcript"]]
+    require(
+        transcript
+        == dict(
+            matched=len(turns),
+            tokens=sum(len(f["tokens"]) for f in turns),
+            raw=digest([f["raw"] for f in turns]),
+            tokenizer=manifest["files"]["tokenizer"]["sha256"],
+            interpreter=manifest["files"]["python"]["sha256"],
+            codec=sha(HERE / "local/tokenizer.py"),
+            observations=sha(root / "result.json"),
+            eligible=False,
+        ),
+        "interview decoding receipt drift",
+    )
+    outcomes = []
+    with Journal(root, readonly=True) as j:
+        require(
+            j.chain() == run["chain"]
+            and not j.get("start")
+            and not j.one("SELECT id FROM launches")
+            and not j.one("SELECT id FROM agents WHERE contributions!=0 OR decisions!=0"),
+            "unearned interview credit",
+        )
+        rows = j.rows("SELECT * FROM inference ORDER BY id")
+        require(len(rows) == 4, "incomplete interview")
+        for row, call, trace, case in zip(
+            rows, run["calls"], run["measurements"], plan["cases"], strict=True
+        ):
+            task = row["task"]
+            fields = trace["transcript"]
+            require(
+                all(row[k] == v for k, v in call.items())
+                and [row["agent"], task] == case[:2]
+                and digest(row["prompt"].encode()) == row["prompt_hash"]
+                and trace["id"] == row["id"]
+                and tuple(t["field"] for t in fields) == ORDER[task]
+                and trace["output_tokens"] == row["output_tokens"] == sum(len(t["tokens"]) for t in fields),
+                "interview does not match journal",
+            )
+            typed = {x["field"]: answer(x["field"], x["raw"].partition("\n")[0]) for x in fields}
+            if task == "proposal":
+                typed["parents"] = []
+            require(canonical(typed) == row["response"], "assembled interview response drift")
+            try:
+                require(all(x["stop"] in ("line", "eos") for x in fields), "truncated or repeating answer")
+                examine(j, row["agent"], task, row["prompt"], row["response"])
+            except (TypeError, ValueError, KeyError, OverflowError) as exc:
+                verdict = str(exc)
+            else:
+                raise Invalid("archived invalid interview passed guard")
+            outcomes.append(
+                dict(
+                    agent=row["agent"],
+                    task=task,
+                    initial=call["state"],
+                    guard=verdict,
+                    seconds=call["elapsed"],
+                    tokens=row["output_tokens"],
+                    message=digest(row["response"].encode()),
+                )
+            )
+        samples = [strict_loads(row["detail"]) for row in j.rows("SELECT detail FROM resources")]
+    return dict(
+        eligible=False,
+        campaign_credit=0,
+        qualified=0,
+        protocol="Field-by-field CPU decoder diagnostic",
+        prompts=len(rows),
+        fields=transcript["matched"],
+        tokens=transcript["tokens"],
+        worker_seconds=sum(r["seconds"] for r in outcomes),
+        checks=outcomes,
+        thermal_nominal=sum(s["thermal"] == "nominal" for s in samples),
+        samples=len(samples),
+        min_available_mb=min(s["available_mb"] for s in samples),
+        max_child_mb=max(s["peak_child_mb"] for s in samples),
+        staging_s=staging["seconds"],
+        staging_anonymous=staging["anonymous"],
+        result=sha(root / "result.json"),
+        tokens_rechecked=sha(root / "token-replay.json"),
+    )

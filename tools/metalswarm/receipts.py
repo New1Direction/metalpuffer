@@ -12,10 +12,16 @@ from .workspace import verify_manifest
 
 
 def list_inputs(lab):
-    """Includes failures, job drivers, outcomes and diagnostic artifacts, never credentials or weights."""
+    """Includes failures, job drivers, outcomes and diagnostic artifacts, never credentials or language model weights."""
     lab = Path(lab).resolve()
     receipt = {}
-    for name in ("records", "jobs", "prerequisites", "exact-cpu/bench/verification/evidence"):
+    for name in (
+        "records",
+        "jobs",
+        "prerequisites",
+        "role-interview",
+        "exact-cpu/bench/verification/evidence",
+    ):
         for f in sorted((lab / name).rglob("*")):
             if not f.is_file() or f.is_symlink() or f.name.endswith(("-shm", "-wal", ".lock")):
                 continue
@@ -33,6 +39,123 @@ def check_files(folder, entries):
             "missing or changed evidence " + name,
         )
     return len(entries)
+
+
+def recheck_studies(lab):
+    """Reconstruct all matched CPU, order, ablation and decoder verdicts from local evidence."""
+    import csv
+
+    from .archive_metrics import replication_check
+    from .assessment import verify_role_history
+    from .attribution import audit_block
+    from .score_audit import operating_conditions, verify_scores
+
+    folder = REPO / "bench/metalswarm"
+    raw = Path(lab) / "records"
+    original = raw / "baseline-01"
+    rebuilt = raw / "replication30"
+
+    def match_table(stem, verdict, rows):
+        require(
+            verdict == read(folder / (stem + ".json")) and not verdict["eligible"],
+            "analysis differs " + stem,
+        )
+        with (folder / (stem + ".csv")).open() as fp:
+            reader = csv.DictReader(fp)
+            require(
+                len(set(reader.fieldnames)) == len(reader.fieldnames)
+                and list(reader) == [{k: str(v) for k, v in row.items()} for row in rows],
+                "table differs " + stem,
+            )
+
+    from .release_audit import historical
+
+    gates = historical()
+    require(
+        gates == read(folder / "historical-gates.json") and not gates["eligible"], "historical parity drift"
+    )
+    replication = replication_check(raw)
+    require(
+        replication == read(folder / "replication.json") == read(rebuilt / "comparison.json"),
+        "CPU replication changed",
+    )
+    from .published_pairs import verify_all
+
+    whole, table = verify_all(rebuilt, raw / "complete-published")
+    require(whole == read(raw / "complete-published/analysis.json"), "archived schedule differs")
+    match_table("published-all", whole, table)
+    ref = read(original / "reference.json")
+    old, rows = verify_scores(ref, original / "packed", raw / "published", raw / "archived-timing")
+    match_table("archived-scorers", old, rows)
+    cohort = raw / "all-archive-scoring"
+    new, rows = verify_scores(
+        read(rebuilt / "build/reference.json"), rebuilt / "packed", rebuilt / "published", cohort
+    )
+    require(
+        read(folder / "full-archive-plan.json") == read(cohort / "plan.json")
+        and new == read(cohort / "verified.json")
+        and len(rows) == 30,
+        "full study changed",
+    )
+    match_table("full-archive-scorers", new, rows)
+    require(
+        operating_conditions(cohort, rows) == read(folder / "operating-conditions.json"),
+        "resource analysis changed",
+    )
+    ablations, rows = audit_block(ref, raw / "published", raw / "attribution")
+    require(
+        read(folder / "archived-attribution-plan.json") == read(raw / "attribution/plan.json"),
+        "ablation plan changed",
+    )
+    match_table("archived-attribution", ablations, rows)
+    from .assessment import interview_review
+    from .legacy_replay import verify_legacy
+
+    supplemental, more = verify_legacy(rebuilt, raw / "additional-exports")
+    require(
+        supplemental == read(raw / "additional-exports/analysis.json"), "additional export evidence differs"
+    )
+    match_table("additional-exports", supplemental, more)
+    from .queue_load import characterize
+
+    occupancy, load_rows = characterize(raw / "additional-exports", more)
+    match_table("archive-workload", occupancy, load_rows)
+    require(
+        occupancy["all_policies"]["live_decisions"] == supplemental["unique_decisions"],
+        "different live work across studies",
+    )
+    roles = verify_role_history(raw / "role-assessment")
+    diagnostic = interview_review(Path(lab) / "role-interview")
+    require(
+        diagnostic == read(folder / "interview.json") == read(Path(lab) / "role-interview/review.json"),
+        "interview drift",
+    )
+    return dict(
+        historical_paths=len(gates["paths"]),
+        full_release_exports=whole["fully_verified_exports"],
+        full_release_decisions=whole["live_decisions"],
+        replicated=replication["unchanged"],
+        archival_pairs=new["completed_pairs"],
+        initial_pairs=old["completed_pairs"],
+        ablation_launches=ablations["timed"],
+        ordered_games=replication["games"],
+        live_decisions=replication["decisions"],
+        role_checks=roles,
+        interview_prompts=diagnostic["prompts"],
+        additional_exports=supplemental["verified_exports"],
+        additional_distinct=supplemental["policies"],
+        additional_decisions=supplemental["unique_decisions"],
+    )
+
+
+def seal_once(file, data):
+    if Path(file).exists():
+        require(
+            read(file) == data and not Path(file).stat().st_mode & 0o222,
+            "immutable receipt already differs",
+        )
+    else:
+        seal(file, data)
 
 
 def assemble(lab, output):
@@ -59,7 +182,11 @@ def assemble(lab, output):
         ),
         "reference drift",
     )
-    require(all(not p.stat().st_size for p in raw.rglob("*-wal")), "checkpoint evidence journals first")
+    require(
+        all(not p.stat().st_size for d in (raw, lab / "role-interview") for p in d.rglob("*-wal")),
+        "checkpoint evidence journals first",
+    )
+    checks = recheck_studies(lab)
     runtimes = {}
     for name in ("met4l-03", "met4l-04", "apple-02", "gguf-01"):
         rec = read(deps / name / "runtime.json")
@@ -102,17 +229,24 @@ def assemble(lab, output):
     models.update(
         role_checks=case_report["calls"],
         role_verdict=verdict,
+        interview=read(lab / "role-interview/review.json"),
         decoder_performance=read(deps / "met4l-04/probe.json"),
     )
     host = read(deps / "host-before.json")["hardware"]
     entries = list_inputs(lab)
     index = lab / "manifest.json"
-    seal(
-        index,
-        dict(schema=1, engine=current, sha256=entries, scope="Historical and diagnostic evidence only"),
-    )
     locations = {
         "historical_study": "records/published/historical.json",
+        "historical_all_arms": "records/complete-published/plan.json",
+        "historical_all_verdict": "records/complete-published/analysis.json",
+        "historical_all_launches": "records/complete-published/published-all.csv",
+        "interview_command": "role-interview/command.json",
+        "interview_review": "role-interview/review.json",
+        "interview_tokens": "role-interview/observations/token-replay.json",
+        "extra_policy_archive": "records/additional-exports/source.zip",
+        "extra_policy_order": "records/additional-exports/plan.json",
+        "extra_replay_results": "records/additional-exports/analysis.json",
+        "extra_replay_table": "records/additional-exports/replays.csv",
         "baseline_commands": "records/baseline-01/outcomes.json",
         "baseline_failure": "records/baseline-01/command-1.log",
         "seed42_failure": "records/baseline-01/replay/process.log",
@@ -145,6 +279,11 @@ def assemble(lab, output):
     ):
         if candidate in entries:
             locations[n] = candidate
+    require(all(item in entries for item in locations.values()), "receipt missing before indexing")
+    seal_once(
+        index,
+        dict(schema=1, engine=current, sha256=entries, scope="Historical and diagnostic evidence only"),
+    )
     tracked = REPO / "bench/metalswarm"
     evidence = {
         f.name: sha(f)
@@ -169,10 +308,11 @@ def assemble(lab, output):
         frozen_digest=frozen["digest"],
         frozen_count=len(frozen["files"]),
         tracked_tables=evidence,
+        crosschecks=checks,
         index=dict(file="manifest.json", sha256=sha(index), total=len(entries)),
         receipts={key: dict(file=value, sha256=entries[value]) for key, value in locations.items()},
     )
-    seal(output, report)
+    seal_once(output, report)
     return report
 
 
@@ -187,6 +327,8 @@ def verify_lab(lab, manifest=None):
         and info["reference"] == PIN
         and git(REPO, "rev-parse", PIN + "^{tree}") == info["tree"] == CONTRACT["tree"]
         and git(REPO, "rev-parse", index["engine"] + ":tools/metalswarm") == info["engine_tree"]
+        and git(REPO, "rev-parse", "HEAD:tools/metalswarm") == info["engine_tree"]
+        and not git(REPO, "status", "--porcelain", "--", "tools/metalswarm")
         and sha(HERE / "contract.json") == info["contract"],
         "reference, diagnostic source or contract changed",
     )
@@ -202,8 +344,11 @@ def verify_lab(lab, manifest=None):
     verify_manifest(ref, full=True)
     with Journal(lab / "records/model-rehearsal", readonly=True) as journal:
         require(journal.chain() == info["models"]["chain"], "model rehearsal log changed")
+    checks = recheck_studies(lab)
+    require(checks == info["crosschecks"], "recomputed outcomes changed")
     return dict(
         raw_files=raw,
+        crosschecks=checks,
         tracked_tables=tables,
         frozen_files=len(ref["files"]),
         status="diagnostic evidence matches",

@@ -71,6 +71,7 @@ def parser():
     r = command("replay", "separate clean development replay for one experiment")
     r.add_argument("--experiment", type=int, required=True)
     r.add_argument("--seed", type=int, help="one of that experiment's original development seeds")
+    command("audit-gates", "recheck the historical parity and numerical test records offline")
     h = command("audit-cold", "reconcile the historical first and second launch evidence")
     h.add_argument("out", type=Path)
     old = command("audit-prior", "recompute the 130 previous CPU development comparisons")
@@ -79,6 +80,16 @@ def parser():
     a.add_argument("out", type=Path)
     c = command("cpu-study", "rebuild the frozen judge and verify all 30 historical exports on CPU")
     c.add_argument("out", type=Path)
+    pr_all = command(
+        "replay-published",
+        "add the 30 longer controls and ten consecutive policies to a completed CPU study",
+    )
+    pr_all.add_argument("study", type=Path)
+    pr_all.add_argument("out", type=Path)
+    pr_all.add_argument("--timeout", type=int, default=7200)
+    phases = pr_all.add_mutually_exclusive_group()
+    for opt in ("--prepare-only", "--resume-pending", "--audit-only"):
+        phases.add_argument(opt, action="store_true")
     ar = command(
         "replay-exports", "independently check all 330 archived launch exports in the earlier local study"
     )
@@ -86,6 +97,9 @@ def parser():
     ar.add_argument("out", type=Path)
     ar.add_argument("--archive", type=Path, help="path to the local 20261221.zip")
     ar.add_argument("--timeout", type=int, default=21600)
+    ar.add_argument(
+        "--workload", type=Path, help="new output directory for archived batch widths, with --audit-only"
+    )
     mode = ar.add_mutually_exclusive_group()
     mode.add_argument("--prepare-only", action="store_true")
     mode.add_argument("--resume-pending", action="store_true")
@@ -101,6 +115,9 @@ def parser():
     )
     au.add_argument("study", type=Path)
     au.add_argument("paired", type=Path)
+    au.add_argument(
+        "--conditions", action="store_true", help="include workload and quiet-gate distributions"
+    )
     pr = command("finish-profiles", "after an idle timeout, finish only the pending CPU stage probes")
     pr.add_argument("study", type=Path)
     pr.add_argument("paired", type=Path)
@@ -255,6 +272,11 @@ def dispatch(a):
         return supervisor.keeper(root)
     if command == "_worker":
         return supervisor.worker_entry(root)
+    if command == "audit-gates":
+        from .release_audit import historical
+
+        print(json.dumps(historical(), indent=2, sort_keys=True))
+        return 0
     if command == "audit-cold":
         from .cold_archive import historical_cold
 
@@ -291,10 +313,26 @@ def dispatch(a):
             a.paired.expanduser().resolve(),
         )
         if command == "audit-scores":
-            response, _ = verify_scores(*args)
+            response, pairs = verify_scores(*args)
+            if a.conditions:
+                from .score_audit import operating_conditions
+
+                response["conditions"] = operating_conditions(args[-1], pairs)
         else:
             response = finish_profiles(*args, a.out.expanduser(), timeout=a.timeout)
         print(json.dumps(response, indent=2))
+        return 0
+    if command == "replay-published":
+        from .published_pairs import replay_all, verify_all
+
+        if a.audit_only:
+            result, _ = verify_all(a.study, a.out)
+            require(result == read(a.out.expanduser() / "analysis.json"), "full release analysis changed")
+        else:
+            result = replay_all(
+                a.study, a.out, resume=a.resume_pending, prepare=a.prepare_only, timeout=a.timeout
+            )
+        print(json.dumps(result, indent=2))
         return 0
     if command == "replay-exports":
         from .legacy_replay import DEFAULT_SOURCE, replay_exports, verify_legacy
@@ -303,9 +341,21 @@ def dispatch(a):
             a.timeout > 0 and (not a.archive or not (a.resume_pending or a.audit_only)),
             "unexpected archive or timeout",
         )
+        require(a.audit_only or not a.workload, "workload analysis requires --audit-only")
         if a.audit_only:
-            result, _ = verify_legacy(a.study, a.out)
+            result, checked = verify_legacy(a.study, a.out)
             require(read(a.out.expanduser() / "analysis.json") == result, "legacy replay analysis drift")
+            if a.workload:
+                from .common import seal
+                from .queue_load import characterize
+                from .report import export_table
+
+                workload, rows = characterize(a.out.expanduser(), checked)
+                dest = a.workload.expanduser().resolve()
+                dest.mkdir(mode=0o700, parents=True, exist_ok=False)
+                seal(dest / "archive-workload.json", workload)
+                export_table(dest / "archive-workload.csv", rows)
+                result["workload"] = workload
         else:
             result = replay_exports(
                 a.study,
