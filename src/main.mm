@@ -281,6 +281,7 @@ static void print_usage() {
         "Modes:\n"
         "  --test-grad             Run fp64 gradcheck (all spaces, Conv2D, Entity+SelfAttn, FlashPPO, RND, FastTD3, CTDE, KL, BC)\n"
         "  --test-env              Run CPU/GPU env & physics2d.h parity + raw SPS microbench\n"
+        "  --test-bricks           Check Breakout's brick test against the full 32-brick loop on the GPU\n"
         "  --compile-shaders       Validate Metal shader & compute pipeline compilation\n"
         "  --init-env <name>       Scaffold a drop-in pure-GPU .metal (default) or C11 .c (--c11) env plugin\n"
         "  --sweep <trials>        Run Protein-lite Pareto hyperparameter sweeper\n"
@@ -439,6 +440,7 @@ int main(int argc, char** argv) {
     bool test_grad = false;
     bool test_env = false;
     bool test_algo = false;
+    bool test_bricks = false;
     bool run_prof = false;
     bool compile_only = false;
     bool convert_only = false;
@@ -465,6 +467,8 @@ int main(int argc, char** argv) {
             test_env = true;
         } else if (a == "--test-algo") {
             test_algo = true;
+        } else if (a == "--test-bricks") {
+            test_bricks = true;
         } else if (a == "--profile") {
             run_prof = true;
         } else if (a == "--compile-shaders") {
@@ -750,6 +754,9 @@ int main(int argc, char** argv) {
     }
     if (test_algo) {
         return mp::run_algo_tests(ctx);
+    }
+    if (test_bricks) {
+        return mp::run_brick_tests(ctx);
     }
     if (run_prof) {
         return mp::run_profile_bench(ctx);

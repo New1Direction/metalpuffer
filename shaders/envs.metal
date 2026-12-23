@@ -370,6 +370,45 @@ static inline void gpu_breakout_reset(thread BreakoutState* s) {
     s->ep_return = 0.0f;
 }
 
+// Removes the first live brick the ball touches, in row-major order, and bounces the ball off it. The ball is
+// smaller than a brick, so it can touch at most 2 rows and 2 columns; only those are tested. `reach` widens the
+// range past the ball's radius by far more than rounding can move an edge, and the hit test itself decides.
+static inline void gpu_breakout_hit_brick(thread BreakoutState* s, thread float* rew) {
+    const float ball_r = 0.015f;
+    const float reach = ball_r + 0.001f;
+    if (!(s->ball_y - ball_r <= 0.36f && s->ball_y + ball_r >= 0.08f)) return;
+
+    const int r0 = max((int)((s->ball_y - reach - 0.08f) / 0.07f), 0);
+    const int r1 = min((int)((s->ball_y + reach - 0.08f) / 0.07f), BREAKOUT_ROWS - 1);
+    const int c0 = max((int)((s->ball_x - reach - 0.04f) / 0.115f), 0);
+    const int c1 = min((int)((s->ball_x + reach - 0.04f) / 0.115f), BREAKOUT_COLS - 1);
+    for (int r = r0; r <= r1; ++r) {
+        float by0 = 0.08f + (float)r * 0.07f;
+        float by1 = by0 + 0.07f;
+        for (int c = c0; c <= c1; ++c) {
+            uint32_t idx = (uint32_t)(r * BREAKOUT_COLS + c);
+            if (s->bricks[idx] == 0u) continue;
+            float bx0 = 0.04f + (float)c * 0.115f;
+            float bx1 = bx0 + 0.115f;
+            float cx = fmin(fmax(s->ball_x, bx0), bx1);
+            float cy = fmin(fmax(s->ball_y, by0), by1);
+            float ddx = s->ball_x - cx;
+            float ddy = s->ball_y - cy;
+            if (ddx * ddx + ddy * ddy <= ball_r * ball_r) {
+                s->bricks[idx] = 0u;
+                s->bricks_left -= 1u;
+                *rew += 1.0f;
+                s->steps_since_hit = 0u;
+                float rel_x = fabs(s->ball_x - 0.5f * (bx0 + bx1)) * 0.035f;
+                float rel_y = fabs(s->ball_y - 0.5f * (by0 + by1)) * 0.0575f;
+                if (rel_x > rel_y) s->ball_vx = -s->ball_vx;
+                else s->ball_vy = -s->ball_vy;
+                return;
+            }
+        }
+    }
+}
+
 kernel void env_breakout_init(
     device BreakoutState*     states [[buffer(0)]],
     device float*             obs    [[buffer(1)]],
@@ -446,35 +485,7 @@ kernel void env_breakout_step(
             s.ball_y = paddle_y - ball_r;
         }
 
-        if (s.ball_y - ball_r <= 0.36f && s.ball_y + ball_r >= 0.08f) {
-            bool hit = false;
-            for (int r = 0; r < BREAKOUT_ROWS && !hit; ++r) {
-                float by0 = 0.08f + (float)r * 0.07f;
-                float by1 = by0 + 0.07f;
-                for (int c = 0; c < BREAKOUT_COLS; ++c) {
-                    uint32_t idx = (uint32_t)(r * BREAKOUT_COLS + c);
-                    if (s.bricks[idx] == 0u) continue;
-                    float bx0 = 0.04f + (float)c * 0.115f;
-                    float bx1 = bx0 + 0.115f;
-                    float cx = fmin(fmax(s.ball_x, bx0), bx1);
-                    float cy = fmin(fmax(s.ball_y, by0), by1);
-                    float ddx = s.ball_x - cx;
-                    float ddy = s.ball_y - cy;
-                    if (ddx * ddx + ddy * ddy <= ball_r * ball_r) {
-                        s.bricks[idx] = 0u;
-                        s.bricks_left -= 1u;
-                        rew += 1.0f;
-                        s.steps_since_hit = 0u;
-                        float rel_x = fabs(s.ball_x - 0.5f * (bx0 + bx1)) * 0.035f;
-                        float rel_y = fabs(s.ball_y - 0.5f * (by0 + by1)) * 0.0575f;
-                        if (rel_x > rel_y) s.ball_vx = -s.ball_vx;
-                        else s.ball_vy = -s.ball_vy;
-                        hit = true;
-                        break;
-                    }
-                }
-            }
-        }
+        gpu_breakout_hit_brick(&s, &rew);
 
         if (s.bricks_left == 0u) {
             rew += 5.0f;
@@ -794,35 +805,7 @@ kernel void env_breakout_step_f16(
             s.ball_y = paddle_y - ball_r;
         }
 
-        if (s.ball_y - ball_r <= 0.36f && s.ball_y + ball_r >= 0.08f) {
-            bool hit = false;
-            for (int r = 0; r < BREAKOUT_ROWS && !hit; ++r) {
-                float by0 = 0.08f + (float)r * 0.07f;
-                float by1 = by0 + 0.07f;
-                for (int c = 0; c < BREAKOUT_COLS; ++c) {
-                    uint32_t idx = (uint32_t)(r * BREAKOUT_COLS + c);
-                    if (s.bricks[idx] == 0u) continue;
-                    float bx0 = 0.04f + (float)c * 0.115f;
-                    float bx1 = bx0 + 0.115f;
-                    float cx = fmin(fmax(s.ball_x, bx0), bx1);
-                    float cy = fmin(fmax(s.ball_y, by0), by1);
-                    float ddx = s.ball_x - cx;
-                    float ddy = s.ball_y - cy;
-                    if (ddx * ddx + ddy * ddy <= ball_r * ball_r) {
-                        s.bricks[idx] = 0u;
-                        s.bricks_left -= 1u;
-                        rew += 1.0f;
-                        s.steps_since_hit = 0u;
-                        float rel_x = fabs(s.ball_x - 0.5f * (bx0 + bx1)) * 0.035f;
-                        float rel_y = fabs(s.ball_y - 0.5f * (by0 + by1)) * 0.0575f;
-                        if (rel_x > rel_y) s.ball_vx = -s.ball_vx;
-                        else s.ball_vy = -s.ball_vy;
-                        hit = true;
-                        break;
-                    }
-                }
-            }
-        }
+        gpu_breakout_hit_brick(&s, &rew);
 
         if (s.bricks_left == 0u) { rew += 5.0f; term = 1u; break; }
         if (s.ball_y > 1.0f + ball_r) { rew -= 1.0f; term = 1u; break; }
