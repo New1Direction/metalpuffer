@@ -5,7 +5,7 @@ over 30 fresh seeds per build. The new build was faster at all 30 seeds, and the
 
 **This is our own Mini Breakout, not PufferLib's**, so these numbers can't be compared with PufferLib's. It has 37
 inputs and 32 bricks. PufferLib's Breakout has 118 inputs. On PufferLib's game, our
-[matched study](https://github.com/New1Direction/metalpuffer/blob/bench/pufferlib-parity/bench/cross-platform/RESULTS.md)
+[matched study](../cross-platform/RESULTS.md)
 measured 77.70M steps per second for PufferLib on an RTX 5090 and 5.61M for MetalPuffer on this M4.
 
 The rules were [written](PLAN.md) and pushed before the first study run. All four passed. A separate AI reviewer then

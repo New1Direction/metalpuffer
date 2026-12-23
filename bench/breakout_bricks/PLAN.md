@@ -4,7 +4,7 @@ Written and committed before any study seed ran. Changes after the first run go 
 
 **This is our own Mini Breakout, not PufferLib's.** It has 37 inputs, 32 bricks and a 1,000-step limit. A perfect game
 returns 37. PufferLib's Breakout has 118 inputs, so no number here can be compared with PufferLib's. The matched
-comparison on PufferLib's game is a [separate study](https://github.com/New1Direction/metalpuffer/blob/bench/pufferlib-parity/bench/cross-platform/RESULTS.md).
+comparison on PufferLib's game is a [separate study](../cross-platform/RESULTS.md).
 
 **Question.** On seeds nobody has used, does testing only the bricks the ball can reach make training faster by at
 least 2%, without lowering the final score?
@@ -56,3 +56,4 @@ fresh seeds, 300031 to 300060.
 - The thermal check is gone. This Mac never reports the value it looked for, so it could not have failed.
 - Launch-to-exit time now includes the control build. It is measured with a warm shader cache.
 - The target of 19 turned out too easy to separate the builds: every run passed. The weights check is the stronger proof.
+- The link to the PufferLib study was dead and now points to the copy in this repo.
