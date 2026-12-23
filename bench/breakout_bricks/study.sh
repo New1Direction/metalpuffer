@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs PLAN.md from a clean clone: builds the three copies, checks the game is unchanged, trains and scores 30 seeds
-# per build, and writes runs.csv, machine.tsv and SUMMARY.md. About 13 minutes on an M4. Usage:
+# per build, and writes the tables and SUMMARY.md. About 13 minutes on an M4. Seeds 300001-300030 are used up. Usage:
 #   bench/breakout_bricks/study.sh [OUTDIR] [FIRST_SEED] [SEEDS]
 set -euo pipefail
 
@@ -14,10 +14,11 @@ EVAL_GAMES=4096
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 OUT="${1:-$HERE/runs/$(date +%Y%m%d-%H%M%S)}"
-FIRST="${2:-300001}"
+FIRST="${2:-300031}"
 SEEDS="${3:-30}"
 CONFIG_C=(--env breakout --arch mlp --layers 1 --hidden 64 --num-envs 8192 --bptt 32 --epochs 1 --minibatches 2 --no-tui)
 
+if [ -e "$OUT/machine.tsv" ]; then echo "$OUT already holds a study: pick a new folder" >&2; exit 2; fi
 mkdir -p "$OUT/logs" "$OUT/weights"
 OUT="$(cd "$OUT" && pwd)"
 case "$OUT" in *[+\;\ ]*) echo "OUTDIR may not contain '+', ';' or spaces" >&2; exit 2 ;; esac
@@ -38,13 +39,14 @@ record_machine() {  # record_machine SEED: waits for a quiet CPU, then writes on
         waited=$((waited + 6))
         idle=$(cpu_idle)
     done
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$(date '+%H:%M:%S')" "$idle" "$waited" \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$(date '+%H:%M:%S')" "$idle" "$waited" \
         "$(sysctl -n vm.swapusage | sed 's/.*used = \([0-9.]*\)M.*/\1/')" \
         "$(vm_stat | awk '/Swapins/ { gsub("[.]", "", $2); i = $2 } /Swapouts/ { gsub("[.]", "", $2); o = $2 } END { print i + o }')" \
-        "$(memory_pressure -Q | awk '/free percentage/ { sub("%", "", $NF); print $NF }')" \
-        "$(pmset -g therm | awk '/CPU_Speed_Limit/ && $NF < 100 { hot = 1 } END { print hot ? "limited" : "normal" }')" >> "$OUT/machine.tsv"
+        "$(memory_pressure -Q | awk '/free percentage/ { sub("%", "", $NF); print $NF }')" >> "$OUT/machine.tsv"
 }
 
+echo "$(date '+%Y-%m-%d'), $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) CPU cores, $(($(sysctl -n hw.memsize) >> 30)) GB," \
+    "macOS $(sw_vers -productVersion). base and control: $BASE. new: $NEW." > "$OUT/about.txt"
 echo "building"
 build base "$BASE"
 build new "$NEW"
@@ -53,13 +55,13 @@ cp -R "$OUT/base" "$OUT/control"
 echo "checking that the game is unchanged"
 (cd "$OUT/new" && ./metalpuffer --test-env && ./metalpuffer --test-bricks) > "$OUT/checks.txt" 2>&1
 for b in base new; do
-    (cd "$OUT/$b" && MP_CPU_SHARE=0 ./metalpuffer "${CONFIG_C[@]}" --total-steps 60000000 --seed "$FIRST" \
+    (cd "$OUT/$b" && MP_CPU_SHARE=0 ./metalpuffer "${CONFIG_C[@]}" --total-steps 240000000 --seed "$FIRST" \
         --save "$OUT/weights/fixed_$b.bin") > "$OUT/fixed_$b.txt" 2>&1
 done
 cmp "$OUT/weights/fixed_base.bin" "$OUT/weights/fixed_new.bin"
-echo "saved weights identical after 60M steps with MP_CPU_SHARE=0" | tee -a "$OUT/checks.txt"
+echo "saved weights identical after 240M steps with MP_CPU_SHARE=0" | tee -a "$OUT/checks.txt"
 
-printf 'seed\ttime\tcpu_idle\twaited_s\tswap_mb\tswap_pages\tmem_free\tthermal\n' > "$OUT/machine.tsv"
+printf 'seed\ttime\tcpu_idle\twaited_s\tswap_mb\tswap_pages\tmem_free\n' > "$OUT/machine.tsv"
 for ((k = 0; k < SEEDS; ++k)); do
     seed=$((FIRST + k))
     record_machine "$seed"
@@ -76,7 +78,7 @@ record_machine end
 echo "launch to exit"
 TIMEFORMAT=%R
 for i in 1 2 3 4 5; do
-    for b in base new; do
+    for b in base new control; do
         s=$( { time (cd "$OUT/$b" && caffeinate -i ./metalpuffer "${CONFIG_C[@]}" --total-steps 240000000 --seed "$i" > /dev/null 2>&1); } 2>&1 )
         printf '%s\t%s\n' "$b" "$s" >> "$OUT/launch.tsv"
     done

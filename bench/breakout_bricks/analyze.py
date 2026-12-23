@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Turn one study.sh run into runs.csv and SUMMARY.md, by the rules in PLAN.md. Usage: analyze.py OUTDIR"""
+"""Turn one study.sh run into runs.csv, curves.csv, trainer_lines.txt and SUMMARY.md, by the rules in PLAN.md.
+
+Usage: analyze.py OUTDIR"""
 from __future__ import annotations
 
 import csv
@@ -16,13 +18,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cross-platform"))
 from analysis import stats  # noqa: E402
 
 ARMS = ("base", "new", "control")
+PLANNED_SEEDS = 30
+CURVE_EVERY = 40  # curves.csv keeps every 40th iteration, about 10M steps
 TARGET = 19.0
 MIN_SPEEDUP = 1.02
 MAX_SCORE_LOSS = 0.5
 MAX_NOISE = 0.005
 MAX_LOST_PASSES = 3
 MIN_IDLE = 90.0
-SPS_RE = re.compile(r"Finished breakout .*?time=([\d.]+)s \| Total SPS=(\d+)")
+SPS_RE = re.compile(r"Finished breakout .*?time=([\d.]+)s \| Total SPS=(\d+).*NaNs=(\w+)")
 
 
 class Run(NamedTuple):
@@ -32,23 +36,50 @@ class Run(NamedTuple):
     train_s: float
     s_to_target: float | None  # training clock when the trainer's own running return first reached TARGET
     score: float
-    other_gpu: float
+    other_gpu: float  # percent of the GPU used by other programs during the run
+    attempts: int     # bench.sh repeats a run when other_gpu passes 20%
+
+
+def final_line(out: Path, arm: str, seed: int) -> str:
+    """The trainer's own last line, or an error if the run did not finish or its numbers broke."""
+    text = (out / "logs" / f"{arm}_s{seed}_C_1.out").read_text(errors="replace")
+    lines = [line for line in text.splitlines() if SPS_RE.search(line)]
+    if not lines:
+        raise ValueError(f"{arm} seed {seed}: the trainer printed no final line")
+    if "NaNs=NO" not in lines[-1]:
+        raise ValueError(f"{arm} seed {seed}: the trainer reported NaNs")
+    return lines[-1]
+
+
+def read_log(out: Path, arm: str, seed: int) -> list[dict]:
+    with gzip.open(out / "logs" / f"{arm}_s{seed}_C_1.jsonl.gz", "rt") as log:
+        return [json.loads(line) for line in log]
 
 
 def read_run(out: Path, arm: str, seed: int, scores: dict[str, float]) -> Run:
     """One run's numbers. A run that crashed or was not scored raises, so it cannot drop out of the counts."""
-    stem = out / "logs" / f"{arm}_s{seed}_C_1"
-    found = SPS_RE.search(Path(f"{stem}.out").read_text(errors="replace"))
-    if found is None:
-        raise ValueError(f"{arm} seed {seed}: the trainer printed no final line")
+    found = SPS_RE.search(final_line(out, arm, seed))
     name = f"{arm}_s{seed}"
     if name not in scores:
         raise ValueError(f"{name}: no score")
-    with gzip.open(f"{stem}.jsonl.gz", "rt") as log:
-        rows = [json.loads(line) for line in log]
-    reached = next((row["elapsed_s"] for row in rows if row["ep_return"] >= TARGET), None)
-    other_gpu = float(Path(f"{stem}.gpu").read_text().split()[1])
-    return Run(seed, arm, int(found.group(2)), float(found.group(1)), reached, scores[name], other_gpu)
+    reached = next((row["elapsed_s"] for row in read_log(out, arm, seed) if row["ep_return"] >= TARGET), None)
+    gpu = (out / "logs" / f"{name}_C_1.gpu").read_text().split()
+    return Run(seed, arm, int(found.group(2)), float(found.group(1)), reached, scores[name], float(gpu[1]), int(gpu[-1]))
+
+
+def read_machine(path: Path) -> list[dict[str, str]]:
+    """The machine record. study.sh writes the "end" row after the last seed, so without it the study was cut short."""
+    with path.open() as f:
+        rows = list(csv.DictReader(f, delimiter="\t"))
+    if not rows or rows[-1]["seed"] != "end":
+        raise ValueError(f"{path}: no end row, so the study was interrupted")
+    return rows
+
+
+def completeness(seeds: int) -> str:
+    if seeds == PLANNED_SEEDS:
+        return f"All {seeds} planned seeds ran for each build."
+    return f"**NOT THE PLANNED STUDY: {seeds} seeds, and PLAN.md asks for {PLANNED_SEEDS}.**"
 
 
 def paired(runs: list[Run], arm: str, field: str) -> list[tuple[float, float]]:
@@ -87,9 +118,8 @@ def machine_label(rows: list[dict[str, str]]) -> str:
     idle = min(float(r["cpu_idle"]) for r in rows)
     paged = int(rows[-1]["swap_pages"]) - int(rows[0]["swap_pages"])
     quiet = swap == 0 and idle >= MIN_IDLE
-    hot = sum(r["thermal"] != "normal" for r in rows)
     return (f"**{'QUIET' if quiet else 'EXPLORATORY'}.** Before each seed: swap in use at most {swap:.0f} MB, CPU at least {idle:.0f}% "
-            f"idle, memory at least {min(int(r['mem_free']) for r in rows)}% free, thermal limit seen {hot} times. "
+            f"idle, memory at least {min(int(r['mem_free']) for r in rows)}% free. Heat was not measured. "
             f"{paged} pages moved to or from swap during the study.")
 
 
@@ -103,19 +133,22 @@ def arm_row(runs: list[Run], arm: str) -> str:
             f"| {statistics.fmean(score):.2f} | {min(score):.2f} | {to_target} |")
 
 
-def summary(runs: list[Run], machine: list[dict[str, str]], launches: dict[str, list[float]]) -> str:
+def summary(runs: list[Run], machine: list[dict[str, str]], launches: dict[str, list[float]], about: str) -> str:
     rules = verdicts(runs)
     launch = ", ".join(f"{arm} {statistics.median(v):.2f} s (slowest {max(v):.2f})" for arm, v in launches.items())
     return "\n".join([
-        "# Results", "", "Made by `analyze.py` from `study.sh`. The rules were fixed in [PLAN.md](PLAN.md) first.", "",
-        "This is our own Mini Breakout, not PufferLib's. The numbers can't be compared with PufferLib's.", "",
+        "# Results", "", "Made by `analyze.py` from `study.sh`. The rules were fixed in PLAN.md first.", "",
+        "This is our own Mini Breakout, not PufferLib's. The numbers can't be compared with PufferLib's.", "", about, "",
+        "The CPU trains part of every batch on 9 threads (the default), so these are speeds of the whole chip, not of the GPU alone.", "",
         f"| Build | Median steps/s | Slowest to fastest | Training time | Mean score | Lowest score | Training return reaches {TARGET:g} |",
         "|---|---:|---:|---:|---:|---:|---:|", *(arm_row(runs, arm) for arm in ARMS), "",
-        f"{len(runs) // len(ARMS)} seeds per build. Scores are out of 37, over 4,096 games each, played by the old build on the CPU. "
-        "The last column is the median time over the runs that got there, on the training clock.", "",
+        f"{completeness(len(runs) // len(ARMS))} Runs repeated because other programs used over 20% of the GPU: "
+        f"{sum(r.attempts > 1 for r in runs)}. Scores are out of 37, over 4,096 games each, played by the old build on the CPU. "
+        "The last column is the median time over the runs that got there, on the training clock. It uses the trainer's own noisy "
+        "running return, so small gaps between builds mean nothing.", "",
         "| Rule | Result | Numbers |", "|---|---|---|",
         *(f"| {name} | {'pass' if ok else '**FAIL**'} | {text} |" for name, (ok, text) in rules.items()), "",
-        f"Launch to exit, five launches each, with compiling the shaders and start-up: {launch}.", "",
+        f"Launch to exit, five launches each, with start-up and a warm shader cache: {launch}.", "",
         machine_label(machine), ""])
 
 
@@ -124,8 +157,7 @@ def main() -> None:
         sys.exit(__doc__)
     out = Path(sys.argv[1])
     scores = {name: float(value) for name, value in csv.reader((out / "scores.tsv").open(), delimiter="\t")}
-    with (out / "machine.tsv").open() as f:
-        machine = list(csv.DictReader(f, delimiter="\t"))
+    machine = read_machine(out / "machine.tsv")
     seeds = [int(r["seed"]) for r in machine if r["seed"] != "end"]
     runs = [read_run(out, arm, seed, scores) for seed in seeds for arm in ARMS]
     launches: dict[str, list[float]] = {}
@@ -135,7 +167,13 @@ def main() -> None:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(Run._fields)
         writer.writerows(runs)
-    text = summary(runs, machine, launches)
+    with (out / "curves.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(("seed", "arm", "steps", "elapsed_s", "ep_return"))
+        writer.writerows((r.seed, r.arm, row["steps"], row["elapsed_s"], row["ep_return"])
+                         for r in runs for row in read_log(out, r.arm, r.seed)[CURVE_EVERY - 1::CURVE_EVERY])
+    (out / "trainer_lines.txt").write_text("".join(f"{r.arm} {r.seed} {final_line(out, r.arm, r.seed)}\n" for r in runs))
+    text = summary(runs, machine, launches, (out / "about.txt").read_text().strip())
     (out / "SUMMARY.md").write_text(text)
     print(text)
 

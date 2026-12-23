@@ -1,0 +1,1 @@
+2026-12-23, Apple M4, 10 CPU cores, 16 GB, macOS 26.5.1. base and control: c3e2f8f. new: bf27710.

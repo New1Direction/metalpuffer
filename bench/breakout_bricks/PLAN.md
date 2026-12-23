@@ -44,4 +44,15 @@ the split is fixed and the weights must be identical.
 
 ## Amendments
 
-None.
+**1. 2026-12-23, after the first run, from a separate AI review.** No rule, build or training setting changed. A rerun uses
+fresh seeds, 300031 to 300060.
+
+- [bench.sh](../bench.sh) repeats a run when other programs use more than 20% of the GPU, up to four attempts. The plan
+  should have said so. It happened in none of the first 90 runs, and the summary now counts such runs.
+- The check of saved weights with `MP_CPU_SHARE=0` now covers all 240M steps. It stopped at 60M, where the policy still
+  hit few bricks.
+- The analysis now stops on a run that reported NaNs, on an interrupted study and on a reused folder, and says when there
+  are fewer seeds than planned.
+- The thermal check is gone. This Mac never reports the value it looked for, so it could not have failed.
+- Launch-to-exit time now includes the control build. It is measured with a warm shader cache.
+- The target of 19 turned out too easy to separate the builds: every run passed. The weights check is the stronger proof.
