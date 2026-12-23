@@ -95,7 +95,10 @@ struct Device {
             [src appendFormat:@"#define LP_TAB %d\n",int(c.projectPoses())];
             [src appendFormat:@"#define LP_FOLD %d\n#define LP_DUMP %d\n#define LP_SPLIT %d\n",
                               c.foldedGroups(),int(!c.dump.empty()),int(c.splitReplay())];
-            if (c.task == mg::DynamicObstacles || c.foldedGroups()) {
+            bool room = c.task == mg::MultiRoom && c.obs == Full && c.encoding != Compact &&
+                        (c.mode == Train || c.mode == Evaluate);
+            if (room) [src appendString:@"#define LP_ROOM_INDEX 1\n"];
+            if (c.task == mg::DynamicObstacles || c.foldedGroups() || room) {
                 auto g = c.game();
                 [src appendFormat:@"#define LP_FIXED_GAME {%d,%d,%d,%d,%d,%d}\n",
                                   g.task,g.w,g.h,g.limit,g.actions,g.transparent];
