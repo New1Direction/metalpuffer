@@ -1,0 +1,437 @@
+{
+  "adv": {
+    "parent": "six",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "c564c54bde41f50b64e6d6f063acc9ae8e5230b1e6f3b5d8c50b81d79b5bf5f8"
+  },
+  "align": {
+    "parent": "dead",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "6c81c2471f4c7dcde90f8ee3ecedb7bd91f083f2ab7130e7547cbd52b000b7cd"
+  },
+  "bake": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "bdd6eecb38d0561e4a0f452a5d6fa292acbe8e49ce2a82a02996284df51ac5a2"
+  },
+  "branchTile": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "121f0087ebe8d1886cf961978af8f0e6fe545c6281f114710d0fd7955493e338"
+  },
+  "byteRank": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "fb2b1e8ab76fddae133925151b5d949ad489ef505bd2fac54edd0130d0948252"
+  },
+  "camera": {
+    "parent": "fuse32",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "670c6b139ee82503ca832d1b97536a7a441b5ca7ad5c516094e9615c7a0117dd"
+  },
+  "camera16": {
+    "parent": "fuse32",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "274b922858ec168b1d617990904ac979c30ea8a802ebf4e6f17bf4d3c68d3871"
+  },
+  "carry": {
+    "parent": "six",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "9d89b5649d323b5b27f45a3ec042f81d1a2c98e8764feb534194f603742e27b2"
+  },
+  "dead": {
+    "parent": "fold",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "4b3ae3942e2e9abb5a200d9022c4d52eb343fc25d82c3545c7db6d4f30fd9ca2"
+  },
+  "double": {
+    "parent": "fold",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "461e794d8967b9852b0041b4d9bf56047fdce49ec8bd74f06656cfb89797ad91"
+  },
+  "duplicate": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "43c3838e9baf37bf379d44c23077ef92111b61252afee4b1f4c8a28108a0cb07"
+  },
+  "dynamic": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "d65bd213d903cc50289c044ae96f9dbac53d2cfac657598e92ba7e9ab7c2c3a4"
+  },
+  "fill": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "14af9c76f8e9b2ce713482ed491b9127ad984867f0f8633501428bc122c44ce1"
+  },
+  "firsts": {
+    "parent": "six",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "b55468d0c365f96c260d40638f71627526935ce983bd7cf1f183a33b3df32347"
+  },
+  "fold": {
+    "parent": "live",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "e2273477a2c5d0a310d7a3a8f225b63170f7956e6f9a0cc4da71326522445d19"
+  },
+  "fold2": {
+    "parent": "live",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "f924d6c282afc41cb278a0fd2aeb54871457b7d61fed02a1f0df0edb4b929bb8"
+  },
+  "foldT": {
+    "parent": "live",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "975510b4e85bef738ca9c982d8353563e7195615593cc43043c343c8ebd4aeed"
+  },
+  "foldT2": {
+    "parent": "live",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "c0697dab1643ed8938b33aacc4f84425777901cfb2195d84728e2bc99cc2927a"
+  },
+  "fuse32": {
+    "parent": "selected",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "2d89abee4b3b026dd185d1faf1e186c56d975732e4f3e05ffb73ff69ebb38c71"
+  },
+  "gameSpecs": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "50299fc8ae447f8bc0ec830b9465dc2071758bc61820dec4514723530fc11dc5"
+  },
+  "gather": {
+    "parent": "dead",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "9718766f5d4832694a26fcc67ec9307acf488fc0eddd05678da08d5aa8c87428"
+  },
+  "geom": {
+    "parent": "six",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "c9a8030962a34b9545fde390979d993215edbe02b92098fae55b4da7d20e5418"
+  },
+  "head16": {
+    "parent": "selected",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "79ddd8467d622a7484e4f77c70a55b137b2b9e93b1b502d0dfcfbdb3b7c1b9f4"
+  },
+  "head32": {
+    "parent": "selected",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "cabfda174ae23d8a9651090c0600f1fd8f8c81e4c8614eec506c039f68d688b8"
+  },
+  "head8": {
+    "parent": "selected",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "5b6d44e409540770764cfc108f1f5bb1478341ea6be8011a01e540f6719b2579"
+  },
+  "law": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "d74869022ec7e86cb78ed0822bde6fa1ed5411e24af4a0f83f13bf984913ab14"
+  },
+  "live": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "a425e8f0efcf922dbe6c20fa55979379f06d619148876325a7e5ad4271438d16"
+  },
+  "loaded": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "104b319b5cb0bdce28c53b1a7655a34dbc7379c5044c145909669398422b8a81"
+  },
+  "masks": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "9de0db21e7863fd8d5d5ef94bb1531558eaf16a60af961393f6d07b750c382a3"
+  },
+  "matAligned": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "026c288cc2a855442c77081fb33bb31281ecf33ed9cf5ca03896b290551d9a7a"
+  },
+  "matT": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "dbd121c27b4f68a45b1c46606f608ba7c94919f6f0529b998effe76d046d1e60"
+  },
+  "matTile": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "66d3f5b243e828af0d24eb4818451b24870f662713941d90553e3fdf73a380e1"
+  },
+  "mergedTile": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "069c26d8de62722b5e3e9e68bcaec21d962b4a351480a88602be030499142be4"
+  },
+  "mobility": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "da4afc408cfbc350bb453b218de9d8590c7fe4d245978579b9c78236fc9c366f"
+  },
+  "motion": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "ea6391c1b8d0765aa802afb3591d793b0720a84f9848a1a63862102f7b0094a8"
+  },
+  "moving": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "b2f30feae6655eeb21aa05c480084327f40b4ca9b5f25f382be47c965dc0f64a"
+  },
+  "objectTiles": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "d9dc86833ea7a42c932637c8689e0a735885a170dc1b2ecbb81938e7da6e6bcf"
+  },
+  "once": {
+    "parent": "dead",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "64a39b2888b58c06062d20be95510c21f1504757a0c39eb60265bd66cd1b774a"
+  },
+  "one": {
+    "parent": "fold",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "227b8d55fd8320559f9661cddd28a859720432f94acc69fed2f3b37b28526307"
+  },
+  "oneGradient": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "bca98c44bec4b71d467026ee212ec4abb66bea68b2d23ebe363f1f39c51788b2"
+  },
+  "packed": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "9c9ab4fd464a60d0b975cdea388bae15ac5a13ea9d6977172a2122ffb87a9b30"
+  },
+  "packed2": {
+    "parent": "fold",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "f5a5e523a5fb263267e38ff940023e7cb847152764b496ac1a18a0d22e51d8e0"
+  },
+  "padEight": {
+    "parent": "selected",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "1ffddc61d818d2946888535d07241b24f7fe7844ced66b3d8169253cbec0fd04"
+  },
+  "padTile": {
+    "parent": "selected",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "0a479e14555ef7909e3cb7012f04b87b42a9def27afc9d05ba035f430e15b202"
+  },
+  "pair": {
+    "parent": "six",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "538b9e6eced552f3032e4cc5f2e6b68fa29ecd9fd55b51d6459d388be5bb5784"
+  },
+  "paired": {
+    "parent": "dead",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "76940247c6dfa485cd8e6ad2ff7f02a3af229afe3bd57e05052b5ba6cfad44d6"
+  },
+  "plain": {
+    "parent": "dead",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "4155b872022c7c793aa776aed171d726c27c467f10746b6ddc7253889158f540"
+  },
+  "plainTile": {
+    "parent": "selected",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "1a6dec73b154dc78c493aa8bc408dc46b395f2f08e7db7c49ecdef0752df5ed1"
+  },
+  "portrait": {
+    "parent": "fuse32",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "7d83e8940b91b2733c8816f6cc752d0995a7cdadf0fb6db8acf15a90c793dc3d"
+  },
+  "rapid": {
+    "parent": "span4",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "8065b5601df62bb9f0e57988f42622e793dea035dd4fce714cda364a2d6a0c3e"
+  },
+  "reduce": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "b55468d0c365f96c260d40638f71627526935ce983bd7cf1f183a33b3df32347"
+  },
+  "registerInput": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "a26d11d7fcb326b190ad8a06e04aef1317ee1772f4c62a9df37490548aae10ec"
+  },
+  "registers": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "c919214720b1597ed8be800587b56489d15e8eaa2807f3f28b4289ce16880e97"
+  },
+  "selected": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "f75383b5a5508440c46f8536a908a8890a9179dd8df4c892fcd57d3469402f53"
+  },
+  "sensor": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "df45116c7a2a79456ff555ecfdaec66ddcce0926a6dc7357853b79925f2b3ef8"
+  },
+  "six": {
+    "parent": "dead",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "a3dcfada9e3e26d5811424616f1eba6818ed5a846db3d1e11050c8f3b81a8c9a"
+  },
+  "solo": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "3911664590d4ef47ab63b3970c0e076a50ec4e952f1844d713ea2dad3c46b3b1"
+  },
+  "spaces": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "161b4ff3e804b42ced9d87b985790ebeb2c96d87b77e2cdb6f700378ef9f3f8e"
+  },
+  "span1": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "cb99026337cfd565770dca1efa917f7f55019f65529466fa95e97b79c8a0f705"
+  },
+  "span4": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "2bfde55757269b9e4cd59a752cc56620c2bd0d99f847afcf2009159215671bf7"
+  },
+  "sparseBoth": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "d244d1717aca466df54c5ba260a71d8cca6f6ff949c0e0fade5b60e76fffb179"
+  },
+  "sparseGrad": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "79c05ac0082577f9f1856bf912247eb8f29bf7250a70f3df135f995bc960bed7"
+  },
+  "sparseInput": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "3b1687f2a817dbfd7c50dceae7c167beef9c0d0dca77b0542887c643c5cbc759"
+  },
+  "speed": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "864b703d2b336e4530eb86decdd50adaf53471d989d02e279f45c5c04bd3e04e"
+  },
+  "stay": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "71882cbaf611aba014217229ed92a850f3249380e62c809576f92195ef3db460"
+  },
+  "strip16": {
+    "parent": "fuse32",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "ec2e206b6eed175476901fef3aa6a9d8e3bd1ef01c147102da99ef952d64ff29"
+  },
+  "strip8": {
+    "parent": "fuse32",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "40db24c892a59326a3427899ff6229acd7a63bd0aad5995fb4636535df4445b2"
+  },
+  "swift": {
+    "parent": "span4",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "24066b1edb9c9f9f89f0d0bd5b32cded1a05a6cc1455f63e61de898fc35b0e4a"
+  },
+  "sync": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "ec20fd81a3695c6369386480e2f17cc916eb2819924bbc848826b581ac3456e5"
+  },
+  "tableTile": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "621c78ac91d968e5303cbc5d742484aca0b959209c63d3b2cd584d25e50a4d3d"
+  },
+  "tallGRU": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "d67909f95817bc9d4b50eeb492c8ae920bd7bb5e4284384efd80aaf548d579b2"
+  },
+  "together": {
+    "parent": "selected",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "6ecd1d7521c4d345b01fd1e63a295ff4a7447110299f4d3f9ff558684f357fc2"
+  },
+  "transpose": {
+    "parent": "selected",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "8c7cbf18ad19cfe9a034c7a7bd7a24a79443438ae6d1ef55adcc1eed9ef38b64"
+  },
+  "triad": {
+    "parent": "fold2",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "7995d5de5d13176a5bed9be9400a382ebc6743cb2673b6401c06e7b307e6eb55"
+  },
+  "truth": {
+    "parent": "six",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "9f3051d6914d97e1a5fb6447f211af80c8c4b34b2ed458a9c81d0aa275fbf545"
+  },
+  "unroll": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "9fe9038dbeb65398692e4fafa29475add67803128ffed7c1e38896972c810ed6"
+  },
+  "vec": {
+    "parent": "six",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "57a5db6e3b82cb3cb35ba4e98bb3f5613b2256a5d598f4fdf3a31585e7fbd4d3"
+  },
+  "view": {
+    "parent": "dead",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "199e2e056d92181a233eee76d218926fb976d1923fe63cb7c5c477a021eb6036"
+  },
+  "vision": {
+    "parent": "fuse32",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "273faeac2d7fb99222c29fdadba0595b8f11e36803d575b1307018358e63a852"
+  },
+  "w24": {
+    "parent": "selected",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "d0c7849a28c90cdd4522d03f0ba2aabd6c75908340fde75420cb94af8e21ee14"
+  },
+  "w32": {
+    "parent": "selected",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "273e6fc9e5310cfaa7fec951a5f4516925aba3b0599e62190629b57c946c8dde"
+  },
+  "w48": {
+    "parent": "selected",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "f8698efc6ac536660cc0dd5f060b93f375ba1ea10267f8052a35c3d65290e69f"
+  },
+  "w64": {
+    "parent": "selected",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "b7e7c1807c7e0bd8884263aed19a6f52cee7967863c2a830fa030ec5a7c11620"
+  },
+  "w8": {
+    "parent": "selected",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "497016ae12b12f08c5976e634000d62a2fe825c893b2d115f08ab372dab3983d"
+  },
+  "warp": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "7f31ff2d646546b150e5c840b8dbdfe174685bd03f67c7c3929b556c3cfe5d48"
+  },
+  "wide": {
+    "parent": "ref",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "e16e89ba0bba905c970e6250936c0531ee4cbbfc00c30ae95bf5bd7c6cda8435"
+  },
+  "wideInput": {
+    "parent": "camera16",
+    "revision": "10f143439ac29347d51b747ce9219b6785dd40eb",
+    "sha256": "7b85a5aa96b406ccd5ccf6349d8dbae59b3adc02d89a307ca61d177cb71bbd89"
+  }
+}

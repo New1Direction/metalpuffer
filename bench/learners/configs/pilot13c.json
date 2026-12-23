@@ -1,0 +1,18 @@
+{
+    "empty-5x5": ["--hidden",16,"--layers",1,"--epochs",2,"--horizon",64,"--lr",0.005,"--entropy",0.01],
+    "empty-8x8": ["--hidden",16,"--layers",1,"--epochs",2,"--horizon",64,"--lr",0.003,"--entropy",0.01],
+    "empty-16x16": ["--hidden",32,"--layers",1,"--epochs",2,"--horizon",32,"--lr",0.006,"--entropy",0.04,"--zero-value-head"],
+    "doorkey-8x8": ["--hidden",32,"--layers",1,"--epochs",2,"--horizon",64,"--lr",0.005,"--entropy",0.01,"--encoder", "objects", "--interaction-init", "--zero-value-head"],
+    "fourrooms": ["--hidden",32,"--layers",1,"--epochs",2,"--horizon",32,"--lr",0.01,"--entropy",0.01,"--zero-value-head"],
+    "keycorridor": ["--hidden",32,"--layers",1,"--epochs",3,"--horizon",64,"--lr",0.0025,"--entropy",0,"--encoder", "objects", "--interaction-init", "--zero-value-head", "--no-normalize", "--gamma",0.99,"--gae-lambda",0.95,"--beta1",0.65,"--interaction-gains", "5,3,4,5", "--item-memory"],
+    "simplecrossing": ["--hidden",32,"--layers",1,"--epochs",2,"--horizon",32,"--lr",0.006,"--entropy",0.01,"--zero-value-head", "--encoder", "relative"],
+    "lavagap": ["--hidden",32,"--layers",1,"--epochs",2,"--horizon",32,"--lr",0.006,"--entropy",0.04,"--zero-value-head"],
+    "dynamicobstacles": ["--hidden",32,"--layers",1,"--epochs",2,"--horizon",32,"--lr",0.008,"--entropy",0.1,"--gamma",0.98,"--value-coef",0.05],
+    "multiroom": ["--hidden",32,"--layers",1,"--epochs",2,"--horizon",64,"--lr",0.01,"--entropy",0.01],
+    "memory": ["--hidden",16,"--layers",1,"--epochs",4,"--horizon",64,"--lr",0.018,"--entropy",0.04,"--zero-value-head", "--history", "--action-bias", "0,0,1,-4,-4,-4,-4", "--value-coef",0.5],
+    "unlock": ["--hidden",32,"--layers",1,"--epochs",2,"--horizon",32,"--lr",0.006,"--entropy",0.04,"--zero-value-head"],
+    "fetch": ["--hidden",32,"--layers",1,"--epochs",2,"--horizon",64,"--lr",0.01,"--entropy",0.04],
+    "putnear": ["--hidden",32,"--layers",1,"--epochs",2,"--horizon",32,"--lr",0.008,"--entropy",0.04,"--zero-value-head"],
+    "redbluedoors": ["--hidden",32,"--layers",1,"--epochs",2,"--horizon",64,"--lr",0.008,"--entropy",0.04,"--encoder", "objects", "--interaction-init", "--zero-value-head"],
+    "obstructedmaze": ["--hidden",32,"--layers",1,"--epochs",4,"--horizon",128,"--lr",0.0035,"--entropy",0,"--encoder", "objects", "--interaction-init", "--zero-value-head", "--no-normalize", "--gamma",0.995,"--gae-lambda",0.97,"--beta1",0.65,"--interaction-gains", "5,4,4,4", "--item-memory", "--action-bias", "0,0,-2,-2,-2,-2,-2"]
+}

@@ -1,0 +1,26 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -554,0 +555,11 @@
++    Fragment gateWeight[3*C][C], backWeight[3*C][C], headWeight[C];
++    #pragma unroll
++    for (int k = 0; k < C; ++k) {
++        simdgroup_load(headWeight[k],w+HeadParam+k*8,H);
++        #pragma unroll
++        for (int a = 0; a < 3*C; ++a) {
++            auto pointer = w+matrixBase(1)+8*H*a+8*k;
++            simdgroup_load(gateWeight[a][k],pointer,H,ulong2(0),true);
++            simdgroup_load(backWeight[a][k],pointer,H);
++        }
++    }
+@@ -569,2 +580 @@
+-            Fragment mat;
+-            simdgroup_load(mat,w+HeadParam+k*8,H);
++            Fragment mat = headWeight[k];
+@@ -581,2 +591 @@
+-                    Fragment ft;
+-                    simdgroup_load(ft,w+matrixBase(1)+(a*H+8*k)*H+z*8,H,ulong2(0),true);
++                    Fragment ft = gateWeight[a*C+k][z];
+@@ -615,2 +624 @@
+-                Fragment mat;
+-                simdgroup_load(mat,w+matrixBase(1)+8*H*a+8*k,H);
++                Fragment mat = backWeight[a][k];

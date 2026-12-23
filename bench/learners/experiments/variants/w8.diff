@@ -1,0 +1,35 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -171,3 +171,5 @@
+-    constexpr int U = fitTile(M,LP_WM)/8, V = fitTile(K,LP_WN)/8;
+-    int col = group%(K/(V*8))*V*8;
+-    int row = group/(K/(V*8))*U*8;
++    constexpr int U = fitTile(M,LP_WM)/8, V = columnWidth(K,LP_WN)/8;
++    constexpr int Count = columnCount(K,LP_WN);
++    constexpr bool pad = (K%(V*8)) != 0;
++    int col = group%Count*V*8;
++    int row = group/Count*U*8;
+@@ -218 +220,4 @@
+-        for (int v = 0; v < V; ++v) simdgroup_load(a[v],x+t*K+v*8,K);
++        for (int v = 0; v < V; ++v) {
++            if (!pad || col+v*8 < K) simdgroup_load(a[v],x+t*K+v*8,K);
++            else a[v] = make_filled_simdgroup_matrix<real,8,8>(real(0));
++        }
+@@ -236 +241,2 @@
+-            *(device float2*)(grad+off+v*8) = pairOf(acc[u][v])/float(p.samples);
++            if (!pad || col+v*8 < K)
++                *(device float2*)(grad+off+v*8) = pairOf(acc[u][v])/float(p.samples);
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -441 +441 @@
+-                    launch(Weight,(k/fitTile(k,c.tileColumns))*(m/fitTile(m,c.tileRows)),p.learners,32);
++                    launch(Weight,columnCount(k,c.tileColumns)*(m/fitTile(m,c.tileRows)),p.learners,32);
+--- a/src/learners/types.h
++++ b/src/learners/types.h
+@@ -21,0 +22,6 @@
++inline constexpr int columnWidth(int dim, int tile) {
++    return dim == 176 && tile == 32 ? 8 : fitTile(dim,tile);
++}
++inline constexpr int columnCount(int dim, int tile) {
++    return (dim+columnWidth(dim,tile)-1)/columnWidth(dim,tile);
++}

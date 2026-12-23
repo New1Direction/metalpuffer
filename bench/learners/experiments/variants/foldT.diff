@@ -1,0 +1,138 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -240,0 +241,113 @@
++#if LP_TINY
++// Single-layer 16-unit MLP with a pose table. Retain the weight
++// accumulators across the time scan, producing intermediate derivatives
++// from the unmodified per-action tape. No reductions across policies.
++inline real2 transposePair(real2 pair, int row, int col) {
++    // Inverse of fragRow and fragCol for the source pair.
++    int a = ((col&4)<<2) | ((col&3)<<1) | ((row&4)<<1) | ((row&2)>>1);
++    int b = a+2;
++    real2 even = simd_shuffle(pair,ushort(a));
++    real2 odd = simd_shuffle(pair,ushort(b));
++    return real2(even[row&1],odd[row&1]);
++}
++
++kernel void weight_backward(constant Args& p [[buffer(Arguments)]],
++                            device const Hyper* hp [[buffer(Hyperparameters)]],
++                            device const Stats* stats [[buffer(State)]],
++                            device const real* actors [[buffer(Actors)]],
++                            device real* dy [[buffer(Derivatives)]],
++                            device float* grad [[buffer(Gradient)]],
++                            device const real* table [[buffer(Poses)]],
++                            device const real* act [[buffer(PoseAct)]],
++                            device const ushort* ids [[buffer(PoseIDs)]],
++                            uint2 group [[threadgroup_position_in_grid]],
++                            uint lane [[thread_index_in_simdgroup]]) {
++    static_assert(H == 16 && N == 1 && D == 96 && LP_LIVE_D == 56, "small MLP");
++    constexpr int V = LP_TINY_FRAGS;
++    constexpr int coverage = V == 7 ? 56 : 64;
++    int l = int(group.y)+p.base;
++    int start = minibatch(p,hp[l],stats[l]);
++    int col = int(group.x)*V*8;
++    int r = fragRow(lane);
++    int c = fragCol(lane);
++    int total = p.count*Rows;
++    int length = poseCount(p.game);
++    device const ushort* key = ids+l*Slots+start;
++    device const real* hidden = act+l*length*H;
++    device real* dx = dy+gradBase(l)+start*H;
++    device const real* logits = dy+gradBase(l)+deltaBase(1)+start*8;
++    device const real* w = actors+l*Params+HeadParam;
++    device float* out = grad+l*Params;
++    auto zero = make_filled_simdgroup_matrix<float,8,8>(0.f);
++    auto ones = make_filled_simdgroup_matrix<real,8,8>(real(1));
++    Fragment weights[2];
++    simdgroup_float8x8 dW[2][V], dHead[2], dBias[2], dValue = zero;
++    #pragma unroll
++    for (int u = 0; u < 2; ++u) {
++        simdgroup_load(weights[u],w+u*8,H,ulong2(0),LP_TINY_TRANSPOSE);
++        dHead[u] = dBias[u] = zero;
++        #pragma unroll
++        for (int v = 0; v < V; ++v) dW[u][v] = zero;
++    }
++    for (int t = 0; t < total; t += 8) {
++        int id = key[t+r];
++        Fragment x[V], gt;
++        simdgroup_load(gt,logits+t*8,8,ulong2(0),true);
++#if !LP_TINY_TRANSPOSE
++        Fragment g;
++        simdgroup_load(g,logits+t*8,8);
++#endif
++        if (col == 0) simdgroup_multiply_accumulate(dValue,gt,ones,dValue);
++        #pragma unroll
++        for (int v = 0; v < V; ++v) {
++            real2 pair = *(device const real2*)(table+id*D+col+c+8*v);
++            x[v].thread_elements()[0] = pair.x;
++            x[v].thread_elements()[1] = pair.y;
++        }
++        #pragma unroll
++        for (int u = 0; u < 2; ++u) {
++            real2 h = *(device const real2*)(hidden+id*H+c+u*8);
++            if (col == 0) {
++                Fragment y;
++                y.thread_elements()[0] = h.x;
++                y.thread_elements()[1] = h.y;
++                simdgroup_multiply_accumulate(dHead[u],gt,y,dHead[u]);
++            }
++            simdgroup_float8x8 dh;
++#if LP_TINY_TRANSPOSE
++            simdgroup_multiply_accumulate(dh,weights[u],gt,zero);
++            float2 a = float2(transposePair(h,r,c));
++            real2 transposed = real2(pairOf(dh)*(1.f-a*a));
++            real2 d = transposePair(transposed,r,c);
++#else
++            simdgroup_multiply_accumulate(dh,g,weights[u],zero);
++            float2 a = float2(h);
++            real2 d = real2(pairOf(dh)*(1.f-a*a));
++            real2 transposed = transposePair(d,r,c);
++#endif
++            if (col == 0) *(device real2*)(dx+(t+r)*H+c+u*8) = d;
++            Fragment z;
++            z.thread_elements()[0] = transposed.x;
++            z.thread_elements()[1] = transposed.y;
++            if (col == 0) simdgroup_multiply_accumulate(dBias[u],z,ones,dBias[u]);
++            #pragma unroll
++            for (int v = 0; v < V; ++v)
++                simdgroup_multiply_accumulate(dW[u][v],z,x[v],dW[u][v]);
++        }
++    }
++    float n = float(p.samples);
++    #pragma unroll
++    for (int u = 0; u < 2; ++u) {
++        int j = r+u*8;
++        #pragma unroll
++        for (int v = 0; v < V; ++v)
++            *(device float2*)(out+j*D+c+col+v*8) = pairOf(dW[u][v])/n;
++        if (col == 0) {
++            *(device float2*)(out+HeadParam+r*H+c+8*u) = pairOf(dHead[u])/n;
++            if (c == 0) out[biasBase(0)+j] = dBias[u].thread_elements()[0]/n;
++            for (int k = coverage; k < D; k+=8) *(device float2*)(out+j*D+c+k) = float2(0.f);
++        }
++    }
++    if (col == 0 && c == 0) out[biasBase(1)+r] = dValue.thread_elements()[0]/n;
++}
++#else
+@@ -257,0 +371,2 @@
++
++#endif
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -84,0 +85,4 @@
++    }
++    bool tinyBackward() const {
++        return projectPoses() && layers == 1 && width == 16 && encoding == Relative &&
++               half && tileRows == 32 && tileColumns == 32 && backColumns == 64;
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -91,0 +92,2 @@
++            [src appendFormat:@"#define LP_TINY %d\n#define LP_TINY_FRAGS 7\n#define LP_TINY_TRANSPOSE 1\n",
++                              int(c.tinyBackward())];
+@@ -100 +102 @@
+-                if (i == Activation && c.joinTemporal()) continue;
++                if (i == Activation && (c.joinTemporal() || c.tinyBackward())) continue;
+@@ -420 +422,2 @@
+-                for (p.layer = s.n; p.layer >= 0; --p.layer) {
++                if (c.tinyBackward()) launch(Weight,1,p.learners,32);
++                else for (p.layer = s.n; p.layer >= 0; --p.layer) {

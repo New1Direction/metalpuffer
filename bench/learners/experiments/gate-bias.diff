@@ -1,0 +1,64 @@
+diff --git a/src/learners/config.hpp b/src/learners/config.hpp
+index fd62a4d..e330ba7 100644
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -45,6 +45,7 @@ struct Config {
+     bool recurrent = false, half = false, random = false;
+     bool profile = false, sequential = false, dashboard = false, dry = false;
+     bool sweep = false, zeroValue = false, interaction = false;
++    float gateBias = 0;
+     std::array<float,4> initialGain{3.2f,4.f,1.f,4.f};
+     bool hold = false, lookupPoses = true, projections = true;
+     int focus = 0;
+@@ -149,6 +150,8 @@ inline void validateHyper(const Hyper& h) {
+ }
+
+ inline void validateShape(Config& c) {
++    if (c.gateBias && (!c.recurrent || std::abs(c.gateBias) > 8.f))
++        fail("MinGRU update-gate bias requires recurrent training and a magnitude up to 8");
+     if (c.interaction && (c.encoding != Objects || c.recurrent || c.layers != 1 || c.game().actions != 7))
+         fail("--interaction-init needs a one-layer MLP with the objects encoder and seven actions");
+     if (c.width < 16 || c.width > 128 || c.width%16 || c.layers < 1 || c.layers > 4)
+@@ -254,7 +257,7 @@ inline void usage() {
+     std::printf(
+         "MetalPuffer independent MiniGrid PPO (Metal)\n"
+         "  --env minigrid-NAME --learners N --envs-per-learner E --steps-per-learner S\n"
+-        "  --arch mlp|mingru --hidden H --layers L --fp16|--fp32\n"
++        "  --arch mlp|mingru --gate-bias G --hidden H --layers L --fp16|--fp32\n"
+         "  --obs full|first-person|rgb|rgb-first-person --encoder relative|compact|objects --zero-value-head --interaction-init\n"
+         "  --interaction-gains FORWARD,PICKUP,DROP,TOGGLE\n"
+         "  --horizon T --epochs N --minibatches N | --minibatch-size B\n"
+@@ -293,6 +296,7 @@ inline Config parse(int argc, char** argv) {
+         else if (k == "--envs-per-learner") c.envs = integer(take());
+         else if (k == "--steps-per-learner") c.steps = integer(take());
+         else if (k == "--arch") c.recurrent = lookup(take(),{"mlp","mingru"});
++        else if (k == "--gate-bias") c.gateBias = number(take());
+         else if (k == "--hidden") c.width = integer(take());
+         else if (k == "--layers") c.layers = integer(take());
+         else if (k == "--fp16") c.half = true;
+diff --git a/src/learners/report.hpp b/src/learners/report.hpp
+index 9697358..a2d4ff4 100644
+--- a/src/learners/report.hpp
++++ b/src/learners/report.hpp
+@@ -21,7 +21,7 @@ static void shapeLog(Log& log, const Config& c, const Shape& s, const Arena& a)
+                @"mode":modeName(c.mode),@"learners":@(c.learners),@"envs":@(c.envs),
+                @"steps":@(c.steps),@"stop_at":@(c.stopAt),@"eval_at":points,
+                @"arch":c.recurrent ? @"mingru" : @"mlp",@"hidden":@(c.width),
+-               @"layers":@(c.layers),@"zero_value_head":@(c.zeroValue),@"interaction_init":@(c.interaction),
++               @"layers":@(c.layers),@"gate_bias":@(c.gateBias),@"zero_value_head":@(c.zeroValue),@"interaction_init":@(c.interaction),
+                @"interaction_gains":@[@(c.initialGain[0]),@(c.initialGain[1]),@(c.initialGain[2]),@(c.initialGain[3])],
+                @"fp16":@(c.half),@"obs":@(c.obs),@"encoder":@(c.encoding),
+                @"pose_cache":@(c.cachePoses()),@"project_poses":@(c.projectPoses()),
+diff --git a/src/learners/runtime.hpp b/src/learners/runtime.hpp
+index 217b340..e3431ba 100644
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -238,6 +238,8 @@ struct Arena {
+             for (int i = 0; i <= s.n; ++i) {
+                 int k = s.inDim(i), m = s.outDim(i);
+                 int off = s.matrix(i);
++                if (c.recurrent && i > 0 && i < s.n)
++                    std::fill_n(w+off+k*m,s.h,c.gateBias);
+                 for (int a = 0; a < m; ++a) {
+                     float gain = i != s.n ? 1.2f : a == 7 ? float(!c.zeroValue) : a < s.a ? .01f : 0.f;
+                     float scale = gain*std::sqrt(3.f/float(k));

@@ -1,0 +1,18 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -174 +174 @@
+-    constexpr int V = (LP_PAD && K == D ? LP_WN : fitTile(K,LP_WN))/8;
++    constexpr int V = (LP_NARROW_SCAN && K == D ? 64 : LP_PAD && K == D ? LP_WN : fitTile(K,LP_WN))/8;
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -122,0 +123,4 @@
++    }
++    bool narrowScan() const {
++        return memoryCamera() && joinTemporal() && width == 16 &&
++               tileColumns == 32 && tileRows == 32;
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -84,0 +85 @@
++            [src appendFormat:@"#define LP_NARROW_SCAN %d\n",int(c.narrowScan())];
+@@ -450,0 +452 @@
++                    if (p.layer == 0 && c.narrowScan()) cols = 2;

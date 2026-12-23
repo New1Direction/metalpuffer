@@ -1,0 +1,31 @@
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -174 +174,2 @@
+-    int block = int(group.x)*16;
++    constexpr bool parallel = Replay && !LP_REC;
++    int block = int(parallel ? group.x%(Rows/16) : group.x)*16;
+@@ -190,0 +192,4 @@
++    if (parallel) {
++        first += int(group.x/(Rows/16))*ReplaySpan;
++        end = min(end,first+ReplaySpan);
++    }
+@@ -228 +233 @@
+-        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
++        if (!parallel) threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+@@ -404 +409,2 @@
+-        threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
++        if (!parallel) threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
++        else if (ReplaySpan > 1) threadgroup_barrier(mem_flags::mem_threadgroup);
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -415 +415,5 @@
+-                    else launch(Replay,p.blocks,p.learners,c.groups*32);
++                    else {
++                        // Independent time rows need no chronological scan.
++                        int groups = c.recurrent ? 1 : (p.count+int(c.refresh)+ReplaySpan-1)/ReplaySpan;
++                        launch(Replay,p.blocks*groups,p.learners,c.groups*32);
++                    }
+--- a/src/learners/types.h
++++ b/src/learners/types.h
+@@ -22,0 +23 @@
++enum { ReplaySpan = 1 };

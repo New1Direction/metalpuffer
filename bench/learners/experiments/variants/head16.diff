@@ -1,0 +1,81 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -372,0 +373,46 @@
++#if LP_HEAD_BLOCK
++inline void headBackward(Args p, int l, int start, int block, uint lane,
++                         device const real* x, device const real* actors, device real* dy,
++                         device float* grad) {
++    constexpr int V = LP_HEAD_BLOCK/8;
++    int col = block*LP_HEAD_BLOCK;
++    device const real* h = x+actBase(l)+inputBase(N)+start*H+col;
++    device const real* w = actors+l*Params+HeadParam+col;
++    device real* out = dy+gradBase(l)+deltaBase(N-1)+start*H+col;
++    device const real* logit = dy+gradBase(l)+deltaBase(N)+start*8;
++    device float* target = grad+l*Params;
++    int r = fragRow(lane);
++    int c = fragCol(lane);
++    auto zero = make_filled_simdgroup_matrix<float,8,8>(0.f);
++    auto ones = make_filled_simdgroup_matrix<real,8,8>(real(1));
++    Fragment weights[V];
++    simdgroup_float8x8 gradients[V], db = zero;
++    #pragma unroll
++    for (int v = 0; v < V; ++v) {
++        simdgroup_load(weights[v],w+8*v,H);
++        gradients[v] = zero;
++    }
++    for (int t = 0; t < p.count*Rows; t += 8) {
++        Fragment g, gt;
++        simdgroup_load(g,logit+t*8,8);
++        simdgroup_load(gt,logit+t*8,8,ulong2(0),true);
++        if (col == 0) simdgroup_multiply_accumulate(db,gt,ones,db);
++        #pragma unroll
++        for (int v = 0; v < V; ++v) {
++            Fragment y;
++            simdgroup_load(y,h+t*H+8*v,H);
++            simdgroup_multiply_accumulate(gradients[v],gt,y,gradients[v]);
++            simdgroup_float8x8 dh;
++            simdgroup_multiply_accumulate(dh,g,weights[v],zero);
++            float2 a(y.thread_elements()[0],y.thread_elements()[1]);
++            real2 d = real2(pairOf(dh)*(1.f-a*a));
++            *(device real2*)(out+(t+r)*H+c+8*v) = d;
++        }
++    }
++    #pragma unroll
++    for (int v = 0; v < V; ++v)
++        *(device float2*)(target+HeadParam+r*H+col+c+8*v) = pairOf(gradients[v])/float(p.samples);
++    if (col == 0 && c == 0) target[biasBase(N)+r] = db.thread_elements()[0]/float(p.samples);
++}
++#endif
++
+@@ -377 +423 @@
+-                            device const real* dy [[buffer(Derivatives)]],
++                            device real* dy [[buffer(Derivatives)]],
+@@ -378,0 +425 @@
++                            device const real* actors [[buffer(Actors)]],
+@@ -385,0 +433,6 @@
++#if LP_HEAD_BLOCK
++    if (p.layer == N) {
++        headBackward(p,l,start,int(group.x),lane,x,actors,dy,grad);
++        return;
++    }
++#endif
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -106,0 +107,5 @@
++    }
++    int headBlock() const {
++        if (projectPoses() || recurrent || layers != 1 || width != 32 ||
++            tileRows != 32 || tileColumns != 32 || backColumns != 64) return 0;
++        return 16;
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -83,0 +84 @@
++            [src appendFormat:@"#define LP_HEAD_BLOCK %d\n",c.headBlock()];
+@@ -107 +108 @@
+-                if (i == Activation && (c.joinTemporal() || c.foldedGroups())) continue;
++                if (i == Activation && (c.joinTemporal() || c.foldedGroups() || c.headBlock())) continue;
+@@ -439,0 +441,4 @@
++                    if (p.layer == s.n && c.headBlock()) {
++                        launch(Weight,s.h/c.headBlock(),p.learners,32);
++                        continue;
++                    }

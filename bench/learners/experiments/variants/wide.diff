@@ -1,0 +1,36 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -167 +167 @@
+-template<int M, int K>
++template<int M, int K, int V = fitTile(K,LP_WN)/8>
+@@ -171,3 +171,4 @@
+-    constexpr int U = fitTile(M,LP_WM)/8, V = fitTile(K,LP_WN)/8;
+-    int col = group%(K/(V*8))*V*8;
+-    int row = group/(K/(V*8))*U*8;
++    constexpr int U = fitTile(M,LP_WM)/8;
++    constexpr int cols = columnGroups(K,LP_WN);
++    int col = group%cols*(widePrefix(K,LP_WN) ? 32 : V*8);
++    int row = group/cols*U*8;
+@@ -242 +243,6 @@
+-    if (p.layer == 0) weightTile<H,D>(p,start,l,int(group.x),lane,x,dy,grad,table,act,ids);
++    if (p.layer == 0) {
++        if (widePrefix(D,LP_WN) && group.x%6 < 5)
++            weightTile<H,D,4>(p,start,l,int(group.x),lane,x,dy,grad,table,act,ids);
++        else
++            weightTile<H,D>(p,start,l,int(group.x),lane,x,dy,grad,table,act,ids);
++    }
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -425 +425 @@
+-                    launch(Weight,(k/fitTile(k,c.tileColumns))*(m/fitTile(m,c.tileRows)),p.learners,32);
++                    launch(Weight,columnGroups(k,c.tileColumns)*(m/fitTile(m,c.tileRows)),p.learners,32);
+--- a/src/learners/types.h
++++ b/src/learners/types.h
+@@ -19,0 +20,7 @@
++}
++
++// On 176-channel item-memory inputs, choose five 32-wide tiles
++// and one final 16-wide tile instead of eleven small tiles.
++inline constexpr bool widePrefix(int dim,int requested) { return dim == 176 && requested == 32; }
++inline constexpr int columnGroups(int dim,int requested) {
++    return widePrefix(dim,requested) ? 6 : dim/fitTile(dim,requested);

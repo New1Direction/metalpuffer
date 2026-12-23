@@ -1,0 +1,35 @@
+--- a/shaders/learners/layout.metal
++++ b/shaders/learners/layout.metal
+@@ -95,0 +96,5 @@
++#if LP_NARROW_SCAN
++// Memory has no goal, door, hazard, box or mission-object slots.
++// The only live features in [48,96) are the key and ball in [60,72).
++inline int scanColumn(int j) { return j < 48 ? j : j < 64 ? j+8 : j+32; }
++#endif
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -294,0 +295,4 @@
++#if LP_NARROW_SCAN
++                for (int index = 0; index < (layer == 0 ? 96 : H); index += 8) {
++                    int k = layer == 0 ? scanColumn(index) : index;
++#else
+@@ -295,0 +300 @@
++#endif
+@@ -484,0 +490,4 @@
++#if LP_NARROW_SCAN
++        for (int index = 0; index < 96; index += 8) {
++            int u = scanColumn(index);
++#else
+@@ -485,0 +495 @@
++#endif
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -122,0 +123,4 @@
++    }
++    bool narrowScan() const {
++        return memoryCamera() && joinTemporal() && width == 16 &&
++               tileColumns == 32 && tileRows == 32;
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -84,0 +85 @@
++            [src appendFormat:@"#define LP_NARROW_SCAN %d\n",int(c.narrowScan())];

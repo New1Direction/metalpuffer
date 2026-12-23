@@ -1,0 +1,26 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -266,2 +266 @@
+-    constexpr int V = LP_TINY_FRAGS;
+-    constexpr int coverage = V == 7 ? 56 : 64;
++    constexpr int V = 6;
+@@ -303 +302,3 @@
+-            real2 pair = *(device const real2*)(table+id*D+col+c+8*v);
++            int k = col+c+8*v;
++            if (k >= 40) k = k == 46 ? 44 : k+8;
++            real2 pair = *(device const real2*)(table+id*D+k);
+@@ -343,2 +344,5 @@
+-        for (int v = 0; v < V; ++v)
+-            *(device float2*)(out+j*D+c+col+v*8) = pairOf(dW[u][v])/n;
++        for (int v = 0; v < V; ++v) {
++            int k = col+c+8*v;
++            if (k >= 40) k = k == 46 ? 44 : k+8;
++            *(device float2*)(out+j*D+k) = pairOf(dW[u][v])/n;
++        }
+@@ -348 +352 @@
+-            for (int k = coverage; k < D; k+=8) *(device float2*)(out+j*D+c+k) = float2(0.f);
++            // Permanently zero columns cleared in advance.
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -254,0 +255 @@
++        if (c.tinyBackward()) std::memset(buf[Gradient].contents,0,bytes[Gradient]);
