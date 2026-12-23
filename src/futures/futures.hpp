@@ -42,7 +42,8 @@ inline uint64_t digest(const void* bytes, size_t n) {  // FNV-1a
 
 class Engine {
 public:
-    FuturesGroup winner{};
+    static constexpr FuturesGroup kNone = { UINT32_MAX, UINT32_MAX, 0 };
+    FuturesGroup winner = kNone;  // stays kNone after a failure, or a run of chosen IDs
     Timing timing;
     uint32_t group_threads = 0, dispatched = 0;
 
@@ -70,6 +71,7 @@ public:
     bool explore(const Request& q, std::string* err) {
         const double start = now_ms();
         valid_ = false;
+        winner = kNone;
         const uint64_t lanes = uint64_t(q.candidates) * q.scenarios;
         const uint32_t count = q.ids ? q.count : uint32_t(lanes);
         if (!q.root || !q.config || !q.actions) return fail(err, "missing root, config or actions");
@@ -83,10 +85,14 @@ public:
         auto* order = static_cast<uint32_t*>(order_.contents);
         for (uint32_t i = 0; i < count; ++i) order[i] = q.ids ? q.ids[i] : i;
         std::memset(writes_.contents, 0, writes_.length);
-        std::memset(static_cast<char*>(results_.contents) + lanes * layout_.result, 0xA5, FUTURES_GUARD * layout_.result);
-        std::memset(static_cast<char*>(traces_.contents) + trace_bytes(), 0xA5, FUTURES_GUARD * layout_.trace);
+        // Rows and paths are blanked with their guards, so a write that never happens cannot
+        // pass for the last search's answer.
+        std::memset(results_.contents, 0xA5, (lanes + FUTURES_GUARD) * layout_.result);
 
         id<MTLCommandBuffer> cb = [queue_ commandBuffer];
+        id<MTLBlitCommandEncoder> blank = [cb blitCommandEncoder];
+        [blank fillBuffer:traces_ range:NSMakeRange(0, trace_bytes() + FUTURES_GUARD * layout_.trace) value:0xA5];
+        [blank endEncoding];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         id<MTLBuffer> in[] = { root_, nil, nil, actions_, order_, results_, traces_, writes_ };
         for (uint32_t i = 0; i < 8; ++i) if (in[i]) [enc setBuffer:in[i] offset:0 atIndex:i];

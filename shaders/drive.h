@@ -5,12 +5,12 @@
 // This is a synthetic research environment and not a model of a real vehicle.
 //
 // The trainer, the parent timeline and every branch call the same drive_tick. The host
-// also compiles it, for a like-for-like CPU timing. src/drive/reference.c is a separate
-// implementation used to check it and shares only the types and constants.
+// also compiles it, for a like-for-like CPU timing. src/drive/reference.c checks it: a second
+// implementation with its own geometry, but the same traffic, driver, noise and scoring rules.
 #ifndef METALPUFFER_DRIVE_H
 #define METALPUFFER_DRIVE_H
 
-#define DRIVE_VERSION 1u
+#define DRIVE_VERSION 2u             // 2: clearance covers the whole tick, not just its end
 #define DRIVE_ACTORS 9u              // the ego is actor 0, then up to eight others
 #define DRIVE_QUEUE 4u               // longest driver reaction delay, in ticks, plus one
 #define DRIVE_DT 0.05f
@@ -174,6 +174,37 @@ MP_INLINE float drive_sweep(MP_THREAD const DriveActor& a, float ka, MP_THREAD c
     return 2.0f;
 }
 
+// Smallest gap between the start of the tick and `end`, a fraction of it, given the gap there.
+// Returns `best` when nothing smaller is possible. Within one tick the gap falls and then
+// rises, so a golden-section search closes in on the lowest point. A curve of that shape stays
+// above the lines through its neighbouring points, less `bend` for braking and turning, which
+// curve it the other way. That shows early when no dip is left to find.
+MP_INLINE float drive_nearest(MP_THREAD const DriveActor& a, float ka, MP_THREAD const DriveActor& b, float kb,
+                              float end, float at_end, float best) {
+    const float va = max(a.v, a.v + a.accel * DRIVE_DT), vb = max(b.v, b.v + b.accel * DRIVE_DT);
+    const float dvx = a.v * cos(a.yaw) - b.v * cos(b.yaw), dvy = a.v * sin(a.yaw) - b.v * sin(b.yaw);
+    const float apart = sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
+    const float turn = va * fabs(ka) + vb * fabs(kb), speed = sqrt(dvx * dvx + dvy * dvy), arm = apart + 2.0f * DRIVE_REAR_RADIUS;
+    const float push = (va > 0.0f ? fabs(a.accel) : 0.0f) + (vb > 0.0f ? fabs(b.accel) : 0.0f) + va * va * fabs(ka) + vb * vb * fabs(kb);
+    const float change = end * DRIVE_DT * (speed + turn * arm + DRIVE_DT * push);
+    const float bend = 0.12f * DRIVE_DT * DRIVE_DT * (push + turn * (turn * arm + 2.0f * speed));
+    if (at_end - change >= best) return best;
+    float gl = drive_gap_at(a, ka, b, kb, 0.0f), gr = at_end;
+    if (0.5f * (gl + gr - change) >= best) return best;
+    float l = 0.0f, r = end, m = 0.381966f * end, n = 0.618034f * end;
+    float gm = drive_gap_at(a, ka, b, kb, m), gn = drive_gap_at(a, ka, b, kb, n);
+    best = min(best, min(gl, gr));
+    for (uint32_t k = 0u; k < 18u; ++k) {
+        best = min(best, min(gm, gn));
+        const float left = gm - 1.618034f * max(0.0f, gn - gm), right = gn - 1.618034f * max(0.0f, gm - gn);
+        const float middle = max(gm - 0.618034f * max(0.0f, gl - gm), gn - 0.618034f * max(0.0f, gr - gn));
+        if (min(middle, min(left, right)) - bend * (r - l) * (r - l) >= best - 0.5f * DRIVE_SKIN) break;
+        if (gm < gn) { r = n; gr = gn; n = m; gn = gm; m = r - 0.618034f * (r - l); gm = drive_gap_at(a, ka, b, kb, m); }
+        else         { l = m; gl = gm; m = n; gm = gn; n = l + 0.618034f * (r - l); gn = drive_gap_at(a, ka, b, kb, n); }
+    }
+    return min(best, min(gm, gn));
+}
+
 MP_INLINE bool drive_outside(DrivePose p, uint32_t lanes) {
     const float s = sin(p.yaw), c = cos(p.yaw);
     const float y = p.y + DRIVE_REAR_TO_CENTER * s;
@@ -291,7 +322,7 @@ MP_INLINE DriveTick drive_tick(MP_THREAD DriveWorld& w, MP_THREAD const DriveSca
     if (drive_outside(end, w.lanes)) {
         float in = 0.0f;
         off = 1.0f;
-        for (uint32_t k = 0u; k < 12u; ++k) {
+        for (uint32_t k = 0u; k < 20u; ++k) {
             const float mid = 0.5f * (in + off);
             if (drive_outside(drive_move(w.a[0], ke, mid * DRIVE_DT), w.lanes)) off = mid; else in = mid;
         }
@@ -304,20 +335,23 @@ MP_INLINE DriveTick drive_tick(MP_THREAD DriveWorld& w, MP_THREAD const DriveSca
     else if (goal <= 1.0f) { r.event = DRIVE_GOAL; r.frac = goal; }
     if (r.event != DRIVE_CRASH) r.hit = 0u;
 
-    for (uint32_t i = 0u; i < w.actors; ++i) {
-        const DrivePose p = drive_move(w.a[i], drive_curvature(w.a[i]), r.frac * DRIVE_DT);
-        w.a[i].x = p.x; w.a[i].y = p.y; w.a[i].yaw = p.yaw; w.a[i].v = p.v;
-    }
-    const DrivePose ego = { w.a[0].x, w.a[0].y, w.a[0].yaw, w.a[0].v };
+    DrivePose to[DRIVE_ACTORS];
+    float gap[DRIVE_ACTORS];
+    to[0] = drive_move(w.a[0], ke, r.frac * DRIVE_DT);
     for (uint32_t i = 1u; i < w.actors; ++i) {
-        const DrivePose p = { w.a[i].x, w.a[i].y, w.a[i].yaw, w.a[i].v };
-        r.clear = min(r.clear, max(0.0f, drive_gap(ego, p)));
+        to[i] = drive_move(w.a[i], drive_curvature(w.a[i]), r.frac * DRIVE_DT);
+        gap[i] = drive_gap(to[0], to[i]);
+        r.clear = min(r.clear, gap[i]);
         if (r.event == DRIVE_CRASH && w.a[i].id == r.hit) {
-            const float dvx = ego.v * cos(ego.yaw) - p.v * cos(p.yaw), dvy = ego.v * sin(ego.yaw) - p.v * sin(p.yaw);
+            const float dvx = to[0].v * cos(to[0].yaw) - to[i].v * cos(to[i].yaw), dvy = to[0].v * sin(to[0].yaw) - to[i].v * sin(to[i].yaw);
             r.impact = sqrt(dvx * dvx + dvy * dvy);
         }
     }
-    if (r.event == DRIVE_CRASH) r.clear = 0.0f;
+    // The gaps at the end come first, so only vehicles that may have come closer than all of them are searched.
+    if (r.event != DRIVE_CRASH)
+        for (uint32_t i = 1u; i < w.actors; ++i) r.clear = drive_nearest(w.a[0], ke, w.a[i], drive_curvature(w.a[i]), r.frac, gap[i], r.clear);
+    r.clear = r.event == DRIVE_CRASH ? 0.0f : max(0.0f, r.clear);
+    for (uint32_t i = 0u; i < w.actors; ++i) { w.a[i].x = to[i].x; w.a[i].y = to[i].y; w.a[i].yaw = to[i].yaw; w.a[i].v = to[i].v; }
     w.min_clear = min(w.min_clear, r.clear);
     w.status = r.event;
     w.tick += 1u;

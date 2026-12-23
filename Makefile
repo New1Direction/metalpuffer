@@ -37,8 +37,8 @@ src/drive/reference_f32.o: src/drive/reference.c src/drive/reference.h shaders/d
 src/drive/reference_f64.o: src/drive/reference.c src/drive/reference.h shaders/drive.h shaders/common.h
 	$(CC) -O2 -std=c11 -Wall -Wextra -c $< -o $@
 
-drive-test: metalpuffer
-	@bash bench/drive/check.sh
+drive-test:
+	@MAKE="$(MAKE)" bash bench/drive/check.sh
 
 drive-demo: metalpuffer
 	./metalpuffer drive inspect --scene stopped-lead --controller fixed --out runs/drive/demo-held

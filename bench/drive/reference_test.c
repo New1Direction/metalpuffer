@@ -30,5 +30,10 @@ int main(void) {
     drive_ref_f64(&w, (DriveAction){ 0, 1 }, held, 60, &r, path);
     check(r.event == DRIVE_OFFROAD && r.y < 5.75, "a held full turn leaves the road by a corner first", r.y);
     check(fabs((path[12].yaw - path[8].yaw) / 0.2 - 0.5) < 1e-6, "12 m/s at 6 m/s^2 sideways turns at 0.5 rad/s", (path[12].yaw - path[8].yaw) / 0.2);
+    /* Two bodies crossing at a right angle graze 0.3 ms into the tick, before the first sample. */
+    w = scene(100);
+    w.a[1] = (DriveActor){ .x = 2.25f + 0.9f + 0.00365f, .y = 0.9f + 2.25f - DRIVE_REAR_TO_CENTER - 0.00355f, .yaw = 1.5707963f, .v = 12, .v_des = 1, .headway = 1, .id = 1, .kind = DRIVE_PARKED };
+    drive_ref_f64(&w, (DriveAction){ 0, 0 }, held, 1, &r, 0);
+    check(r.event == DRIVE_CRASH && r.time < 0.0005, "a graze before the first sample is still contact", r.time);
     return failed != 0;
 }

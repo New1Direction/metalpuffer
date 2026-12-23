@@ -88,7 +88,7 @@ bool Session::fixture(futures::Engine* e, std::string* err, id<MTLLibrary> lib) 
 bool check_world(const DriveWorld& w, std::string* err) {
     const auto bad = [&](const char* why) { *err = why; return false; };
     if (w.actors == 0 || w.actors > DRIVE_ACTORS) return bad("root has an invalid vehicle count");
-    if (w.lanes == 0 || w.scene >= host::DRIVE_SCENES || w.status > host::DRIVE_GOAL) return bad("root has an invalid scene");
+    if (w.lanes == 0 || w.lanes > 1024 || w.scene >= host::DRIVE_SCENES || w.status > host::DRIVE_GOAL) return bad("root has an invalid scene");
     uint32_t seen = 0;
     for (uint32_t i = 0; i < w.actors; ++i) {
         const DriveActor& a = w.a[i];
@@ -188,16 +188,24 @@ double percentile(std::vector<double> v, double p) {
 
 int run(int argc, char** argv) {
     const std::string verb = argc > 2 ? argv[2] : "";
-    std::string out = "runs/drive/" + verb;
-    for (int i = 3; i + 1 < argc; ++i) if (!std::strcmp(argv[i], "--out")) out = argv[i + 1];
-    [[NSFileManager defaultManager] createDirectoryAtPath:@(out.c_str()) withIntermediateDirectories:YES attributes:nil error:nil];
-    if (verb == "check") return checks(out);
+    std::string out = "runs/drive/" + verb, only;
+    for (int i = 3; i + 1 < argc; ++i) {
+        if (!std::strcmp(argv[i], "--out")) out = argv[i + 1];
+        if (!std::strcmp(argv[i], "--only")) only = argv[i + 1];
+    }
+    NSError* e = nil;
+    if ((verb == "check" || verb == "inspect" || verb == "bench") &&
+        ![[NSFileManager defaultManager] createDirectoryAtPath:@(out.c_str()) withIntermediateDirectories:YES attributes:nil error:&e]) {
+        std::fprintf(stderr, "cannot write to %s: %s\n", out.c_str(), e.localizedDescription.UTF8String);
+        return 1;
+    }
+    if (verb == "check") return checks(out, only);
     if (verb == "inspect") return inspect(argc, argv, out);
     if (verb == "bench") return bench(out);
     std::fprintf(stderr, "usage: metalpuffer drive inspect [--scene open|stopped-lead|stopped-lead-traffic] [--seed N] [--root file]\n"
                          "                                 [--futures N] [--horizon N] [--hold N] [--controller scripted|fixed] [--out dir]\n"
                          "       metalpuffer drive bench [--out dir]\n"
-                         "       metalpuffer drive check [--out dir]\n");
+                         "       metalpuffer drive check [--only physics|parity|fan-out|trainer|mutants] [--out dir]\n");
     return 2;
 }
 

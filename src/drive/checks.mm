@@ -32,9 +32,11 @@ struct Bench {  // one library under test, with the engines and timeline built f
     Session& s;
     futures::Engine big, small, fix;
     Timeline line;
+    id<MTLLibrary> code = nil;
     std::string err;
     explicit Bench(Session& session) : s(session) {}
     bool init(id<MTLLibrary> lib = nil) {
+        code = lib ? lib : s.plugin.lib;
         return s.engine(&big, kLanes + 1, kLanes, kHorizon, &err, lib) && s.engine(&small, kLanes, 1, kHorizon, &err, lib) &&
                s.fixture(&fix, &err, lib) && line.init(s.ctx.device, s.ctx.queue, lib ? lib : s.plugin.lib, &err);
     }
@@ -154,6 +156,31 @@ void physics(Bench& b, Report& ok) {
     const auto cross = [&](float dx) { w.a[1] = body(1, ex + 0.3f + dx, 350 - 7.5f, float(M_PI / 2), 300); return b.one(w, { 0, 0 }, DRIVE_HOLD, 1); };
     r = cross(0);
     ok(r.event == DRIVE_CRASH && r.time < DRIVE_DT, "two cars that cross entirely between ticks are caught at %.4f s", r.time);
+    // Our front slides behind a car crossing at the same speed. The gap goes 0.35, 0.05, 0.35 m within one tick.
+    w.a[1] = body(1, ex + 3.5f, 350 + 2.9f, float(M_PI / 2), 12);
+    r = b.one(w, { 0, 0 }, DRIVE_HOLD, 1);
+    RefResult near;
+    drive_ref_f64(&w, { 0, 0 }, { kHold, DRIVE_HOLD }, 1, &near, nullptr);
+    ok(r.event == DRIVE_LIVE && std::fabs(r.min_clear - 0.05) < 1e-3 && std::fabs(near.min_clear - 0.05) < 1e-3,
+       "a near miss between ticks is measured at its closest, %.4f m (reference %.4f, theory 0.05)", r.min_clear, near.min_clear);
+    // The search for that closest point, against brute force on random passes of turning, braking cars.
+    uint64_t state = 5;
+    const auto draw = [&](float low, float high) { state = state * 6364136223846793005ULL + 1442695040888963407ULL; return low + (high - low) * float(state >> 40) / 16777216.0f; };
+    double off = 0;
+    uint32_t dips = 0, passes = 0;
+    for (int i = 0; i < 40000; ++i) {
+        DriveActor e = body(0, 0, 0, draw(-0.6f, 0.6f), draw(0, 25)), o = body(1, draw(-6, 6), draw(-4, 4), draw(-3.1f, 3.1f), draw(0, 25));
+        for (DriveActor* c : { &e, &o }) { c->accel = draw(-8, 3); c->steer = draw(-1, 1) * drive_steer_limit(c->v); }
+        const float ke = drive_curvature(e), ko = drive_curvature(o), end = i % 4 ? 1.0f : draw(0.05f, 1), last = drive_gap_at(e, ke, o, ko, end);
+        double low = last;
+        for (int k = 0; k <= 200; ++k) low = std::min(low, double(drive_gap_at(e, ke, o, ko, end * float(k) / 200)));
+        if (low <= 0) continue;  // a contact, which the sweep handles
+        dips += low < std::min(double(last), double(drive_gap_at(e, ke, o, ko, 0))) - 1e-3;
+        const double miss = drive_nearest(e, ke, o, ko, end, last, last) - low;
+        ++passes;
+        off = std::max(off, miss);
+    }
+    ok(dips > 500 && off < 1e-4, "the closest point of %u random passes, %u of them between ticks, is within %.2f mm of brute force", passes, dips, off * 1e3);
     r = cross(-4.0f);
     ok(r.event == DRIVE_LIVE, "the same crossing 4 m behind the car is a miss");
     const auto beside = [&](float side) { w.a[1] = body(1, ex + 10, 350 + 1.8f + side, 0, 0); return b.one(w, { 0, 0 }).event; };
@@ -181,8 +208,34 @@ void doomed(Bench& b, Report& ok) {
     ok(bad == kLanes && b.small.winner.failures == 1, "with a 3 m gap all %u futures crash, and the chosen one is still marked as failing", bad);
 }
 
-constexpr double kTie = 2e-5;  // single-precision rounding at these distances
-struct Parity { uint32_t odd = 0, tied = 0; double pos = 0, speed = 0, yaw = 0, clear = 0, score = 0, margin = 0; };
+struct Parity { uint32_t odd = 0, tied = 0; double pos = 0, speed = 0, yaw = 0, clear = 0, score = 0, nudge = 0; };
+
+// True when every compared field is within tolerance. The largest differences are kept.
+bool agrees(const DriveResult& g, const RefResult& r, Parity* p = nullptr) {
+    const double d = std::hypot(g.x - r.x, g.y - r.y), v = std::fabs(g.v - r.v), yaw = std::fabs(std::remainder(g.yaw - r.yaw, 2 * M_PI));
+    const double clear = std::fabs(g.min_clear - r.min_clear), score = std::fabs(g.score - 1000 * r.score);
+    const bool same = g.event == r.event && g.steps == r.steps && g.hit == r.hit && d <= kTolPos && v <= kTolSpeed && yaw <= kTolYaw && clear <= kTolClear &&
+                      score <= kTolScore && std::fabs(g.time - r.time) <= kTolTime && std::fabs(g.impact - r.impact) <= kTolSpeed;
+    if (same && p) {
+        p->pos = std::max(p->pos, d); p->speed = std::max(p->speed, v); p->yaw = std::max(p->yaw, yaw);
+        p->clear = std::max(p->clear, clear); p->score = std::max(p->score, score);
+    }
+    return same;
+}
+
+// Rounding can tip a decision that is almost exactly balanced. That is accepted only when double
+// precision gives the GPU's whole answer after our car starts a few micrometres, or micrometres
+// per second, away. Returns the smallest such nudge, or -1 when none explains the difference.
+double explained(const DriveWorld& w, DriveAction a, DriveConfig cfg, const DriveResult& g) {
+    for (float size : { 0.0f, 2.5e-7f, 5e-7f, 1e-6f, 2e-6f, 5e-6f, 1e-5f, 2e-5f }) for (float d : { size, -size }) for (int field = 0; field < 3; ++field) {
+        DriveWorld n = w;
+        (field == 0 ? n.a[0].x : field == 1 ? n.a[0].y : n.a[0].v) += d;
+        RefResult r;
+        drive_ref_f64(&n, a, cfg, kHorizon, &r, nullptr);
+        if (agrees(g, r)) return size;
+    }
+    return -1;
+}
 
 Parity compare(const DriveWorld& w, const DriveResult* g, const std::vector<DriveAction>& a, DriveConfig cfg, bool wide, const char* tag, bool say) {
     // The deliberate-bug runs ask for the same reference batches, so they are kept.
@@ -201,31 +254,28 @@ Parity compare(const DriveWorld& w, const DriveResult* g, const std::vector<Driv
     }
     Parity p;
     for (size_t i = 0; i < a.size(); ++i) {
-        const bool same = g[i].event == r[i].event && g[i].steps == r[i].steps && g[i].hit == r[i].hit;
-        const double d = std::hypot(g[i].x - r[i].x, g[i].y - r[i].y), v = std::fabs(g[i].v - r[i].v);
-        const double yaw = std::fabs(std::remainder(g[i].yaw - r[i].yaw, 2 * M_PI));
-        const double clear = std::fabs(g[i].min_clear - r[i].min_clear), score = std::fabs(g[i].score - 1000 * r[i].score);
-        const bool close = d <= kTolPos && v <= kTolSpeed && yaw <= kTolYaw && clear <= kTolClear && score <= kTolScore &&
-                           std::fabs(g[i].time - r[i].time) <= kTolTime && std::fabs(g[i].impact - r[i].impact) <= kTolSpeed;
-        if (same && close) {
-            p.pos = std::max(p.pos, d); p.speed = std::max(p.speed, v); p.yaw = std::max(p.yaw, yaw);
-                    p.clear = std::max(p.clear, clear); p.score = std::max(p.score, score);
-            continue;
-        }
-        // A mismatch is only accepted when double precision shows a decision that close to a tie.
-        RefResult exact;
-        drive_ref_f64(&w, a[i], cfg, kHorizon, &exact, nullptr);
-        ++p.odd;
-        if (exact.margin < kTie) { ++p.tied; p.margin = std::max(p.margin, exact.margin); }
-        if (say) std::printf("      %s id %zu (%.4f, %.4f): GPU %s step %u hit %u at (%.4f, %.4f) impact %.3f clear %.4f, reference %s step %u hit %u at (%.4f, %.4f) impact %.3f clear %.4f, closest decision %.2g m from a tie\n",
+        if (agrees(g[i], r[i], &p)) continue;
+        if (++p.odd > a.size() / 1000) break;  // far too many to be rounding
+        const double nudge = explained(w, a[i], cfg, g[i]);
+        if (nudge >= 0) { ++p.tied; p.nudge = std::max(p.nudge, nudge); }
+        if (say) std::printf("      %s id %zu (%.4f, %.4f): GPU %s step %u hit %u at (%.4f, %.4f) impact %.3f clear %.4f, reference %s step %u hit %u at (%.4f, %.4f) impact %.3f clear %.4f, %s %.2g\n",
                              tag, i, a[i].accel, a[i].steer, kEvents[g[i].event], g[i].steps, g[i].hit, g[i].x, g[i].y, g[i].impact, g[i].min_clear,
-                             kEvents[r[i].event], r[i].steps, r[i].hit, r[i].x, r[i].y, r[i].impact, r[i].min_clear, exact.margin);
+                             kEvents[r[i].event], r[i].steps, r[i].hit, r[i].x, r[i].y, r[i].impact, r[i].min_clear, nudge < 0 ? "NOT EXPLAINED" : "same as the GPU after a nudge of", std::max(nudge, 0.0));
     }
     return p;
 }
 
+// The choice made again on the host from the rows alone: no failure first, then score, then the lower ID.
+uint32_t best_row(const DriveResult* r, uint32_t n) {
+    const auto failed = [&](uint32_t i) { return r[i].event == host::DRIVE_CRASH || r[i].event == host::DRIVE_OFFROAD; };
+    uint32_t best = 0;
+    for (uint32_t i = 1; i < n; ++i) if (failed(i) != failed(best) ? failed(best) : r[i].score > r[best].score) best = i;
+    return best;
+}
+
 void parity(Bench& b, Report& ok, const std::vector<uint32_t>& seeds) {
     const auto a = lattice();
+    uint32_t picks = 0, batches = 0;
     for (uint32_t scene = 0; scene < 3; ++scene) for (uint32_t driver = 0; driver < 2; ++driver) for (int wide = 1; wide >= 0; --wide) {
         Parity sum;
         uint32_t lanes = 0;
@@ -234,16 +284,20 @@ void parity(Bench& b, Report& ok, const std::vector<uint32_t>& seeds) {
             const DriveWorld w = b.root(scene, seed);
             const DriveConfig c = { kHold, driver };
             if (!b.go(b.small, w, a, c, kHorizon)) { ok(false, "parity batch: %s", b.err.c_str()); return; }
-            const Parity p = compare(w, b.small.results<DriveResult>(), a, c, wide, kScenes[scene], !ok.quiet);
-            sum.odd += p.odd; sum.tied += p.tied; sum.margin = std::max(sum.margin, p.margin); lanes += kLanes;
+            const DriveResult* rows = b.small.results<DriveResult>();
+            const Parity p = compare(w, rows, a, c, wide, kScenes[scene], !ok.quiet);
+            picks += b.small.winner.candidate == best_row(rows, kLanes) && b.small.winner.score == rows[b.small.winner.candidate].score;
+            ++batches;
+            sum.odd += p.odd; sum.tied += p.tied; sum.nudge = std::max(sum.nudge, p.nudge); lanes += kLanes;
             sum.pos = std::max(sum.pos, p.pos); sum.speed = std::max(sum.speed, p.speed); sum.yaw = std::max(sum.yaw, p.yaw);
             sum.clear = std::max(sum.clear, p.clear); sum.score = std::max(sum.score, p.score);
         }
         char ties[96] = "";
-        if (sum.tied) std::snprintf(ties, sizeof ties, " (%u turned on a tie closer than %.1g m)", sum.tied, sum.margin);
+        if (sum.tied) std::snprintf(ties, sizeof ties, " (%u more agree once the start moves by %.1g)", sum.tied, sum.nudge);
         ok(sum.odd == sum.tied && sum.tied <= lanes / 10000, "%-20s %-8s against %s CPU: %u of %u agree, worst %.1e m, %.1e m/s, %.1e rad, clearance %.1e m, score %.0f/1000%s", kScenes[scene], driver ? "scripted" : "fixed",
            wide ? "double" : "single", lanes - sum.odd, lanes, sum.pos, sum.speed, sum.yaw, sum.clear, sum.score, ties);
     }
+    ok(picks == batches, "the GPU's pick is the best row in %u of %u driving batches, recomputed on the host", picks, batches);
 }
 
 void fanout(Bench& b, Report& ok) {
@@ -274,6 +328,14 @@ void fanout(Bench& b, Report& ok) {
         each &= last.x == full[id].x && last.y == full[id].y && last.yaw == full[id].yaw;
     }
     ok(each, "a branch rebuilt alone from the root and its ID equals its row in the batch");
+    const auto* bytes = reinterpret_cast<const uint8_t*>(b.small.results<DriveResult>());
+    bool blank = bytes && b.small.winner.candidate == UINT32_MAX;
+    for (size_t i = 0; blank && i < 9999 * sizeof(DriveResult); ++i) blank = bytes[i] == 0xA5;
+    ok(blank, "a run of one ID names no winner and leaves nothing from the last search in the other rows");
+
+    std::vector<DriveAction> twins = a;
+    twins[37] = twins[9990] = a[win.candidate];
+    ok(win.candidate > 37 && b.go(b.small, w, twins, c, kHorizon) && b.small.winner.candidate == 37 && b.small.winner.score == win.score, "three equally good futures resolve to the lowest ID");
 
     good = true;
     for (uint32_t k : { 1u, 31u, 32u, 33u, 255u, 256u, 257u, 9999u, 10000u, 10001u }) {
@@ -302,9 +364,26 @@ void fanout(Bench& b, Report& ok) {
     std::reverse(mixed.a + 1, mixed.a + mixed.actors);
     ok(b.go(b.small, mixed, a, c, kHorizon) && same(b.small.results<DriveResult>(), kLanes), "reordering the vehicle array changes nothing");
 
-    bool inside = true;
-    for (const DriveResult& r : full) if (r.event == host::DRIVE_OFFROAD) inside &= r.y > -DRIVE_EDGE && r.y < DRIVE_LANE + DRIVE_EDGE;
-    ok(inside, "road departures trigger on a corner while the body centre is still on the road");
+    // The held commands are the ones that leave the road.
+    const DriveWorld lead = b.root(host::DRIVE_STOPPED_LEAD, 31);
+    uint32_t left = 0, right = 0;
+    std::vector<DriveAction> lost;
+    double worst = 0;
+    good = b.go(b.small, lead, a, { kHold, host::DRIVE_HOLD }, kHorizon);
+    for (uint32_t i = 0; good && i < kLanes; ++i) {
+        const DriveResult r = b.small.results<DriveResult>()[i];
+        if (r.event != host::DRIVE_OFFROAD) continue;
+        const double reach = DRIVE_HALF_LENGTH * std::fabs(std::sin(r.yaw)) + DRIVE_HALF_WIDTH * std::fabs(std::cos(r.yaw));
+        const double top = DRIVE_LANE + DRIVE_EDGE, over = std::max(r.y + reach - top, -DRIVE_EDGE - (r.y - reach));
+        ++(r.y > DRIVE_LANE / 2 ? left : right);
+        lost.push_back(a[i]);
+        worst = std::max(worst, std::fabs(over));
+        good &= r.y > -DRIVE_EDGE && r.y < top;
+    }
+    ok(good && left > 1000 && right > 1000 && worst < 1e-3, "%u futures leave the road on the left and %u on the right, each stopped with a corner within %.1e m of the edge", left, right, worst);
+    good = good && b.go(b.small, lead, lost, { kHold, host::DRIVE_HOLD }, kHorizon);
+    ok(good && b.small.winner.failures == 1 && b.small.winner.candidate == best_row(b.small.results<DriveResult>(), uint32_t(lost.size())),
+       "when all %zu futures leave the road, the chosen one is still marked as failing", lost.size());
 }
 
 bool parent(Bench& b, Report& ok) {
@@ -366,16 +445,20 @@ void refusals(Bench& b, Report& ok, const std::string& out) {
     static_cast<uint8_t*>(d.mutableBytes)[200] ^= 1;
     const std::string broken = out + "/root-damaged.bin";
     [d writeToFile:@(broken.c_str()) atomically:YES];
-    ok(!load_root(broken, &back, &err), "one flipped bit in a root is refused: %s", err.c_str());
-    [[d subdataWithRange:NSMakeRange(0, 300)] writeToFile:@(broken.c_str()) atomically:YES];
-    ok(!load_root(broken, &back, &err), "a truncated root is refused: %s", err.c_str());
+    ok(!load_root(broken, &back, &err) && err == "root file is damaged", "one flipped bit in a root is refused: %s", err.c_str());
+    const std::string cut = out + "/root-short.bin";
+    [[d subdataWithRange:NSMakeRange(0, 300)] writeToFile:@(cut.c_str()) atomically:YES];
+    ok(!load_root(cut, &back, &err) && err == "not a Drive root file", "a truncated root is refused: %s", err.c_str());
     DriveWorld nan = w;
     nan.a[2].v = NAN;
-    ok(!check_world(nan, &err), "a root holding NaN is refused: %s", err.c_str());
+    ok(!check_world(nan, &err) && err == "root contains a value that is not finite", "a root holding NaN is refused: %s", err.c_str());
+    DriveWorld broad = w;
+    broad.lanes = 4000000000u;
+    ok(!check_world(broad, &err) && err == "root has an invalid scene", "a root with four billion lanes is refused: %s", err.c_str());
     std::vector<DriveAction> many(kLanes + 2);
     const DriveConfig c = { kHold, host::DRIVE_HOLD };
     const bool k = b.go(b.big, w, many, c, kHorizon), h = b.go(b.big, w, lattice(), c, kHorizon + 1), z = b.go(b.big, w, lattice(), c, 0);
-    ok(!k && !h && !z && !b.big.results<DriveResult>(), "too many lanes, too long a horizon and a zero horizon are refused, and leave no result to read");
+    ok(!k && !h && !z && !b.big.results<DriveResult>() && b.big.winner.candidate == UINT32_MAX, "too many lanes, too long a horizon and a zero horizon are refused, and leave no result or winner to read");
 }
 
 void leaks(Bench& b, Report& ok) {
@@ -393,6 +476,78 @@ void leaks(Bench& b, Report& ok) {
     ok(good && b.s.ctx.device.currentAllocatedSize == gpu && grew < 2, "100 more restore-and-search cycles give the same bytes, with GPU memory flat and the process up %.2f MB", grew);
 }
 
+// The trainer's environment, stepped the way the trainer does it. Rewards and episode ends are worked
+// out again here from the state before each step.
+void trainer(Bench& b, Report& ok) {
+    using namespace host;
+    struct Env { DriveWorld w; float ep_return, start_x; uint32_t steps, spare; };
+    static_assert(sizeof(Env) == 656);
+    constexpr uint32_t n = 192, inputs = 96, rounds = 400;
+    id<MTLDevice> d = b.s.ctx.device;
+    const auto kernel = [&](NSString* name) { id<MTLFunction> f = [b.code newFunctionWithName:name]; return f ? [d newComputePipelineStateWithFunction:f error:nil] : nil; };
+    const auto buffer = [&](size_t size) { return [d newBufferWithLength:size options:MTLResourceStorageModeShared]; };
+    id<MTLComputePipelineState> init = kernel(@"mp_env_init"), step = kernel(@"mp_env_step");
+    id<MTLBuffer> state = buffer(n * sizeof(Env)), act = buffer(n * 8), obs = buffer(n * inputs * 4), rew = buffer(n * 4), done = buffer(n * 4), stats = buffer(sizeof(EpisodeStatsBuf));
+    if (!ok(init && step, "the trainer's environment has its two kernels")) return;
+    EnvKernelParams p{};
+    p.num_envs = n; p.obs_dim = p.obs_dim_pad = inputs; p.seed_lo = 7; p.action_stride = 2; p.actor_out_dim = 2;
+    auto* ep = static_cast<EpisodeStatsBuf*>(stats.contents);
+    ep->num_metrics = 4;
+    const auto run = [&](id<MTLComputePipelineState> k, std::initializer_list<id<MTLBuffer>> list) {
+        id<MTLCommandBuffer> cb = [b.s.ctx.queue commandBuffer];
+        id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+        [e setComputePipelineState:k];
+        NSUInteger at = 0;
+        for (id<MTLBuffer> x : list) [e setBuffer:x offset:0 atIndex:at++];
+        [e setBytes:&p length:sizeof p atIndex:at];
+        [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [e endEncoding]; [cb commit]; [cb waitUntilCompleted];
+        return cb.status == MTLCommandBufferStatusCompleted;
+    };
+    auto* env = static_cast<Env*>(state.contents);
+    const auto* o = static_cast<const float*>(obs.contents);
+    float largest = 0;
+    bool finite = true;
+    const auto look = [&] { for (uint32_t i = 0; i < n * inputs; ++i) { finite &= std::isfinite(o[i]); largest = std::max(largest, std::fabs(o[i])); } };
+    bool ran = run(init, { state, obs });
+    look();
+    uint32_t scenes[3] = {}, ends[4] = {}, late = 0, wrong = 0, first_crash = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        ++scenes[env[i].w.scene];
+        if (i % 16 == 5) env[i].w.goal_x = -20;  // close enough to be reached
+    }
+    auto* u = static_cast<DriveAction*>(act.contents);
+    for (uint32_t i = 0; i < n; ++i) u[i] = i % 4 == 0 ? DriveAction{ 0, 0 } : i % 4 == 1 ? DriveAction{ 1, 0 } : i % 4 == 2 ? DriveAction{ 0, 0.5f } : DriveAction{ -0.3f, 0 };
+    for (uint32_t t = 1; t <= rounds && ran; ++t) {
+        const std::vector<Env> before(env, env + n);
+        ran = run(step, { state, act, obs, rew, done, stats });
+        look();
+        for (uint32_t i = 0; i < n; ++i) {
+            DriveWorld w = before[i].w;
+            DriveScan q;
+            drive_scan(w, q);
+            const float x = q.cx[0];
+            const DriveTick r = drive_tick(w, q, u[i]);
+            drive_scan(w, q);
+            const float bonus = r.event == DRIVE_GOAL ? 2.0f : r.event == DRIVE_LIVE ? 0.0f : -5.0f;
+            const float want = 0.05f * (q.cx[0] - x) - 0.02f * std::max(0.0f, 1 - r.clear) + bonus;
+            const bool timeout = r.event == DRIVE_LIVE && before[i].steps + 1 == 200, over = r.event != DRIVE_LIVE || timeout;
+            const bool fresh = env[i].steps == 0 && env[i].w.tick == 0 && env[i].ep_return == 0 && env[i].w.status == DRIVE_LIVE;
+            wrong += std::fabs(static_cast<const float*>(rew.contents)[i] - want) > 1e-4f || static_cast<const float*>(done.contents)[i] != float(over) || fresh != over ||
+                     (!over && env[i].steps != before[i].steps + 1);
+            if (over) { ++ends[r.event]; late += timeout; }
+            if (r.event == DRIVE_CRASH && i % 4 == 0 && before[i].w.scene == DRIVE_STOPPED_LEAD && !first_crash) first_crash = before[i].steps + 1;
+        }
+    }
+    const uint32_t total = ends[0] + ends[1] + ends[2] + ends[3];
+    ok(ran && scenes[0] && scenes[1] && scenes[2] && finite && largest < 10, "the trainer's %u inputs stay finite and in scale over %u steps in all three scenes (largest %.2f)", inputs, n * rounds, largest);
+    ok(ran && !wrong && late && ends[DRIVE_CRASH] && ends[DRIVE_OFFROAD] && ends[DRIVE_GOAL], "trainer rewards, episode ends and resets match a host recomputation (%u crashes, %u departures, %u goals, %u timeouts, %u wrong)", ends[1], ends[2], ends[3], late, wrong);
+    double sums[4] = {};
+    for (uint32_t i = 0; i < std::min<uint32_t>(ep->write_idx, STATS_RING_SIZE); ++i) for (int k = 0; k < 3; ++k) sums[k] += ep->metrics[k][i];
+    ok(total <= STATS_RING_SIZE && ep->write_idx == total && sums[0] == ends[DRIVE_GOAL] && sums[1] == ends[DRIVE_CRASH] && sums[2] == ends[DRIVE_OFFROAD], "the trainer's episode statistics count the same %u endings", total);
+    ok(first_crash == 60, "a coasting trainer episode crashes at step %u, like the parent timeline", first_crash);
+}
+
 // Break the shader on purpose and confirm that a named check notices.
 void mutants(Bench& b, Report& ok) {
     struct Mutant { const char *what, *from, *to; } list[] = {
@@ -405,6 +560,13 @@ void mutants(Bench& b, Report& ok) {
         { "a branch keeps moving after it ends", "while (live && steps < p.horizon) {\n        live = Sim::step", "while (steps < p.horizon) {\n        live = Sim::step" },
         { "wheelbase is 1% wrong in the shader", "return tan(a.steer) / DRIVE_WHEELBASE;", "return tan(a.steer) / (DRIVE_WHEELBASE * 1.01f);" },
         { "padding threads write results", "if (slot >= p.count) return;", "" },
+        { "equal scores go to the highest ID", "return a.candidate < b.candidate;", "return a.candidate > b.candidate;" },
+        { "leaving the road is not counted as a failure", "return r.event == DRIVE_CRASH || r.event == DRIVE_OFFROAD; }", "return r.event == DRIVE_CRASH; }" },
+        { "the driving score is ignored", "score(thread const Result& r) { return r.score; }", "score(thread const Result& r) { return r.score * 0; }" },
+        { "clearance is only measured at the end of a tick", "r.clear = drive_nearest(w.a[0], ke, w.a[i], drive_curvature(w.a[i]), r.frac, gap[i], r.clear);", ";" },
+        { "the clearance search stops early while a car brakes", "- bend * (r - l) * (r - l)", "" },
+        { "the trainer's goal distance has no limit", "clamp((s.w.goal_x - q.cx[0]) / 50.0f, -1.0f, 1.0f)", "(s.w.goal_x - q.cx[0]) / 50.0f" },
+        { "a subset run counts its rows but stores nothing", "results[id] = Sim::finish", "if (p.count == p.lanes) results[id] = Sim::finish" },
     };
     MTLCompileOptions* o = [[MTLCompileOptions alloc] init];
     if (@available(macOS 15.0, *)) { o.mathMode = MTLMathModeSafe; o.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise; }
@@ -429,13 +591,14 @@ void mutants(Bench& b, Report& ok) {
         tried("parity", [&] { parity(t, hush, { 31 }); });
         tried("fan-out", [&] { fanout(t, hush); });
         tried("parent", [&] { parent(t, hush); });
+        tried("trainer", [&] { trainer(t, hush); });
         ok(!caught.empty(), "deliberate bug caught: %s (by %s)", m.what, caught.empty() ? "nothing" : caught.c_str());
     }
 }
 
 }  // namespace
 
-int checks(const std::string& out) {
+int checks(const std::string& out, const std::string& only) {
     Session s;
     std::string err;
     if (!s.open(&err)) { std::printf("FAIL  %s\n", err.c_str()); return 1; }
@@ -443,16 +606,21 @@ int checks(const std::string& out) {
     if (!b.init()) { std::printf("FAIL  %s\n", b.err.c_str()); return 1; }
     Report ok;
     const double start = futures::now_ms();
+    uint32_t parts = 0;
     const auto part = [&](const char* name, auto&& f) {
+        if (!only.empty() && only != name) return;
+        ++parts;
         const double t = futures::now_ms();
         f();
         std::printf("      %s took %.1f s\n", name, (futures::now_ms() - t) / 1e3);
         std::fflush(stdout);
     };
-    part("oracle and physics", [&] { layout(b, ok); fixture(b, ok, out); physics(b, ok); doomed(b, ok); });
-    part("CPU parity", [&] { parity(b, ok, { 31, 32, 33, 34, 35 }); });
-    part("fan-out, parent and roots", [&] { fanout(b, ok); parent(b, ok); refusals(b, ok, out); leaks(b, ok); });
-    part("deliberate bugs", [&] { mutants(b, ok); });
+    part("physics", [&] { layout(b, ok); fixture(b, ok, out); physics(b, ok); doomed(b, ok); });
+    part("parity", [&] { parity(b, ok, { 31, 32, 33, 34, 35 }); });
+    part("fan-out", [&] { fanout(b, ok); parent(b, ok); refusals(b, ok, out); leaks(b, ok); });
+    part("trainer", [&] { trainer(b, ok); });
+    part("mutants", [&] { mutants(b, ok); });
+    if (!parts) { std::fprintf(stderr, "--only is physics, parity, fan-out, trainer or mutants\n"); return 2; }
     std::printf("%s: %d failed, %.1f s on %s\n", ok.failed ? "FAIL" : "PASS", ok.failed, (futures::now_ms() - start) / 1e3, s.ctx.device_name.c_str());
     return ok.failed ? 1 : 0;
 }

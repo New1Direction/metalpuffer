@@ -20,20 +20,41 @@ if [ "$(uname -sm)" != "Darwin arm64" ]; then
     exit 0
 fi
 
-./metalpuffer drive check --out "$out"
+"${MAKE:-make}" metalpuffer
+# The parts do not depend on each other, so they run side by side and report in order.
+parts="physics parity fan-out trainer mutants"
+for part in $parts; do
+    mkdir -p "$out/$part"
+    (./metalpuffer drive check --only "$part" --out "$out/$part" > "$out/$part.log" 2>&1; echo $? > "$out/$part.exit") &
+done
+wait
+failed=0
+for part in $parts; do
+    cat "$out/$part.log"
+    [ "$(cat "$out/$part.exit")" = 0 ] || failed=1
+done
+if [ $failed != 0 ]; then echo "FAIL  a GPU check failed"; exit 1; fi
+for bad in "--out $out/physics/fixture-plan.txt/x" "--root" "--root $out/fan-out/root.bin --seed 5"; do
+    # shellcheck disable=SC2086
+    if ./metalpuffer drive inspect $bad > /dev/null 2>&1; then
+        echo "FAIL  inspect $bad reported success"
+        exit 1
+    fi
+done
+echo "PASS  inspect fails when it cannot save, or is given a root it cannot use"
 
 "$cc" -std=c11 -O2 -Wall -Wextra -pedantic bench/drive/drive_futures_oracle.c -o bench/drive/oracle
 for mode in inspect plan; do
-    bench/drive/oracle --check "$mode" "$out/fixture-$mode.csv" | tail -1 | sed "s/^PASS:/PASS  oracle $mode:/"
+    bench/drive/oracle --check "$mode" "$out/physics/fixture-$mode.csv" | tail -1 | sed "s/^PASS:/PASS  oracle $mode:/"
     # The oracle's own summary, including its winner, against the winner the GPU picked.
-    bench/drive/oracle | grep "^$mode " | diff - "$out/fixture-$mode.txt"
+    bench/drive/oracle | grep "^$mode " | diff - "$out/physics/fixture-$mode.txt"
     echo "PASS  oracle $mode: totals and winner are the same line"
     # The oracle must refuse a missing, repeated or altered row.
-    awk 'NR != 5000' "$out/fixture-$mode.csv" > "$out/bad.csv"
+    awk 'NR != 5000' "$out/physics/fixture-$mode.csv" > "$out/bad.csv"
     refuses "$mode" "a missing row"
-    awk '{ print } NR == 5000' "$out/fixture-$mode.csv" > "$out/bad.csv"
+    awk '{ print } NR == 5000' "$out/physics/fixture-$mode.csv" > "$out/bad.csv"
     refuses "$mode" "a repeated row"
-    awk -F, -v OFS=, 'NR == 5000 { $10 += 1 } { print }' "$out/fixture-$mode.csv" > "$out/bad.csv"
+    awk -F, -v OFS=, 'NR == 5000 { $10 += 1 } { print }' "$out/physics/fixture-$mode.csv" > "$out/bad.csv"
     refuses "$mode" "an altered row"
     echo "PASS  oracle $mode: refuses a missing, repeated or altered row"
 done

@@ -153,7 +153,8 @@ static inline void drive_env_obs(thread const DriveEnv& s, thread const DriveSca
     const DriveActor e = s.w.a[0];
     const float c = cos(e.yaw), n = sin(e.yaw), right = -DRIVE_EDGE, left = DRIVE_LANE * float(s.w.lanes - 1u) + DRIVE_EDGE;
     const float ego[16] = { e.v / 20.0f, n, c, e.accel / DRIVE_BRAKE, e.steer / DRIVE_MAX_STEER, q.cy[0] / 5.0f,
-                            (left - q.cy[0]) / 5.0f, (q.cy[0] - right) / 5.0f, (s.w.goal_x - q.cx[0]) / 50.0f,
+                            (left - q.cy[0]) / 5.0f, (q.cy[0] - right) / 5.0f,
+                            clamp((s.w.goal_x - q.cx[0]) / 50.0f, -1.0f, 1.0f),  // an open road has no goal and reads 1
                             drive_steer_limit(e.v) / DRIVE_MAX_STEER, e.v_des / 20.0f, float(s.steps) / 200.0f,
                             float(s.w.lanes) / 4.0f, 0.0f, 0.0f, 1.0f };
     for (uint32_t k = 0u; k < 16u; ++k) mp_write_obs(obs, tid, p, k, ego[k]);

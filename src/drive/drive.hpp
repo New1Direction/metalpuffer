@@ -68,7 +68,7 @@ struct Memory { double footprint_mb, peak_mb, swap_mb; };
 Memory memory();
 double percentile(std::vector<double> v, double p);
 
-int checks(const std::string& out);                              // checks.mm
+int checks(const std::string& out, const std::string& only);     // checks.mm; only one part if named
 int inspect(int argc, char** argv, const std::string& out);      // inspect.mm
 int bench(const std::string& out);                               // bench.mm
 bool write_replay(const std::string& path, const std::string& title, const DriveWorld& root, const std::vector<DriveWorld>& parent,

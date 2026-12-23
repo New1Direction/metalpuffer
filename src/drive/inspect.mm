@@ -9,8 +9,10 @@ int inspect(int argc, char** argv, const std::string& out) {
     uint32_t scene = host::DRIVE_STOPPED_LEAD, seed = 31, lanes = kLanes, horizon = kHorizon;
     DriveConfig cfg = { kHold, host::DRIVE_SCRIPTED };
     std::string from, err;
+    bool placed = false;
     for (int i = 3; i < argc; i += 2) {
         const std::string k = argv[i], v = i + 1 < argc ? argv[i + 1] : "";
+        placed |= k == "--scene" || k == "--seed";
         const auto number = [&](uint32_t low, uint32_t high, uint32_t* to) {
             char* end = nullptr;
             const unsigned long n = std::strtoul(v.c_str(), &end, 10);
@@ -28,8 +30,9 @@ int inspect(int argc, char** argv, const std::string& out) {
         else if (k == "--controller") {
             if (v != "scripted" && v != "fixed") err = "--controller is scripted or fixed";
             cfg.driver = v == "fixed" ? host::DRIVE_HOLD : host::DRIVE_SCRIPTED;
-        } else if (k == "--root") from = v;
+        } else if (k == "--root") { if (v.empty()) err = "--root needs a file"; else from = v; }
         else if (k != "--out") err = "unknown option " + k;
+        if (err.empty() && placed && !from.empty()) err = "--root already fixes the scene and seed";
         if (!err.empty()) { std::fprintf(stderr, "%s\n", err.c_str()); return 2; }
     }
 
@@ -84,7 +87,8 @@ int inspect(int argc, char** argv, const std::string& out) {
     std::vector<DriveWorld> after;
     const DriveWorld paused = parent.capture();
     const bool intact = futures::digest(&paused, sizeof paused) == before;
-    while (after.size() < 120 && (after.empty() || after.back().status == host::DRIVE_LIVE)) parent.advance(1, &after);
+    while (after.size() < 120 && (after.empty() || after.back().status == host::DRIVE_LIVE))
+        if (!parent.advance(1, &after)) { std::fprintf(stderr, "the parent timeline could not be advanced\n"); return 1; }
     const DriveWorld& last = after.back();
 
     std::printf("Parent (scripted, coasting): %s after %.2f s, untouched by the search: %s\n", last.status == host::DRIVE_LIVE ? "still driving" : kEvents[last.status], double(after.size()) * DRIVE_DT, intact ? "yes" : "NO");
@@ -99,25 +103,28 @@ int inspect(int argc, char** argv, const std::string& out) {
                 std::fabs(w.steer), w.steer < 0 ? "right" : "left", kEvents[w.event], w.x - (root.a[0].x + DRIVE_REAR_TO_CENTER * std::cos(root.a[0].yaw)), w.min_clear);
     std::printf("Decision: first %.2f ms, warm median %.2f ms (GPU %.2f ms), %llu live ticks\n", first, percentile(warm, 0.5), percentile(gpu, 0.5), ticks);
 
-    save_root(out + "/root.bin", root);
+    bool saved = save_root(out + "/root.bin", root);
+    const auto finish = [&](FILE* f) { const bool whole = !std::ferror(f); saved &= std::fclose(f) == 0 && whole; };
     if (FILE* f = std::fopen((out + "/branches.csv").c_str(), "w")) {
         std::fprintf(f, "id,accel,steer,event,steps,hit,time,x,y,yaw,v,min_clear,impact,effort,score,world\n");
         for (uint32_t i = 0; i < lanes; ++i)
             std::fprintf(f, "%u,%.9g,%.9g,%s,%u,%u,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%08x\n", r[i].id, r[i].accel, r[i].steer, kEvents[r[i].event], r[i].steps, r[i].hit, r[i].time,
                          r[i].x, r[i].y, r[i].yaw, r[i].v, r[i].min_clear, r[i].impact, r[i].effort, r[i].score, r[i].world);
-        std::fclose(f);
-    }
+        finish(f);
+    } else saved = false;
     if (FILE* f = std::fopen((out + "/summary.json").c_str(), "w")) {
         std::fprintf(f, "{\"scene\":\"%s\",\"seed\":%u,\"root_tick\":%u,\"root_digest\":\"%016llx\",\"parent_intact\":%s,\"futures\":%u,\"horizon\":%u,\"hold\":%u,\"controller\":\"%s\","
                         "\"live\":%u,\"crash\":%u,\"offroad\":%u,\"goal\":%u,\"commands\":%zu,\"control_sequences\":%zu,\"paths\":%zu,\"live_ticks\":%llu,\"chosen\":%u,\"warm_ms\":%.4f,\"gpu_ms\":%.4f}\n",
                      kScenes[root.scene], root.seed, root.tick, before, intact ? "true" : "false", lanes, horizon, cfg.hold, cfg.driver == host::DRIVE_HOLD ? "fixed" : "scripted",
                      count[0], count[1], count[2], count[3], d.requested, d.controls, d.paths, ticks, win.candidate, percentile(warm, 0.5), percentile(gpu, 0.5));
-        std::fclose(f);
-    }
+        finish(f);
+    } else saved = false;
     after.insert(after.begin(), root);
     const std::string page = out + "/replay.html";
     if (write_replay(page, std::string(kScenes[root.scene]) + ", seed " + std::to_string(root.seed), root, after, traced, cfg, win.candidate, horizon)) std::printf("Replay: %s\n", page.c_str());
-    return intact ? 0 : 1;
+    else saved = false;
+    if (!saved) std::fprintf(stderr, "could not save every file in %s\n", out.c_str());
+    return intact && saved ? 0 : 1;
 }
 
 }  // namespace drive

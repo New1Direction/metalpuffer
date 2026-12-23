@@ -1,7 +1,10 @@
-// Written from the rules in README.md, not from shaders/drive.h. Where the shader uses a
-// closed form, this uses a different method: bodies are four corners, the separating-axis
-// test projects them, contacts are found by sampling each tick and searching for the closest approach,
-// and the arc uses sin(z)/z directly. Only types and constants are shared.
+// Geometry and motion are done another way here: bodies are four corners, the separating-axis
+// test projects them, contacts and clearance come from sampling each tick and searching around the
+// lowest sample, and the arc uses sin(z)/z directly.
+//
+// The traffic model, scripted driver, noise and score follow the same formulas as
+// shaders/drive.h, and the root comes from the GPU. So agreement catches errors of
+// transcription, indexing, ordering and precision. It cannot catch a mistake in those rules.
 #include "reference.h"
 #include <tgmath.h>
 
@@ -20,7 +23,7 @@ typedef struct {
     REAL x, y, yaw, v, accel, steer, v_des, headway, pending[DRIVE_QUEUE];
     uint32_t id, kind, reaction, lane;
 } Car;
-typedef struct { Car car[DRIVE_ACTORS]; uint32_t n, lanes, tick, key0, key1; REAL goal, margin; } World;
+typedef struct { Car car[DRIVE_ACTORS]; uint32_t n, lanes, tick, key0, key1; REAL goal; } World;
 typedef struct { REAL gap, v, y0, y1; } Ahead;
 
 static REAL lo(REAL a, REAL b) { return a < b ? a : b; }
@@ -88,10 +91,10 @@ static REAL first_contact(const Car* a, const Car* b) {
     if (g[0] > (REAL)2.5 * (REAL)DRIVE_DT * (a->v + b->v + (REAL)0.5)) return 2;
     for (int i = 1; i <= SCAN; ++i) g[i] = gap_at(a, b, (REAL)i / SCAN);
     if (g[0] <= (REAL)DRIVE_SKIN) return 0;
-    for (int i = 1; i <= SCAN; ++i) {
-        REAL clear = (REAL)(i - 1) / SCAN, t = (REAL)i / SCAN;
+    for (int i = 0; i <= SCAN; ++i) {
+        REAL clear = i > 0 ? (REAL)(i - 1) / SCAN : 0, t = (REAL)i / SCAN;
         if (g[i] > (REAL)DRIVE_SKIN) {
-            if (g[i] > g[i - 1] || (i < SCAN && g[i] > g[i + 1])) continue;
+            if ((i > 0 && g[i] > g[i - 1]) || (i < SCAN && g[i] > g[i + 1])) continue;
             REAL l = clear, r = i < SCAN ? (REAL)(i + 1) / SCAN : t;
             for (int k = 0; k < 40; ++k) {
                 const REAL m = l + (r - l) / 3, n = r - (r - l) / 3;
@@ -109,6 +112,24 @@ static REAL first_contact(const Car* a, const Car* b) {
     return 2;
 }
 
+// Smallest gap up to `end`. Bodies too far apart to beat `known` within a tick are not sampled.
+static REAL closest(const Car* a, const Car* b, REAL end, REAL known) {
+    enum { N = 16 };
+    REAL best = gap_at(a, b, end);
+    int at = N;
+    if (best - (REAL)2.5 * (REAL)DRIVE_DT * (a->v + b->v + (REAL)0.5) - 1 > known) return best;
+    for (int i = 0; i < N; ++i) {
+        const REAL g = gap_at(a, b, end * i / N);
+        if (g < best) { best = g; at = i; }
+    }
+    REAL l = end * (at > 0 ? at - 1 : 0) / N, r = end * (at < N ? at + 1 : N) / N;
+    for (int k = 0; k < 30; ++k) {
+        const REAL m = l + (r - l) / 3, n = r - (r - l) / 3;
+        if (gap_at(a, b, m) < gap_at(a, b, n)) r = n; else l = m;
+    }
+    return lo(best, gap_at(a, b, (l + r) / 2));
+}
+
 static int leaves_road(Pose rear, uint32_t lanes) {
     const Box b = box(rear);
     const REAL left = (REAL)DRIVE_LANE * (lanes - 1) + (REAL)DRIVE_EDGE;
@@ -123,9 +144,7 @@ static void band(const Car* c, REAL* x, REAL* y0, REAL* y1) {
     *y1 = hi(hi(b.y[0], b.y[1]), hi(b.y[2], b.y[3]));
 }
 
-static void near_tie(World* w, REAL distance) { w->margin = lo(w->margin, fabs(distance)); }
-
-static Ahead ahead(World* w, uint32_t me, REAL y0, REAL y1) {
+static Ahead ahead(const World* w, uint32_t me, REAL y0, REAL y1) {
     REAL x, a, b, best = (REAL)1e9f;
     Ahead r = { 0 };
     uint32_t who = UINT32_MAX;
@@ -136,8 +155,6 @@ static Ahead ahead(World* w, uint32_t me, REAL y0, REAL y1) {
         band(&w->car[j], &ox, &a, &b);
         const REAL d = ox - x;
         const uint32_t id = w->car[j].id;
-        if (a < y1 && b > y0) near_tie(w, d);
-        if (d >= 0) { near_tie(w, a - y1); near_tie(w, b - y0); }
         if (a >= y1 || b <= y0 || d < 0 || (d == 0 && id > w->car[me].id)) continue;
         if (d < best || (d == best && id < who)) { best = d; who = id; r.v = w->car[j].v; r.y0 = a; r.y1 = b; }
     }
@@ -164,28 +181,25 @@ static REAL wheel_limit(REAL v) {
     return lo((REAL)DRIVE_MAX_STEER, atan((REAL)DRIVE_LATERAL * (REAL)DRIVE_WHEELBASE / hi(v * v, (REAL)1e-3f)));
 }
 
-static REAL react(World* w, const Car* e, Ahead f) {
+static REAL react(const Car* e, Ahead f) {
     const REAL closing = hi(0, e->v - f.v), needed = closing * closing / (2 * hi(f.gap - (REAL)0.5, (REAL)0.05));
-    near_tie(w, needed - 4);
     return needed > 4 ? -8 : follow(e, f);
 }
 
-static void scripted(World* w, REAL* accel, REAL* steer) {
+static void scripted(const World* w, REAL* accel, REAL* steer) {
     const Car* e = &w->car[0];
     REAL x, y0, y1;
     band(e, &x, &y0, &y1);
     const REAL y = (y0 + y1) / 2, drift = e->v * sin(e->yaw), pick = (y + 3 * drift) / (REAL)DRIVE_LANE + (REAL)0.5;
     const REAL lane = within(floor(pick), 0, w->lanes - 1), mid = lane * (REAL)DRIVE_LANE;
-    near_tie(w, pick - round(pick));
-    REAL a = react(w, e, ahead(w, 0, mid - (REAL)1.1, mid + (REAL)1.1));
+    REAL a = react(e, ahead(w, 0, mid - (REAL)1.1, mid + (REAL)1.1));
     const Ahead f = ahead(w, 0, y0 - (REAL)0.2, y1 + (REAL)0.2);
     // Solve side * t + 4.5 t^2 / 2 = need for the time to slide clear.
     const REAL sign = mid > y ? 1 : -1, side = sign * drift;
     const REAL need = (REAL)0.2 + (mid > y ? f.y1 - y0 : y1 - f.y0);
     const REAL slide = (-side + sqrt(hi(0, side * side + 2 * (REAL)4.5 * need))) / (REAL)4.5;
     const REAL arrive = hi(f.gap, 0) / hi(e->v - f.v, (REAL)0.1);
-    near_tie(w, slide - arrive);
-    if (slide >= arrive) a = lo(a, react(w, e, f));
+    if (slide >= arrive) a = lo(a, react(e, f));
     *accel = a < 0 ? a / 8 : a / 3;
     const REAL look = hi(6, e->v);
     const REAL wheel = atan(2 * (REAL)DRIVE_WHEELBASE * sin(atan2(mid - y, look) - e->yaw) / look);
@@ -193,7 +207,7 @@ static void scripted(World* w, REAL* accel, REAL* steer) {
 }
 
 static World load(const DriveWorld* r) {
-    World w = { .n = r->actors, .lanes = r->lanes, .tick = r->tick, .key0 = r->noise[0], .key1 = r->noise[1], .goal = r->goal_x, .margin = 1 };
+    World w = { .n = r->actors, .lanes = r->lanes, .tick = r->tick, .key0 = r->noise[0], .key1 = r->noise[1], .goal = r->goal_x };
     for (uint32_t i = 0; i < r->actors; ++i) {
         const DriveActor* a = &r->a[i];
         w.car[i] = (Car){ a->x, a->y, a->yaw, a->v, a->accel, a->steer, a->v_des, a->headway, { 0 }, a->id, a->kind, a->reaction, a->lane };
@@ -247,6 +261,7 @@ static uint32_t tick(World* w, REAL long_u, REAL steer_u, REAL* used, REAL* clea
     if (goal <= 1) { event = DRIVE_GOAL; frac = goal; }
     if (off <= 1 && off <= goal) { event = DRIVE_OFFROAD; frac = off; }
     if (crash <= 1 && crash <= off && crash <= goal) { event = DRIVE_CRASH; frac = crash; }
+    for (uint32_t i = 1; i < w->n && event != DRIVE_CRASH; ++i) *clear = lo(*clear, hi(0, closest(&w->car[0], &w->car[i], frac, *clear)));
     for (uint32_t i = 0; i < w->n; ++i) {
         const Pose p = drive_for(&w->car[i], frac * dt);
         w->car[i].x = p.x; w->car[i].y = p.y; w->car[i].yaw = p.yaw; w->car[i].v = p.v;
@@ -255,7 +270,6 @@ static uint32_t tick(World* w, REAL long_u, REAL steer_u, REAL* used, REAL* clea
     const Pose e = pose(&w->car[0]);
     for (uint32_t i = 1; i < w->n; ++i) {
         const Pose p = pose(&w->car[i]);
-        *clear = lo(*clear, hi(0, separation(e, p)));
         if (event == DRIVE_CRASH && w->car[i].id == with) {
             *hit = with; *clear = 0;
             *impact = hypot(e.v * cos(e.yaw) - p.v * cos(p.yaw), e.v * sin(e.yaw) - p.v * sin(p.yaw));
@@ -289,5 +303,5 @@ void drive_ref(const DriveWorld* root, DriveAction act, DriveConfig cfg, uint32_
     REAL score = p.x - first.x - 5 * hi(0, 1 - clear) - (REAL)0.05 * effort;
     if (event == DRIVE_GOAL) score += 10;
     if (event == DRIVE_CRASH || event == DRIVE_OFFROAD) score -= 100;
-    *out = (RefResult){ event, steps, hit, time, p.x, p.y, p.yaw, p.v, clear, impact, effort, score, w.margin };
+    *out = (RefResult){ event, steps, hit, time, p.x, p.y, p.yaw, p.v, clear, impact, effort, score };
 }

@@ -4,7 +4,7 @@ Pause a simulated car one second before it hits a stopped vehicle, then run 10,0
 different futures from that exact instant on the GPU. The paused timeline is not touched.
 
 ```sh
-make drive-test     # every check, including the external oracle (about 40 s)
+make drive-test     # every check, including the external oracle (a minute or two)
 make drive-demo     # three decisions, each with a replay page, and opens one
 make drive-bench    # a short warm benchmark with raw samples
 
@@ -20,7 +20,7 @@ future that survives three simulated seconds is not a safety result.
 
 ## Status
 
-Milestone one is done: one real batch from one immutable root, checked against a separate
+Milestone one is done: one real batch from one immutable root, checked against a second
 CPU implementation and the external oracle. Everything here uses a **scripted** driver.
 There is no trained policy, no planning over uncertain traffic, no curved road and no
 native viewer yet. `runs/drive/` is ignored by git.
@@ -38,6 +38,7 @@ ID mapping, early exit, result buffers and selection that the driving futures us
 - `id = candidate * scenarios + scenario`. Results are stored by ID, so shuffled or padded
   dispatches give the same bytes.
 - Every batch confirms that each ID was written exactly once and that guard regions are intact.
+  Rows are blanked first, so a missing write cannot pass for an earlier answer.
 - Groups are ranked by fewest failures, then highest integer score, then lowest ID.
 
 A world small enough for one thread's private memory (640 bytes here) fits this form. A neural policy
@@ -50,15 +51,17 @@ Bodies are 4.5 by 1.8 m with a 2.7 m wheelbase.
 
 - **Motion** is the exact arc for constant acceleration and wheel angle. A car that stops
   mid-tick stays stopped. Commands map to -8..+3 m/s². The wheel turns at most 0.05 rad per
-  tick, up to 0.5 rad or 6 m/s² sideways, whichever is less. There is no tyre model.
+  tick, up to 0.5 rad or 6 m/s² sideways at the speed the tick starts with, whichever is
+  less. There is no tyre model.
 - **Traffic** follows the Intelligent Driver Model in its own lane, with a reaction delay of
   0 to 3 ticks and small noise keyed by vehicle and tick. It reacts to what our car does.
   Contacts between two other vehicles are not modelled.
 - **Contact** means a separating-axis gap of 0.1 mm or less at any instant in the tick. The
   sweep steps by gap / fastest possible approach, and searches for the closest approach
-  when bodies pass within a step. Clearance is that same gap, capped at 20 m.
-- **Leaving the road** is any corner outside it. The earliest event in a tick wins. A crash
-  beats leaving the road, which beats the goal.
+  when bodies pass within a step. Clearance is the smallest such gap at any instant, found
+  to within 0.1 mm and capped at 20 m.
+- **Leaving the road** is any corner outside it at the end of a tick, timed back to when it
+  crossed. The earliest event in a tick wins. A crash beats leaving the road, which beats the goal.
 - **The scripted driver** picks the lane it will be in after 3 s of drift, follows traffic there, and brakes
   fully when stopping needs more than 4 m/s². It ignores a car in its path only if sliding at
   4.5 m/s² would clear it in time.
@@ -69,11 +72,20 @@ Bodies are 4.5 by 1.8 m with a 2.7 m wheelbase.
 
 - The external oracle accepts all 10,000 rows in both modes, and its winner matches the GPU's.
   It refuses missing, repeated and altered rows.
-- 140,000 futures against `reference.c`, which was written separately, in single and double
-  precision. Tolerances are 1 cm, 0.01 m/s, 0.001 rad, 1 mm of clearance and 1 ms. A mismatch
-  is accepted only if double precision shows a yes-or-no decision within 0.02 mm of a tie, and it is printed.
+- 140,000 futures against `reference.c` in single and double precision. Tolerances are 1 cm,
+  0.01 m/s, 0.001 rad, 1 mm of clearance and 1 ms. A mismatch is accepted only if double
+  precision gives the GPU's whole answer after our car starts up to 20 micrometres, or
+  micrometres per second, away. Each one is printed.
+- `reference.c` has its own geometry, contact search and motion. It follows the same formulas for
+  traffic, the scripted driver, noise and score, and both files have the same author. So it
+  catches errors in the GPU code, but not a mistake in those rules.
+- The chosen future is recomputed on the host from the rows, including when scores tie and
+  when every future fails.
 - A parent interrupted by 20 searches and 4 rewinds matches an untouched run byte for byte
   over 160 ticks, across a crash and resets, with and without its own random stream.
 - The branch that keeps coasting leaves every vehicle in the parent's exact state at the crash.
 - Repeats, shuffled IDs, exact and padded grids, ten batch sizes and a reordered vehicle array give identical bytes.
-- Nine deliberate bugs are compiled into the shader one at a time, and each is caught.
+- The trainer's environment has the right rewards, endings, resets and statistics over 76,800
+  steps, with inputs in scale. No policy has been trained on it.
+- The closest approach matches brute force within 0.1 mm on 20,000 random passes.
+- Sixteen deliberate bugs are compiled into the shader one at a time, and each is caught.

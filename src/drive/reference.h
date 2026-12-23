@@ -1,4 +1,5 @@
-// An independent scalar implementation of the Drive rules, used only to check the GPU.
+// A second, scalar implementation of the Drive rules, used only to check the GPU. See reference.c
+// for what it shares with the shader.
 // Built twice from reference.c: _f32 in single precision and _f64 in double.
 #pragma once
 #include "../../shaders/common.h"
@@ -13,7 +14,6 @@ extern "C" {
 typedef struct {
     uint32_t event, steps, hit;
     double time, x, y, yaw, v, min_clear, impact, effort, score;
-    double margin;  // how close any yes-or-no driving decision came to a tie, in metres
 } RefResult;
 typedef struct { double x, y, yaw, v; } RefTrace;
 
