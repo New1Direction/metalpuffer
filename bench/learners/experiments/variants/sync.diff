@@ -1,0 +1,8 @@
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -228 +228 @@
+-        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
++        if (!Replay || !LP_JOIN) threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+@@ -404 +404 @@
+-        threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
++        if (!Replay || !LP_JOIN) threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);

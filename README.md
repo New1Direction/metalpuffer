@@ -68,6 +68,16 @@ median training throughput reached 176.16 million decisions per second
 at 1,024 policies and 173.87 million at 2,048. These rates exclude setup
 and evaluation. The report also gives end-to-end times for each task.
 
+The [M4 follow-up](bench/learners/M4_RESULTS.md) includes 350
+full-population launches. Each trained 512 independent policies for
+one million decisions apiece and finished within 40.94 seconds,
+including seven evaluations and shutdown. See the
+[separate four-task trial](bench/learners/finish30/RESULTS.md)
+and the [Duel return miss](bench/learners/POST_PROFILE.md).
+Raw data for these additional results is omitted. The
+[evidence guide](bench/learners/EVIDENCE.md) lists the checks
+available in this checkout.
+
 ### Metal and CPU JAX on the same M4
 
 In a [separate full-board comparison](bench/learners/controls/POPULATION.md),

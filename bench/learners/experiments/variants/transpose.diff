@@ -1,0 +1,29 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -218 +218 @@
+-        for (int v = 0; v < V; ++v) simdgroup_load(a[v],x+t*K+v*8,K);
++        for (int v = 0; v < V; ++v) simdgroup_load(a[v],x+t*K+v*8,K,ulong2(0),true);
+@@ -221,0 +222 @@
++#if LP_TAB
+@@ -226,0 +228,7 @@
++#else
++            simdgroup_load(da[u],dy+t*M+u*8,M);
++            #pragma unroll
++            for (int v = 0; v < V; ++v)
++                simdgroup_multiply_accumulate(acc[u][v],a[v],da[u],acc[u][v]);
++            if (col == 0) simdgroup_multiply_accumulate(gb[u],ones,da[u],gb[u]);
++#endif
+@@ -230,0 +239 @@
++#if LP_TAB
+@@ -237,0 +247,11 @@
++#else
++        int off = l*Params+matrixBase(i)+(row+u*8)*K+col;
++        #pragma unroll
++        for (int v = 0; v < V; ++v) {
++            acc[u][v].thread_elements()[0] /= float(p.samples);
++            acc[u][v].thread_elements()[1] /= float(p.samples);
++            simdgroup_store(acc[u][v],grad+off+v*8,K,ulong2(0),true);
++        }
++        if (col == 0 && fragRow(lane) == 0)
++            *(device float2*)(grad+l*Params+biasBase(i)+row+u*8+fragCol(lane)) = pairOf(gb[u])/float(p.samples);
++#endif

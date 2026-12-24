@@ -1,0 +1,35 @@
+--- a/envs/minigrid/observe.h
++++ b/envs/minigrid/observe.h
+@@ -33,13 +33,19 @@
+-            uint above = 0;
+-            for (int u = 0; u < View-1; ++u) {
+-                if (visible & open & (1u << u)) {
+-                    visible |= 2u << u;
+-                    above |= 3u << u;
+-                }
+-            }
+-            for (int u = View-1; u > 0; --u) {
+-                if (visible & open & (1u << u)) {
+-                    visible |= 1u << (u-1);
+-                    above |= 3u << (u-1);
+-                }
+-            }
++            // Parallel prefix over the seven cells, first to the right
++            // and then to the left. A closed tile is visible at the end
++            // of a run but cannot propagate to the next row.
++            uint span = open;
++            visible |= (visible & span) << 1;
++            span &= span >> 1;
++            visible |= (visible & span) << 2;
++            span &= span >> 2;
++            visible |= (visible & span) << 4;
++            visible &= 127u;
++            uint right = visible & open & 63u;
++            span = open;
++            visible |= (visible & span) >> 1;
++            span &= span << 1;
++            visible |= (visible & span) >> 2;
++            span &= span << 2;
++            visible |= (visible & span) >> 4;
++            uint left = visible & open & 126u;
++            uint above = right | (right << 1) | left | (left >> 1);

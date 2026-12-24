@@ -1,0 +1,42 @@
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -178,0 +179,4 @@
++#if LP_PACK_ENCODER
++            if (First) simdgroup_load(f,w+(col+j*8)*K+k*8,8);
++            else
++#endif
+--- a/shaders/learners/update.metal
++++ b/shaders/learners/update.metal
+@@ -0,0 +1,8 @@
++inline int actorSlot(int l, int k) {
++#if LP_PACK_ENCODER
++    int i = k-l*Params;
++    if (i < D*H) return l*Params+(i/(D*8))*D*8+(i%D)*8+(i/D)%8;
++#endif
++    return k;
++}
++
+@@ -46 +54 @@
+-        actors[k] = real(w);
++        actors[actorSlot(l,k)] = real(w);
+@@ -144 +152 @@
+-            actors[k] = real(w);
++            actors[actorSlot(l,k)] = real(w);
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -127,0 +128,4 @@
++    }
++    bool packEncoder() const {
++        return half && mode == Train && !recurrent && layers == 1 && width == 32 &&
++               encoding == Objects && width%(rollGroups()*8) == 0 && !cachePoses();
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -85,0 +86 @@
++            [src appendFormat:@"#define LP_PACK_ENCODER %d\n",int(c.packEncoder())];
+@@ -235 +236,5 @@
+-            for (int i = 0; i < s.params; ++i) x[i] = __fp16(w[i]);
++            bool pack = c.packEncoder();
++            for (int i = 0; i < s.params; ++i) {
++                int slot = pack && i < s.d*s.h ? (i/(s.d*8))*s.d*8+(i%s.d)*8+(i/s.d)%8 : i;
++                x[slot] = __fp16(w[i]);
++            }

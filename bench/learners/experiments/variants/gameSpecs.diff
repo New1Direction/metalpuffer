@@ -1,0 +1,6 @@
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -98 +98,2 @@
+-            if (c.task == mg::DynamicObstacles || c.foldedGroups()) {
++            if (c.task == mg::DynamicObstacles || c.foldedGroups() ||
++                (c.obs == Full && c.encoding == Objects)) {

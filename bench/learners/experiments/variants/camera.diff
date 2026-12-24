@@ -1,0 +1,56 @@
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -72,3 +72,10 @@
+-// Only immutable boards with the same geometry and objects on every
+-// reset are eligible. This is a read-only feature table, independent of
+-// weights and per-lane RNG. Game dynamics always run on the actual world.
++// Read-only sensor outputs for immutable boards. Each lookup is
++// independent of weights and per-lane RNG. Game dynamics always run on
++// the actual world. The lookup address is never a policy feature.
++#if LP_MEMORY_CAMERA
++inline int cameraLayout(mg::Spec s, device const mg::World& g) {
++    int cue = mg::kind(g.cells[mg::idx(s,1,3)])-mg::Key;
++    int top = mg::kind(g.cells[mg::idx(s,7,2)])-mg::Key;
++    return (cue*2+top)*4*(s.w-2)*(s.h-2);
++}
++#endif
+@@ -81 +88,7 @@
+-    int x = int(idx/4)%(s.w-2)+1, y = int(idx/4)/(s.w-2)+1;
++    int pos = int(idx/4);
++#if LP_MEMORY_CAMERA
++    int layout = pos/((s.w-2)*(s.h-2));
++    if (layout >= 4) return;
++    pos %= (s.w-2)*(s.h-2);
++#endif
++    int x = pos%(s.w-2)+1, y = pos/(s.w-2)+1;
+@@ -84,0 +98,8 @@
++#if LP_MEMORY_CAMERA
++    // Enumerate exactly the four immutable boards from remember().
++    // No interaction changes the tiles in MemoryS9. The ordinary camera
++    // still applies visibility and occlusion separately at every pose.
++    state.cells[mg::idx(s,1,3)] = mg::tile(mg::Key+layout/2,mg::Green);
++    state.cells[mg::idx(s,7,2)] = mg::tile(mg::Key+layout%2,mg::Green);
++    state.cells[mg::idx(s,7,6)] = mg::tile(mg::Ball-layout%2,mg::Green);
++#endif
+@@ -222,0 +244,3 @@
++#if LP_MEMORY_CAMERA
++                key += cameraLayout(forwardSpec(p),worlds[z]);
++#endif
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -77,0 +78,4 @@
++    bool memoryCamera() const {
++        return lookupPoses && mode == Train && task == mg::Memory &&
++               recurrent && encoding == Relative && obs == Ego && history;
++    }
+@@ -79,0 +84 @@
++        if (memoryCamera()) return true;
+@@ -82 +87,3 @@
+-    int poses() const { return round16(4*(game().w-2)*(game().h-2)); }
++    int poses() const {
++        return round16(4*(game().w-2)*(game().h-2)*(memoryCamera() ? 4 : 1));
++    }
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -83,0 +84 @@
++            [src appendFormat:@"#define LP_MEMORY_CAMERA %d\n",int(c.memoryCamera())];

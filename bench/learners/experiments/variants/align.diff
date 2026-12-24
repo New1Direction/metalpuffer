@@ -1,0 +1,47 @@
+--- a/shaders/learners/layout.metal
++++ b/shaders/learners/layout.metal
+@@ -95,0 +96,7 @@
++#if LP_TINY
++// Direction, position, 5x5 patch, front tile and relative goal.
++// The public observation is still 96 channels wide.
++inline int poseColumn(int i) {
++    return i < 4 ? i : i < 6 ? i+5 : i == 6 ? 36 : i == 7 ? 45 : i < 32 ? i+4 : i < 34 ? i+6 : i+14;
++}
++#endif
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -266,2 +266 @@
+-    constexpr int V = LP_TINY_FRAGS;
+-    constexpr int coverage = V == 7 ? 56 : 64;
++    constexpr int V = 5;
+@@ -303 +302 @@
+-            real2 pair = *(device const real2*)(table+id*D+col+c+8*v);
++            real2 pair = *(device const real2*)(table+length*D+id*40+c+8*v);
+@@ -343,2 +342,8 @@
+-        for (int v = 0; v < V; ++v)
+-            *(device float2*)(out+j*D+c+col+v*8) = pairOf(dW[u][v])/n;
++        for (int v = 0; v < V; ++v) {
++            int k = c+v*8;
++            float2 g = pairOf(dW[u][v])/n;
++            if (v == 0) {
++                out[j*D+poseColumn(k)] = g.x;
++                out[j*D+poseColumn(k+1)] = g.y;
++            } else *(device float2*)(out+j*D+poseColumn(k)) = g;
++        }
+@@ -348 +353 @@
+-            for (int k = coverage; k < D; k+=8) *(device float2*)(out+j*D+c+k) = float2(0.f);
++            // Other columns are permanently zero.
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -80,0 +81,4 @@
++#if LP_TINY
++    for (int j = 0; j < 40; ++j)
++        table[poseCount(s)*D+idx*40+j] = table[idx*D+poseColumn(j)];
++#endif
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -181 +181 @@
+-            bytes[Poses] = entries*s.d*r;
++            bytes[Poses] = entries*(s.d+(c.tinyBackward() ? 40 : 0))*r;
+@@ -254,0 +255 @@
++        if (c.tinyBackward()) std::memset(buf[Gradient].contents,0,bytes[Gradient]);

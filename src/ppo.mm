@@ -2225,6 +2225,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         return v;
     };
     auto next_cmd = [&](id<MTLCommandBuffer> cb) -> id<MTLCommandBuffer> {
+        if (prof_on) kprof.record_split(cb);
         commit_cmd(cb);
         id<MTLCommandBuffer> next = [ctx.queue commandBufferWithUnretainedReferences];
         [next enqueue];  // holds its place in the queue while it may wait for the CPU
@@ -3524,7 +3525,12 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 t_ms = tot_gpu * t_frac;
             }
             double s_ms = std::max(0.0, wall_ms - (r_ms + g_ms + t_ms));
-            if (prof_on) kprof.collect(prev_it, r_ms + g_ms + t_ms);
+            if (prof_on) {
+                // The CPU share can split the final span into several physical command buffers.
+                // Keep the trainer's elapsed times intact, including the gaps between submissions.
+                const double span = r_ms + g_ms + t_ms;
+                kprof.collect(prev_it, span, prevTrain, prev_split ? t_ms : span);
+            }
             finish_iter_metrics(prev_it, prev_buf, prev_lr, prev_opp, r_ms, g_ms, t_ms, s_ms, is_last, inflight_cmd);
         };
 
@@ -3654,7 +3660,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     iter_gae_ms     = (cmdGae.GPUEndTime   - cmdGae.GPUStartTime)   * 1000.0;
                     iter_train_ms   = (cmdTrain.GPUEndTime - cmdTrain.GPUStartTime) * 1000.0;
                     iter_sync_ms    = std::max(0.0, wall_ms - (iter_rollout_ms + iter_gae_ms + iter_train_ms));
-                    if (prof_on) kprof.collect(it, iter_rollout_ms + iter_gae_ms + iter_train_ms);
+                    if (prof_on) kprof.collect(it, iter_rollout_ms + iter_gae_ms + iter_train_ms, cmdTrain, iter_train_ms);
                 } else if (!cfg.async_mode) {
                     double r0 = now_sec();
                     run_cpu_rollout(0u, 0u, it > 0u, iter_sync_ms);

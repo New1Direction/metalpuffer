@@ -1,0 +1,50 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -62,5 +62,23 @@
+-    policy = reduceSum(policy,tid,128,sums)/p.samples;
+-    critic = reduceSum(critic,tid,128,sums)/p.samples;
+-    entropy = reduceSum(entropy,tid,128,sums)/p.samples;
+-    kl = reduceSum(kl,tid,128,sums)/p.samples;
+-    clipped = reduceSum(clipped,tid,128,sums)/p.samples;
++    // Reduce the five diagnostics together, using the same two SIMD
++    // reductions and the same lane order as for mean and variance.
++    // Only the first subgroup needs to read these aggregate values.
++    policy = simd_sum(policy);
++    critic = simd_sum(critic);
++    entropy = simd_sum(entropy);
++    kl = simd_sum(kl);
++    clipped = simd_sum(clipped);
++    if ((tid & 31u) == 0) {
++        sums[0+tid/32] = policy;
++        sums[4+tid/32] = critic;
++        sums[8+tid/32] = entropy;
++        sums[12+tid/32] = kl;
++        sums[16+tid/32] = clipped;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid < 32) {
++        policy = simd_sum(tid < 4 ? sums[0+tid] : 0.f)/p.samples;
++        critic = simd_sum(tid < 4 ? sums[4+tid] : 0.f)/p.samples;
++        entropy = simd_sum(tid < 4 ? sums[8+tid] : 0.f)/p.samples;
++        kl = simd_sum(tid < 4 ? sums[12+tid] : 0.f)/p.samples;
++        clipped = simd_sum(tid < 4 ? sums[16+tid] : 0.f)/p.samples;
++    }
+@@ -91 +109 @@
+-    threadgroup float sums[8];
++    threadgroup float sums[20];
+@@ -116,0 +135,10 @@
++#if LP_E <= 32
++    // For short environment batches only the first subgroup visited
++    // a live lane. The thread zero writer belongs to that subgroup.
++    float rewardSum = simd_sum(score);
++    uint ep = uint(simd_sum(episodes));
++    uint won = uint(simd_sum(successes));
++    uint lost = uint(simd_sum(failures));
++    uint cap = uint(simd_sum(truncations));
++    uint faults = uint(simd_sum(invalid));
++#else
+@@ -122,0 +151 @@
++#endif
+@@ -160 +189 @@
+-    threadgroup float sums[8];
++    threadgroup float sums[20];

@@ -1,0 +1,219 @@
+diff --git a/shaders/learners/layout.metal b/shaders/learners/layout.metal
+index 6a3763d..28611e6 100644
+--- a/shaders/learners/layout.metal
++++ b/shaders/learners/layout.metal
+@@ -24,0 +25,4 @@ enum {
++// Mixed-precision tensors can hold more than INT_MAX half elements
++// within the memory limit. Widen before multiplying by the policy index.
++inline ulong actBase(int l) { return ulong(l)*ActivationSize; }
++inline ulong gradBase(int l) { return ulong(l)*DeltaSize; }
+diff --git a/shaders/learners/ppo.metal b/shaders/learners/ppo.metal
+index 9606664..b7165a6 100644
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -11 +11 @@ inline void lossBody(Args p, Hyper h, int l,
+-    device real* gradient = derivatives+l*DeltaSize+deltaBase(N);
++    device real* gradient = derivatives+gradBase(l)+deltaBase(N);
+@@ -180 +180 @@ inline void weightTile(Args p, int start, int l, int group, uint lane,
+-    x += l*ActivationSize+inputBase(i)+start*K+col;
++    x += actBase(l)+inputBase(i)+start*K+col;
+@@ -182 +182 @@ inline void weightTile(Args p, int start, int l, int group, uint lane,
+-    dy += l*DeltaSize+deltaBase(i)+start*M+row;
++    dy += gradBase(l)+deltaBase(i)+start*M+row;
+@@ -265 +265 @@ kernel void activation_backward(constant Args& p [[buffer(Arguments)]],
+-    device const real* a = dy+l*DeltaSize+deltaBase(i)+r0*m;
++    device const real* a = dy+gradBase(l)+deltaBase(i)+r0*m;
+@@ -306 +306 @@ kernel void activation_backward(constant Args& p [[buffer(Arguments)]],
+-            float2 y = float2(*(device const real2*)(x+l*ActivationSize+inputBase(i)+idx));
++            float2 y = float2(*(device const real2*)(x+actBase(l)+inputBase(i)+idx));
+@@ -308 +308 @@ kernel void activation_backward(constant Args& p [[buffer(Arguments)]],
+-            *(device real2*)(dy+l*DeltaSize+deltaBase(i-1)+idx) = real2(input*(1.f-y*y));
++            *(device real2*)(dy+gradBase(l)+deltaBase(i-1)+idx) = real2(input*(1.f-y*y));
+@@ -338 +338 @@ kernel void temporal_backward(constant Args& p [[buffer(Arguments)]],
+-    device real* grads = dy+l*DeltaSize;
++    device real* grads = dy+gradBase(l);
+@@ -349 +349 @@ kernel void temporal_backward(constant Args& p [[buffer(Arguments)]],
+-            simdgroup_load(inputs[a],x+l*ActivationSize+inputBase(1)+base*H+a*8,H);
++            simdgroup_load(inputs[a],x+actBase(l)+inputBase(1)+base*H+a*8,H);
+@@ -378 +378 @@ kernel void temporal_backward(constant Args& p [[buffer(Arguments)]],
+-            int pos = l*ActivationSize+inputBase(1)+j*H+col;
++            ulong pos = actBase(l)+inputBase(1)+j*H+col;
+@@ -433 +433 @@ kernel void temporal_backward(constant Args& p [[buffer(Arguments)]],
+-        float u = float(x[l*ActivationSize+inputBase(i)+j*H+c]);
++        float u = float(x[actBase(l)+inputBase(i)+j*H+c]);
+@@ -435 +435 @@ kernel void temporal_backward(constant Args& p [[buffer(Arguments)]],
+-        int dest = l*DeltaSize+deltaBase(i)+j*3*H+c;
++        ulong dest = gradBase(l)+deltaBase(i)+j*3*H+c;
+diff --git a/shaders/learners/rollout.metal b/shaders/learners/rollout.metal
+index ea5195b..6f6099b 100644
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -24,0 +25,2 @@ kernel void fixed_observations(constant Args& p [[buffer(Arguments)]],
++                               device Context* contexts [[buffer(Contexts)]],
++                               device ItemTrace* items [[buffer(Items)]],
+@@ -28 +30,10 @@ kernel void fixed_observations(constant Args& p [[buffer(Arguments)]],
+-    if (e < E) features(p.game,worlds[l*Rows+e],x+l*ActivationSize+e*D,atlas);
++    if (e >= E) return;
++    int z = l*Rows+e;
++    device real* input = x+actBase(l)+e*D;
++    features(p.game,worlds[z],input,atlas);
++#if LP_ITEMS
++    itemBelief(input,items[z],true,false);
++#endif
++#if LP_HISTORY
++    recall(input,contexts[z],true,false);
++#endif
+@@ -89,0 +101 @@ kernel void pose_features(constant Args& p [[buffer(Arguments)]],
++    device uchar* tape [[buffer(EvalActions)]], \
+@@ -98 +110 @@ kernel void pose_features(constant Args& p [[buffer(Arguments)]],
+-    memory,heads,records,rewards,scores,atlas,table,group,tid,sg,lane
++    memory,heads,records,rewards,scores,tape,atlas,table,group,tid,sg,lane
+@@ -170 +182 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
+-    device real* act = activations+l*(Eval ? lanes*D : ActivationSize);
++    device real* act = activations+(Eval ? ulong(l)*lanes*D : actBase(l));
+@@ -338,0 +351,5 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
++        // The temporal pass visits whole tiles, including an unused
++        // suffix. No recurrent carry can cross into a padding record.
++        if (LP_REC && !Replay && !Eval && p.mode == Train && tid < 16 &&
++            (env >= E || t*E+env >= p.valid))
++            records[l*Slots+row].first = 1;
+@@ -350,0 +368,3 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
++#if LP_TRACE
++                if (Eval) tape[z*p.game.limit+t] = uchar(action);
++#endif
+@@ -360,0 +381,5 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
++#if LP_TRACE
++                    // The current registry gives a reward only on an end.
++                    // An intermediate reward cannot be represented by this trace.
++                    invalid |= !g.term && !g.trunc && r != 0.f;
++#endif
+diff --git a/src/learners/config.hpp b/src/learners/config.hpp
+index 34f5325..9e2d814 100644
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -46 +46 @@ struct Config {
+-    bool history = false, items = false, refresh = false;
++    bool history = false, items = false, refresh = false, traceEval = false;
+@@ -180,0 +181,14 @@ inline void validateShape(Config& c) {
++// A partial time row always starts at lane zero, including after
++// evaluation. Bound the busiest lane rather than the population mean.
++inline void validateLaneBudget(const Config& c, const std::vector<int>& targets,
++                               int prior = 0, uint used = 0) {
++    uint64_t draws = used;
++    for (int t : targets) {
++        if (t <= prior) continue;
++        draws += (int64_t(t)-prior+c.envs-1)/c.envs;
++        prior = t;
++    }
++    if (draws >= (1u<<23))
++        fail("Too many decisions on one lane after accounting for partial rollouts");
++}
++
+@@ -183 +197 @@ inline void validate(Config& c) {
+-        c.episodes > 256 || c.steps < 1 || (c.steps+c.envs-1LL)/c.envs >= (1 << 23))
++        c.episodes > 256 || c.steps < 1 || (int64_t(c.steps)+c.envs-1)/c.envs >= (1 << 23))
+@@ -193,0 +208,2 @@ inline void validate(Config& c) {
++    if (c.traceEval && (c.mode != Evaluate || c.json.empty()))
++        fail("--trace-eval requires --mode eval and --jsonl");
+@@ -201,0 +218,3 @@ inline void validate(Config& c) {
++    if (c.resume.empty()) validateLaneBudget(c,c.marks);
++    if (c.mode != Train && !c.save.empty())
++        fail("Only training can save a resumable checkpoint");
+@@ -278 +297 @@ inline void usage() {
+-        "  --no-temporal-fusion --refresh-gae\n"
++        "  --no-temporal-fusion --refresh-gae --trace-eval (eval only, with --jsonl)\n"
+@@ -313,0 +333 @@ inline Config parse(int argc, char** argv) {
++        else if (k == "--trace-eval") c.traceEval = true;
+diff --git a/src/learners/report.hpp b/src/learners/report.hpp
+index 4db06fd..20e3b2c 100644
+--- a/src/learners/report.hpp
++++ b/src/learners/report.hpp
+@@ -30 +30 @@ static void shapeLog(Log& log, const Config& c, const Shape& s, const Arena& a)
+-               @"refresh_gae":@(c.refresh),@"item_memory":@(c.items),@"history":@(c.history),@"fused_temporal":@(c.joinTemporal()),
++               @"trace_eval":@(c.traceEval),@"refresh_gae":@(c.refresh),@"item_memory":@(c.items),@"history":@(c.history),@"fused_temporal":@(c.joinTemporal()),
+@@ -66,0 +67,24 @@ static void verifyInterval(const Config& c, const Shape& s, const Arena& a, int
++// Optional audit of a standalone evaluation. Actions come from the
++// executed kernel. Never reconstruct a policy decision on the host.
++static void traceGame(Log& log, const Config& c, const Arena& arena,
++                      int learner, int episode, const Score& score) {
++    int z = learner*round16(c.episodes)+episode;
++    const auto& g = static_cast<const mg::World*>(arena.eval[Worlds].contents)[z];
++    if (g.error || !(g.term || g.trunc) || g.t != score.steps ||
++        g.result != score.result || g.t < 1 || g.t > c.game().limit)
++        fail("Trace and terminal world disagree");
++    auto tape = arena.get<uint8_t>(EvalActions)+size_t(z)*c.game().limit;
++    std::string actions;
++    actions.reserve(score.steps);
++    for (int i = 0; i < score.steps; ++i) {
++        if (tape[i] >= c.game().actions) fail("Invalid action in evaluation trace");
++        actions += char('0'+tape[i]);
++    }
++    uint seed = c.hyper[learner].seed;
++    log.emit(@{@"type":@"game",@"seed":@(seed),@"episode":@(episode),
++               @"reset":hex64(gameSeed(seed,episode,0,true)),@"actions":str(actions),
++               @"reward":@(double(score.reward)),@"result":@(score.result),@"steps":@(score.steps),
++               @"terminated":@(bool(g.term)),@"truncated":@(bool(g.trunc)),
++               @"pose":@[@(g.x),@(g.y),@(g.dir)],@"inventory":@(g.carried)});
++}
++
+@@ -80,0 +105 @@ static void reportPoint(Log& log, const Config& c, const Shape& s, const Arena&
++                if (c.traceEval && !total.faults) traceGame(log,c,a,i,e,game);
+diff --git a/src/learners/runtime.hpp b/src/learners/runtime.hpp
+index 05493e1..05ab4ae 100644
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -86,0 +87 @@ struct Device {
++            [src appendFormat:@"#define LP_TRACE %d\n",int(c.traceEval)];
+@@ -122 +123 @@ inline constexpr const char* bufferNames[BufferCount] = {
+-    "gram","residual","poses","geometry","poseact","poseids","context","items"
++    "gram","residual","poses","geometry","poseact","poseids","context","items","eval_actions"
+@@ -157,0 +159 @@ struct Arena {
++        if (c.traceEval) bytes[EvalActions] = e*c.game().limit;
+@@ -245,0 +248,13 @@ struct Arena {
++        // Initialize every persistent slot on both fresh and reused arenas.
++        // This includes biases, optimizer state and unused snapshot padding.
++        for (int b : {State,Master,Momentum,Variance,Worlds,Streams,Hidden,Contexts,Items,Evaluation,Poses})
++            if (bytes[b]) std::memset(buf[b].contents,0,bytes[b]);
++        if (s.rows != c.envs) {
++            // A padded matrix row must be safe to gather even though its
++            // loss is zero. Only the indexed path reads padded IDs.
++            if (bytes[PoseIDs]) std::memset(buf[PoseIDs].contents,0,bytes[PoseIDs]);
++            if (c.mode == Inference)
++                for (int l = 0; l < c.learners; ++l)
++                    std::memset(static_cast<uint8_t*>(buf[Activations].contents)+l*(bytes[Activations]/c.learners),
++                                0,s.rows*s.d*(c.half ? 2 : 4));
++        }
+diff --git a/src/learners/search.hpp b/src/learners/search.hpp
+index 4a4d287..a338eca 100644
+--- a/src/learners/search.hpp
++++ b/src/learners/search.hpp
+@@ -69,2 +68,0 @@ struct Cohort {
+-        } else {
+-            for (int b : saved) std::memset(arena.buf[b].contents,0,arena.bytes[b]);
+@@ -235,0 +234 @@ inline int runSweep(const Config& c, double begin) {
++    validateLaneBudget(c,targets);
+diff --git a/src/learners/storage.hpp b/src/learners/storage.hpp
+index 92c082d..f6ebc37 100644
+--- a/src/learners/storage.hpp
++++ b/src/learners/storage.hpp
+@@ -100,0 +101 @@ inline int restore(const Config& c, const Shape& s, Arena& a) {
++    uint used = 0;
+@@ -121,0 +123,9 @@ inline int restore(const Config& c, const Shape& s, Arena& a) {
++        uint64_t total = 0;
++        for (int j = 0; j < c.envs; ++j) {
++            const auto& stream = a.get<Stream>(Streams)[i*s.rows+j];
++            if (stream.episode > stream.draws || stream.draws >= (1u<<23))
++                fail("Inconsistent lane counters in "+name);
++            used = std::max(used,stream.draws);
++            total += stream.draws;
++        }
++        if (total != st.steps) fail("Inconsistent checkpoint step count in "+name);
+@@ -124,0 +135 @@ inline int restore(const Config& c, const Shape& s, Arena& a) {
++    if (c.mode == Train) validateLaneBudget(c,c.marks,prior,used);
+diff --git a/src/learners/types.h b/src/learners/types.h
+index 8567dce..da01337 100644
+--- a/src/learners/types.h
++++ b/src/learners/types.h
+@@ -30 +30 @@ enum Buffers {
+-    Evaluation, Atlas, MatrixTemp, MatrixGram, Residual, Poses, PoseWorlds, PoseAct, PoseIDs, Contexts, Items, BufferCount
++    Evaluation, Atlas, MatrixTemp, MatrixGram, Residual, Poses, PoseWorlds, PoseAct, PoseIDs, Contexts, Items, EvalActions, BufferCount

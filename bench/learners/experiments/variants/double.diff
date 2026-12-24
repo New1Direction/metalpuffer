@@ -1,0 +1,7 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -270 +270 @@
+-    int col = int(group.x)*V*8;
++    constexpr int col = 0;
+@@ -291,0 +292 @@
++    #pragma unroll 2

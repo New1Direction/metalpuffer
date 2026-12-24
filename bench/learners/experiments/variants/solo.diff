@@ -1,0 +1,41 @@
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -331,2 +331,3 @@
+-        if (sg < 2) {
+-            threadgroup real* x = hiddenTiles+((N-1)&1)*16*H+sg*8*H;
++        // With a single SIMD group, produce both eight-lane head tiles.
++        for (int part = int(sg); part < 2; part += Rsg) {
++            threadgroup real* x = hiddenTiles+((N-1)&1)*16*H+part*8*H;
+@@ -340 +341 @@
+-            int j = int(sg)*8+frow;
++            int j = part*8+frow;
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -71,0 +72,3 @@
++    }
++    int rollGroups() const {
++        return !recurrent && width <= 32 && groups == 2 && !projectPoses() ? 1 : groups;
+--- a/src/learners/report.hpp
++++ b/src/learners/report.hpp
+@@ -35 +35 @@
+-               @"sequential":@(c.sequential),@"profile":@(c.profile),@"groups":@(c.groups),
++               @"sequential":@(c.sequential),@"profile":@(c.profile),@"groups":@(c.rollGroups()),
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -80 +80 @@
+-                               c.obs,c.encoding,c.groups];
++                               c.obs,c.encoding,c.rollGroups()];
+@@ -383 +383 @@
+-        launch(Eval,p.blocks,p.learners,32*c.groups);
++        launch(Eval,p.blocks,p.learners,32*c.rollGroups());
+@@ -398 +398 @@
+-            launch(Project,c.poses()/16,p.learners,32*c.groups);
++            launch(Project,c.poses()/16,p.learners,32*c.rollGroups());
+@@ -400 +400 @@
+-        } else launch(Roll,p.blocks,p.learners,32*c.groups);
++        } else launch(Roll,p.blocks,p.learners,32*c.rollGroups());
+@@ -414,2 +414,2 @@
+-                    if (c.projectPoses()) launch(Project,c.poses()/16,p.learners,c.groups*32);
+-                    else launch(Replay,p.blocks,p.learners,c.groups*32);
++                    if (c.projectPoses()) launch(Project,c.poses()/16,p.learners,c.rollGroups()*32);
++                    else launch(Replay,p.blocks,p.learners,c.rollGroups()*32);

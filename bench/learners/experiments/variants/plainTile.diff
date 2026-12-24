@@ -1,0 +1,101 @@
+--- a/shaders/learners/observe.metal
++++ b/shaders/learners/observe.metal
+@@ -20 +20,2 @@
+-inline void objectFeatures(device real* out, int slot, int f, int r, int t, thread int* best) {
++template<typename Out>
++inline void objectFeatures(Out out, int slot, int f, int r, int t, thread int* best) {
+@@ -24 +25 @@
+-    device real* a = out+48+slot*6;
++    auto a = out+48+slot*6;
+@@ -37 +38,2 @@
+-inline void frontFeatures(device real* out, int t) {
++template<typename Out>
++inline void frontFeatures(Out out, int t) {
+@@ -44 +46,2 @@
+-inline void relativeObject(device real* out, thread int* best, int f, int r, int obj, int target, int other) {
++template<typename Out>
++inline void relativeObject(Out out, thread int* best, int f, int r, int obj, int target, int other) {
+@@ -57 +60,2 @@
+-inline void features(mg::Spec s, device const mg::World& g, device real* out,
++template<typename Out>
++inline void features(mg::Spec s, device const mg::World& g, Out out,
+@@ -157 +161,2 @@
+-inline void indexedFeatures(mg::Spec s, device const mg::World& g, device real* out,
++template<typename Out>
++inline void indexedFeatures(mg::Spec s, device const mg::World& g, Out out,
+@@ -199 +204,2 @@
+-inline void recall(device real* x, device Context& context, bool reset, bool commit) {
++template<typename Out>
++inline void recall(Out x, device Context& context, bool reset, bool commit) {
+@@ -238 +244,2 @@
+-inline void itemBelief(device real* x, device ItemTrace& prior, bool first, bool commit) {
++template<typename Out>
++inline void itemBelief(Out x, device ItemTrace& prior, bool first, bool commit) {
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -132,2 +132,2 @@
+-template<bool First>
+-inline void mlpLayer(device const real* input, device real* output,
++template<bool First, int Stride = D, typename Input>
++inline void mlpLayer(Input input, device real* output,
+@@ -149,2 +149,2 @@
+-            simdgroup_load(x,input+k,K);
+-            simdgroup_load(y,input+8*K+k,K);
++            simdgroup_load(x,input+k,Stride);
++            simdgroup_load(y,input+8*Stride+k,Stride);
+@@ -177,0 +178,2 @@
++#define LP_STAGE (LP_FAST_MLP && !LP_CACHE && LP_D <= 176)
++enum { Pitch = D+0 };
+@@ -180 +182 @@
+-                         threadgroup float* predictions, threadgroup int* live, threadgroup ObjectIndex* sparse) {
++                         threadgroup float* predictions, threadgroup int* live, threadgroup ObjectIndex* sparse, threadgroup real* scratch) {
+@@ -219,0 +222,5 @@
++#if LP_STAGE
++            auto encoded = scratch+tid*Pitch;
++#else
++            auto encoded = act+(row*D);
++#endif
+@@ -224 +231 @@
+-                    *(device vec<real,4>*)(act+row*D+i) = *(device const vec<real,4>*)(table+key*D+i);
++                    *(device vec<real,4>*)(encoded+i) = *(device const vec<real,4>*)(table+key*D+i);
+@@ -232,4 +239,4 @@
+-                indexedFeatures(forwardSpec(p),worlds[z],act+row*D,atlas,sparse[tid]);
+-            } else if (active) features(forwardSpec(p),worlds[z],act+row*D,atlas);
+-#endif
+-            else for (int j = 0; j < D; ++j) act[row*D+j] = real(0);
++                indexedFeatures(forwardSpec(p),worlds[z],encoded,atlas,sparse[tid]);
++            } else if (active) features(forwardSpec(p),worlds[z],encoded,atlas);
++#endif
++            else for (int j = 0; j < D; ++j) encoded[j] = real(0);
+@@ -237 +244 @@
+-            if (active) itemBelief(act+row*D,items[z],worlds[z].t == 0,Eval || t*E+env < p.valid);
++            if (active) itemBelief(encoded,items[z],worlds[z].t == 0,Eval || t*E+env < p.valid);
+@@ -240 +247 @@
+-            if (active) recall(act+row*D,contexts[z],worlds[z].t == 0,Eval || t*E+env < p.valid);
++            if (active) recall(encoded,contexts[z],worlds[z].t == 0,Eval || t*E+env < p.valid);
+@@ -244,0 +252,8 @@
++#if LP_STAGE
++        if (!Replay && !Eval && p.mode != Inference) {
++            for (int k = int(tid)*4; k < 16*D; k += Rthreads*4) {
++                int tile = k/D*Pitch+k%D;
++                *(device vec<real,4>*)(act+blockRow*D+k) = *(threadgroup vec<real,4>*)(scratch+tile);
++            }
++        }
++#endif
+@@ -253 +268 @@
+-#define LP_LAYER_ARGS act+src*D,dest,w+off,fp+biasBase(layer),prev,next, \
++#define LP_LAYER_ARGS dest,w+off,fp+biasBase(layer),prev,next, \
+@@ -255,2 +270,7 @@
+-            if (layer == 0) mlpLayer<true>(LP_LAYER_ARGS);
+-            else mlpLayer<false>(LP_LAYER_ARGS);
++#if LP_STAGE
++            if (!Replay && layer == 0 && (Eval || p.mode != Inference))
++                mlpLayer<true,Pitch>(scratch,LP_LAYER_ARGS);
++            else
++#endif
++            if (layer == 0) mlpLayer<true>(act+src*D,LP_LAYER_ARGS);
++            else mlpLayer<false>(act+src*D,LP_LAYER_ARGS);
+@@ -431 +451,2 @@
+-    forwardChunk<replay, eval>(LP_FORWARD_ARGS,tiles,preds,live,cache); \
++    threadgroup real scratch[(LP_STAGE && !replay) ? 16*Pitch : 1]; \
++    forwardChunk<replay, eval>(LP_FORWARD_ARGS,tiles,preds,live,cache,scratch); \

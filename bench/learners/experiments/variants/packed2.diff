@@ -1,0 +1,10 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -249,2 +249,2 @@
+-    real2 even = simd_shuffle(pair,ushort(a));
+-    real2 odd = simd_shuffle(pair,ushort(b));
++    real2 even = as_type<real2>(simd_shuffle(as_type<uint>(pair),ushort(a)));
++    real2 odd = as_type<real2>(simd_shuffle(as_type<uint>(pair),ushort(b)));
+@@ -270 +270 @@
+-    int col = int(group.x)*V*8;
++    constexpr int col = 0;

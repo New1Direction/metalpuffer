@@ -1,0 +1,30 @@
+--- a/shaders/learners/observe.metal
++++ b/shaders/learners/observe.metal
+@@ -124,0 +125,18 @@
++
++// The four moving balls and the goal are the complete set of objects
++// on Dynamic Obstacles. Preserve row-major ties. Read the actual tile
++// when emitting features, including the occlusion by the agent itself.
++inline void movingIndex(mg::Spec s, device const mg::World& g, threadgroup ObjectIndex& index) {
++    int a = min(g.balls[0],g.balls[1]), b = max(g.balls[0],g.balls[1]);
++    int c = min(g.balls[2],g.balls[3]), d = max(g.balls[2],g.balls[3]);
++    if (min(a,c) < 0) {
++        index.n = -1;
++        return;
++    }
++    index.pos[0] = ushort(min(a,c));
++    index.pos[1] = ushort(min(max(a,c),min(b,d)));
++    index.pos[2] = ushort(max(max(a,c),min(b,d)));
++    index.pos[3] = ushort(max(b,d));
++    index.pos[4] = ushort(mg::idx(s,s.w-2,s.h-2));
++    index.n = 5;
++}
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -214,2 +214,4 @@
+-            if (active && LP_ENC != Compact && LP_OBS == Full && p.game.task != mg::DynamicObstacles) {
+-                if (t == 0 || worlds[z].t == 0 || sparse[tid].n == -2)
++            if (active && LP_ENC != Compact && LP_OBS == Full) {
++                if (p.game.task == mg::DynamicObstacles)
++                    movingIndex(p.game,worlds[z],sparse[tid]);
++                else if (t == 0 || worlds[z].t == 0 || sparse[tid].n == -2)

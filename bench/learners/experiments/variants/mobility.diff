@@ -1,0 +1,138 @@
+--- a/shaders/learners/observe.metal
++++ b/shaders/learners/observe.metal
+@@ -124,0 +125,18 @@
++
++// The four moving balls and the goal are the complete set of objects
++// on Dynamic Obstacles. Preserve row-major ties. Read the actual tile
++// when emitting features, including the occlusion by the agent itself.
++inline void movingIndex(mg::Spec s, device const mg::World& g, threadgroup ObjectIndex& index) {
++    int a = min(g.balls[0],g.balls[1]), b = max(g.balls[0],g.balls[1]);
++    int c = min(g.balls[2],g.balls[3]), d = max(g.balls[2],g.balls[3]);
++    if (min(a,c) < 0) {
++        index.n = -1;
++        return;
++    }
++    index.pos[0] = ushort(min(a,c));
++    index.pos[1] = ushort(min(max(a,c),min(b,d)));
++    index.pos[2] = ushort(max(max(a,c),min(b,d)));
++    index.pos[3] = ushort(max(b,d));
++    index.pos[4] = ushort(mg::idx(s,s.w-2,s.h-2));
++    index.n = 5;
++}
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -2,0 +3,8 @@
++inline mg::Spec forwardSpec(constant Args& p) {
++#ifdef LP_DYNAMIC_SPEC
++    return mg::Spec LP_DYNAMIC_SPEC;
++#else
++    return p.game;
++#endif
++}
++
+@@ -14 +22 @@
+-    mg::reset(p.game,worlds[z],gameSeed(hp[l].seed,uint(e),0,eval));
++    mg::reset(forwardSpec(p),worlds[z],gameSeed(hp[l].seed,uint(e),0,eval));
+@@ -33 +41 @@
+-    features(p.game,worlds[z],input,atlas);
++    features(forwardSpec(p),worlds[z],input,atlas);
+@@ -56 +64 @@
+-        mg::step(p.game,g,int(sample01(seed,e,stream.draws++)*A));
++        mg::step(forwardSpec(p),g,int(sample01(seed,e,stream.draws++)*A));
+@@ -59 +67 @@
+-            mg::reset(p.game,g,gameSeed(seed,e,++stream.episode,false));
++            mg::reset(forwardSpec(p),g,gameSeed(seed,e,++stream.episode,false));
+@@ -72 +80 @@
+-    mg::Spec s = p.game;
++    mg::Spec s = forwardSpec(p);
+@@ -190 +198 @@
+-    int end = Eval ? p.game.limit : Replay ? first+p.count+LP_REFRESH : p.ticks+(p.mode == Train);
++    int end = Eval ? forwardSpec(p).limit : Replay ? first+p.count+LP_REFRESH : p.ticks+(p.mode == Train);
+@@ -209 +217 @@
+-                int key = poseID(p.game,worlds[z]);
++                int key = poseID(forwardSpec(p),worlds[z]);
+@@ -214,5 +222,7 @@
+-            if (active && LP_ENC != Compact && LP_OBS == Full && p.game.task != mg::DynamicObstacles) {
+-                if (t == 0 || worlds[z].t == 0 || sparse[tid].n == -2)
+-                    reindex(p.game,worlds[z],sparse[tid]);
+-                indexedFeatures(p.game,worlds[z],act+row*D,atlas,sparse[tid]);
+-            } else if (active) features(p.game,worlds[z],act+row*D,atlas);
++            if (active && LP_ENC != Compact && LP_OBS == Full) {
++                if (forwardSpec(p).task == mg::DynamicObstacles)
++                    movingIndex(forwardSpec(p),worlds[z],sparse[tid]);
++                else if (t == 0 || worlds[z].t == 0 || sparse[tid].n == -2)
++                    reindex(forwardSpec(p),worlds[z],sparse[tid]);
++                indexedFeatures(forwardSpec(p),worlds[z],act+row*D,atlas,sparse[tid]);
++            } else if (active) features(forwardSpec(p),worlds[z],act+row*D,atlas);
+@@ -331,2 +341,3 @@
+-        if (sg < 2) {
+-            threadgroup real* x = hiddenTiles+((N-1)&1)*16*H+sg*8*H;
++        // With a single SIMD group, produce both eight-lane head tiles.
++        for (int part = int(sg); part < 2; part += Rsg) {
++            threadgroup real* x = hiddenTiles+((N-1)&1)*16*H+part*8*H;
+@@ -340 +351 @@
+-            int j = int(sg)*8+frow;
++            int j = part*8+frow;
+@@ -369 +380 @@
+-                if (Eval) tape[z*p.game.limit+t] = uchar(action);
++                if (Eval) tape[z*forwardSpec(p).limit+t] = uchar(action);
+@@ -374 +385 @@
+-                bool edited = action == mg::Toggle && mg::kind(g.cells[mg::front(p.game,g)]) == mg::Box;
++                bool edited = action == mg::Toggle && mg::kind(g.cells[mg::front(forwardSpec(p),g)]) == mg::Box;
+@@ -376 +387 @@
+-                mg::step(p.game,g,action);
++                mg::step(forwardSpec(p),g,action);
+@@ -400 +411 @@
+-                        mg::reset(p.game,g,gameSeed(seed,uint(env),++stream.episode,false));
++                        mg::reset(forwardSpec(p),g,gameSeed(seed,uint(env),++stream.episode,false));
+@@ -436 +447 @@
+-    int length = poseCount(p.game);
++    int length = poseCount(forwardSpec(p));
+@@ -478 +489 @@
+-    int length = poseCount(p.game);
++    int length = poseCount(forwardSpec(p));
+@@ -481 +492 @@
+-        int key = poseID(p.game,g);
++        int key = poseID(forwardSpec(p),g);
+@@ -494 +505 @@
+-        mg::step(p.game,g,action);
++        mg::step(forwardSpec(p),g,action);
+@@ -501 +512 @@
+-            mg::reset(p.game,g,gameSeed(seed,uint(e),++stream.episode,false));
++            mg::reset(forwardSpec(p),g,gameSeed(seed,uint(e),++stream.episode,false));
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -71,0 +72,3 @@
++    }
++    int rollGroups() const {
++        return !recurrent && width <= 32 && groups == 2 && !projectPoses() ? 1 : groups;
+--- a/src/learners/report.hpp
++++ b/src/learners/report.hpp
+@@ -35 +35 @@
+-               @"sequential":@(c.sequential),@"profile":@(c.profile),@"groups":@(c.groups),
++               @"sequential":@(c.sequential),@"profile":@(c.profile),@"groups":@(c.rollGroups()),
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -80 +80 @@
+-                               c.obs,c.encoding,c.groups];
++                               c.obs,c.encoding,c.rollGroups()];
+@@ -83,0 +84,5 @@
++            if (c.task == mg::DynamicObstacles) {
++                auto g = c.game();
++                [src appendFormat:@"#define LP_DYNAMIC_SPEC {%d,%d,%d,%d,%d,%d}\n",
++                                  g.task,g.w,g.h,g.limit,g.actions,g.transparent];
++            }
+@@ -383 +388 @@
+-        launch(Eval,p.blocks,p.learners,32*c.groups);
++        launch(Eval,p.blocks,p.learners,32*c.rollGroups());
+@@ -398 +403 @@
+-            launch(Project,c.poses()/16,p.learners,32*c.groups);
++            launch(Project,c.poses()/16,p.learners,32*c.rollGroups());
+@@ -400 +405 @@
+-        } else launch(Roll,p.blocks,p.learners,32*c.groups);
++        } else launch(Roll,p.blocks,p.learners,32*c.rollGroups());
+@@ -414,2 +419,2 @@
+-                    if (c.projectPoses()) launch(Project,c.poses()/16,p.learners,c.groups*32);
+-                    else launch(Replay,p.blocks,p.learners,c.groups*32);
++                    if (c.projectPoses()) launch(Project,c.poses()/16,p.learners,c.rollGroups()*32);
++                    else launch(Replay,p.blocks,p.learners,c.rollGroups()*32);

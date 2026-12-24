@@ -1,0 +1,22 @@
+--- a/shaders/learners/observe.metal
++++ b/shaders/learners/observe.metal
+@@ -205 +205,4 @@
+-    for (int i = 0; i < 6; ++i) {
++    // Key and Ball are the only categories present on a Memory board.
++    constexpr int firstType = LP_MEMORY_CAMERA ? 2 : 0;
++    constexpr int endType = LP_MEMORY_CAMERA ? 4 : 6;
++    for (int i = firstType; i < endType; ++i) {
+@@ -211 +214 @@
+-        for (int i = 0; i < 6; ++i) {
++        for (int i = firstType; i < endType; ++i) {
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -76,0 +77,4 @@
++    }
++    bool memoryCamera() const {
++        return lookupPoses && mode == Train && task == mg::Memory &&
++               recurrent && encoding == Relative && obs == Ego && history;
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -83,0 +84 @@
++            [src appendFormat:@"#define LP_MEMORY_CAMERA %d\n",int(c.memoryCamera())];
