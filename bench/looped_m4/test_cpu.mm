@@ -214,7 +214,8 @@ bool check_grad(Fixture& f) {
         if (!std::isfinite(d)) return false;
         if (k >= fp.padded_params) { metrics = std::max(metrics, d); continue; }
         err += d * d;
-        norm += std::pow(expected[k] / N, 2);
+        const double e = expected[k] / N;
+        norm += e * e;
         worst = std::max(worst, d);
         if (k >= fp.w_blk_off && k < fp.w_blk_off + H * H) shared = std::max(shared, d);
         if (fp.loop_depth > 1 && k >= fp.g_loop_off && k < fp.g_loop_off + fp.loop_depth * H)

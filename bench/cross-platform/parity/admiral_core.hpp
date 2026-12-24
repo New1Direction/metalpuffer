@@ -627,12 +627,12 @@ std::string run_speed(const Opts& o, M& m, bool* replay_identical) {
     char head[640];
     std::snprintf(head, sizeof(head),
                   "{\"submission\":\"%s\",\"steps_per_block\":%d,\"warmup_blocks\":1,\"repeats\":%d,"
-                  "\"agent_steps_per_block\":%ld,\"median_agent_steps_per_s\":%.1f,\"median_game_steps_per_s\":%.1f,"
+                  "\"agent_steps_per_block\":%ld,\"median_agent_steps_per_s\":%.17g,\"median_game_steps_per_s\":%.17g,"
                   "\"replayed_steps\":%ld,\"replay_identical\":%s,\"self_test\":%s,",
                   m.speed_submission(), steps, o.repeats, (long)agents * steps, median, median / kTeams, replayed,
                   *replay_identical ? "true" : "false", o.speed_self_test ? "true" : "false");
-    return std::string(head) + "\"block_seconds\":" + list(seconds, "%.6f") +
-           ",\"agent_steps_per_s\":" + list(rates, "%.1f") + "}";
+    return std::string(head) + "\"block_seconds\":" + list(seconds, "%.17g") +
+           ",\"agent_steps_per_s\":" + list(rates, "%.17g") + "}";
 }
 
 // Runs the selected mode against backend M and prints the JSON report. M provides:

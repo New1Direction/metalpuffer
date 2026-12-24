@@ -87,9 +87,9 @@ struct EpisodeTrack {
         auto mean = [&](double v) { return n > 0 ? v / n : 0.0; };
         char buf[640];
         std::snprintf(buf, sizeof(buf),
-                      "{\"episodes\":%zu,\"mean_ticks\":%.6f,\"mean_kills\":%.6f,\"mean_adv_kills\":%.6f,"
-                      "\"adv_win_rate\":%.6f,\"draw_rate\":%.6f,\"team0_win_rate\":%.6f,\"mean_return_team0\":%.6f,"
-                      "\"mean_return_team1\":%.6f,\"mean_damage\":%.6f,\"episodes_by_level\":[",
+                      "{\"episodes\":%zu,\"mean_ticks\":%.17g,\"mean_kills\":%.17g,\"mean_adv_kills\":%.17g,"
+                      "\"adv_win_rate\":%.17g,\"draw_rate\":%.17g,\"team0_win_rate\":%.17g,\"mean_return_team0\":%.17g,"
+                      "\"mean_return_team1\":%.17g,\"mean_damage\":%.17g,\"episodes_by_level\":[",
                       done.size(), mean(ticks), mean(kills), mean(adv_kills), mean(adv_won), mean(draws),
                       mean(wins0), mean(r0), mean(r1), mean(dmg));
         std::string s = buf;

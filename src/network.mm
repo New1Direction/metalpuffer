@@ -4503,7 +4503,7 @@ static void write_json_f32_array(FILE* f, const float* data, size_t n) {
     std::fputc('[', f);
     for (size_t i = 0; i < n; ++i) {
         if (i > 0) std::fputc(',', f);
-        std::fprintf(f, "%.8g", data[i]);
+        std::fprintf(f, "%.9g", data[i]);  // 9 digits: the fewest that give every float back
     }
     std::fputc(']', f);
 }

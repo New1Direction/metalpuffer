@@ -2483,11 +2483,14 @@ static bool verify_env_parity(const MetalCtx& ctx, EnvType env_type) {
     return ok;
 }
 
-static void bench_raw_env(const MetalCtx& ctx, EnvType env_type) {
+// Times both backends from the same start states with the same actions. The GPU's buffers are cleared first and must end
+// equal to the CPU's, bit for bit, so a backend that skips, repeats or fails its work gets no rate.
+static bool bench_raw_env(const MetalCtx& ctx, EnvType env_type) {
     const EnvSpec sp = get_env_spec(env_type);
     const uint32_t A = sp.act_spec.actor_out_dim;
     const uint32_t counts[3] = {4096u, 16384u, 65536u};
     const uint32_t steps = 128u;
+    bool ok = true;
 
     id<MTLComputePipelineState> pso_init = nil, pso_step = nil;
     if (env_type == EnvType::Squared) { pso_init = ctx.pso("env_squared_init"); pso_step = ctx.pso("env_squared_step"); }
@@ -2549,6 +2552,20 @@ static void bench_raw_env(const MetalCtx& ctx, EnvType env_type) {
         }
         double cpu_sps = (static_cast<double>(N) * steps) / (t_now_sec() - c0);
 
+        auto outputs = [&] {
+            std::vector<float> v(obs.host_ptr, obs.host_ptr + obs.numel);
+            v.insert(v.end(), rew.host_ptr, rew.host_ptr + N);
+            v.insert(v.end(), done.host_ptr, done.host_ptr + N);
+            v.push_back(static_cast<float>(stats.ptr<EpisodeStatsBuf>()->write_idx));
+            return v;
+        };
+        const std::vector<float> cpu_out = outputs();
+        std::memset(states.ptr<uint8_t>(), 0, static_cast<size_t>(N) * sp.state_bytes);
+        std::memset(obs.host_ptr, 0, obs.numel * sizeof(float));
+        std::memset(rew.host_ptr, 0, N * sizeof(float));
+        std::memset(done.host_ptr, 0, N * sizeof(float));
+        std::memset(stats.ptr<EpisodeStatsBuf>(), 0, sizeof(EpisodeStatsBuf));
+
         @autoreleasepool {
             id<MTLCommandBuffer> initCmd = [ctx.queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [initCmd computeCommandEncoder];
@@ -2563,6 +2580,7 @@ static void bench_raw_env(const MetalCtx& ctx, EnvType env_type) {
         }
 
         double g0 = t_now_sec();
+        bool gpu_ran = false;
         @autoreleasepool {
             id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
@@ -2578,11 +2596,20 @@ static void bench_raw_env(const MetalCtx& ctx, EnvType env_type) {
             [enc endEncoding];
             [cmd commit];
             [cmd waitUntilCompleted];
+            gpu_ran = cmd.status == MTLCommandBufferStatusCompleted;
         }
         double gpu_sps = (static_cast<double>(N) * steps) / (t_now_sec() - g0);
+        const std::vector<float> gpu_out = outputs();
+        if (!gpu_ran || std::memcmp(cpu_out.data(), gpu_out.data(), cpu_out.size() * sizeof(float)) != 0) {
+            std::printf("%-10s | envs=%6u | FAIL: %s, so there is no rate\n", sp.name.c_str(), N,
+                        gpu_ran ? "the GPU's outputs differ from the CPU's" : "the GPU command buffer failed");
+            ok = false;
+            continue;
+        }
         std::printf("%-10s | envs=%6u | CPU GCD: %11.2f M SPS | GPU Metal: %11.2f M SPS | GPU/CPU: %5.2fx\n",
                     sp.name.c_str(), N, cpu_sps / 1e6, gpu_sps / 1e6, gpu_sps / cpu_sps);
     }
+    return ok;
 }
 
 static bool verify_physics2d_parity(const MetalCtx& ctx) {
@@ -2630,10 +2657,7 @@ static bool verify_physics2d_parity(const MetalCtx& ctx) {
         }
     )";
     MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
-    if (@available(macOS 15.0, *)) {
-        opts.mathMode = MTLMathModeSafe;
-        opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
-    }
+    use_precise_math(opts);
     NSError* err = nil;
     id<MTLLibrary> lib = [ctx.device newLibraryWithSource:[NSString stringWithUTF8String:ksrc.c_str()] options:opts error:&err];
     if (!lib) {
@@ -2712,10 +2736,7 @@ static bool verify_xpbd_parity(const MetalCtx& ctx) {
         }
     )";
     MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
-    if (@available(macOS 15.0, *)) {
-        opts.mathMode = MTLMathModeSafe;
-        opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
-    }
+    use_precise_math(opts);
     NSError* err = nil;
     id<MTLLibrary> lib = [ctx.device newLibraryWithSource:[NSString stringWithUTF8String:src.c_str()] options:opts error:&err];
     if (!lib) {
@@ -2771,14 +2792,14 @@ int run_env_tests(const MetalCtx& ctx) {
     std::printf("\n====================================================================\n");
     std::printf("  RAW ENVIRONMENT STEPPING THROUGHPUT (CPU GCD vs GPU Metal)\n");
     std::printf("====================================================================\n");
-    bench_raw_env(ctx, EnvType::Squared);
-    bench_raw_env(ctx, EnvType::Snake);
-    bench_raw_env(ctx, EnvType::Breakout);
+    ok = bench_raw_env(ctx, EnvType::Squared) && ok;
+    ok = bench_raw_env(ctx, EnvType::Snake) && ok;
+    ok = bench_raw_env(ctx, EnvType::Breakout) && ok;
     std::printf("====================================================================\n\n");
     return ok ? 0 : 1;
 }
 
-static void profile_mode(const MetalCtx& ctx, bool use_fp16, uint32_t arch_type, bool priv) {
+static bool profile_mode(const MetalCtx& ctx, bool use_fp16, uint32_t arch_type, bool priv) {
     const uint32_t B = 4096u, T = 32u, MB = 1024u, N = T * MB, H = 128u, L = 2u, obs_dim = 37u;
     PufferNet net;
     net.init(ctx, obs_dim, H, L, ActionSpec::discrete(3u), B, T, MB, 42ULL, use_fp16, false, ConvSpec{}, false, 0u, arch_type, priv);
@@ -2790,6 +2811,7 @@ static void profile_mode(const MetalCtx& ctx, bool use_fp16, uint32_t arch_type,
     aux.reg_bytes(metrics, sizeof(PpoMetricsBuf));
     aux.finalize(ctx.device, "prof_aux");
 
+    bool ok = true;
     auto measure = [&](const char* label, int iters, auto&& encode_fn) {
         @autoreleasepool {
             id<MTLCommandBuffer> c = [ctx.queue commandBuffer];
@@ -2801,6 +2823,11 @@ static void profile_mode(const MetalCtx& ctx, bool use_fp16, uint32_t arch_type,
             id<MTLCommandBuffer> c = [ctx.queue commandBuffer];
             for (int i = 0; i < iters; ++i) encode_fn(c);
             [c commit]; [c waitUntilCompleted];
+            if (c.status != MTLCommandBufferStatusCompleted) {  // its GPU time is not a cost
+                std::printf("  %-38s : FAIL (the command buffer failed)\n", label);
+                ok = false;
+                return;
+            }
             ms = ((c.GPUEndTime - c.GPUStartTime) * 1000.0) / iters;
         }
         std::printf("  %-38s : %6.3f ms/call\n", label, ms);
@@ -2904,14 +2931,15 @@ static void profile_mode(const MetalCtx& ctx, bool use_fp16, uint32_t arch_type,
         }
         [e endEncoding];
     });
+    return ok;
 }
 
 int run_profile_bench(const MetalCtx& ctx) {
-    profile_mode(ctx, true,  ARCH_MINGRU, false);
-    profile_mode(ctx, true,  ARCH_MINGRU, true);
-    profile_mode(ctx, true,  ARCH_MLP,    true);
+    bool ok = profile_mode(ctx, true, ARCH_MINGRU, false);
+    ok = profile_mode(ctx, true, ARCH_MINGRU, true) && ok;
+    ok = profile_mode(ctx, true, ARCH_MLP,    true) && ok;
     std::printf("====================================================================\n\n");
-    return 0;
+    return ok ? 0 : 1;
 }
 
 } // namespace mp
