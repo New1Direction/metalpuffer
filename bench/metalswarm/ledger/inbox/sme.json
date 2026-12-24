@@ -1,0 +1,388 @@
+[
+ {
+  "slug": "mingru-cpu-share-in-short-recipe",
+  "agent": "sme",
+  "title": "Turning the adaptive CPU+SME2 gradient share back on in the 172-rollout recipe cuts trainer time by about 36 ms without lowering scores.",
+  "mechanism": "The share trains part of each MinGRU minibatch on the CPU matrix unit while the GPU trains the rest, and defers the first minibatch's CPU part so it overlaps the next rollout. The archived study found this faster at exactly this network, batch and minibatch size, and turned it off to make weights reproducible, not to save time. Nearly all of the gain came from the deferred part: with lag off the gain fell to about 12 ms. Two CPU threads were as fast as six, which fits one SME unit doing most of the work, so the thermal cost on a fanless machine can be kept small.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   15,
+   36,
+   43
+  ],
+  "estimate_basis": "My recomputation from bench/learning/derived/supplement.csv in the archive bundle, all at 213 rollouts. 30 paired seeds, share 0 plus mega path minus adaptive: median process time -44.2 ms, 30/30 faster. 10 paired development seeds, share 0 (autotuned path) minus adaptive plus mega path: -46.4 ms, 10/10 faster. 44.2 to 46.4 ms / 213 rollouts = 0.21 to 0.22 ms per rollout, x 172 = 35.7 to 37.5 ms. Low assumes the fanless Air loses GPU clock when the CPU is busy.",
+  "confidence": 0.6,
+  "complexity": 1,
+  "compute_minutes": 9,
+  "semantics": "learning",
+  "regressions": [
+   "Weights are no longer reproducible: 0/10 repeated adaptive pairs were identical, against 10/10 for GPU only.",
+   "The deferred samples train one iteration late. In self-play that mode lost strength, so score must be tested, not assumed.",
+   "CPU heat just before the CPU scorer runs may slow the verify phase or lower GPU clocks on a fanless machine.",
+   "A rare CPU stall now delays the GPU, so the worst-case launch may grow."
+  ],
+  "prior_art": "bench/learning/run_one.py keeps a 213-rollout hybrid preset with other input gains. The 172-rollout gpu-short search was run GPU-only throughout, so the shipped gains were never tested with the share on. No rejected trial found for this pair.",
+  "evidence": [
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "The CPU and GPU together were faster at training (median 366 vs 412 ms on the two default rollout paths).",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "| GPU only, rollout fixed | **28/30** | 838.95 | 0.932 | 0.993 |",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "bench/learning/run_one.py",
+    "line": 50,
+    "quote": "runtime = {} if name == \"hybrid\" else {\"MP_CPU_SHARE\": \"0\", \"MP_ROLLOUT_PATH\": \"mega\"}"
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 854,
+    "quote": "const bool cpu_mingru_wanted = cfg.cpu_mingru && (cpu_share_cfg != 0.0f)"
+   }
+  ],
+  "experiment": {
+   "kind": "env",
+   "change": "gpu-short flags unchanged. Arm A is the current recipe, MP_CPU_SHARE=0 MP_ROLLOUT_PATH=mega. Arm B leaves MP_CPU_SHARE unset and sets MP_ROLLOUT_PATH=mega MP_CPU_THREADS=2. run_one.py strips inherited MP_ variables, so the runner must set these itself.",
+   "measure": "Paired train, verify and total ms on fresh seeds, count of final scores >= 700, and paired mean score.",
+   "falsified_if": "Over 30 paired seeds the median train saving is below 15 ms, or total falls by less than 10 ms, or arm B has more scores below 700 than arm A, or the paired mean score drops by more than 15 points."
+  }
+ },
+ {
+  "slug": "deterministic-fixed-cpu-share",
+  "agent": "sme",
+  "title": "A fixed CPU share on one CPU thread keeps weights bit-reproducible and still saves about 20 ms of training.",
+  "mechanism": "Two things make the adaptive share irreproducible: the split follows measured time, and worker threads steal chunks, which changes the order gradients are summed. A fixed fraction removes the first and one CPU thread removes the second. One core can saturate its cluster's SME unit, and two threads already matched six in the archive, so losing the helpers may cost little. The fixed fraction applies to both the in-step and the deferred job, so it cannot suit both and should give up part of the adaptive gain.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   20,
+   35
+  ],
+  "estimate_basis": "Ceiling is the adaptive saving, 45 ms x 172/213 = 36 ms. With two threads the archived 10-seed median paired saving was 45.1 ms against 43.2 ms with the default six, so thread count was not the limit down to two. One thread was never timed at this size. The mid value of 20 ms assumes a little over half of the adaptive gain survives one thread and one shared fraction. That is an estimate, not a measurement.",
+  "confidence": 0.35,
+  "complexity": 1,
+  "compute_minutes": 14,
+  "semantics": "learning",
+  "regressions": [
+   "If the fixed share is too large the GPU waits on every update, up to 688 times per launch.",
+   "A share tuned on one machine or temperature may be wrong on another.",
+   "NEON activation work on one thread may be the bottleneck rather than the matrix unit."
+  ],
+  "prior_art": "The archived Duel diagnostic used a fixed 15% split on one CPU thread for the FlashPPO MLP path and got 24/24 identical weights. It has not been run on the MinGRU path. bench/BREAKOUT_UNDER_1S.md used fixed shares of 0.35 to 0.39 on an MLP with nine threads.",
+  "evidence": [
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "| Fixed split, one CPU thread | **24** | **24** | 8 | 3.0146 → 3.0146 |",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://raw.githubusercontent.com/tzakharko/m4-sme-exploration/main/reports/01-sme-overview.md",
+    "quote": "At the same time, a single core is able to fully saturate local SME resources (if done correctly).",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "src/cpu_mingru.mm",
+    "line": 1259,
+    "quote": "const uint32_t c = next_chunk.fetch_add(1u, std::memory_order_relaxed);"
+   },
+   {
+    "kind": "code",
+    "path": "src/cpu_mingru.mm",
+    "line": 1378,
+    "quote": "bal_[idx(MinGruShareKind::Sync)].share.store(auto_ ? kInitialShare : std::min(fixed_share, kMaxShareSync));"
+   }
+  ],
+  "experiment": {
+   "kind": "env",
+   "change": "gpu-short with MP_ROLLOUT_PATH=mega MP_CPU_THREADS=1 and MP_CPU_SHARE in {0.15, 0.25, 0.35}. Screen on 8 development seeds, each run twice, then confirm one value on 30 fresh paired seeds against MP_CPU_SHARE=0.",
+   "measure": "SHA-256 of net.mpw across repeats, paired train ms, and final scores.",
+   "falsified_if": "Any repeated seed gives a different net.mpw hash, or the best share saves less than 8 ms median train time over 30 pairs, or it has more final scores below 700 than the control."
+  }
+ },
+ {
+  "slug": "scorer-worker-thread-qos",
+  "agent": "sme",
+  "title": "Running each scorer worker on a new pthread created with user-initiated QoS recovers about 10 ms of time the workers spend off the CPU.",
+  "mechanism": "Scorer workers are runnable for the whole phase but hold a CPU for only about 88% of it, so other threads displace them. Trial 13 tried to raise QoS and failed because a forked child's main thread is refused. The kernel refuses threads that have opted out of QoS, while the attribute interface sets the class on newly created threads. Each child can therefore create one thread with the attribute, run the unchanged worker on it and join. The arithmetic and the schedule do not change.",
+  "objective": "utilization",
+  "phase": "verify",
+  "saving_ms": [
+   0,
+   10,
+   25
+  ],
+  "estimate_basis": "floor/*-cost.csv.json in bench/verification/evidence/measurements.json.gz, ten seeds, ten workers each. Median of sum(cpu_ns)/sum(wall_ns) is 0.884, so 11.6% x 280 ms = 32 ms of wall time is spent off the CPU. Workers were busy 98.7% of the longest worker's wall time, so queue drain is not the cause. Recovering a third gives about 10 ms. The fraction recovered is an estimate.",
+  "confidence": 0.3,
+  "complexity": 2,
+  "compute_minutes": 7,
+  "semantics": "exact",
+  "regressions": [
+   "Higher priority and power could heat a fanless machine sooner and slow later launches.",
+   "The displacing threads may already run at user-interactive QoS or be kernel work, in which case nothing changes.",
+   "Thread creation in a forked child may silently ignore the attribute. The child must read its class back and report it."
+  ],
+  "prior_art": "bench/VERIFY_UNDER_100MS.md trial 13 called pthread_set_qos_class_self_np in the forked child's main thread and got EPERM in every case. It never reached a timed pair. The difference here is a new thread created with the class in its attribute.",
+  "evidence": [
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "An isolated fork probe reproduced EPERM on the QoS call in 10/10 children."
+   },
+   {
+    "kind": "web",
+    "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/main/bsd/pthread/pthread_workqueue.c",
+    "quote": "Threads opted out of QoS can't change QoS",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://raw.githubusercontent.com/apple-oss-distributions/libpthread/main/include/pthread/qos.h",
+    "quote": "Sets the QOS class and relative priority of a pthread attribute structure which may be used to specify the requested QOS class of newly created threads.",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "bench/verification/worker.c",
+    "line": 117,
+    "quote": "if (!pid) _exit(work(s, argv[1], seed));"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "bench/verification/worker.c only. In the child, set QOS_CLASS_USER_INITIATED with pthread_attr_set_qos_class_np, create one thread that runs work(), join it and _exit with its result. Abort if pthread_get_qos_class_np does not report the requested class.",
+   "measure": "Paired verify ms on identical exports, the CPU/wall ratio from the floor probe, and episode file bytes.",
+   "falsified_if": "The class does not read back as requested, or the CPU/wall ratio rises by less than 0.03, or the median paired verify saving over 30 pairs is below 4 ms, or any episode file differs."
+  }
+ },
+ {
+  "slug": "prestart-blocked-scorer",
+  "agent": "sme",
+  "title": "Starting the scorer after launch but before training ends, blocked until the export is ready, removes about 6 ms between the two phases.",
+  "mechanism": "Today the scorer is spawned only after the trainer has exited, and its ten workers then fork, page in and allocate before the first decision. All of that is independent of the policy. If the runner starts the scorer just after it spawns the trainer, workers can finish setup and block on a pipe, which uses no CPU while training runs. They start when the runner sends the export path. A second stage could send it when the trainer atomically renames the finished export, which overlaps process teardown.",
+  "objective": "time_to_700",
+  "phase": "verify",
+  "saving_ms": [
+   3,
+   6,
+   10
+  ],
+  "estimate_basis": "Spawn to entry 2.557 ms plus controller setup and exposed fork 0.311 ms plus environment setup 0.343 ms, from the after column of the component table. Mean worker start after scorer main was 1.84 ms, median of ten probe11 traces, which partly overlaps the fork figure. About 4.5 ms for stage one. Trainer return through process exit was 2.33 ms on second launches in the archive, so stage two could add about 2 ms.",
+  "confidence": 0.5,
+  "complexity": 3,
+  "compute_minutes": 7,
+  "semantics": "exact",
+  "regressions": [
+   "Process creation during trainer start-up may lengthen the train phase.",
+   "Stage two scores while the trainer is still exiting, so the phase boundary changes meaning. Judge it on total only.",
+   "A trainer crash must also reap the waiting workers.",
+   "A partial export could be read unless the trainer writes to a temporary name and renames it."
+  ],
+  "prior_art": "bench/VERIFY_UNDER_100MS.md states that no workers start before the launch clock and sets a rule for parallel startup, but none of its 14 trials started the scorer during training.",
+  "evidence": [
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "| Spawn to process entry | 2.442 | 0.47 | 2.557 | 0.83 |"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "Parallel startup must also avoid a higher median trainer-exit time."
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "| Trainer return through process exit | 7.15 | 2.33 |",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "bench/verification/run.py",
+    "line": 29,
+    "quote": "with subprocess.Popen( args, cwd=run_one.ROOT, start_new_session=True, stdout=subprocess.PIPE ) as child:"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "bench/verification/worker.c reads the policy path from a pipe after setup. bench/verification/run.py starts it after the launch tick and sends the path once the trainer has exited (stage one). Stage two adds an atomic rename to the export and sends the path on that event. Nothing starts before the clock.",
+   "measure": "Paired total ms and train ms, plus episode file bytes.",
+   "falsified_if": "Over 30 pairs the median total saving is below 2.5 ms, or median train time rises by more than 1 ms, or any episode file differs."
+  }
+ },
+ {
+  "slug": "open-flight-step-powered-retest",
+  "agent": "sme",
+  "title": "The rejected collision-free flight step saves at least 8 ms of scoring when it is measured on fixed exports with enough pairs.",
+  "mechanism": "Most ball positions between the paddle and the bricks cannot touch anything within three frames. For those, the three rounded additions and paddle clamps give the same bits as the full frame kernel without its collision tests. Trial 12 passed every identity check and lowered the median, but missed the noise rule by under 2 ms with ten pairs. Repeated launches add variance that score-only replays of the same exports, alternated between builds, avoid.",
+  "objective": "time_to_700",
+  "phase": "verify",
+  "saving_ms": [
+   0,
+   11,
+   20
+  ],
+  "estimate_basis": "Trial 12 measured a median paired saving of 11.441 ms with noise 13.177 ms, 7/10 faster, and medians of 298.885 and 276.279 ms. The environment row is 43.9 ms in the current scorer, so 11 ms is a quarter of it. The noise term falls as 1/sqrt(n): with the same spread, 40 pairs give about 6.6 ms.",
+  "confidence": 0.45,
+  "complexity": 2,
+  "compute_minutes": 9,
+  "semantics": "exact",
+  "regressions": [
+   "The true effect may be zero. Three of ten pairs were slower, by up to 40.9 ms.",
+   "An extra branch costs time when the ball is among the bricks.",
+   "The geometric proof assumes the pinned board layout and must fall back whenever a bound is uncertain."
+  ],
+  "prior_art": "bench/VERIFY_UNDER_100MS.md trial 12, reverted for missing the noise cutoff. The patch is kept as t12/candidate.diff in bench/verification/evidence/measurements.json.gz. The code is the same. The difference is sample size and replaying fixed exports, with the pair count fixed in advance.",
+  "evidence": [
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "The median paired gain missed the noise cutoff, so discard the fast flight code."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "| Environment, observations and collisions | 128.811 | 25.00 | 43.867 | 14.31 |"
+   },
+   {
+    "kind": "code",
+    "path": "bench/verification/direct.c",
+    "line": 45,
+    "quote": "gpu_breakout_step_frame(e, actions[i], &reward, &terminal);"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "Apply t12/candidate.diff to bench/verification/direct.c. Score 10 fixed exports 4 times per build in alternating order (40 pairs, set in advance), then confirm on 30 fresh full launches.",
+   "measure": "Paired verify ms on identical exports, the --check-bits lockstep build, and episode file bytes.",
+   "falsified_if": "The median paired saving over the 40 replays is below 4 ms or below its noise estimate, or any lockstep or episode byte check fails."
+  }
+ },
+ {
+  "slug": "interleave-encoder-position-chains",
+  "agent": "sme",
+  "title": "Accumulating the two ball-position chains of the sparse encoder together, not one after the other, saves about 8 ms of scoring.",
+  "mechanism": "The encoder keeps four disjoint partial sums and reuses two of them when their inputs repeat. The other two start from ball x and ball y, so they are rebuilt on nearly every step, one after the other. Each is eight independent vector adds deep in a dependent chain. If the M4 P-core matches Firestorm's 3-cycle add and four add pipes, eight accumulators fill at most two thirds of the slots, while sixteen can fill them. Interleaving disjoint chains keeps the order within each chain, so every rounded result is the same.",
+  "objective": "time_to_700",
+  "phase": "verify",
+  "saving_ms": [
+   0,
+   8,
+   18
+  ],
+  "estimate_basis": "Encoder and SiLU is 94.86 ms. The gate row, 59.37 ms, evaluates 24 four-wide activations per decision and SiLU evaluates 8, so SiLU is at most about 20 ms and the sums about 75 ms. If the two rebuilt chains are 70% to 80% of that, they cost 53 to 60 ms. Going from 8/3 to 4 adds per cycle removes a third, 18 to 20 ms, which is the ceiling. Out-of-order execution already overlaps some of it, so mid is 8 ms.",
+  "confidence": 0.25,
+  "complexity": 2,
+  "compute_minutes": 7,
+  "semantics": "exact",
+  "regressions": [
+   "Out-of-order execution may already overlap the chains, giving no gain.",
+   "Larger code or register spills could make it slower, as in trials 10 and 14.",
+   "The published latencies are for the M1 P-core. M4 E-cores may behave differently."
+  ],
+  "prior_art": "bench/VERIFY_UNDER_100MS.md trial 14 unrolled the loop over the four chains to remove cache branches and was 11.9 ms slower. It still ran the chains one after another. Trial 11 showed that register allocation in a similar kernel was worth 24 ms.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "bench/verification/sparse.h",
+    "line": 57,
+    "quote": "for (int k=0; k<cached->count[r]; ++k) {"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "| Encoder and SiLU | 128.729 | 24.99 | 94.860 | 30.95 |"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "The larger function was slower."
+   },
+   {
+    "kind": "web",
+    "url": "https://dougallj.github.io/applecpu/firestorm-simd.html",
+    "quote": "FADD (vector, 4S)",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "bench/verification/sparse.h only. Keep the cached path for chains 0 and 1. Handle chains 2 and 3 in one loop over the shorter index list with 16 live accumulators, then finish the longer list. Inspect the disassembly for spills before timing.",
+   "measure": "Paired verify ms on 10 fixed exports x 4 alternating repeats, the --check-bits build, and episode file bytes.",
+   "falsified_if": "The median paired saving over 40 replays is below 3 ms, or any encoder vector or episode file differs."
+  }
+ },
+ {
+  "slug": "gpu-cpu-split-exact-scoring",
+  "agent": "sme",
+  "title": "Letting the GPU play the opening steps of about half the games in exact FP32, then handing their state to the CPU queue, cuts scoring by about 60 ms with identical episodes.",
+  "mechanism": "The GPU sits idle for the whole verify phase. Metal specifies correctly rounded FP32 add, multiply, divide and fma without fast math, so the scorer's fixed operation order can be reproduced on it, and the Metal game already matches the reference physics. Every random draw is a pure function of seed, game and step, so a game can move between processors at any step. The double-precision sampler cannot run on the GPU, so any draw within a guard band of a boundary goes to the CPU. GPU steps are too slow to finish a typical game in time, which is why games must be handed back.",
+  "objective": "utilization",
+  "phase": "verify",
+  "saving_ms": [
+   0,
+   60,
+   100
+  ],
+  "estimate_basis": "CPU rate: 6.08M decisions / 0.2795 s = 21.8M/s. The training rollout runs 512 games x 32 steps in about 0.66 ms, 24.8M/s in FP16. Assume half of that in ordered FP32, 12.4M/s and 41 us per step. Combined 34.2M/s gives 6.08M / 34.2M = 178 ms, plus the 6.3 ms outside the loop and an assumed 10 ms of handoff, or 194 ms. That is 86 ms saved, cut to 60 for shared power and imbalance. In 160 ms a GPU game advances about 3,900 steps, while the median game is 5,656 steps (30 confirmation seeds in games.zip).",
+  "confidence": 0.12,
+  "complexity": 5,
+  "compute_minutes": 60,
+  "semantics": "exact",
+  "regressions": [
+   "The protocol describes a CPU score file. Whether GPU steps are allowed under it is a rules decision for the coordinator, even with identical bytes.",
+   "Metal may flush denormals and may support round toward zero instead of ties to even. Either could break identity on some policies.",
+   "GPU load may lower CPU clocks on a fanless machine and cancel the gain.",
+   "Compiling a second kernel during training could lengthen the train phase."
+  ],
+  "prior_art": "bench/VERIFY_UNDER_100MS.md mentions a GPU scorer only as an unmeasured counterfactual that moves the CPU audit off the clock. This keeps the CPU scorer on the clock and requires the same file. No trial found.",
+  "evidence": [
+   {
+    "kind": "web",
+    "url": "https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf",
+    "quote": "x / y Correctly rounded",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf",
+    "quote": "arithmetic operations may be flushed to zero.",
+    "opened": true
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/README.md",
+    "quote": "transitions with zero state drift and zero discrete or tolerance failures."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "No GPU timing or speedup was measured."
+   },
+   {
+    "kind": "code",
+    "path": "bench/cross-platform/eval/eval_protocol.h",
+    "line": 23,
+    "quote": "static inline double eval_unit_draw(uint64_t seed, uint64_t env, uint64_t step) {"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "First a kill test outside the clock: a new Metal kernel that repeats the scorer's encoder, projection and MinGRU in order in FP32 with safe math, compared bit for bit with the CPU on archived exports, and timed at 512 games. Only if it passes, add the shared queue and state handoff to bench/verification.",
+   "measure": "Bit mismatches in recurrent state and logits, GPU decisions per second in FP32, then paired verify ms and episode file bytes.",
+   "falsified_if": "Any recurrent state or logit bit differs over 10M decisions, or the FP32 kernel runs below 8M decisions/s at 512 games, or the integrated scorer saves less than 25 ms median verify over 30 pairs."
+  }
+ }
+]

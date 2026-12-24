@@ -1,0 +1,9 @@
+{
+ "_": "What campaign.py can launch today. A hypothesis without an entry here needs an engine patch first. Overrides are relative to the gpu-short preset; an env value of null unsets it.",
+ "fixed-budget-140-rollouts": {"flags": {"--total-steps": 2293760}},
+ "cut-dead-cosine-tail": {"patch": "patches/lr-total-steps.patch", "flags": {"--total-steps": 2555904, "--lr-total-steps": 2818048}},
+ "mingru-cpu-share-in-short-recipe": {"env": {"MP_CPU_SHARE": null, "MP_ROLLOUT_PATH": "mega", "MP_CPU_THREADS": "2"}},
+ "deterministic-fixed-cpu-share": {"env": {"MP_CPU_SHARE": "0.25", "MP_ROLLOUT_PATH": "mega", "MP_CPU_THREADS": "1"}},
+ "two-updates-higher-muon-rate": {"flags": {"--minibatches": 2, "--muon-lr": 0.0887}},
+ "wide-short-1024x16": {"flags": {"--num-envs": 1024, "--bptt": 16}}
+}

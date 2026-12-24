@@ -1,0 +1,64 @@
+{
+ "name": "validate",
+ "seeds": [
+  262001,
+  24
+ ],
+ "question": "Does the twin reproduce the archived M4 component study: the same good, borderline and broken gain settings, on the same 24 training seeds?",
+ "rule": "Written before the run. The twin counts as valid for screening if, for every arm, the archived mean lies within 3 combined standard errors of the twin's mean, or the difference is under 25 points, and the ordering of the arms by mean is the same wherever archived means differ by more than 100 points.",
+ "archive": {
+  "source": "study archive, bench/learning/derived/mechanism.csv, phase components, M4 Mac mini",
+  "n": 24,
+  "arms": {
+   "111": [
+    847.5,
+    44.4
+   ],
+   "110": [
+    842.2,
+    42.1
+   ],
+   "100": [
+    753.6,
+    107.9
+   ],
+   "010": [
+    355.0,
+    133.5
+   ],
+   "000": [
+    164.2,
+    53.0
+   ]
+  }
+ },
+ "arms": {
+  "111": {
+   "rollouts": 213,
+   "gains": "4x8,2x128,4x1,108x0.25"
+  },
+  "110": {
+   "rollouts": 213,
+   "gains": "4x8,2x128,4x1,108x1"
+  },
+  "100": {
+   "rollouts": 213,
+   "gains": "4x8,2x1,4x1,108x1"
+  },
+  "010": {
+   "rollouts": 213,
+   "gains": "4x1,2x128,4x1,108x1"
+  },
+  "000": {
+   "rollouts": 213,
+   "gains": "4x1,2x1,4x1,108x1"
+  }
+ },
+ "labels": {
+  "111": "all three gains",
+  "110": "no brick gain",
+  "100": "position only",
+  "010": "velocity only",
+  "000": "no gains"
+ }
+}

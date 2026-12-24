@@ -1,0 +1,57 @@
+{
+ "flash-fwd-heads-frontier": {
+  "runnable": false,
+  "note": "Already tried. In the study archive's runtime phase, ten runs per arm on an M4 Mac mini at 512 environments, it raised median train time from 1.27 to 1.58 ms per rollout. The fusion agent searched only the checked-out files, where no trial is recorded."
+ },
+ "hybrid-share-on-short-recipe": {
+  "runnable": false,
+  "note": "Same change as mingru-cpu-share-in-short-recipe. Do not add the two savings."
+ },
+ "prestart-blocked-scorer": {
+  "runnable": false,
+  "note": "Same change as prespawn-blocked-scorer."
+ },
+ "prespawn-blocked-scorer": {
+  "runnable": false,
+  "note": "Moves the scorer's start inside the training interval, which changes the timing harness. Needs the owner's ruling."
+ },
+ "gpu-cpu-split-exact-scoring": {
+  "runnable": false,
+  "note": "The GPU would play part of the scoring games. The evaluator must stay the same, so this is treated as not allowed unless the owner rules otherwise."
+ },
+ "rollout-1024-envs-8-minibatches": {
+  "runnable": false,
+  "note": "The published runner checks 16,384 decisions per rollout and this shape has 32,768."
+ },
+ "fill-ten-cores-640-envs": {
+  "runnable": false,
+  "note": "The published runner checks 16,384 decisions per rollout and this shape has 20,480. Learning twin, 48 paired seeds: 150 rollouts of 640 environments changed the mean by -11.2 points, with an interval from -26 to +3."
+ },
+ "average-late-weights-stop-142": {
+  "runnable": false,
+  "note": "Learning twin, 48 paired seeds: averaging the last 16 rollouts did not help. It lost 11.5 points, and stopping at 142 without averaging lost 7.8."
+ },
+ "fixed-budget-140-rollouts": {
+  "confidence": 0.05,
+  "note": "Learning twin, 48 paired seeds: the mean fell 32.5 points (95% interval 14 to 54) and 10 seeds ended below 800 against 1. The six archived M4 runs that all passed were too few to show it."
+ },
+ "two-updates-higher-muon-rate": {
+  "confidence": 0.05,
+  "note": "Learning twin, 48 paired seeds: at 1.41 times the rate the mean fell 29.9 points (interval 13 to 49)."
+ },
+ "wide-short-1024x16": {
+  "confidence": 0.02,
+  "note": "Learning twin, 48 paired seeds: 9 seeds missed 700 against 1, and the mean fell 66 points."
+ },
+ "tail-weight-average": {
+  "runnable": false,
+  "note": "Learning twin, 48 paired seeds: stopping at 134 with a 10% floor and averaging the last 24 rollouts lost 17.2 points and had 8 seeds below 800 against 1. Not worth a patch."
+ },
+ "cut-dead-cosine-tail": {
+  "note": "Learning twin, 120 fresh paired seeds: stopping at 156 passes the 8.5-point rule but is not free. The mean fell 3.3 points (95% interval 0.9 to 5.7), with 2 seeds below 700 in both arms and 17 against 14 below 800. Stopping at 152 lost 6.9 points and at 148 lost 8.8."
+ },
+ "wide-encoder-staging": {
+  "runnable": false,
+  "note": "Same change as rollout-stage-observation-once, proposed by two agents independently. Do not add the two savings."
+ }
+}

@@ -1,0 +1,358 @@
+[
+ {
+  "slug": "cut-dead-cosine-tail",
+  "agent": "ppo",
+  "title": "Stopping gpu-short at rollout 156 while the cosine still ends at 172 leaves the paired score unchanged and saves about 33 ms",
+  "mechanism": "The cosine rate falls as the square of the remaining budget, so the last rollouts collect data and run full updates that barely move the weights. Rollouts 157 to 172 carry 0.14% of the summed learning rate, about 0.5 of one peak-rate update. GPU-only training is deterministic, so the short run is an exact prefix of the long run and the comparison is paired at the level of weights. This differs from a shorter cosine, which would remove learning rate from the whole run.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   20,
+   33,
+   45
+  ],
+  "estimate_basis": "Whole-rollout arithmetic at 2.07 ms: stop at 162, 156 or 150 saves 10, 16 or 22 rollouts = 20.7, 33.1, 45.5 ms. Computed by this agent from 80 archived p3v2 training logs: mean approx_kl summed over the remaining rollouts is 0.00011 after 162, 0.00083 after 156 and 0.0032 after 150, against 3.23 after rollout 1. The last 12 rollouts take 24.9 ms median in those logs. Closest score check, 30 archived 213-rollout hybrid seeds on the same 128 games: final minus rollout-208 checkpoint is -3.4 points, SD 11.5.",
+  "confidence": 0.6,
+  "complexity": 2,
+  "compute_minutes": 20,
+  "semantics": "learning",
+  "regressions": [
+   "A marginal seed near 700 can flip either way, because small weight changes alter sampled games (SD about 11.5 points on 128 games)",
+   "A slightly less annealed final policy could widen the low tail",
+   "The policy changes game length, so verification time can shift"
+  ],
+  "prior_art": "bench/learning/README.md compares 172 with 213 and 320 rollouts, each with its own cosine ending at its own budget. A search of bench/ for truncation of the schedule found none. bench/BREAKOUT_UNDER_1S.md H27 tested a 15% rate floor on the built-in game and rejected it, which is a different change.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/algo_opts.hpp",
+    "line": 124,
+    "quote": "const double u = static_cast<double>(it) / static_cast<double>(std::max(1u, total));"
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 611,
+    "quote": "const uint32_t   total_iters  = static_cast<uint32_t>((cfg.total_steps + steps_per_iter - 1ULL) / steps_per_iter);"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/README.md",
+    "quote": "The `gpu-short` default runs 172 rollouts and 688 updates."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/BREAKOUT_UNDER_1S.md",
+    "quote": "H27 used cosine decay with a 15% floor, improving the worst final return"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/verification/evidence/pairs.csv",
+    "quote": "9,8100101,a,403.571125,645.890709,242.319584,239.61866600438952,4527943,622.1005859375"
+   },
+   {
+    "kind": "web",
+    "url": "https://arxiv.org/abs/1905.04753",
+    "quote": "we find simple linear decay to be both robust and high-performing",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "Screen with no engine change: gpu-short plus --save-every 2 on 60 fresh seeds, then --convert and CPU-score the checkpoints at rollouts 150 to 172 of the same run on the same 1,024 games. These runs are not timed. Then add a flag for the schedule length (for example --lr-total-steps) used only in compute_iter_lr and compute_iter_muon_lr, run --total-steps 2555904 (156 rollouts) with schedule length 2818048, and time 60 fresh interleaved pairs. The recipe itself misses 700: 4 of 247 pooled seeds outside the gain-selection block scored below 700 (266002, 8100028, 8100074, 8100101; 1.6%, Wilson 95% 0.6 to 4.1%). A clean 12-seed run therefore passes 82% of the time and says little about the tail. Use at least 60 pairs and compare the count below 800 (baseline 22 of 247) as the sensitive tail metric.",
+   "measure": "Paired final score, seeds below 700 and below 800 per arm, and median launch-to-trainer-exit time",
+   "falsified_if": "On 60 pairs: the one-sided 95% lower bound of the paired mean score change is below -8.5 points (1%), or the short arm has more seeds below 700 than the control, or the median trainer-exit saving is under 26 ms"
+  }
+ },
+ {
+  "slug": "hybrid-share-on-short-recipe",
+  "agent": "ppo",
+  "title": "Letting the CPU take part of each gpu-short minibatch saves about 37 ms of training with no loss of score",
+  "mechanism": "gpu-short pins MP_CPU_SHARE=0, so the CPU cores sit mostly idle while the GPU does every gradient. The adaptive share splits each minibatch across both processors through unified memory with no copy. At 4,096 samples per minibatch the GPU phase is short, so the CPU part is a useful fraction. The archive measured this on the 213-rollout recipe, but the shorter recipe was only ever run GPU-only.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   20,
+   37,
+   45
+  ],
+  "estimate_basis": "Archived 30-seed paired block at 213 rollouts: median native-log saving of hybrid over GPU-only is 46.1 ms, or 0.217 ms per rollout. Times 172 rollouts = 37 ms. The process-time median saving was 44.2 ms with SD 11.6. Low assumes about half survives the sustained heat of a fanless machine. This is an estimate for the Air.",
+  "confidence": 0.4,
+  "complexity": 1,
+  "compute_minutes": 15,
+  "semantics": "learning",
+  "regressions": [
+   "Training stops being bitwise repeatable: 0 of 10 archived hybrid repeats matched, against 10 of 10 GPU-only",
+   "CPU work before verification can heat a fanless machine and slow the ten-worker scorer",
+   "The only unexplained nonfinite gradient occurred with the CPU share on",
+   "Deferring samples by one update could move the low tail"
+  ],
+  "prior_art": "The hybrid preset in bench/learning/run_one.py runs 213 rollouts with the older gains. No archived block pairs hybrid with the 172-rollout gains.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "bench/learning/run_one.py",
+    "line": 62,
+    "quote": "runtime = {} if name == \"hybrid\" else {\"MP_CPU_SHARE\": \"0\", \"MP_ROLLOUT_PATH\": \"mega\"}"
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 847,
+    "quote": "const char* v = std::getenv(\"MP_CPU_SHARE\");"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/README.md",
+    "quote": "The 213-rollout `hybrid` preset enables adaptive CPU co-training."
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "Its mean paired latency was 48.8 ms longer [30.1, 67.0] and the paired score difference was −12.38 [−33.34, +5.51].",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "env",
+   "change": "Run the gpu-short command with MP_CPU_SHARE and MP_ROLLOUT_PATH unset, against unmodified gpu-short, in 60 interleaved pairs on fresh seeds with the campaign cooldown. Keep the scorer unchanged. Coordinate with the sme agent if it proposes the same change.",
+   "measure": "Median paired launch-to-exit and exit-to-score time, final scores, seeds below 700 and 800",
+   "falsified_if": "Median paired launch-to-score saving is under 20 ms, or the mean score falls by more than 8.5 points, or more seeds score below 700 than in the control across 60 pairs"
+  }
+ },
+ {
+  "slug": "average-late-weights-stop-142",
+  "agent": "ppo",
+  "title": "Exporting the mean of the last 16 rollouts of weights lets the 172-rollout cosine stop at rollout 142 without a wider low tail",
+  "mechanism": "At rollout 142 the rate is still about 7% of its peak, so the last iterate carries optimizer noise that the rest of the cosine would anneal away. Averaging iterates removes much of the same noise without collecting more data. The network has about 7,100 exported weights in shared memory, so a running sum is one small dispatch or a CPU vector add. The averaging does not feed back into training.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   41,
+   62,
+   78
+  ],
+  "estimate_basis": "Stop at 152, 142 or 134: 20, 30 or 38 rollouts at 2.07 ms = 41.4, 62.1, 78.7 ms, less an assumed under 1 ms for averaging. This includes the saving of cut-dead-cosine-tail and must not be added to it. Room to recover: at the same schedule fraction (176 of 213) 30 archived hybrid policies were 6.0 points (SE 4.2) below their own final on the same 128 games, 28 of 30 were at least 700, and the weights were 1.9% away in relative L2.",
+  "confidence": 0.2,
+  "complexity": 3,
+  "compute_minutes": 30,
+  "semantics": "learning",
+  "regressions": [
+   "Late policies may still be improving, so an average lags behind the last iterate",
+   "Averaging recurrent weights can move gates off their operating point",
+   "Low-tail seeds are still learning at this point: archived seed 256016 went from 597 at rollout 176 to 684 at 213"
+  ],
+  "prior_art": "No weight averaging for PPO was found. A search of the repository for Polyak, SWA and EMA found only the FastTD3 target networks in src/td3.hpp.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/algo_opts.hpp",
+    "line": 124,
+    "quote": "const double u = static_cast<double>(it) / static_cast<double>(std::max(1u, total));"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/README.md",
+    "quote": "The `gpu-short` default runs 172 rollouts and 688 updates."
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 3437,
+    "quote": "return cfg.save_every_iters > 0u && iters_done > 0u && (iters_done % cfg.save_every_iters) == 0u;"
+   },
+   {
+    "kind": "web",
+    "url": "https://izmailovpavel.github.io/files/swa_rl/paper.pdf",
+    "quote": "We show that SWA stabilizes the model solutions",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "On seed 256016 it scored 745.8 on 128 games at 3,407,872 decisions, then **684.4** on 1,024",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "Screen offline: gpu-short plus --save-every 1 on 60 seeds, average the FP32 checkpoints over windows of 8, 16 and 32 rollouts ending at 134, 142 and 152, convert and CPU-score each beside the unaveraged iterate and the rollout-172 policy of the same run. Choose one window on those seeds. Only if it passes, add the running sum in the trainer and confirm on 60 fresh pairs. The recipe itself misses 700: 4 of 247 pooled seeds outside the gain-selection block scored below 700 (266002, 8100028, 8100074, 8100101; 1.6%, Wilson 95% 0.6 to 4.1%). A clean 12-seed run therefore passes 82% of the time and says little about the tail. Use at least 60 pairs and compare the count below 800 (baseline 22 of 247) as the sensitive tail metric.",
+   "measure": "Paired final score against rollout 172 of the same seed, seeds below 700 and 800, launch-to-exit time",
+   "falsified_if": "On 60 seeds the best window at rollout 142 is more than 8.5 points below the rollout-172 policy on average, or has more seeds below 800 than it, or does not beat the unaveraged rollout-142 iterate by at least 2 points"
+  }
+ },
+ {
+  "slug": "rescreen-gains-at-150-rollouts",
+  "agent": "ppo",
+  "title": "A gain vector other than p3v2 has a lower miss rate, and with a 150-rollout cosine it matches today's 172-rollout reliability",
+  "mechanism": "Input gains set how fast Muon moves each encoder column and were the largest learning effect found in this repository. The current vector was picked from 16 candidates by its minimum over 16 seeds. That statistic is noisy and favours luck: p3v2 had SD 3.1 and minimum 852 in its screen, then SD 38 and four misses on 247 later seeds. A tail-focused screen with more seeds may find a vector that learns the late bricks more reliably.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   25,
+   45,
+   66
+  ],
+  "estimate_basis": "Cosines ending at 160, 150 or 140 remove 12, 22 or 32 rollouts at 2.07 ms = 24.8, 45.5, 66.2 ms. A 150-rollout cosine also has 13% less summed learning rate, which better gains would have to make up.",
+  "confidence": 0.12,
+  "complexity": 1,
+  "compute_minutes": 40,
+  "semantics": "learning",
+  "regressions": [
+   "Fewer decisions per lane (4,800 against 5,504) reach fewer late-game states, where misses concentrate",
+   "Another selection step can overfit the screening seeds",
+   "Gains are specific to this observation layout and hurt Snake and PointMass"
+  ],
+  "prior_art": "The archived axis_screen tried 16 vectors at 172 rollouts on 16 seeds each and chose p3v2 (bench/learning/README.md describes the result). This differs by using 60 seeds per arm, a below-800 criterion and a shorter cosine.",
+  "evidence": [
+   {
+    "kind": "artifact",
+    "path": "bench/learning/README.md",
+    "quote": "The short preset uses `1x16,1x1,1x16,1x4,1x192,1x96,4x1,108x0.25`."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/verification/evidence/pairs.csv",
+    "quote": "9,8100101,a,403.571125,645.890709,242.319584,239.61866600438952,4527943,622.1005859375"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "Seed 266002 scored 670.96 with all three scorers."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/README.md",
+    "quote": "Success in 30/30 leaves a Wilson 95% interval of 88.6–100% for the underlying success rate."
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "Among those, p3v2 had the highest minimum.",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "flags",
+   "change": "--total-steps 2457600 with the first six --muon-input-gains groups set to p3v2 (16,1,16,4,192,96), p0v3 (8,8,8,8,256,128), p3v0 (16,1,16,4,128,128) and p3v3 (16,1,16,4,256,128), 60 shared fresh seeds per arm. Drop an arm once it is clearly behind. Confirm one winner against unmodified gpu-short on 60 new pairs. The recipe itself misses 700: 4 of 247 pooled seeds outside the gain-selection block scored below 700 (266002, 8100028, 8100074, 8100101; 1.6%, Wilson 95% 0.6 to 4.1%). A clean 12-seed run therefore passes 82% of the time and says little about the tail. Use at least 60 pairs and compare the count below 800 (baseline 22 of 247) as the sensitive tail metric.",
+   "measure": "Seeds below 700 and 800, mean score, median launch-to-exit time",
+   "falsified_if": "No arm at 150 rollouts has at most 6 of 60 seeds below 800 with 0 below 700, or the winner is more than 8.5 points below gpu-short on 60 new pairs"
+  }
+ },
+ {
+  "slug": "two-minibatches-late",
+  "agent": "ppo",
+  "title": "Switching from four to two minibatches at rollout 86, with doubled learning rates from there, saves about 41 ms without lowering scores",
+  "mechanism": "Each optimizer update has a fixed GPU cost of gather, barriers, reduction and Newton-Schulz whatever its batch size. Merging pairs of 4,096-sample minibatches removes half of those fixed costs and fills the GPU better. Once the cosine is below half its peak, doubling the rate and halving the updates keeps the summed rate the same and never exceeds the original peak.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   15,
+   41,
+   50
+  ],
+  "estimate_basis": "Archived hybrid medians at 512 x 32: two minibatches 11.9 to 12.1M decisions/s, four 8.87M, so 1.365 against 1.847 ms per rollout, 0.48 ms less. Times 86 rollouts = 41 ms. The GPU-only difference has not been measured, hence the wide low end.",
+  "confidence": 0.12,
+  "complexity": 3,
+  "compute_minutes": 30,
+  "semantics": "learning",
+  "regressions": [
+   "Two updates per rollout learned worse in the archive when rates were not rescaled",
+   "Muon normalises each update, so the batch-size and learning-rate exchange known for SGD may not hold",
+   "Buffers and pipelines sized for one minibatch shape need a second set, which adds startup time"
+  ],
+  "prior_art": "The archive ran two against four minibatches for whole runs at the same rate (183 rollouts, vf 3.47: mean 681 against 823 on 3 seeds). No trial changed the count during a run or rescaled both rates with it.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 612,
+    "quote": "const uint32_t   total_updates_per_iter = cfg.update_epochs * cfg.num_minibatches;"
+   },
+   {
+    "kind": "code",
+    "path": "src/algo_opts.hpp",
+    "line": 124,
+    "quote": "const double u = static_cast<double>(it) / static_cast<double>(std::max(1u, total));"
+   },
+   {
+    "kind": "web",
+    "url": "https://arxiv.org/abs/1711.00489",
+    "quote": "one can usually obtain the same learning curve on both training and test sets by instead increasing the batch size during training",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "Four vs two updates | +123.01 | +95.30 to +148.68",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "Allocate for the larger minibatch, then from rollout 86 use two minibatches with both rates doubled. Before writing it, time gpu-short with --minibatches 2 for 10 launches: stop if it saves less than 0.25 ms per rollout. Then 60 interleaved pairs against gpu-short.",
+   "measure": "Native-log time per rollout, launch-to-exit time, paired score, seeds below 700 and 800",
+   "falsified_if": "The --minibatches 2 timing probe saves under 0.25 ms per rollout, or on 60 pairs the mean score falls more than 8.5 points, or more seeds fall below 700 than in the control"
+  }
+ },
+ {
+  "slug": "nonfinite-not-gpu-fp16-overflow",
+  "agent": "ppo",
+  "title": "The unresolved nonfinite gradient is not an FP16 overflow in the GPU backward pass, so GPU-only training keeps at least 10x headroom",
+  "mechanism": "The failing run (seed 252009, rollout 564, update 2) had finite losses and a NaN norm, which places the fault after the forward pass. It ran with the CPU share on, whose split depends on timing, so 16 repeats could not reproduce it. With MP_CPU_SHARE=0 training is bitwise repeatable, so any failure can be replayed and bisected. Logging the largest value before each FP16 store gives a continuous margin and does not depend on catching a rare event.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   0,
+   0
+  ],
+  "estimate_basis": "No time saving is claimed. This protects reliability and the hybrid share. After the tanh fix, 1 of 240 archived hybrid stress and check runs of this class failed, and later probes covering 208 of them logged no GPU backward value at or above 65,504.",
+  "confidence": 0.5,
+  "complexity": 3,
+  "compute_minutes": 20,
+  "semantics": "numeric",
+  "regressions": [
+   "Probe kernels change timing and must never be used for speed results",
+   "A guard that skips nonfinite updates could hide a real bug if it is not counted and reported"
+  ],
+  "prior_art": "bench/learning/README.md records the bounded tanh fix and the unresolved seed 252009. The archived repeats all left the CPU share on. None ran the stress setting GPU-only, and none logged values below the overflow threshold.",
+  "evidence": [
+   {
+    "kind": "artifact",
+    "path": "bench/learning/README.md",
+    "quote": "still hit a nonfinite gradient on seed 252009. Its cause is unresolved."
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 3283,
+    "quote": "!std::isfinite(mb_m[k].grad_norm)"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/bf16.metal",
+    "line": 216,
+    "quote": "if (!isfinite(grad_norm)) {"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/opt.metal",
+    "line": 33,
+    "quote": "return (norm > max_grad_norm) ? (max_grad_norm / (norm + 1e-6f)) : 1.0f;"
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "The first corrected probe printed 512 of 661 GPU markers, so it cannot identify the initiating operation in that residual failure.",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "In a diagnostic build only, record per update the largest magnitude before every half conversion in mingru_flash_fwd_heads and mingru_flash_bwd_all_512. Run the archived stress setting (two layers, 2,048 environments, Muon 0.093, Adam 0.12, 55M decisions) on seeds 252065 to 252192 with MP_CPU_SHARE=0, plus 20 gpu-short seeds. Replay any failure and bisect it by update.",
+   "measure": "Largest pre-conversion magnitude per site, and count of nonfinite norms",
+   "falsified_if": "Any of the 128 GPU-only stress runs reports a nonfinite norm, or any pre-conversion magnitude exceeds 6550 (one tenth of the FP16 maximum)"
+  }
+ }
+]

@@ -1,0 +1,298 @@
+[
+ {
+  "slug": "fixed-budget-140-rollouts",
+  "agent": "field",
+  "title": "A 140-rollout cosine reaches the same 1,024-game score as the 172-rollout recipe.",
+  "mechanism": "Each rollout costs about the same GPU time, so on this machine fewer rollouts is the most direct saving. The verification study trained the unchanged gpu-short recipe at 140 and 100 rollouts, only to get weak test policies. All six 140-rollout policies passed 700, and nobody followed that up as a speed result. The last 32 rollouts may therefore buy tail reliability, not mean score.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   33,
+   57,
+   107
+  ],
+  "estimate_basis": "Native log 356 ms / 172 rollouts = 2.07 ms per rollout. 172 - 140 = 32 rollouts = 66 ms. The six 140-rollout policies played a median 6.28M evaluation decisions against 6.08M for the ten 172-rollout baselines, +3.2% of 277 ms = about 9 ms more verification, so mid = 57. Low assumes 156 rollouts are needed (16 x 2.07 = 33). High assumes 120 suffice (52 x 2.07 = 107).",
+  "confidence": 0.45,
+  "complexity": 1,
+  "compute_minutes": 8,
+  "semantics": "learning",
+  "regressions": [
+   "More policies below 700: 100 rollouts already gave 667.08 on one of six seeds, and one of 30 seeds missed at 172 (670.96)",
+   "Longer evaluation games, which add verification time",
+   "Less margin for any later change that costs learning"
+  ],
+  "prior_art": "The step from 213 to 172 rollouts came from the axis-gain search in bench/learning/README.md. bench/verification/oracle.py trained 1, 8, 40, 100 and 140 rollouts as test fixtures, with six unpaired seeds each and no timing. This experiment pairs seeds and measures time.",
+  "evidence": [
+   {
+    "kind": "artifact",
+    "path": "bench/verification/evidence/corpus.csv",
+    "quote": "265035,7265035,140,6162945,2,822.6376953125"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/verification/evidence/corpus.csv",
+    "quote": "265040,7265040,140,6128900,0,863.9384765625"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/verification/evidence/corpus.csv",
+    "quote": "265029,7265029,100,5576531,3,667.0849609375"
+   },
+   {
+    "kind": "code",
+    "path": "bench/verification/oracle.py",
+    "line": 48,
+    "quote": "count = (1, 8, 40, 100, 140)[i // 6]"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "| 266002 | 0.406066 | 0.255385 | 0.661451 | 0.253274 | 5315817 | 670.9639 | 0 |"
+   }
+  ],
+  "experiment": {
+   "kind": "flags",
+   "change": "gpu-short with --total-steps 2293760 (140 rollouts). The runner's expected rollout count must follow. Everything else is unchanged. Screen 16 fresh paired seeds against 172, then confirm on 30 new pairs.",
+   "measure": "Paired launch-to-hashed-score time, paired raw score, count of seeds at or above 700.",
+   "falsified_if": "On 30 pairs, the 95% lower bound of the paired mean score difference is below -17 points (2% of 853), or two or more seeds score below 700, or the median total saving is below 33 ms."
+  }
+ },
+ {
+  "slug": "tail-weight-average",
+  "agent": "field",
+  "title": "Exporting the average of the last updates' weights lets the cosine end near 134 rollouts without losing score.",
+  "mechanism": "In the archived factorial, a schedule that annealed fully beat one still at a high rate by 411 points at equal experience. Step noise in the last iterate, not missing experience, may therefore set much of the late score. Averaging weights removes that noise without spending rollouts on tiny steps. The network has about 7,100 parameters, so the average can be updated inside the existing optimizer dispatch with one more shared buffer and no extra encoder. The policy that collects data does not change.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   77,
+   107
+  ],
+  "estimate_basis": "172 - 134 = 38 rollouts x 2.07 ms (356 / 172) = 79 ms. Assumed averaging cost: 536 updates x 3 us = 1.6 ms, an estimate to be measured. High is 120 rollouts, 52 x 2.07 = 107 ms. Low is zero because averaging may only match the plain 134-rollout arm.",
+  "confidence": 0.2,
+  "complexity": 3,
+  "compute_minutes": 9,
+  "semantics": "learning",
+  "regressions": [
+   "Averaging across a fast-moving stretch of training can export a worse policy than the last iterate",
+   "The recurrent gates are nonlinear, so an averaged network may not behave like the average policy",
+   "More memory writes in the optimizer kernel on every update",
+   "The export path changes, so CPU/Metal parity has to be rechecked"
+  ],
+  "prior_art": "none found: grep for ema, polyak, averag and swa over src, shaders and bench shows only TD3 target networks and metric averages. The archived study varied learning rates and schedule length, never weight averaging.",
+  "evidence": [
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "| Cosine ends at rollout 419 vs 762 | +411.45 | +393.62 to +432.41 | +403.94 to +417.44 |",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://arxiv.org/abs/2411.18704",
+    "quote": "EMA requires less learning rate decay compared to SGD since averaging naturally reduces noise",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "src/algo_opts.hpp",
+    "line": 125,
+    "quote": "return floor + 0.5f * (base - floor) * (1.0f + static_cast<float>(std::cos(M_PI * u)));"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/opt.metal",
+    "line": 640,
+    "quote": "kernel void muon_and_adamw_step("
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "shaders/opt.metal, src/muon.hpp, src/ppo.mm: keep an equal-weight running mean of all weights over the last 96 updates (24 rollouts) and pass it to export_infer. Run --total-steps 2195456 (134 rollouts) --min-lr-ratio 0.1. Arms on the same seeds: averaged 134, last-iterate 134 with the same flags, and the unchanged 172 recipe.",
+   "measure": "Paired raw score between the averaged and last-iterate exports of the same runs, then total time and score against 172 rollouts.",
+   "falsified_if": "On 16 seeds the averaged export's mean paired gain over the last iterate is 0 points or less, or its mean is more than 17 points below the 172-rollout control, or train time saved is below 40 ms."
+  }
+ },
+ {
+  "slug": "two-updates-higher-muon-rate",
+  "agent": "field",
+  "title": "Two 8,192-sample updates per rollout with a larger Muon rate learn as well as four 4,096-sample updates.",
+  "mechanism": "Doubling the minibatch costs this GPU little: an update of 8,192 samples took 0.33 ms against 0.28 ms for 4,096 in the archived logs. Muon orthogonalizes each update, so its step length comes from the rate and not from the gradient size. Halving the updates therefore halves total travel unless the rate rises. The archive tested two updates mostly at the four-update rate. The one higher-rate cell also cut the bias rate, which on its own hurt.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   60,
+   77
+  ],
+  "estimate_basis": "Reanalysis of raw train.jsonl logs in the archive (medians after rollout 10, 24 seeds each, hybrid CPU share): train_ms 1.101 for 512x32 with four updates (robust v7), 0.651 with two (robust v6). 0.450 x 172 = 77 ms. Mid pays for about 12 extra rollouts at 0.69 + 0.65 = 1.34 ms each, 16 ms, leaving about 60. GPU-only train_ms for four updates is 1.38 (30 held-out runs). The two-update GPU-only cost is not measured, so the estimate uses the hybrid difference.",
+  "confidence": 0.2,
+  "complexity": 1,
+  "compute_minutes": 10,
+  "semantics": "learning",
+  "regressions": [
+   "Nonfinite gradients: the archived high-rate stress setting (Muon 0.093, bias 0.12) left one unexplained failure",
+   "A lower score tail, seen at two updates with the old rate",
+   "Rates tuned to this game may transfer worse"
+  ],
+  "prior_art": "Archived development screens (release breakout-m4-study-1152c7c, derived/development.csv): two updates at 512x32 and 3.0M decisions scored a mean 787 at Muon 0.0627 and bias 0.1 (rates s1c00), and 770 at Muon 0.085 with bias 0.04 (s1c12). Bias 0.05 alone scored 692 (s1c02). A higher Muon rate with bias 0.1 was never run, nor were two updates with the current directional gains.",
+  "evidence": [
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "robust,v6,24,0,24,4489216,512,32,1,2,",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "rates,s1c12,6,0,5,2998272,512,32,1,2,",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://arxiv.org/pdf/2607.16169",
+    "quote": "fan-in Muon remains stable at a more aggressive effective step",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "shaders/opt.metal",
+    "line": 40,
+    "quote": "Newton-Schulz steps taken on the matrix's smaller side, and the weight moves by lr * sqrt(max(1, rows / cols))"
+   },
+   {
+    "kind": "code",
+    "path": "bench/learning/run_one.py",
+    "line": 45,
+    "quote": "--muon-momentum 0.869982362 --muon-lr 0.0627130643 --lr 0.1 --fp16"
+   }
+  ],
+  "experiment": {
+   "kind": "flags",
+   "change": "gpu-short with --minibatches 2 and --muon-lr 0.0887 (x sqrt 2) or 0.1254 (x 2), at 172 rollouts, --lr 0.1 unchanged. If one passes the screen, confirm it at the shortest budget up to 184 rollouts that passed.",
+   "measure": "Median train_ms per rollout, launch-to-exit time, paired raw score, nonfinite count.",
+   "falsified_if": "On 16 paired seeds both rates average more than 17 points below the control, or any run is nonfinite, or launch-to-exit improves by less than 30 ms."
+  }
+ },
+ {
+  "slug": "fill-ten-cores-640-envs",
+  "agent": "field",
+  "title": "640 environments raise decisions per second by about 20% at nearly the same time per rollout, and let the run end at 150 rollouts.",
+  "mechanism": "The rollout megakernel puts 64 environments in each threadgroup, so 512 environments make 8 threadgroups on a 10-core GPU. Archived rollout time barely depends on the environment count: 0.697 ms at 256, 0.679 at 512 and 0.742 at 1,024 for 32 steps. That fits a rollout limited by its chain of sequential steps, with idle cores. Ten threadgroups give one per core. CUDA recipes reach for thousands of environments, but this GPU only needs enough to fill ten cores, which keeps each lane long enough to see late game states.",
+  "objective": "throughput",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   34,
+   55
+  ],
+  "estimate_basis": "GPU-only medians over 30 held-out runs: rollout_ms 0.687, train_ms 1.382. Interpolating the archive, 25% more environments cost about +2% rollout (0.679 to 0.742 for a doubling) and +5% update (0.275 to 0.326 ms for a doubled minibatch): 0.70 + 1.45 = 2.15 ms. 20,480 / 2.15 ms = 9.5M decisions/s against 7.9M, +20%. 356 - 150 x 2.15 = 34 ms. High is 140 rollouts, 356 - 301 = 55. Low is zero if 172 rollouts are still needed.",
+  "confidence": 0.25,
+  "complexity": 1,
+  "compute_minutes": 9,
+  "semantics": "learning",
+  "regressions": [
+   "Fewer updates (600 against 688) may cost score",
+   "More observation traffic could expose memory bandwidth limits",
+   "Higher sustained GPU power on a fanless machine",
+   "Shorter lanes: 4,800 decisions each against 5,504"
+  ],
+  "prior_art": "Archived geometry, budget and short screens tried 256, 512, 1,024 and 2,048 environments only (release breakout-m4-study-1152c7c, search.py and derived/development.csv). A repository search for 640 environments found nothing. Overlaps with work the metal and env agents may propose on occupancy.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 2385,
+    "quote": ": ((B + 63u) / 64u);"
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "budget,s2d1,3,0,3,4997120,512,32,1,4,",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "short,s5d2,3,0,3,2998272,512,32,1,4,",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://arxiv.org/pdf/2109.11978",
+    "quote": "increasing the number of robots is beneficial for both final performance and training time, but there is an upper limit on this number after which an on-policy algorithm cannot learn effectively",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "flags",
+   "change": "gpu-short with --num-envs 640 --total-steps 3072000 (150 rollouts, 600 updates, four minibatches of 160 lanes). Also run 768 environments once per seed as an occupancy control: a benefit that keeps growing past 640 argues against the ten-core explanation.",
+   "measure": "rollout_ms and train_ms per rollout, native decisions/s, launch-to-exit time, paired raw score.",
+   "falsified_if": "On 10 pairs median native throughput rises by less than 10%, or on 16 pairs the mean score is more than 17 points below control, or launch-to-exit improves by less than 15 ms."
+  }
+ },
+ {
+  "slug": "wide-short-1024x16",
+  "agent": "field",
+  "title": "1,024 environments x 16 steps learn as well as 512 x 32 at the same samples and updates, with a cheaper rollout.",
+  "mechanism": "Steps inside a rollout run one after another, so halving the horizon nearly halves rollout latency while a wider batch fills more of the GPU. Samples per rollout, minibatch size and update count stay fixed. Wider batches also have less correlated samples. Sixteen decisions span 0.8 s of game time, above the 0.5 s below which the Isaac Gym study saw PPO struggle. The danger is that each lane sees only 2,752 decisions, less than half a full game, so late-game states may never appear.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   40,
+   49
+  ],
+  "estimate_basis": "Reanalysis of archived budget logs (medians after rollout 10, 12 runs per shape, hybrid CPU share): 512x32x4 rollout 0.679 + train 1.133 ms, 1024x16x4 rollout 0.396 + train 1.185 ms. Net 0.231 ms x 172 = 40 ms. High counts only the rollout difference, 0.283 x 172 = 49. Low is zero if extra rollouts are needed. Not measured GPU-only.",
+  "confidence": 0.15,
+  "complexity": 1,
+  "compute_minutes": 8,
+  "semantics": "learning",
+  "regressions": [
+   "Policies that stall late in a game because no lane reached those states",
+   "More bias in advantages from a shorter bootstrap window at gae-lambda 0.98",
+   "A lower score tail: one 5.0M-decision cell had a minimum of 705"
+  ],
+  "prior_art": "The archive ran this shape at 5.0M decisions with older gains (budget s4, means 800 to 844) and with only two updates at 3.0M (short s3, means 428 to 666). It never ran four updates near 2.8M or with the current gains. The run separates two confounded explanations for those failures: too few updates, or lanes too short.",
+  "evidence": [
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "budget,s4d1,3,0,3,4997120,1024,16,1,4,",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "short,s3d2,3,0,2,2998272,1024,16,1,2,",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://arxiv.org/pdf/2109.11978",
+    "quote": "we find that the algorithm struggles when we provide fewer than 25 consecutive steps, corresponding to 0.5 s of simulated time",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "examples/puffer_breakout.metal",
+    "line": 39,
+    "quote": "#define PB_FRAMESKIP 3"
+   },
+   {
+    "kind": "code",
+    "path": "src/algo_opts.hpp",
+    "line": 97,
+    "quote": "encoder and sequences of 8, 16, 32 or 64 steps (--bptt)"
+   }
+  ],
+  "experiment": {
+   "kind": "flags",
+   "change": "gpu-short with --num-envs 1024 --bptt 16. Four minibatches, 172 rollouts, 688 updates and 2,818,048 decisions stay the same.",
+   "measure": "rollout_ms, train_ms, launch-to-exit time, paired raw score, and the count of evaluation games reaching 864.",
+   "falsified_if": "On 16 paired seeds the mean score is more than 17 points below control, or launch-to-exit improves by less than 20 ms on 10 pairs."
+  }
+ }
+]

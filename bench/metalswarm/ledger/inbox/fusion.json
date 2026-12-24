@@ -1,0 +1,447 @@
+[
+  {
+    "agent": "fusion",
+    "slug": "lazy-pruned-shader-startup",
+    "title": "Compiling only the shader libraries and pipelines the run uses, with the remaining libraries built in parallel, removes at least 3 ms from the median warm launch-to-exit time without changing one byte of net.mpw.",
+    "mechanism": "MetalCtx::init builds six libraries one after another, including bf16 and render, which this recipe never uses, and then creates 187 pipelines serially. The frontier's steady state encodes about 12 distinct kernels. Creating a pipeline on its first pso() call, skipping the two unused libraries and compiling the other four on separate threads leaves the same source strings, compile options and kernels for everything that runs. The CPU has idle cores in this window and the GPU has no work, so nothing competes for it.",
+    "objective": "time_to_700",
+    "phase": "train",
+    "saving_ms": [
+      3,
+      8,
+      11
+    ],
+    "estimate_basis": "Measured warm medians of three instrumented second launches: libraries 9.45 ms, pipelines ('ready') 5.94 ms, so 15.4 ms in total. Estimates from there, assuming cost scales with pipeline count and source bytes: low = pruning only to the roughly 72 pipelines that PufferNet::init and train() name eagerly, 5.94 x (1 - 72/187) = 3.7, rounded down to 3. Mid = truly lazy handles, about 15 needed, 5.94 x (1 - 15/187) = 5.5, plus bf16 and render at 15% of source bytes, 1.4, plus 1 from partial parallelism = 8. High = 5.5 + 1.4 + 4.5, where 4.5 is libraries bounded by the network library at about 52% of the bytes, = 11.4, capped at 11.",
+    "confidence": 0.5,
+    "complexity": 3,
+    "compute_minutes": 8,
+    "semantics": "exact",
+    "regressions": [
+      "Lazy creation can move a compile into the first training iteration and stall the GPU there instead of saving time",
+      "A misspelled or missing kernel is found at first use, not at startup, so --test and other recipes need an eager mode",
+      "Concurrent compilation may serialise inside the driver or the compiler service, leaving only the pruning gain",
+      "Pipeline map becomes mutable: pso() needs a lock where worker threads call it",
+      "First launches after a build or reboot could behave differently from warm launches and must be reported separately"
+    ],
+    "prior_art": "bench/BREAKOUT_UNDER_1S.md timed the binary archive (MP_NO_PSO_CACHE unset): pipeline creation got slower, 8.940 ms against 5.533 ms. That caches the same 187 pipelines; this creates fewer. grep for lazy, dispatch_apply, std::thread and std::async in src/metal_ctx.hpp and the bench reports found no lazy or parallel shader startup.",
+    "evidence": [
+      {
+        "kind": "code",
+        "path": "src/metal_ctx.hpp",
+        "line": 991,
+        "quote": "if (!compile_list(lib_env, env_kernels, sizeof(env_kernels) / sizeof(env_kernels[0]))) return false;"
+      },
+      {
+        "kind": "code",
+        "path": "src/metal_ctx.hpp",
+        "line": 944,
+        "quote": "for (size_t i = 0; i < count; ++i) {"
+      },
+      {
+        "kind": "code",
+        "path": "src/metal_ctx.hpp",
+        "line": 779,
+        "quote": "lib_bf16 = [device newLibraryWithSource:[NSString stringWithUTF8String:bf16_combined.c_str()]"
+      },
+      {
+        "kind": "code",
+        "path": "src/metal_ctx.hpp",
+        "line": 795,
+        "quote": "lib_render = [device newLibraryWithSource:[NSString stringWithUTF8String:render_combined.c_str()]"
+      },
+      {
+        "kind": "artifact",
+        "path": "bench/learning/first_launch/observations.csv",
+        "quote": "entry_ms,context_ms,device_ms,libraries_ms,ready_ms,dispatch_ms,environment_ms,loaded_ms,jit_ms,compiled_ms,train_ms,trained_ms,saved_ms,returned_ms,exit_ms,queue_ms"
+      },
+      {
+        "kind": "artifact",
+        "path": "bench/learning/first_launch/observations.csv",
+        "quote": "4.585458,0.0335,16.837042,9.452208,5.941459,0.028,0.010125,0.657791,5.312917,0.7305,0.817958,341.813084,0.3595,0.09475,2.325208,3.799458"
+      },
+      {
+        "kind": "artifact",
+        "path": "bench/BREAKOUT_UNDER_1S.md",
+        "quote": "| Pipeline creation | 5.533 | 8.940 |"
+      },
+      {
+        "kind": "web",
+        "url": "https://developer.apple.com/tutorials/data/documentation/metal/mtldevice/shouldmaximizeconcurrentcompilation.json",
+        "quote": "A Boolean value that indicates whether the device uses additional CPU threads for compilation tasks.",
+        "opened": true
+      }
+    ],
+    "experiment": {
+      "kind": "patch",
+      "change": "src/metal_ctx.hpp: replace the eager compile_list calls with a name-to-library table and create each pipeline on first pso() call; skip lib_bf16 and lib_render unless requested; build lib_nn, lib_env, lib_opt and lib_fused on four threads with unchanged source and options. src/network.mm and src/ppo.mm: hold lazy handles instead of calling ctx.pso() for unused kernels. Keep an eager switch for the test suites. Test three arms: pruned, pruned+lazy, pruned+lazy+parallel.",
+      "measure": "Paired launch_to_exit_s from run_one.py --preset gpu-short, warm launches; net.mpw SHA-256 per seed; first launch of a fresh build reported separately.",
+      "falsified_if": "Median paired saving in launch_to_exit is below 3 ms over 30 warm pairs, or any net.mpw hash differs for the same seed."
+    }
+  },
+  {
+    "agent": "fusion",
+    "slug": "prespawn-blocked-scorer",
+    "title": "Starting the scorer after the launch clock begins, with its ten workers forked and blocked until net.mpw is published, cuts median trainer-exit-to-score time by at least 2 ms warm and by over 50 ms on a first launch, with identical episode files.",
+    "mechanism": "build/verify is spawned only after the trainer has exited, so process creation, dynamic linking, ten forks and environment setup all sit on the critical path. None of that depends on the trained weights. Spawned just after the trainer and blocked on a pipe, the workers use no CPU during training while their setup is hidden behind it. Only the policy load has to wait. A first execution of the binary costs far more, and that would also be hidden behind the training run.",
+    "objective": "time_to_700",
+    "phase": "verify",
+    "saving_ms": [
+      2,
+      4,
+      7
+    ],
+    "estimate_basis": "Measured warm: scorer spawn to entry ('queue') 3.80, 4.23 and 2.70 ms; component profile gives 2.557 ms spawn, 0.311 ms controller and fork, 0.343 ms environment setup. Low = 2.56 spawn less an assumed 0.5 ms wake = 2. Mid = 3.80 + 0.31 + 0.34 - 0.5 = 4. High also starts scoring when the export is published rather than at trainer exit, hiding part of the 2.0 to 2.4 ms exit, about 7 when capped. First launches: queue measured 274, 164 and 153 ms, not included in saving_ms.",
+    "confidence": 0.55,
+    "complexity": 3,
+    "compute_minutes": 9,
+    "semantics": "exact",
+    "regressions": [
+      "Setup on ten processes overlaps trainer startup and may raise launch-to-exit, which the repository's trial rules forbid",
+      "A worker that spins instead of blocking would heat a fanless Air and take power from the GPU",
+      "If net.mpw is read before it is complete the score is wrong: needs write, fsync-free close, then atomic rename and an explicit signal",
+      "If the trainer fails, blocked workers must be killed and the failure recorded",
+      "Policy pages are loaded after the fork, so each worker still reads its own copy"
+    ],
+    "prior_art": "bench/VERIFY_UNDER_100MS.md: its scorer starts after trainer exit, its trial rules allow parallel startup if no worker starts before the clock and trainer exit does not rise, and trial 13 changed child QoS and was rejected with EPERM. grep for prespawn, pre-spawn and 'before the launch clock' found the rule but no trial of an early scorer.",
+    "evidence": [
+      {
+        "kind": "code",
+        "path": "bench/verification/run.py",
+        "line": 25,
+        "quote": "with subprocess.Popen("
+      },
+      {
+        "kind": "code",
+        "path": "bench/verification/worker.c",
+        "line": 121,
+        "quote": "pid_t pid = fork();"
+      },
+      {
+        "kind": "code",
+        "path": "bench/learning/run_one.py",
+        "line": 78,
+        "quote": "subprocess.run("
+      },
+      {
+        "kind": "artifact",
+        "path": "bench/VERIFY_UNDER_100MS.md",
+        "quote": "No workers start before the launch clock."
+      },
+      {
+        "kind": "artifact",
+        "path": "bench/VERIFY_UNDER_100MS.md",
+        "quote": "Parallel startup must also avoid a higher median trainer-exit time."
+      },
+      {
+        "kind": "artifact",
+        "path": "bench/VERIFY_UNDER_100MS.md",
+        "quote": "| Spawn to process entry | 2.442 | 0.47 | 2.557 | 0.83 |"
+      },
+      {
+        "kind": "artifact",
+        "path": "bench/learning/first_launch/observations.csv",
+        "quote": "4.585458,0.0335,16.837042,9.452208,5.941459,0.028,0.010125,0.657791,5.312917,0.7305,0.817958,341.813084,0.3595,0.09475,2.325208,3.799458"
+      },
+      {
+        "kind": "artifact",
+        "path": "bench/learning/first_launch/observations.csv",
+        "quote": "0.986292,0.324917,7.147791,274.072584"
+      }
+    ],
+    "experiment": {
+      "kind": "patch",
+      "change": "bench/verification/worker.c: fork and create environments first, then block on a pipe before open_scorer. bench/verification/run.py and a copy of the run_one.py launcher: spawn it immediately after the begin tick and the trainer's Popen, and send the policy path once the trainer has exited (arm A) or once net.mpw has been atomically renamed into place (arm B). The scoring code, seed, game IDs and worker count do not change.",
+      "measure": "Paired launch_to_score_s and launch_to_exit_s, warm; the same for the first launch of a fresh build; SHA-256 of episodes.csv.gz against the current scorer on every pair.",
+      "falsified_if": "Median paired launch-to-score saving is below 2 ms over 30 warm pairs, or median launch-to-exit rises by more than 1 ms, or the first-launch saving is below 50 ms over 5 fresh builds, or any episode file differs by 1 byte."
+    }
+  },
+  {
+    "agent": "fusion",
+    "slug": "startup-overlap-device-creation",
+    "title": "Running the CPU-only setup alongside Metal device creation and merging three startup GPU waits into one saves at least 1.5 ms of median launch-to-exit with identical weights.",
+    "mechanism": "MTLCreateSystemDefaultDevice is the largest startup item and runs alone on the main thread. Reading shader sources, orthogonal initialisation and loading the environment plugin's CPU side need only the seed and sizes, so another thread can do them meanwhile. Startup also commits and waits three separate times, for the fp16 copy, the arena clears and the environment reset, and clears two arenas twice in one buffer. One command buffer in the same order does the same writes with one round trip.",
+    "objective": "time_to_700",
+    "phase": "train",
+    "saving_ms": [
+      0,
+      2.5,
+      5
+    ],
+    "estimate_basis": "Measured warm: device 16.84, 13.79 and 17.20 ms, network setup interval 5.31 ms, plugin load 0.66 ms, reset buffer 0.82 ms. The device call itself is assumed irreducible. At most 5.31 + 0.66 = 6 ms could move under it; the parts that create Metal buffers cannot, so high = 5. Mid assumes 40% of the 5.31 ms (2.1) moves or is merged plus about 0.4 from the reset wait = 2.5. The split of the 5.31 ms is not measured, so low is 0.",
+    "confidence": 0.35,
+    "complexity": 3,
+    "compute_minutes": 9,
+    "semantics": "exact",
+    "regressions": [
+      "The setup thread may contend with driver loading for the same locks and lengthen device creation",
+      "Merged startup work needs correct ordering: weights must be copied to fp16 before the first rollout reads them",
+      "Removing a duplicate clear is only safe if nothing writes the arena between the two",
+      "Extra threads at launch add variance to a short phase"
+    ],
+    "prior_art": "bench/BREAKOUT_UNDER_1S.md lists device creation, network buffers and environment reset as separate serial regions but tries no overlap. grep for std::thread and std::async in src/main.mm and src/metal_ctx.hpp found none.",
+    "evidence": [
+      {
+        "kind": "code",
+        "path": "src/metal_ctx.hpp",
+        "line": 637,
+        "quote": "device = MTLCreateSystemDefaultDevice();"
+      },
+      {
+        "kind": "code",
+        "path": "src/network.mm",
+        "line": 832,
+        "quote": "init_weights_orthogonal(seed);"
+      },
+      {
+        "kind": "code",
+        "path": "src/network.mm",
+        "line": 1297,
+        "quote": "[cmd waitUntilCompleted];"
+      },
+      {
+        "kind": "code",
+        "path": "src/network.mm",
+        "line": 1134,
+        "quote": "[wcmd waitUntilCompleted];"
+      },
+      {
+        "kind": "code",
+        "path": "src/network.mm",
+        "line": 1131,
+        "quote": "act_arena.clear_gpu(wcmd);"
+      },
+      {
+        "kind": "code",
+        "path": "src/ppo.mm",
+        "line": 1260,
+        "quote": "[cmd waitUntilCompleted];"
+      },
+      {
+        "kind": "artifact",
+        "path": "bench/learning/first_launch/observations.csv",
+        "quote": "4.585458,0.0335,16.837042,9.452208,5.941459,0.028,0.010125,0.657791,5.312917,0.7305,0.817958,341.813084,0.3595,0.09475,2.325208,3.799458"
+      },
+      {
+        "kind": "artifact",
+        "path": "bench/BREAKOUT_UNDER_1S.md",
+        "quote": "| Metal device and queue | 15.681 | 13.584 |"
+      }
+    ],
+    "experiment": {
+      "kind": "patch",
+      "change": "src/main.mm and src/metal_ctx.hpp: start a thread before device creation that reads shader sources and computes the orthogonal weights into host memory. src/network.mm and src/ppo.mm: encode the fp16 copy, one set of clears and the environment reset into one command buffer committed before the first iteration, with one wait. First add phase timestamps to split the 5.3 ms interval; stop there if under 1.5 ms of it is movable.",
+      "measure": "Paired launch_to_exit_s, warm, with per-phase timestamps in a separate diagnostic build; net.mpw SHA-256 per seed.",
+      "falsified_if": "Movable CPU work measures under 1.5 ms in the diagnostic, or median paired launch-to-exit saving is below 1.5 ms over 30 pairs, or any net.mpw hash differs."
+    }
+  },
+  {
+    "agent": "fusion",
+    "slug": "flash-fwd-heads-frontier",
+    "title": "MP_FLASH_FWD_HEADS=1, which is in the engine but off, lowers median launch-to-exit by at least 2 ms on the frontier recipe with evaluator scores that are not worse.",
+    "mechanism": "The switch replaces the scalar gather, the initial-state gather, the forward and the heads-and-loss kernels with one dispatch, and the observation copy is no longer written and re-read. The heads' inputs stay in threadgroup memory. That removes three serialised dispatches in each of 688 minibatches and some memory traffic. It also forces the 512-thread backward with 20 groups, which may cost more than the fusion saves.",
+    "objective": "time_to_700",
+    "phase": "train",
+    "saving_ms": [
+      0,
+      5,
+      15
+    ],
+    "estimate_basis": "A published log-derived final-window update time of 1.31 ms per iteration x 172 iterations = 225 ms of update (read from bench/verification/evidence/measurements.json.gz, median of 300 runs). Mid is an estimate of 2.2% of that = 5 ms, close to the measured +2.0% for the earlier fused gather. High is 6.7% = 15 ms. Low is 0 because the flag can simply be left off, although a real slowdown is quite possible.",
+    "confidence": 0.3,
+    "complexity": 1,
+    "compute_minutes": 9,
+    "semantics": "numeric",
+    "regressions": [
+      "The 512-thread backward may be slower: larger groups lost time in the v2 ablation (7.69 and 8.28 ms against 7.62)",
+      "Gradient sums are grouped differently, so weights diverge from the baseline and scores need the full seed set",
+      "Threadgroup memory per group rises, which can reduce how many groups each core holds",
+      "The extra permuted reads in the backward may miss cache more often than the compact copy"
+    ],
+    "prior_art": "No recorded trial: grep for FLASH_FWD_HEADS and BWD_512 over all .md, .txt and .json files found none, only src/ and a unit test. Closest: the fused forward and fused gather steps in bench/v2/ABLATION_V2.md, which kept the heads, scalar gather and 256-thread backward separate.",
+    "evidence": [
+      {
+        "kind": "code",
+        "path": "src/ppo.mm",
+        "line": 2512,
+        "quote": "(std::getenv(\"MP_FLASH_FWD_HEADS\") != nullptr) &&"
+      },
+      {
+        "kind": "code",
+        "path": "shaders/fused.metal",
+        "line": 1365,
+        "quote": "Eliminates t_obs writeback, pso_g_scal, pso_g_h0"
+      },
+      {
+        "kind": "code",
+        "path": "src/network.mm",
+        "line": 2522,
+        "quote": "const uint32_t groups = use_512 ? std::min(20u, std::max(1u, (tiles + 1u) / 2u))"
+      },
+      {
+        "kind": "code",
+        "path": "src/tests_fused.mm",
+        "line": 5031,
+        "quote": "const bool ok = max_grad_rel < 1e-4 && max_met_err < 1e-6 &&"
+      },
+      {
+        "kind": "artifact",
+        "path": "bench/v2/ABLATION_V2.md",
+        "quote": "Fewer, larger threadgroups: 7.69 ms with 64 and 8.28 ms with 32, against"
+      }
+    ],
+    "experiment": {
+      "kind": "env",
+      "change": "Set MP_FLASH_FWD_HEADS=1 beside MP_CPU_SHARE=0 MP_ROLLOUT_PATH=mega MP_NO_PSO_CACHE=1 with the unchanged gpu-short arguments. Add a control arm with MP_BWD_512=1 alone, which separates the backward's cost from the fusion's gain. Confirm from the engine's log or a dispatch counter that the path is active.",
+      "measure": "Paired launch_to_exit_s and final-window train ms per iteration; verified evaluator mean score per seed.",
+      "falsified_if": "Median paired launch-to-exit saving is below 2 ms over 30 pairs, or the mean verified score falls by more than 10 points, or fewer seeds reach 700 than in the control."
+    }
+  },
+  {
+    "agent": "fusion",
+    "slug": "single-dispatch-gradient-tail",
+    "title": "Merging the heads finalize, the backward reduce, the encoder reduce and the first grad-norm pass into one dispatch lowers launch-to-exit by at least 2 ms and leaves net.mpw byte-identical.",
+    "mechanism": "After the backward kernels each minibatch runs four tiny kernels in sequence, and each must drain before the next starts, leaving most of the GPU idle at the edges. Every gradient element is an independent sum over partials, and grad_norm_sq_p1 then squares and adds the same elements. One 128-group, 256-thread kernel can sum an element's partials in the original order, write it, square it, and do the same threadgroup reduction as today. The network has fewer than 32,768 parameters, so each thread owns at most one element, and the order of floating-point operations can match exactly.",
+    "objective": "time_to_700",
+    "phase": "train",
+    "saving_ms": [
+      0,
+      4,
+      9
+    ],
+    "estimate_basis": "Three dispatches removed x 4 minibatches x 172 iterations = 2,064 serialised launches. The cost of a launch and drain is not measured here. Assuming 2 us gives 4 ms, and 4.5 us gives 9 ms. Cross-check: an empty backward kernel plus its reduce cost 0.21 to 0.30 ms per iteration at 2 minibatches and 4 layers, that is 0.10 to 0.15 ms per minibatch, so a few microseconds per tiny pass is plausible but unproven. Low is 0.",
+    "confidence": 0.3,
+    "complexity": 4,
+    "compute_minutes": 10,
+    "semantics": "exact",
+    "regressions": [
+      "The three partial sets share one scratch buffer and overwrite each other today, so they need disjoint offsets",
+      "Fused element-wise branches on source type may be slower than three simple kernels",
+      "Fast-math may reorder the merged sum and break bit identity",
+      "Heads partials must stay live through the backward, which enlarges the cached working set"
+    ],
+    "prior_art": "cpu_mingru_grad_add_and_norm in src/ppo.mm already joins a gradient add with the norm, but only when the CPU shares training, which gpu-short disables. bench/RESULTS.md profiled grad_norm_sq_p1 at 0.008-0.023 ms per iteration and left it alone as below its 2% bar on other workloads with fewer updates per iteration.",
+    "evidence": [
+      {
+        "kind": "code",
+        "path": "src/network.mm",
+        "line": 2647,
+        "quote": "dispatch_groups(enc, hl_gauss ? pso_mingru_heads_finalize_hl : pso_mingru_heads_finalize, 1u, 256u);"
+      },
+      {
+        "kind": "code",
+        "path": "src/network.mm",
+        "line": 2581,
+        "quote": "dispatch_1d(enc, pso_mingru_bwd_red_all, num_layers * (3072u + 96u), 256u);"
+      },
+      {
+        "kind": "code",
+        "path": "src/network.mm",
+        "line": 3521,
+        "quote": "dispatch_sgm_dw_db_32x128(enc, pso_sgm_dw_db_32x128, pso_sgm_dw_red,"
+      },
+      {
+        "kind": "code",
+        "path": "src/ppo.mm",
+        "line": 2834,
+        "quote": "dispatch_groups(enc, pso_norm_p1, 128u, 256u);"
+      },
+      {
+        "kind": "code",
+        "path": "shaders/ppo.metal",
+        "line": 1075,
+        "quote": "for (uint i = gid * tg_size + lid; i < p.total_params; i += stride) {"
+      },
+      {
+        "kind": "artifact",
+        "path": "bench/v2/ABLATION_V2.md",
+        "quote": "| everything: an empty kernel and the reduce | 0.21 to 0.30 |"
+      }
+    ],
+    "experiment": {
+      "kind": "patch",
+      "change": "shaders/fused.metal: one new kernel that takes the three partial sets, writes grads and metrics, and returns the 128 norm partials. src/network.mm: give the heads, backward and encoder partials disjoint offsets inside t_dw_partials and t_db_sk_partials. src/ppo.mm: encode it in place of the four dispatches. Before building it, time 2,064 empty serial dispatches; stop if they cost under 2 ms.",
+      "measure": "Paired launch_to_exit_s; final-window train ms per iteration; net.mpw SHA-256 per seed.",
+      "falsified_if": "The empty-dispatch probe costs under 2 ms per 2,064 launches, or median paired saving is below 2 ms over 30 pairs, or any net.mpw hash differs."
+    }
+  },
+  {
+    "agent": "fusion",
+    "slug": "concurrent-update-encoder",
+    "title": "A concurrent compute encoder with explicit barriers only at true dependencies lowers launch-to-exit by at least 2 ms with byte-identical weights.",
+    "mechanism": "The update uses a default encoder, which finishes each dispatch before starting the next. Three pairs per minibatch do not depend on each other: the scalar and initial-state gathers, the heads finalize and the backward, and the backward reduce and the encoder gradient. Overlapping them lets cores that finish early start other work. The last two pairs only become independent once their partial sums stop sharing the same scratch offset.",
+    "objective": "time_to_700",
+    "phase": "train",
+    "saving_ms": [
+      0,
+      3,
+      8
+    ],
+    "estimate_basis": "Three overlaps x 688 minibatches = 2,064 drain points. At an assumed 1.5 us recovered each the saving is 3 ms, and at 4 us it is 8 ms. The per-drain cost is an estimate, not a measurement. Low is 0: concurrent policy slices once gave -0.2%, +5.0% and +1.3%. This targets the same drains as single-dispatch-gradient-tail, so the two savings do not add.",
+    "confidence": 0.25,
+    "complexity": 3,
+    "compute_minutes": 9,
+    "semantics": "exact",
+    "regressions": [
+      "A missed barrier is a race that may corrupt gradients only on some runs",
+      "The small kernel can take cores from the backward and lengthen the critical path",
+      "An explicit barrier may cost as much as the implicit one it replaces",
+      "Any later kernel change must maintain the dependency list by hand"
+    ],
+    "prior_art": "bench/RESULTS.md: 'A timestep's policy slices dispatched concurrently' gave -0.2%, +5.0% and +1.3% and was kept, for rollouts only. The update encoder has never been concurrent: MTLDispatchTypeConcurrent appears in src/ppo.mm only in the multi-policy rollout paths.",
+    "evidence": [
+      {
+        "kind": "code",
+        "path": "src/ppo.mm",
+        "line": 2547,
+        "quote": "id<MTLComputeCommandEncoder> enc = prof_on ? nil : [cmd computeCommandEncoder];"
+      },
+      {
+        "kind": "code",
+        "path": "src/ppo.mm",
+        "line": 2694,
+        "quote": "dispatch_1d(enc, pso_g_scal, n_gpu);"
+      },
+      {
+        "kind": "code",
+        "path": "src/ppo.mm",
+        "line": 2701,
+        "quote": "dispatch_1d(enc, pso_g_h0, L * mb_gpu * (H >> 2u));"
+      },
+      {
+        "kind": "code",
+        "path": "src/network.mm",
+        "line": 2642,
+        "quote": "[enc setBuffer:t_dw_partials.buf offset:t_dw_partials.offset_bytes atIndex:0];"
+      },
+      {
+        "kind": "code",
+        "path": "src/network.mm",
+        "line": 2555,
+        "quote": "[enc setBuffer:t_dw_partials.buf offset:t_dw_partials.offset_bytes atIndex:6];"
+      },
+      {
+        "kind": "artifact",
+        "path": "bench/RESULTS.md",
+        "quote": "| A timestep's policy slices dispatched concurrently | 4d52812 | 40.47 -> 40.40M (-0.2%) |"
+      },
+      {
+        "kind": "web",
+        "url": "https://developer.apple.com/tutorials/data/documentation/metal/resource-synchronization.md",
+        "quote": "encodes a compute pass that runs its commands serially",
+        "opened": true
+      },
+      {
+        "kind": "web",
+        "url": "https://raw.githubusercontent.com/ml-explore/mlx/main/mlx/backend/metal/device.cpp",
+        "quote": "buffer_->computeCommandEncoder(MTL::DispatchTypeConcurrent)",
+        "opened": true
+      }
+    ],
+    "experiment": {
+      "kind": "patch",
+      "change": "src/ppo.mm: create the update encoder with MTLDispatchTypeConcurrent and add memoryBarrierWithScope:MTLBarrierScopeBuffers between dependent stages. src/network.mm: disjoint scratch offsets for the heads, backward and encoder partials. Control arm: concurrent encoder with a barrier after every dispatch, which isolates barrier cost.",
+      "measure": "Paired launch_to_exit_s; final-window train ms per iteration; net.mpw SHA-256 on 30 seeds, each run twice to expose races.",
+      "falsified_if": "Median paired launch-to-exit saving is below 2 ms over 30 pairs, or any of the 60 net.mpw hashes differs from the serial encoder's."
+    }
+  }
+]

@@ -1,0 +1,2291 @@
+[
+ {
+  "slug": "average-late-weights-stop-142",
+  "agent": "ppo",
+  "title": "Exporting the mean of the last 16 rollouts of weights lets the 172-rollout cosine stop at rollout 142 without a wider low tail",
+  "mechanism": "At rollout 142 the rate is still about 7% of its peak, so the last iterate carries optimizer noise that the rest of the cosine would anneal away. Averaging iterates removes much of the same noise without collecting more data. The network has about 7,100 exported weights in shared memory, so a running sum is one small dispatch or a CPU vector add. The averaging does not feed back into training.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   41,
+   62,
+   78
+  ],
+  "estimate_basis": "Stop at 152, 142 or 134: 20, 30 or 38 rollouts at 2.07 ms = 41.4, 62.1, 78.7 ms, less an assumed under 1 ms for averaging. This includes the saving of cut-dead-cosine-tail and must not be added to it. Room to recover: at the same schedule fraction (176 of 213) 30 archived hybrid policies were 6.0 points (SE 4.2) below their own final on the same 128 games, 28 of 30 were at least 700, and the weights were 1.9% away in relative L2.",
+  "confidence": 0.2,
+  "complexity": 3,
+  "compute_minutes": 30,
+  "semantics": "learning",
+  "regressions": [
+   "Late policies may still be improving, so an average lags behind the last iterate",
+   "Averaging recurrent weights can move gates off their operating point",
+   "Low-tail seeds are still learning at this point: archived seed 256016 went from 597 at rollout 176 to 684 at 213"
+  ],
+  "prior_art": "No weight averaging for PPO was found. A search of the repository for Polyak, SWA and EMA found only the FastTD3 target networks in src/td3.hpp.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/algo_opts.hpp",
+    "line": 124,
+    "quote": "const double u = static_cast<double>(it) / static_cast<double>(std::max(1u, total));"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/README.md",
+    "quote": "The `gpu-short` default runs 172 rollouts and 688 updates."
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 3437,
+    "quote": "return cfg.save_every_iters > 0u && iters_done > 0u && (iters_done % cfg.save_every_iters) == 0u;"
+   },
+   {
+    "kind": "web",
+    "url": "https://izmailovpavel.github.io/files/swa_rl/paper.pdf",
+    "quote": "We show that SWA stabilizes the model solutions",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "On seed 256016 it scored 745.8 on 128 games at 3,407,872 decisions, then **684.4** on 1,024",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "Screen offline: gpu-short plus --save-every 1 on 60 seeds, average the FP32 checkpoints over windows of 8, 16 and 32 rollouts ending at 134, 142 and 152, convert and CPU-score each beside the unaveraged iterate and the rollout-172 policy of the same run. Choose one window on those seeds. Only if it passes, add the running sum in the trainer and confirm on 60 fresh pairs. The recipe itself misses 700: 4 of 247 pooled seeds outside the gain-selection block scored below 700 (266002, 8100028, 8100074, 8100101; 1.6%, Wilson 95% 0.6 to 4.1%). A clean 12-seed run therefore passes 82% of the time and says little about the tail. Use at least 60 pairs and compare the count below 800 (baseline 22 of 247) as the sensitive tail metric.",
+   "measure": "Paired final score against rollout 172 of the same seed, seeds below 700 and 800, launch-to-exit time",
+   "falsified_if": "On 60 seeds the best window at rollout 142 is more than 8.5 points below the rollout-172 policy on average, or has more seeds below 800 than it, or does not beat the unaveraged rollout-142 iterate by at least 2 points"
+  }
+ },
+ {
+  "slug": "backward-partials-cap",
+  "agent": "metal",
+  "title": "Capping the MinGRU backward pass at 30 to 40 threadgroups instead of 64 lowers train time per update, because 64 partial gradients cost more to reduce than the balance they buy.",
+  "mechanism": "A 128-sequence minibatch is 64 tiles, and every tile gets its own threadgroup and its own 3072-float gradient copy. One reduction then reads 64 copies per parameter in a serial loop. With 4096 environments each group covered several tiles, so the reduction was spread over more work. Fewer groups halve the bytes written and read, at the price of coarser scheduling over 10 cores.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   4,
+   8
+  ],
+  "estimate_basis": "The v2 ablation puts the reduce at 0.3 ms per iteration for 4 layers x 2 minibatches = 8 reductions of 128 copies, 37 us each. At 64 copies about 19 us if linear, x 688 updates = 13 ms per run. 32 to 40 groups cut that by 40 to 50 percent, 5 to 6 ms, less a tail of up to one tile. Bytes: 64 x 3168 x 4 = 811 KB written and read again per update. Estimate.",
+  "confidence": 0.27,
+  "complexity": 2,
+  "compute_minutes": 10,
+  "semantics": "numeric",
+  "regressions": [
+   "Uneven tiles per group leave cores idle at the end of the pass",
+   "Gradients sum in another order, so checkpoints change",
+   "The cap must depend on tile count, or 4096-environment runs slow down"
+  ],
+  "prior_art": "bench/v2/ABLATION_V2.md tried 64 and 32 groups on the older kernel at 1024 tiles per minibatch: 7.69 and 8.28 ms against 7.62 with 128. Here there are only 64 tiles. The archive also rejected MP_FLASH_FWD_HEADS=1 at 512 environments (train_ms 1.57 against 1.27), but that switched the forward and a 20 x 512-thread backward together, so it does not isolate the group count.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/network.mm",
+    "line": 2523,
+    "quote": "std::min(kMaxPartials, std::max(1u, tiles));"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/fused.metal",
+    "line": 2807,
+    "quote": "for (uint g = 0u; g < G; ++g) sum += base[(size_t)g * 3072u];"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/v2/ABLATION_V2.md",
+    "quote": "the weights' copy about 0.4, the reduce 0.3."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/v2/ABLATION_V2.md",
+    "quote": "Fewer, larger threadgroups: 7.69 ms with 64 and 8.28 ms with 32"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/network.mm encode_fast_train_bwd_all: read the 256-thread group cap from MP_BWD_GROUPS (default 128). Run 20, 30, 40 and 64 on the frontier command.",
+   "measure": "Paired train_ms at 512 environments, ten seeds per setting, then launch-to-exit and score on 30 seeds for the best.",
+   "falsified_if": "no cap below 64 lowers median train_ms by at least 0.015 ms per iteration (2.6 ms per run)"
+  }
+ },
+ {
+  "agent": "fusion",
+  "slug": "concurrent-update-encoder",
+  "title": "A concurrent compute encoder with explicit barriers only at true dependencies lowers launch-to-exit by at least 2 ms with byte-identical weights.",
+  "mechanism": "The update uses a default encoder, which finishes each dispatch before starting the next. Three pairs per minibatch do not depend on each other: the scalar and initial-state gathers, the heads finalize and the backward, and the backward reduce and the encoder gradient. Overlapping them lets cores that finish early start other work. The last two pairs only become independent once their partial sums stop sharing the same scratch offset.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   3,
+   8
+  ],
+  "estimate_basis": "Three overlaps x 688 minibatches = 2,064 drain points. At an assumed 1.5 us recovered each the saving is 3 ms, and at 4 us it is 8 ms. The per-drain cost is an estimate, not a measurement. Low is 0: concurrent policy slices once gave -0.2%, +5.0% and +1.3%. This targets the same drains as single-dispatch-gradient-tail, so the two savings do not add.",
+  "confidence": 0.25,
+  "complexity": 3,
+  "compute_minutes": 9,
+  "semantics": "exact",
+  "regressions": [
+   "A missed barrier is a race that may corrupt gradients only on some runs",
+   "The small kernel can take cores from the backward and lengthen the critical path",
+   "An explicit barrier may cost as much as the implicit one it replaces",
+   "Any later kernel change must maintain the dependency list by hand"
+  ],
+  "prior_art": "bench/RESULTS.md: 'A timestep's policy slices dispatched concurrently' gave -0.2%, +5.0% and +1.3% and was kept, for rollouts only. The update encoder has never been concurrent: MTLDispatchTypeConcurrent appears in src/ppo.mm only in the multi-policy rollout paths.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 2547,
+    "quote": "id<MTLComputeCommandEncoder> enc = prof_on ? nil : [cmd computeCommandEncoder];"
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 2694,
+    "quote": "dispatch_1d(enc, pso_g_scal, n_gpu);"
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 2701,
+    "quote": "dispatch_1d(enc, pso_g_h0, L * mb_gpu * (H >> 2u));"
+   },
+   {
+    "kind": "code",
+    "path": "src/network.mm",
+    "line": 2642,
+    "quote": "[enc setBuffer:t_dw_partials.buf offset:t_dw_partials.offset_bytes atIndex:0];"
+   },
+   {
+    "kind": "code",
+    "path": "src/network.mm",
+    "line": 2555,
+    "quote": "[enc setBuffer:t_dw_partials.buf offset:t_dw_partials.offset_bytes atIndex:6];"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/RESULTS.md",
+    "quote": "| A timestep's policy slices dispatched concurrently | 4d52812 | 40.47 -> 40.40M (-0.2%) |"
+   },
+   {
+    "kind": "web",
+    "url": "https://developer.apple.com/tutorials/data/documentation/metal/resource-synchronization.md",
+    "quote": "encodes a compute pass that runs its commands serially",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://raw.githubusercontent.com/ml-explore/mlx/main/mlx/backend/metal/device.cpp",
+    "quote": "buffer_->computeCommandEncoder(MTL::DispatchTypeConcurrent)",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/ppo.mm: create the update encoder with MTLDispatchTypeConcurrent and add memoryBarrierWithScope:MTLBarrierScopeBuffers between dependent stages. src/network.mm: disjoint scratch offsets for the heads, backward and encoder partials. Control arm: concurrent encoder with a barrier after every dispatch, which isolates barrier cost.",
+   "measure": "Paired launch_to_exit_s; final-window train ms per iteration; net.mpw SHA-256 on 30 seeds, each run twice to expose races.",
+   "falsified_if": "Median paired launch-to-exit saving is below 2 ms over 30 pairs, or any of the 60 net.mpw hashes differs from the serial encoder's."
+  }
+ },
+ {
+  "slug": "cut-dead-cosine-tail",
+  "agent": "ppo",
+  "title": "Stopping gpu-short at rollout 156 while the cosine still ends at 172 leaves the paired score unchanged and saves about 33 ms",
+  "mechanism": "The cosine rate falls as the square of the remaining budget, so the last rollouts collect data and run full updates that barely move the weights. Rollouts 157 to 172 carry 0.14% of the summed learning rate, about 0.5 of one peak-rate update. GPU-only training is deterministic, so the short run is an exact prefix of the long run and the comparison is paired at the level of weights. This differs from a shorter cosine, which would remove learning rate from the whole run.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   20,
+   33,
+   45
+  ],
+  "estimate_basis": "Whole-rollout arithmetic at 2.07 ms: stop at 162, 156 or 150 saves 10, 16 or 22 rollouts = 20.7, 33.1, 45.5 ms. Computed by this agent from 80 archived p3v2 training logs: mean approx_kl summed over the remaining rollouts is 0.00011 after 162, 0.00083 after 156 and 0.0032 after 150, against 3.23 after rollout 1. The last 12 rollouts take 24.9 ms median in those logs. Closest score check, 30 archived 213-rollout hybrid seeds on the same 128 games: final minus rollout-208 checkpoint is -3.4 points, SD 11.5.",
+  "confidence": 0.6,
+  "complexity": 2,
+  "compute_minutes": 20,
+  "semantics": "learning",
+  "regressions": [
+   "A marginal seed near 700 can flip either way, because small weight changes alter sampled games (SD about 11.5 points on 128 games)",
+   "A slightly less annealed final policy could widen the low tail",
+   "The policy changes game length, so verification time can shift"
+  ],
+  "prior_art": "bench/learning/README.md compares 172 with 213 and 320 rollouts, each with its own cosine ending at its own budget. A search of bench/ for truncation of the schedule found none. bench/BREAKOUT_UNDER_1S.md H27 tested a 15% rate floor on the built-in game and rejected it, which is a different change.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/algo_opts.hpp",
+    "line": 124,
+    "quote": "const double u = static_cast<double>(it) / static_cast<double>(std::max(1u, total));"
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 611,
+    "quote": "const uint32_t   total_iters  = static_cast<uint32_t>((cfg.total_steps + steps_per_iter - 1ULL) / steps_per_iter);"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/README.md",
+    "quote": "The `gpu-short` default runs 172 rollouts and 688 updates."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/BREAKOUT_UNDER_1S.md",
+    "quote": "H27 used cosine decay with a 15% floor, improving the worst final return"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/verification/evidence/pairs.csv",
+    "quote": "9,8100101,a,403.571125,645.890709,242.319584,239.61866600438952,4527943,622.1005859375"
+   },
+   {
+    "kind": "web",
+    "url": "https://arxiv.org/abs/1905.04753",
+    "quote": "we find simple linear decay to be both robust and high-performing",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "Screen with no engine change: gpu-short plus --save-every 2 on 60 fresh seeds, then --convert and CPU-score the checkpoints at rollouts 150 to 172 of the same run on the same 1,024 games. These runs are not timed. Then add a flag for the schedule length (for example --lr-total-steps) used only in compute_iter_lr and compute_iter_muon_lr, run --total-steps 2555904 (156 rollouts) with schedule length 2818048, and time 60 fresh interleaved pairs. The recipe itself misses 700: 4 of 247 pooled seeds outside the gain-selection block scored below 700 (266002, 8100028, 8100074, 8100101; 1.6%, Wilson 95% 0.6 to 4.1%). A clean 12-seed run therefore passes 82% of the time and says little about the tail. Use at least 60 pairs and compare the count below 800 (baseline 22 of 247) as the sensitive tail metric.",
+   "measure": "Paired final score, seeds below 700 and below 800 per arm, and median launch-to-trainer-exit time",
+   "falsified_if": "On 60 pairs: the one-sided 95% lower bound of the paired mean score change is below -8.5 points (1%), or the short arm has more seeds below 700 than the control, or the median trainer-exit saving is under 26 ms"
+  }
+ },
+ {
+  "slug": "deterministic-fixed-cpu-share",
+  "agent": "sme",
+  "title": "A fixed CPU share on one CPU thread keeps weights bit-reproducible and still saves about 20 ms of training.",
+  "mechanism": "Two things make the adaptive share irreproducible: the split follows measured time, and worker threads steal chunks, which changes the order gradients are summed. A fixed fraction removes the first and one CPU thread removes the second. One core can saturate its cluster's SME unit, and two threads already matched six in the archive, so losing the helpers may cost little. The fixed fraction applies to both the in-step and the deferred job, so it cannot suit both and should give up part of the adaptive gain.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   20,
+   35
+  ],
+  "estimate_basis": "Ceiling is the adaptive saving, 45 ms x 172/213 = 36 ms. With two threads the archived 10-seed median paired saving was 45.1 ms against 43.2 ms with the default six, so thread count was not the limit down to two. One thread was never timed at this size. The mid value of 20 ms assumes a little over half of the adaptive gain survives one thread and one shared fraction. That is an estimate, not a measurement.",
+  "confidence": 0.35,
+  "complexity": 1,
+  "compute_minutes": 14,
+  "semantics": "learning",
+  "regressions": [
+   "If the fixed share is too large the GPU waits on every update, up to 688 times per launch.",
+   "A share tuned on one machine or temperature may be wrong on another.",
+   "NEON activation work on one thread may be the bottleneck rather than the matrix unit."
+  ],
+  "prior_art": "The archived Duel diagnostic used a fixed 15% split on one CPU thread for the FlashPPO MLP path and got 24/24 identical weights. It has not been run on the MinGRU path. bench/BREAKOUT_UNDER_1S.md used fixed shares of 0.35 to 0.39 on an MLP with nine threads.",
+  "evidence": [
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "| Fixed split, one CPU thread | **24** | **24** | 8 | 3.0146 \u2192 3.0146 |",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://raw.githubusercontent.com/tzakharko/m4-sme-exploration/main/reports/01-sme-overview.md",
+    "quote": "At the same time, a single core is able to fully saturate local SME resources (if done correctly).",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "src/cpu_mingru.mm",
+    "line": 1259,
+    "quote": "const uint32_t c = next_chunk.fetch_add(1u, std::memory_order_relaxed);"
+   },
+   {
+    "kind": "code",
+    "path": "src/cpu_mingru.mm",
+    "line": 1378,
+    "quote": "bal_[idx(MinGruShareKind::Sync)].share.store(auto_ ? kInitialShare : std::min(fixed_share, kMaxShareSync));"
+   }
+  ],
+  "experiment": {
+   "kind": "env",
+   "change": "gpu-short with MP_ROLLOUT_PATH=mega MP_CPU_THREADS=1 and MP_CPU_SHARE in {0.15, 0.25, 0.35}. Screen on 8 development seeds, each run twice, then confirm one value on 30 fresh paired seeds against MP_CPU_SHARE=0.",
+   "measure": "SHA-256 of net.mpw across repeats, paired train ms, and final scores.",
+   "falsified_if": "Any repeated seed gives a different net.mpw hash, or the best share saves less than 8 ms median train time over 30 pairs, or it has more final scores below 700 than the control."
+  }
+ },
+ {
+  "slug": "fill-ten-cores-640-envs",
+  "agent": "field",
+  "title": "640 environments raise decisions per second by about 20% at nearly the same time per rollout, and let the run end at 150 rollouts.",
+  "mechanism": "The rollout megakernel puts 64 environments in each threadgroup, so 512 environments make 8 threadgroups on a 10-core GPU. Archived rollout time barely depends on the environment count: 0.697 ms at 256, 0.679 at 512 and 0.742 at 1,024 for 32 steps. That fits a rollout limited by its chain of sequential steps, with idle cores. Ten threadgroups give one per core. CUDA recipes reach for thousands of environments, but this GPU only needs enough to fill ten cores, which keeps each lane long enough to see late game states.",
+  "objective": "throughput",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   34,
+   55
+  ],
+  "estimate_basis": "GPU-only medians over 30 held-out runs: rollout_ms 0.687, train_ms 1.382. Interpolating the archive, 25% more environments cost about +2% rollout (0.679 to 0.742 for a doubling) and +5% update (0.275 to 0.326 ms for a doubled minibatch): 0.70 + 1.45 = 2.15 ms. 20,480 / 2.15 ms = 9.5M decisions/s against 7.9M, +20%. 356 - 150 x 2.15 = 34 ms. High is 140 rollouts, 356 - 301 = 55. Low is zero if 172 rollouts are still needed.",
+  "confidence": 0.25,
+  "complexity": 1,
+  "compute_minutes": 9,
+  "semantics": "learning",
+  "regressions": [
+   "Fewer updates (600 against 688) may cost score",
+   "More observation traffic could expose memory bandwidth limits",
+   "Higher sustained GPU power on a fanless machine",
+   "Shorter lanes: 4,800 decisions each against 5,504"
+  ],
+  "prior_art": "Archived geometry, budget and short screens tried 256, 512, 1,024 and 2,048 environments only (release breakout-m4-study-1152c7c, search.py and derived/development.csv). A repository search for 640 environments found nothing. Overlaps with work the metal and env agents may propose on occupancy.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 2385,
+    "quote": ": ((B + 63u) / 64u);"
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "budget,s2d1,3,0,3,4997120,512,32,1,4,",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "short,s5d2,3,0,3,2998272,512,32,1,4,",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://arxiv.org/pdf/2109.11978",
+    "quote": "increasing the number of robots is beneficial for both final performance and training time, but there is an upper limit on this number after which an on-policy algorithm cannot learn effectively",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "flags",
+   "change": "gpu-short with --num-envs 640 --total-steps 3072000 (150 rollouts, 600 updates, four minibatches of 160 lanes). Also run 768 environments once per seed as an occupancy control: a benefit that keeps growing past 640 argues against the ten-core explanation.",
+   "measure": "rollout_ms and train_ms per rollout, native decisions/s, launch-to-exit time, paired raw score.",
+   "falsified_if": "On 10 pairs median native throughput rises by less than 10%, or on 16 pairs the mean score is more than 17 points below control, or launch-to-exit improves by less than 15 ms."
+  }
+ },
+ {
+  "slug": "fixed-budget-140-rollouts",
+  "agent": "field",
+  "title": "A 140-rollout cosine reaches the same 1,024-game score as the 172-rollout recipe.",
+  "mechanism": "Each rollout costs about the same GPU time, so on this machine fewer rollouts is the most direct saving. The verification study trained the unchanged gpu-short recipe at 140 and 100 rollouts, only to get weak test policies. All six 140-rollout policies passed 700, and nobody followed that up as a speed result. The last 32 rollouts may therefore buy tail reliability, not mean score.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   33,
+   57,
+   107
+  ],
+  "estimate_basis": "Native log 356 ms / 172 rollouts = 2.07 ms per rollout. 172 - 140 = 32 rollouts = 66 ms. The six 140-rollout policies played a median 6.28M evaluation decisions against 6.08M for the ten 172-rollout baselines, +3.2% of 277 ms = about 9 ms more verification, so mid = 57. Low assumes 156 rollouts are needed (16 x 2.07 = 33). High assumes 120 suffice (52 x 2.07 = 107).",
+  "confidence": 0.45,
+  "complexity": 1,
+  "compute_minutes": 8,
+  "semantics": "learning",
+  "regressions": [
+   "More policies below 700: 100 rollouts already gave 667.08 on one of six seeds, and one of 30 seeds missed at 172 (670.96)",
+   "Longer evaluation games, which add verification time",
+   "Less margin for any later change that costs learning"
+  ],
+  "prior_art": "The step from 213 to 172 rollouts came from the axis-gain search in bench/learning/README.md. bench/verification/oracle.py trained 1, 8, 40, 100 and 140 rollouts as test fixtures, with six unpaired seeds each and no timing. This experiment pairs seeds and measures time.",
+  "evidence": [
+   {
+    "kind": "artifact",
+    "path": "bench/verification/evidence/corpus.csv",
+    "quote": "265035,7265035,140,6162945,2,822.6376953125"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/verification/evidence/corpus.csv",
+    "quote": "265040,7265040,140,6128900,0,863.9384765625"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/verification/evidence/corpus.csv",
+    "quote": "265029,7265029,100,5576531,3,667.0849609375"
+   },
+   {
+    "kind": "code",
+    "path": "bench/verification/oracle.py",
+    "line": 48,
+    "quote": "count = (1, 8, 40, 100, 140)[i // 6]"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "| 266002 | 0.406066 | 0.255385 | 0.661451 | 0.253274 | 5315817 | 670.9639 | 0 |"
+   }
+  ],
+  "experiment": {
+   "kind": "flags",
+   "change": "gpu-short with --total-steps 2293760 (140 rollouts). The runner's expected rollout count must follow. Everything else is unchanged. Screen 16 fresh paired seeds against 172, then confirm on 30 new pairs.",
+   "measure": "Paired launch-to-hashed-score time, paired raw score, count of seeds at or above 700.",
+   "falsified_if": "On 30 pairs, the 95% lower bound of the paired mean score difference is below -17 points (2% of 853), or two or more seeds score below 700, or the median total saving is below 33 ms."
+  }
+ },
+ {
+  "agent": "fusion",
+  "slug": "flash-fwd-heads-frontier",
+  "title": "MP_FLASH_FWD_HEADS=1, which is in the engine but off, lowers median launch-to-exit by at least 2 ms on the frontier recipe with evaluator scores that are not worse.",
+  "mechanism": "The switch replaces the scalar gather, the initial-state gather, the forward and the heads-and-loss kernels with one dispatch, and the observation copy is no longer written and re-read. The heads' inputs stay in threadgroup memory. That removes three serialised dispatches in each of 688 minibatches and some memory traffic. It also forces the 512-thread backward with 20 groups, which may cost more than the fusion saves.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   5,
+   15
+  ],
+  "estimate_basis": "A published log-derived final-window update time of 1.31 ms per iteration x 172 iterations = 225 ms of update (read from bench/verification/evidence/measurements.json.gz, median of 300 runs). Mid is an estimate of 2.2% of that = 5 ms, close to the measured +2.0% for the earlier fused gather. High is 6.7% = 15 ms. Low is 0 because the flag can simply be left off, although a real slowdown is quite possible.",
+  "confidence": 0.3,
+  "complexity": 1,
+  "compute_minutes": 9,
+  "semantics": "numeric",
+  "regressions": [
+   "The 512-thread backward may be slower: larger groups lost time in the v2 ablation (7.69 and 8.28 ms against 7.62)",
+   "Gradient sums are grouped differently, so weights diverge from the baseline and scores need the full seed set",
+   "Threadgroup memory per group rises, which can reduce how many groups each core holds",
+   "The extra permuted reads in the backward may miss cache more often than the compact copy"
+  ],
+  "prior_art": "No recorded trial: grep for FLASH_FWD_HEADS and BWD_512 over all .md, .txt and .json files found none, only src/ and a unit test. Closest: the fused forward and fused gather steps in bench/v2/ABLATION_V2.md, which kept the heads, scalar gather and 256-thread backward separate.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 2512,
+    "quote": "(std::getenv(\"MP_FLASH_FWD_HEADS\") != nullptr) &&"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/fused.metal",
+    "line": 1365,
+    "quote": "Eliminates t_obs writeback, pso_g_scal, pso_g_h0"
+   },
+   {
+    "kind": "code",
+    "path": "src/network.mm",
+    "line": 2522,
+    "quote": "const uint32_t groups = use_512 ? std::min(20u, std::max(1u, (tiles + 1u) / 2u))"
+   },
+   {
+    "kind": "code",
+    "path": "src/tests_fused.mm",
+    "line": 5031,
+    "quote": "const bool ok = max_grad_rel < 1e-4 && max_met_err < 1e-6 &&"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/v2/ABLATION_V2.md",
+    "quote": "Fewer, larger threadgroups: 7.69 ms with 64 and 8.28 ms with 32, against"
+   }
+  ],
+  "experiment": {
+   "kind": "env",
+   "change": "Set MP_FLASH_FWD_HEADS=1 beside MP_CPU_SHARE=0 MP_ROLLOUT_PATH=mega MP_NO_PSO_CACHE=1 with the unchanged gpu-short arguments. Add a control arm with MP_BWD_512=1 alone, which separates the backward's cost from the fusion's gain. Confirm from the engine's log or a dispatch counter that the path is active.",
+   "measure": "Paired launch_to_exit_s and final-window train ms per iteration; verified evaluator mean score per seed.",
+   "falsified_if": "Median paired launch-to-exit saving is below 2 ms over 30 pairs, or the mean verified score falls by more than 10 points, or fewer seeds reach 700 than in the control."
+  }
+ },
+ {
+  "slug": "gpu-cpu-split-exact-scoring",
+  "agent": "sme",
+  "title": "Letting the GPU play the opening steps of about half the games in exact FP32, then handing their state to the CPU queue, cuts scoring by about 60 ms with identical episodes.",
+  "mechanism": "The GPU sits idle for the whole verify phase. Metal specifies correctly rounded FP32 add, multiply, divide and fma without fast math, so the scorer's fixed operation order can be reproduced on it, and the Metal game already matches the reference physics. Every random draw is a pure function of seed, game and step, so a game can move between processors at any step. The double-precision sampler cannot run on the GPU, so any draw within a guard band of a boundary goes to the CPU. GPU steps are too slow to finish a typical game in time, which is why games must be handed back.",
+  "objective": "utilization",
+  "phase": "verify",
+  "saving_ms": [
+   0,
+   60,
+   100
+  ],
+  "estimate_basis": "CPU rate: 6.08M decisions / 0.2795 s = 21.8M/s. The training rollout runs 512 games x 32 steps in about 0.66 ms, 24.8M/s in FP16. Assume half of that in ordered FP32, 12.4M/s and 41 us per step. Combined 34.2M/s gives 6.08M / 34.2M = 178 ms, plus the 6.3 ms outside the loop and an assumed 10 ms of handoff, or 194 ms. That is 86 ms saved, cut to 60 for shared power and imbalance. In 160 ms a GPU game advances about 3,900 steps, while the median game is 5,656 steps (30 confirmation seeds in games.zip).",
+  "confidence": 0.12,
+  "complexity": 5,
+  "compute_minutes": 60,
+  "semantics": "exact",
+  "regressions": [
+   "The protocol describes a CPU score file. Whether GPU steps are allowed under it is a rules decision for the coordinator, even with identical bytes.",
+   "Metal may flush denormals and may support round toward zero instead of ties to even. Either could break identity on some policies.",
+   "GPU load may lower CPU clocks on a fanless machine and cancel the gain.",
+   "Compiling a second kernel during training could lengthen the train phase."
+  ],
+  "prior_art": "bench/VERIFY_UNDER_100MS.md mentions a GPU scorer only as an unmeasured counterfactual that moves the CPU audit off the clock. This keeps the CPU scorer on the clock and requires the same file. No trial found.",
+  "evidence": [
+   {
+    "kind": "web",
+    "url": "https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf",
+    "quote": "x / y Correctly rounded",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf",
+    "quote": "arithmetic operations may be flushed to zero.",
+    "opened": true
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/README.md",
+    "quote": "transitions with zero state drift and zero discrete or tolerance failures."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "No GPU timing or speedup was measured."
+   },
+   {
+    "kind": "code",
+    "path": "bench/cross-platform/eval/eval_protocol.h",
+    "line": 23,
+    "quote": "static inline double eval_unit_draw(uint64_t seed, uint64_t env, uint64_t step) {"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "First a kill test outside the clock: a new Metal kernel that repeats the scorer's encoder, projection and MinGRU in order in FP32 with safe math, compared bit for bit with the CPU on archived exports, and timed at 512 games. Only if it passes, add the shared queue and state handoff to bench/verification.",
+   "measure": "Bit mismatches in recurrent state and logits, GPU decisions per second in FP32, then paired verify ms and episode file bytes.",
+   "falsified_if": "Any recurrent state or logit bit differs over 10M decisions, or the FP32 kernel runs below 8M decisions/s at 512 games, or the integrated scorer saves less than 25 ms median verify over 30 pairs."
+  }
+ },
+ {
+  "slug": "hybrid-share-on-short-recipe",
+  "agent": "ppo",
+  "title": "Letting the CPU take part of each gpu-short minibatch saves about 37 ms of training with no loss of score",
+  "mechanism": "gpu-short pins MP_CPU_SHARE=0, so the CPU cores sit mostly idle while the GPU does every gradient. The adaptive share splits each minibatch across both processors through unified memory with no copy. At 4,096 samples per minibatch the GPU phase is short, so the CPU part is a useful fraction. The archive measured this on the 213-rollout recipe, but the shorter recipe was only ever run GPU-only.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   20,
+   37,
+   45
+  ],
+  "estimate_basis": "Archived 30-seed paired block at 213 rollouts: median native-log saving of hybrid over GPU-only is 46.1 ms, or 0.217 ms per rollout. Times 172 rollouts = 37 ms. The process-time median saving was 44.2 ms with SD 11.6. Low assumes about half survives the sustained heat of a fanless machine. This is an estimate for the Air.",
+  "confidence": 0.4,
+  "complexity": 1,
+  "compute_minutes": 15,
+  "semantics": "learning",
+  "regressions": [
+   "Training stops being bitwise repeatable: 0 of 10 archived hybrid repeats matched, against 10 of 10 GPU-only",
+   "CPU work before verification can heat a fanless machine and slow the ten-worker scorer",
+   "The only unexplained nonfinite gradient occurred with the CPU share on",
+   "Deferring samples by one update could move the low tail"
+  ],
+  "prior_art": "The hybrid preset in bench/learning/run_one.py runs 213 rollouts with the older gains. No archived block pairs hybrid with the 172-rollout gains.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "bench/learning/run_one.py",
+    "line": 62,
+    "quote": "runtime = {} if name == \"hybrid\" else {\"MP_CPU_SHARE\": \"0\", \"MP_ROLLOUT_PATH\": \"mega\"}"
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 847,
+    "quote": "const char* v = std::getenv(\"MP_CPU_SHARE\");"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/README.md",
+    "quote": "The 213-rollout `hybrid` preset enables adaptive CPU co-training."
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "Its mean paired latency was 48.8 ms longer [30.1, 67.0] and the paired score difference was \u221212.38 [\u221233.34, +5.51].",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "env",
+   "change": "Run the gpu-short command with MP_CPU_SHARE and MP_ROLLOUT_PATH unset, against unmodified gpu-short, in 60 interleaved pairs on fresh seeds with the campaign cooldown. Keep the scorer unchanged. Coordinate with the sme agent if it proposes the same change.",
+   "measure": "Median paired launch-to-exit and exit-to-score time, final scores, seeds below 700 and 800",
+   "falsified_if": "Median paired launch-to-score saving is under 20 ms, or the mean score falls by more than 8.5 points, or more seeds score below 700 than in the control across 60 pairs"
+  }
+ },
+ {
+  "slug": "incremental-brick-encoder",
+  "agent": "metal",
+  "title": "Carrying the brick part of the encoder output in registers and updating it only when a brick changes cuts rollout GPU time by at least 15 percent.",
+  "mechanism": "108 of 118 inputs are 0 or 1 flags that are 1 only for destroyed bricks. A decision runs three frames that destroy at most one brick each, and a cleared board contributes exactly zero. So the 108-column product can become a per-thread running sum of four float2 values, plus at most three column additions or a reset. Only the first 8 columns still need a product. That removes three of four staging slices, their 6 barriers and most encoder loads. Apple family 9 allocates registers dynamically, so eight more floats per thread are affordable.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   18,
+   35
+  ],
+  "estimate_basis": "Rollout GPU time is 0.676 ms per iteration (median of the last rollout_ms over 300 frontier logs in bench/verification/evidence/measurements.json.gz), x 172 = 116 ms per run. At 4096 environments the profile gives 0.387 ms per MinGRU layer, leaving 1.543 - 2*0.387 = 0.77 ms for encoder, heads and sampler against 1.66 ms for a one-layer rollout with env_step, 46 percent. If the encoder is about 30 points of that, it is 0.20 ms x 172 = 35 ms, the high value. Mid removes half. Lower bound is zero if env_step dominates at 512. Encoder multiply-adds fall from 32*120 = 3840 to 32*8 plus at most 96 per decision. Estimate.",
+  "confidence": 0.28,
+  "complexity": 4,
+  "compute_minutes": 9,
+  "semantics": "numeric",
+  "regressions": [
+   "Sums form in another order, so sampled actions diverge from the dense path and the 30-seed learning check is needed",
+   "Rollout log-probabilities differ from the learner forward by float rounding, which adds to the first-minibatch ratio",
+   "Needs the brick mask from the env plugin, so it is specific to this environment and must not change stored observations",
+   "Divergent updates across the 8 rows of a SIMD group"
+  ],
+  "prior_art": "bench/VERIFY_UNDER_100MS.md trials 8 and 9 kept a sparse encoder and cached sums in the CPU evaluator (13.6 and 25.5 ms paired). No GPU rollout version found by searching src/, shaders/ and bench/ for sparse and incremental.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "examples/puffer_breakout.metal",
+    "line": 131,
+    "quote": "mp_write_obs(obs, tid, p, 10u + (uint32_t)i, pb_brick_alive(s, i) ? 0.0f : 1.0f);"
+   },
+   {
+    "kind": "code",
+    "path": "examples/puffer_breakout.metal",
+    "line": 39,
+    "quote": "#define PB_FRAMESKIP 3"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1787,
+    "quote": "for (uint k0 = 0u; k0 < MP_JIT_K8; k0 += 32u) {"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "Use a sparse encoder for the study shape."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/m4_validation/selected.txt",
+    "quote": "roll_body         1.543 ms/iter"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/mingru_minibatches.txt",
+    "quote": "roll_body         2.316 ms/iter"
+   },
+   {
+    "kind": "web",
+    "url": "https://developer.apple.com/videos/play/tech-talks/111375/",
+    "quote": "And now that register, threadgroup, tile, stack, and buffer data are all cached on chip, this has allowed us to redesign the on-chip memories into fewer larger caches that service all these memory types.",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/jit_megakernel.hpp MinGRU body plus an optional plugin hook in examples/puffer_breakout.metal that returns the four brick words. At t=0 build the brick sum densely from the current weights. Each step add columns of newly set bits. If any bit clears, zero the sum and add every set column. Then add the 8 scalar columns. Observations are still written for the learner.",
+   "measure": "Paired rollout_ms at 512 environments, launch-to-exit ms, largest encoder pre-activation difference from the dense path over one rollout, and final CPU score on 30 seeds.",
+   "falsified_if": "median paired rollout_ms falls by less than 0.05 ms (8.6 ms per run), or the pre-activation differs by more than 1e-4 relative, or the learning check fails on 30 seeds"
+  }
+ },
+ {
+  "slug": "interleave-encoder-position-chains",
+  "agent": "sme",
+  "title": "Accumulating the two ball-position chains of the sparse encoder together, not one after the other, saves about 8 ms of scoring.",
+  "mechanism": "The encoder keeps four disjoint partial sums and reuses two of them when their inputs repeat. The other two start from ball x and ball y, so they are rebuilt on nearly every step, one after the other. Each is eight independent vector adds deep in a dependent chain. If the M4 P-core matches Firestorm's 3-cycle add and four add pipes, eight accumulators fill at most two thirds of the slots, while sixteen can fill them. Interleaving disjoint chains keeps the order within each chain, so every rounded result is the same.",
+  "objective": "time_to_700",
+  "phase": "verify",
+  "saving_ms": [
+   0,
+   8,
+   18
+  ],
+  "estimate_basis": "Encoder and SiLU is 94.86 ms. The gate row, 59.37 ms, evaluates 24 four-wide activations per decision and SiLU evaluates 8, so SiLU is at most about 20 ms and the sums about 75 ms. If the two rebuilt chains are 70% to 80% of that, they cost 53 to 60 ms. Going from 8/3 to 4 adds per cycle removes a third, 18 to 20 ms, which is the ceiling. Out-of-order execution already overlaps some of it, so mid is 8 ms.",
+  "confidence": 0.25,
+  "complexity": 2,
+  "compute_minutes": 7,
+  "semantics": "exact",
+  "regressions": [
+   "Out-of-order execution may already overlap the chains, giving no gain.",
+   "Larger code or register spills could make it slower, as in trials 10 and 14.",
+   "The published latencies are for the M1 P-core. M4 E-cores may behave differently."
+  ],
+  "prior_art": "bench/VERIFY_UNDER_100MS.md trial 14 unrolled the loop over the four chains to remove cache branches and was 11.9 ms slower. It still ran the chains one after another. Trial 11 showed that register allocation in a similar kernel was worth 24 ms.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "bench/verification/sparse.h",
+    "line": 57,
+    "quote": "for (int k=0; k<cached->count[r]; ++k) {"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "| Encoder and SiLU | 128.729 | 24.99 | 94.860 | 30.95 |"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "The larger function was slower."
+   },
+   {
+    "kind": "web",
+    "url": "https://dougallj.github.io/applecpu/firestorm-simd.html",
+    "quote": "FADD (vector, 4S)",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "bench/verification/sparse.h only. Keep the cached path for chains 0 and 1. Handle chains 2 and 3 in one loop over the shorter index list with 16 live accumulators, then finish the longer list. Inspect the disassembly for spills before timing.",
+   "measure": "Paired verify ms on 10 fixed exports x 4 alternating repeats, the --check-bits build, and episode file bytes.",
+   "falsified_if": "The median paired saving over 40 replays is below 3 ms, or any encoder vector or episode file differs."
+  }
+ },
+ {
+  "agent": "fusion",
+  "slug": "lazy-pruned-shader-startup",
+  "title": "Compiling only the shader libraries and pipelines the run uses, with the remaining libraries built in parallel, removes at least 3 ms from the median warm launch-to-exit time without changing one byte of net.mpw.",
+  "mechanism": "MetalCtx::init builds six libraries one after another, including bf16 and render, which this recipe never uses, and then creates 187 pipelines serially. The frontier's steady state encodes about 12 distinct kernels. Creating a pipeline on its first pso() call, skipping the two unused libraries and compiling the other four on separate threads leaves the same source strings, compile options and kernels for everything that runs. The CPU has idle cores in this window and the GPU has no work, so nothing competes for it.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   3,
+   8,
+   11
+  ],
+  "estimate_basis": "Measured warm medians of three instrumented second launches: libraries 9.45 ms, pipelines ('ready') 5.94 ms, so 15.4 ms in total. Estimates from there, assuming cost scales with pipeline count and source bytes: low = pruning only to the roughly 72 pipelines that PufferNet::init and train() name eagerly, 5.94 x (1 - 72/187) = 3.7, rounded down to 3. Mid = truly lazy handles, about 15 needed, 5.94 x (1 - 15/187) = 5.5, plus bf16 and render at 15% of source bytes, 1.4, plus 1 from partial parallelism = 8. High = 5.5 + 1.4 + 4.5, where 4.5 is libraries bounded by the network library at about 52% of the bytes, = 11.4, capped at 11.",
+  "confidence": 0.5,
+  "complexity": 3,
+  "compute_minutes": 8,
+  "semantics": "exact",
+  "regressions": [
+   "Lazy creation can move a compile into the first training iteration and stall the GPU there instead of saving time",
+   "A misspelled or missing kernel is found at first use, not at startup, so --test and other recipes need an eager mode",
+   "Concurrent compilation may serialise inside the driver or the compiler service, leaving only the pruning gain",
+   "Pipeline map becomes mutable: pso() needs a lock where worker threads call it",
+   "First launches after a build or reboot could behave differently from warm launches and must be reported separately"
+  ],
+  "prior_art": "bench/BREAKOUT_UNDER_1S.md timed the binary archive (MP_NO_PSO_CACHE unset): pipeline creation got slower, 8.940 ms against 5.533 ms. That caches the same 187 pipelines; this creates fewer. grep for lazy, dispatch_apply, std::thread and std::async in src/metal_ctx.hpp and the bench reports found no lazy or parallel shader startup.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/metal_ctx.hpp",
+    "line": 991,
+    "quote": "if (!compile_list(lib_env, env_kernels, sizeof(env_kernels) / sizeof(env_kernels[0]))) return false;"
+   },
+   {
+    "kind": "code",
+    "path": "src/metal_ctx.hpp",
+    "line": 944,
+    "quote": "for (size_t i = 0; i < count; ++i) {"
+   },
+   {
+    "kind": "code",
+    "path": "src/metal_ctx.hpp",
+    "line": 779,
+    "quote": "lib_bf16 = [device newLibraryWithSource:[NSString stringWithUTF8String:bf16_combined.c_str()]"
+   },
+   {
+    "kind": "code",
+    "path": "src/metal_ctx.hpp",
+    "line": 795,
+    "quote": "lib_render = [device newLibraryWithSource:[NSString stringWithUTF8String:render_combined.c_str()]"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/first_launch/observations.csv",
+    "quote": "entry_ms,context_ms,device_ms,libraries_ms,ready_ms,dispatch_ms,environment_ms,loaded_ms,jit_ms,compiled_ms,train_ms,trained_ms,saved_ms,returned_ms,exit_ms,queue_ms"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/first_launch/observations.csv",
+    "quote": "4.585458,0.0335,16.837042,9.452208,5.941459,0.028,0.010125,0.657791,5.312917,0.7305,0.817958,341.813084,0.3595,0.09475,2.325208,3.799458"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/BREAKOUT_UNDER_1S.md",
+    "quote": "| Pipeline creation | 5.533 | 8.940 |"
+   },
+   {
+    "kind": "web",
+    "url": "https://developer.apple.com/tutorials/data/documentation/metal/mtldevice/shouldmaximizeconcurrentcompilation.json",
+    "quote": "A Boolean value that indicates whether the device uses additional CPU threads for compilation tasks.",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/metal_ctx.hpp: replace the eager compile_list calls with a name-to-library table and create each pipeline on first pso() call; skip lib_bf16 and lib_render unless requested; build lib_nn, lib_env, lib_opt and lib_fused on four threads with unchanged source and options. src/network.mm and src/ppo.mm: hold lazy handles instead of calling ctx.pso() for unused kernels. Keep an eager switch for the test suites. Test three arms: pruned, pruned+lazy, pruned+lazy+parallel.",
+   "measure": "Paired launch_to_exit_s from run_one.py --preset gpu-short, warm launches; net.mpw SHA-256 per seed; first launch of a fresh build reported separately.",
+   "falsified_if": "Median paired saving in launch_to_exit is below 3 ms over 30 warm pairs, or any net.mpw hash differs for the same seed."
+  }
+ },
+ {
+  "slug": "megakernel-idle-core-probe",
+  "agent": "metal",
+  "title": "At 512 environments the rollout megakernel leaves two of ten GPU cores idle, so 640 environments take the same rollout time as 512.",
+  "mechanism": "The megakernel dispatches one 256-thread threadgroup per 64 environments and each group lives for the whole 32-step rollout. 512 environments give 8 groups for 10 cores, and no later group exists to fill the other two. If each group is limited by its own latency, one, eight and ten groups all take about the same time. This is a diagnostic that gates the other rollout hypotheses. It is not a recipe change.",
+  "objective": "utilization",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   0,
+   0
+  ],
+  "estimate_basis": "No saving is claimed, because the environment count of the recipe may not change. Arithmetic: ceil(512/64) = 8 groups, ceil(640/64) = 10 groups, so predicted rollout_ms(640)/rollout_ms(512) = 1.00 against 1.25 if time followed environments. Rollout GPU time is 0.676 ms per iteration (median of the last rollout_ms over 300 frontier logs in bench/verification/evidence/measurements.json.gz), x 172 = 116 ms per run. ",
+  "confidence": 0.7,
+  "complexity": 1,
+  "compute_minutes": 4,
+  "semantics": "exact",
+  "regressions": [
+   "None to the engine. The 64, 640 and 1024 environment runs learn differently and must never be entered as frontier results"
+  ],
+  "prior_art": "The study archive (release breakout-m4-study-1152c7c, bench/learning/raw/runtime) timed mega against single at 512 environments only. No environment-count sweep of the megakernel near 512 was found by searching bench/ for ROLLOUT_PATH, megakernel and num-envs.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 2385,
+    "quote": ": ((B + 63u) / 64u);"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1891,
+    "quote": "const uint m0 = tgid * 64u;"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 2386,
+    "quote": "dispatch_groups(enc, pso, num_groups, 256u);"
+   },
+   {
+    "kind": "web",
+    "url": "https://developer.apple.com/videos/play/tech-talks/111375/",
+    "quote": "And now that register, threadgroup, tile, stack, and buffer data are all cached on chip, this has allowed us to redesign the on-chip memories into fewer larger caches that service all these memory types.",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "flags",
+   "change": "Frontier command with MP_CPU_SHARE=0 MP_ROLLOUT_PATH=mega. Vary only --num-envs over 64, 256, 512, 640, 704, 1024 and set --total-steps to num-envs*32*172. Five interleaved launches each, no scoring.",
+   "measure": "Median rollout_ms of rollouts 20 to 172 from train.jsonl, per environment count. Also capture GPU core utilisation and kernel occupancy once in Metal System Trace.",
+   "falsified_if": "rollout_ms at 640 environments is more than 1.10 times rollout_ms at 512"
+  }
+ },
+ {
+  "slug": "mingru-cpu-share-in-short-recipe",
+  "agent": "sme",
+  "title": "Turning the adaptive CPU+SME2 gradient share back on in the 172-rollout recipe cuts trainer time by about 36 ms without lowering scores.",
+  "mechanism": "The share trains part of each MinGRU minibatch on the CPU matrix unit while the GPU trains the rest, and defers the first minibatch's CPU part so it overlaps the next rollout. The archived study found this faster at exactly this network, batch and minibatch size, and turned it off to make weights reproducible, not to save time. Nearly all of the gain came from the deferred part: with lag off the gain fell to about 12 ms. Two CPU threads were as fast as six, which fits one SME unit doing most of the work, so the thermal cost on a fanless machine can be kept small.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   15,
+   36,
+   43
+  ],
+  "estimate_basis": "My recomputation from bench/learning/derived/supplement.csv in the archive bundle, all at 213 rollouts. 30 paired seeds, share 0 plus mega path minus adaptive: median process time -44.2 ms, 30/30 faster. 10 paired development seeds, share 0 (autotuned path) minus adaptive plus mega path: -46.4 ms, 10/10 faster. 44.2 to 46.4 ms / 213 rollouts = 0.21 to 0.22 ms per rollout, x 172 = 35.7 to 37.5 ms. Low assumes the fanless Air loses GPU clock when the CPU is busy.",
+  "confidence": 0.6,
+  "complexity": 1,
+  "compute_minutes": 9,
+  "semantics": "learning",
+  "regressions": [
+   "Weights are no longer reproducible: 0/10 repeated adaptive pairs were identical, against 10/10 for GPU only.",
+   "The deferred samples train one iteration late. In self-play that mode lost strength, so score must be tested, not assumed.",
+   "CPU heat just before the CPU scorer runs may slow the verify phase or lower GPU clocks on a fanless machine.",
+   "A rare CPU stall now delays the GPU, so the worst-case launch may grow."
+  ],
+  "prior_art": "bench/learning/run_one.py keeps a 213-rollout hybrid preset with other input gains. The 172-rollout gpu-short search was run GPU-only throughout, so the shipped gains were never tested with the share on. No rejected trial found for this pair.",
+  "evidence": [
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "The CPU and GPU together were faster at training (median 366 vs 412 ms on the two default rollout paths).",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "| GPU only, rollout fixed | **28/30** | 838.95 | 0.932 | 0.993 |",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "bench/learning/run_one.py",
+    "line": 50,
+    "quote": "runtime = {} if name == \"hybrid\" else {\"MP_CPU_SHARE\": \"0\", \"MP_ROLLOUT_PATH\": \"mega\"}"
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 854,
+    "quote": "const bool cpu_mingru_wanted = cfg.cpu_mingru && (cpu_share_cfg != 0.0f)"
+   }
+  ],
+  "experiment": {
+   "kind": "env",
+   "change": "gpu-short flags unchanged. Arm A is the current recipe, MP_CPU_SHARE=0 MP_ROLLOUT_PATH=mega. Arm B leaves MP_CPU_SHARE unset and sets MP_ROLLOUT_PATH=mega MP_CPU_THREADS=2. run_one.py strips inherited MP_ variables, so the runner must set these itself.",
+   "measure": "Paired train, verify and total ms on fresh seeds, count of final scores >= 700, and paired mean score.",
+   "falsified_if": "Over 30 paired seeds the median train saving is below 15 ms, or total falls by less than 10 ms, or arm B has more scores below 700 than arm A, or the paired mean score drops by more than 15 points."
+  }
+ },
+ {
+  "slug": "muon-threadgroup-latency",
+  "agent": "metal",
+  "title": "The Muon step costs about 65 us per update regardless of batch, and at least a third of that is barriers and idle ALUs rather than Newton-Schulz arithmetic.",
+  "mechanism": "Each weight matrix is one threadgroup on one core and the whole GPU waits for the slowest. The kernel runs two eight-level pairwise sum trees with a barrier per level, and five barriers in each of five Newton-Schulz steps, 46 in all. Only 8 SIMD groups feed the core, each on two dependent accumulation chains. SIMD-wide sums replace each tree with two barriers. Forming a*I + b*A + c*A^2 in the matrix registers that already hold the Gram block removes the save and combine passes. 16 SIMD groups give every Gram block its own group.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   4,
+   16,
+   28
+  ],
+  "estimate_basis": "Profiled Muon time is 0.131 ms for 2 updates and 0.262 ms for 4, at 2 and at 4 layers, so 65.5 us per update. 688 updates x 65.5 us = 45 ms per run. Arithmetic for the 32x120 encoder: 5 x (2*32*32*120 + 32^3) = 1.39 M multiply-adds = 2.8 MFLOP, about 7 us at a tenth of the 4.0 TFLOPS in bench/RESULTS.md. Barrier price: the ablation in bench/v2/ABLATION_V2.md puts the barriers of the old backward kernel at about 0.6 ms per iteration. That workload is 131072 samples / 64 rows = 2048 tiles x 4 layers x 3 barriers = 24576 group-barriers, / 10 cores = 2458 per core, so 0.24 us each if groups on a core serialise and 0.49 us if two overlap (calculated). 46 barriers are 11 to 23 us, and about 24 of them can go, 6 to 12 us. Mid assumes 65.5 to 42 us from barriers plus better issue: 23.5 x 688 = 16 ms. High is 65.5 to 25 us. The profiled time includes one encoder boundary, at most the 5 us that grad_norm shows. Estimate.",
+  "confidence": 0.42,
+  "complexity": 3,
+  "compute_minutes": 8,
+  "semantics": "numeric",
+  "regressions": [
+   "The clip norm and Frobenius norm are summed in another order, so checkpoints change and the 30-seed learning check is required",
+   "A pipeline that uses 21.5 KB of threadgroup memory may not allow 512 threads. Then only the barrier part applies",
+   "Widths 64 and 128 share the file and must stay unchanged"
+  ],
+  "prior_art": "bench/looped_m4/README.md: the SIMD-group optimizer cut Muon from 2.841 to 0.402 ms at width 64. That moved the products to matrix instructions and kept the sum trees and one 256-thread group. Gram Newton-Schulz was checked by hand and rejected as the lever: at 32x120 with one restart it needs 1.15 M against 1.39 M multiply-adds.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "shaders/opt.metal",
+    "line": 29,
+    "quote": "for (uint s = 128u; s > 0u; s >>= 1u) {"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/opt.metal",
+    "line": 115,
+    "quote": "for (uint s = tg >> 1u; s > 0u; s >>= 1u) {"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/opt.metal",
+    "line": 125,
+    "quote": "const uint bi0 = sgid, bi1 = sgid + 8u;"
+   },
+   {
+    "kind": "code",
+    "path": "src/muon.hpp",
+    "line": 51,
+    "quote": "static constexpr uint32_t kThreads = 256u;"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/mingru_minibatches.txt",
+    "quote": "muon              0.131 ms/iter"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/mingru_minibatches.txt",
+    "quote": "muon              0.262 ms/iter"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/m4_validation/selected.txt",
+    "quote": "muon              0.262 ms/iter"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/RESULTS.md",
+    "quote": "4.0 TFLOPS"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/README.md",
+    "quote": "Muon was a fixed cost across depths."
+   },
+   {
+    "kind": "web",
+    "url": "https://raw.githubusercontent.com/philipturner/metal-benchmarks/main/README.md",
+    "quote": "Note that ALU utilization maxes out at 24 simds/core. This is also the lowest occupancy you can create by over-allocating registers.",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "shaders/opt.metal, n<=32 path and clip_scale_of: (1) replace both trees with simd_sum plus one 8-value sum, (2) compute the polynomial in g_acc/p_acc and drop g_saved and the combine pass, (3) separately, set kThreads=512 in src/muon.hpp for this path with one Gram block per SIMD group. Test 1, 1+2 and 1+2+3 as three builds.",
+   "measure": "muon ms/iter from MP_PROFILE_KERNELS=1 on the frontier command, then paired train_ms and launch-to-exit ms. Check the update against a float64 Newton-Schulz reference on saved gradients.",
+   "falsified_if": "the best build keeps the muon encoder above 52 us per update (0.21 ms/iter at 4 updates), or saves less than 5 ms of launch-to-exit over 30 pairs, or any entry of the update moves more than 1e-4 relative to the largest entry"
+  }
+ },
+ {
+  "slug": "nonfinite-not-gpu-fp16-overflow",
+  "agent": "ppo",
+  "title": "The unresolved nonfinite gradient is not an FP16 overflow in the GPU backward pass, so GPU-only training keeps at least 10x headroom",
+  "mechanism": "The failing run (seed 252009, rollout 564, update 2) had finite losses and a NaN norm, which places the fault after the forward pass. It ran with the CPU share on, whose split depends on timing, so 16 repeats could not reproduce it. With MP_CPU_SHARE=0 training is bitwise repeatable, so any failure can be replayed and bisected. Logging the largest value before each FP16 store gives a continuous margin and does not depend on catching a rare event.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   0,
+   0
+  ],
+  "estimate_basis": "No time saving is claimed. This protects reliability and the hybrid share. After the tanh fix, 1 of 240 archived hybrid stress and check runs of this class failed, and later probes covering 208 of them logged no GPU backward value at or above 65,504.",
+  "confidence": 0.5,
+  "complexity": 3,
+  "compute_minutes": 20,
+  "semantics": "numeric",
+  "regressions": [
+   "Probe kernels change timing and must never be used for speed results",
+   "A guard that skips nonfinite updates could hide a real bug if it is not counted and reported"
+  ],
+  "prior_art": "bench/learning/README.md records the bounded tanh fix and the unresolved seed 252009. The archived repeats all left the CPU share on. None ran the stress setting GPU-only, and none logged values below the overflow threshold.",
+  "evidence": [
+   {
+    "kind": "artifact",
+    "path": "bench/learning/README.md",
+    "quote": "still hit a nonfinite gradient on seed 252009. Its cause is unresolved."
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 3283,
+    "quote": "!std::isfinite(mb_m[k].grad_norm)"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/bf16.metal",
+    "line": 216,
+    "quote": "if (!isfinite(grad_norm)) {"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/opt.metal",
+    "line": 33,
+    "quote": "return (norm > max_grad_norm) ? (max_grad_norm / (norm + 1e-6f)) : 1.0f;"
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "The first corrected probe printed 512 of 661 GPU markers, so it cannot identify the initiating operation in that residual failure.",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "In a diagnostic build only, record per update the largest magnitude before every half conversion in mingru_flash_fwd_heads and mingru_flash_bwd_all_512. Run the archived stress setting (two layers, 2,048 environments, Muon 0.093, Adam 0.12, 55M decisions) on seeds 252065 to 252192 with MP_CPU_SHARE=0, plus 20 gpu-short seeds. Replay any failure and bisect it by update.",
+   "measure": "Largest pre-conversion magnitude per site, and count of nonfinite norms",
+   "falsified_if": "Any of the 128 GPU-only stress runs reports a nonfinite norm, or any pre-conversion magnitude exceeds 6550 (one tenth of the FP16 maximum)"
+  }
+ },
+ {
+  "slug": "open-flight-step-powered-retest",
+  "agent": "sme",
+  "title": "The rejected collision-free flight step saves at least 8 ms of scoring when it is measured on fixed exports with enough pairs.",
+  "mechanism": "Most ball positions between the paddle and the bricks cannot touch anything within three frames. For those, the three rounded additions and paddle clamps give the same bits as the full frame kernel without its collision tests. Trial 12 passed every identity check and lowered the median, but missed the noise rule by under 2 ms with ten pairs. Repeated launches add variance that score-only replays of the same exports, alternated between builds, avoid.",
+  "objective": "time_to_700",
+  "phase": "verify",
+  "saving_ms": [
+   0,
+   11,
+   20
+  ],
+  "estimate_basis": "Trial 12 measured a median paired saving of 11.441 ms with noise 13.177 ms, 7/10 faster, and medians of 298.885 and 276.279 ms. The environment row is 43.9 ms in the current scorer, so 11 ms is a quarter of it. The noise term falls as 1/sqrt(n): with the same spread, 40 pairs give about 6.6 ms.",
+  "confidence": 0.45,
+  "complexity": 2,
+  "compute_minutes": 9,
+  "semantics": "exact",
+  "regressions": [
+   "The true effect may be zero. Three of ten pairs were slower, by up to 40.9 ms.",
+   "An extra branch costs time when the ball is among the bricks.",
+   "The geometric proof assumes the pinned board layout and must fall back whenever a bound is uncertain."
+  ],
+  "prior_art": "bench/VERIFY_UNDER_100MS.md trial 12, reverted for missing the noise cutoff. The patch is kept as t12/candidate.diff in bench/verification/evidence/measurements.json.gz. The code is the same. The difference is sample size and replaying fixed exports, with the pair count fixed in advance.",
+  "evidence": [
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "The median paired gain missed the noise cutoff, so discard the fast flight code."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "| Environment, observations and collisions | 128.811 | 25.00 | 43.867 | 14.31 |"
+   },
+   {
+    "kind": "code",
+    "path": "bench/verification/direct.c",
+    "line": 45,
+    "quote": "gpu_breakout_step_frame(e, actions[i], &reward, &terminal);"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "Apply t12/candidate.diff to bench/verification/direct.c. Score 10 fixed exports 4 times per build in alternating order (40 pairs, set in advance), then confirm on 30 fresh full launches.",
+   "measure": "Paired verify ms on identical exports, the --check-bits lockstep build, and episode file bytes.",
+   "falsified_if": "The median paired saving over the 40 replays is below 4 ms or below its noise estimate, or any lockstep or episode byte check fails."
+  }
+ },
+ {
+  "agent": "fusion",
+  "slug": "prespawn-blocked-scorer",
+  "title": "Starting the scorer after the launch clock begins, with its ten workers forked and blocked until net.mpw is published, cuts median trainer-exit-to-score time by at least 2 ms warm and by over 50 ms on a first launch, with identical episode files.",
+  "mechanism": "build/verify is spawned only after the trainer has exited, so process creation, dynamic linking, ten forks and environment setup all sit on the critical path. None of that depends on the trained weights. Spawned just after the trainer and blocked on a pipe, the workers use no CPU during training while their setup is hidden behind it. Only the policy load has to wait. A first execution of the binary costs far more, and that would also be hidden behind the training run.",
+  "objective": "time_to_700",
+  "phase": "verify",
+  "saving_ms": [
+   2,
+   4,
+   7
+  ],
+  "estimate_basis": "Measured warm: scorer spawn to entry ('queue') 3.80, 4.23 and 2.70 ms; component profile gives 2.557 ms spawn, 0.311 ms controller and fork, 0.343 ms environment setup. Low = 2.56 spawn less an assumed 0.5 ms wake = 2. Mid = 3.80 + 0.31 + 0.34 - 0.5 = 4. High also starts scoring when the export is published rather than at trainer exit, hiding part of the 2.0 to 2.4 ms exit, about 7 when capped. First launches: queue measured 274, 164 and 153 ms, not included in saving_ms.",
+  "confidence": 0.55,
+  "complexity": 3,
+  "compute_minutes": 9,
+  "semantics": "exact",
+  "regressions": [
+   "Setup on ten processes overlaps trainer startup and may raise launch-to-exit, which the repository's trial rules forbid",
+   "A worker that spins instead of blocking would heat a fanless Air and take power from the GPU",
+   "If net.mpw is read before it is complete the score is wrong: needs write, fsync-free close, then atomic rename and an explicit signal",
+   "If the trainer fails, blocked workers must be killed and the failure recorded",
+   "Policy pages are loaded after the fork, so each worker still reads its own copy"
+  ],
+  "prior_art": "bench/VERIFY_UNDER_100MS.md: its scorer starts after trainer exit, its trial rules allow parallel startup if no worker starts before the clock and trainer exit does not rise, and trial 13 changed child QoS and was rejected with EPERM. grep for prespawn, pre-spawn and 'before the launch clock' found the rule but no trial of an early scorer.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "bench/verification/run.py",
+    "line": 25,
+    "quote": "with subprocess.Popen("
+   },
+   {
+    "kind": "code",
+    "path": "bench/verification/worker.c",
+    "line": 121,
+    "quote": "pid_t pid = fork();"
+   },
+   {
+    "kind": "code",
+    "path": "bench/learning/run_one.py",
+    "line": 78,
+    "quote": "subprocess.run("
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "No workers start before the launch clock."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "Parallel startup must also avoid a higher median trainer-exit time."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "| Spawn to process entry | 2.442 | 0.47 | 2.557 | 0.83 |"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/first_launch/observations.csv",
+    "quote": "4.585458,0.0335,16.837042,9.452208,5.941459,0.028,0.010125,0.657791,5.312917,0.7305,0.817958,341.813084,0.3595,0.09475,2.325208,3.799458"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/first_launch/observations.csv",
+    "quote": "0.986292,0.324917,7.147791,274.072584"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "bench/verification/worker.c: fork and create environments first, then block on a pipe before open_scorer. bench/verification/run.py and a copy of the run_one.py launcher: spawn it immediately after the begin tick and the trainer's Popen, and send the policy path once the trainer has exited (arm A) or once net.mpw has been atomically renamed into place (arm B). The scoring code, seed, game IDs and worker count do not change.",
+   "measure": "Paired launch_to_score_s and launch_to_exit_s, warm; the same for the first launch of a fresh build; SHA-256 of episodes.csv.gz against the current scorer on every pair.",
+   "falsified_if": "Median paired launch-to-score saving is below 2 ms over 30 warm pairs, or median launch-to-exit rises by more than 1 ms, or the first-launch saving is below 50 ms over 5 fresh builds, or any episode file differs by 1 byte."
+  }
+ },
+ {
+  "slug": "prestart-blocked-scorer",
+  "agent": "sme",
+  "title": "Starting the scorer after launch but before training ends, blocked until the export is ready, removes about 6 ms between the two phases.",
+  "mechanism": "Today the scorer is spawned only after the trainer has exited, and its ten workers then fork, page in and allocate before the first decision. All of that is independent of the policy. If the runner starts the scorer just after it spawns the trainer, workers can finish setup and block on a pipe, which uses no CPU while training runs. They start when the runner sends the export path. A second stage could send it when the trainer atomically renames the finished export, which overlaps process teardown.",
+  "objective": "time_to_700",
+  "phase": "verify",
+  "saving_ms": [
+   3,
+   6,
+   10
+  ],
+  "estimate_basis": "Spawn to entry 2.557 ms plus controller setup and exposed fork 0.311 ms plus environment setup 0.343 ms, from the after column of the component table. Mean worker start after scorer main was 1.84 ms, median of ten probe11 traces, which partly overlaps the fork figure. About 4.5 ms for stage one. Trainer return through process exit was 2.33 ms on second launches in the archive, so stage two could add about 2 ms.",
+  "confidence": 0.5,
+  "complexity": 3,
+  "compute_minutes": 7,
+  "semantics": "exact",
+  "regressions": [
+   "Process creation during trainer start-up may lengthen the train phase.",
+   "Stage two scores while the trainer is still exiting, so the phase boundary changes meaning. Judge it on total only.",
+   "A trainer crash must also reap the waiting workers.",
+   "A partial export could be read unless the trainer writes to a temporary name and renames it."
+  ],
+  "prior_art": "bench/VERIFY_UNDER_100MS.md states that no workers start before the launch clock and sets a rule for parallel startup, but none of its 14 trials started the scorer during training.",
+  "evidence": [
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "| Spawn to process entry | 2.442 | 0.47 | 2.557 | 0.83 |"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "Parallel startup must also avoid a higher median trainer-exit time."
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "| Trainer return through process exit | 7.15 | 2.33 |",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "bench/verification/run.py",
+    "line": 29,
+    "quote": "with subprocess.Popen( args, cwd=run_one.ROOT, start_new_session=True, stdout=subprocess.PIPE ) as child:"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "bench/verification/worker.c reads the policy path from a pipe after setup. bench/verification/run.py starts it after the launch tick and sends the path once the trainer has exited (stage one). Stage two adds an atomic rename to the export and sends the path on that event. Nothing starts before the clock.",
+   "measure": "Paired total ms and train ms, plus episode file bytes.",
+   "falsified_if": "Over 30 pairs the median total saving is below 2.5 ms, or median train time rises by more than 1 ms, or any episode file differs."
+  }
+ },
+ {
+  "slug": "rescreen-gains-at-150-rollouts",
+  "agent": "ppo",
+  "title": "A gain vector other than p3v2 has a lower miss rate, and with a 150-rollout cosine it matches today's 172-rollout reliability",
+  "mechanism": "Input gains set how fast Muon moves each encoder column and were the largest learning effect found in this repository. The current vector was picked from 16 candidates by its minimum over 16 seeds. That statistic is noisy and favours luck: p3v2 had SD 3.1 and minimum 852 in its screen, then SD 38 and four misses on 247 later seeds. A tail-focused screen with more seeds may find a vector that learns the late bricks more reliably.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   25,
+   45,
+   66
+  ],
+  "estimate_basis": "Cosines ending at 160, 150 or 140 remove 12, 22 or 32 rollouts at 2.07 ms = 24.8, 45.5, 66.2 ms. A 150-rollout cosine also has 13% less summed learning rate, which better gains would have to make up.",
+  "confidence": 0.12,
+  "complexity": 1,
+  "compute_minutes": 40,
+  "semantics": "learning",
+  "regressions": [
+   "Fewer decisions per lane (4,800 against 5,504) reach fewer late-game states, where misses concentrate",
+   "Another selection step can overfit the screening seeds",
+   "Gains are specific to this observation layout and hurt Snake and PointMass"
+  ],
+  "prior_art": "The archived axis_screen tried 16 vectors at 172 rollouts on 16 seeds each and chose p3v2 (bench/learning/README.md describes the result). This differs by using 60 seeds per arm, a below-800 criterion and a shorter cosine.",
+  "evidence": [
+   {
+    "kind": "artifact",
+    "path": "bench/learning/README.md",
+    "quote": "The short preset uses `1x16,1x1,1x16,1x4,1x192,1x96,4x1,108x0.25`."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/verification/evidence/pairs.csv",
+    "quote": "9,8100101,a,403.571125,645.890709,242.319584,239.61866600438952,4527943,622.1005859375"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "Seed 266002 scored 670.96 with all three scorers."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/README.md",
+    "quote": "Success in 30/30 leaves a Wilson 95% interval of 88.6\u2013100% for the underlying success rate."
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "Among those, p3v2 had the highest minimum.",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "flags",
+   "change": "--total-steps 2457600 with the first six --muon-input-gains groups set to p3v2 (16,1,16,4,192,96), p0v3 (8,8,8,8,256,128), p3v0 (16,1,16,4,128,128) and p3v3 (16,1,16,4,256,128), 60 shared fresh seeds per arm. Drop an arm once it is clearly behind. Confirm one winner against unmodified gpu-short on 60 new pairs. The recipe itself misses 700: 4 of 247 pooled seeds outside the gain-selection block scored below 700 (266002, 8100028, 8100074, 8100101; 1.6%, Wilson 95% 0.6 to 4.1%). A clean 12-seed run therefore passes 82% of the time and says little about the tail. Use at least 60 pairs and compare the count below 800 (baseline 22 of 247) as the sensitive tail metric.",
+   "measure": "Seeds below 700 and 800, mean score, median launch-to-exit time",
+   "falsified_if": "No arm at 150 rollouts has at most 6 of 60 seeds below 800 with 0 below 700, or the winner is more than 8.5 points below gpu-short on 60 new pairs"
+  }
+ },
+ {
+  "agent": "env",
+  "phase": "train",
+  "slug": "rollout-1024-envs-8-minibatches",
+  "title": "Running 1,024 environments with 8 minibatches keeps all 688 updates and 2,818,048 decisions but halves the number of rollouts, saving about 40 ms without lowering the score.",
+  "mechanism": "Rollout time is flat from 256 to 1,024 environments because the GPU waits on a 32-step dependency chain, not on arithmetic. Going from 8 to 16 threadgroups fills idle cores and second slots almost for free. With 8 minibatches each update still sees 4,096 samples, so learner work and update count match the frontier. The cost is staler data: the policy is refreshed after 8 updates instead of 4.",
+  "objective": "time_to_700",
+  "saving_ms": [
+   0,
+   40,
+   50
+  ],
+  "estimate_basis": "Measured inputs come from the M4 Mac mini study bundle on the cited release (SHA-256 e79de941...5223), median rollout_ms over run arms: 256x32 0.704 ms (12 runs), 512x32 0.665 ms (10 GPU-only runs), 1024x32 0.749 ms (12 runs). The frontier rollout is therefore 172 x 0.665 = 114 ms of train. One decision step is 0.665/32 = 20.8 us, and 1 us off each step is 172 x 32 us = 5.5 ms. New rollout total 86 x 0.749 = 64 ms against 114 ms, a 50 ms ceiling. The middle value allows about 10 ms for extra rollouts to recover score. Learner time is taken as unchanged at 688 updates of 4,096 samples. Zero if learning degrades and the budget must grow.",
+  "confidence": 0.2,
+  "complexity": 1,
+  "compute_minutes": 30,
+  "semantics": "learning",
+  "regressions": [
+   "Staler data may lower final score or raise the sub-700 miss rate",
+   "At 3M decisions, 1,024 x 32 with 4 minibatches and half the updates scored 661 at worst against 806 for 512 x 32",
+   "Protocol rule 5 forbids changing the game count. It is read here as the evaluator's 1,024 games. The coordinator should confirm that before spending compute",
+   "bench/learning/run_one.py asserts 172 rows of 16,384 steps and needs a variant check",
+   "Environment seeds are index + 1, so 512 more launch sequences enter training"
+  ],
+  "prior_art": "The study archive on the cited release tried 1,024 x 32 with 2 or 4 minibatches and 1,024 x 16 with 2 or 4. All of those halved the updates or shortened the horizon. No cell used 8 minibatches, and none used the final gpu-short gains.",
+  "evidence": [
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "\"iter\":152,\"steps\":4980736,\"elapsed_s\":0.3943,\"sps\":12633013.2,\"trained_sps\":12633013.2,\"rollout_ms\":0.733",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "\"iter\":213,\"steps\":3489792,\"elapsed_s\":0.4098,\"sps\":8516227.2,\"trained_sps\":8516227.2,\"rollout_ms\":0.667",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "budget,s5d1,3,0,3,4980736,1024,32,1,4,\"4x8,2x64,4x1,108x0.25\"",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "short,s4d2,3,0,2,2981888,1024,32,1,4,\"4x8,2x128,4x1,108x0.25\"",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 2385,
+    "quote": "((B + 63u) / 64u)"
+   }
+  ],
+  "experiment": {
+   "kind": "flags",
+   "change": "Frontier command with --num-envs 1024 --minibatches 8 and --total-steps 2818048 unchanged (86 rollouts, 688 updates). MP_CPU_SHARE=0, MP_ROLLOUT_PATH=mega.",
+   "measure": "Launch-to-score time and raw final score on fresh paired seeds against the frontier. Screen on 6 pairs, confirm on 30.",
+   "falsified_if": "Any screen seed scores below 700, or the paired mean score difference is below -20 points, or median launch-to-exit time falls by less than 20 ms."
+  }
+ },
+ {
+  "agent": "env",
+  "phase": "train",
+  "slug": "rollout-env-on-sampling-lanes",
+  "title": "Stepping each environment on the lane that sampled its action, spread over 8 SIMD groups, cuts the rollout by at least 4% with identical bits.",
+  "mechanism": "Physics runs on threads 0 to 63, which is two full SIMD groups while six wait at the barrier. A SIMD group runs until its slowest of 32 lanes finishes the brick loop. The sampler already places 8 environments in each of 8 SIMD groups. Stepping them there narrows divergence from 32 lanes to 8 and removes the barrier between sampling and physics, because one thread writes and reads its own action. Published M1/M2 measurements show dependent instructions are latency-bound at 4 to 8 SIMD groups per core, so the extra groups should cost little.",
+  "objective": "time_to_700",
+  "saving_ms": [
+   0,
+   5.5,
+   16
+  ],
+  "estimate_basis": "Measured inputs come from the M4 Mac mini study bundle on the cited release (SHA-256 e79de941...5223), median rollout_ms over run arms: 256x32 0.704 ms (12 runs), 512x32 0.665 ms (10 GPU-only runs), 1024x32 0.749 ms (12 runs). The frontier rollout is therefore 172 x 0.665 = 114 ms of train. One decision step is 0.665/32 = 20.8 us, and 1 us off each step is 172 x 32 us = 5.5 ms. Per-step gain is an assumption: 0 / 1 / 3 us from one barrier removed and less divergence, giving 0 / 5.5 / 16 ms. It is bounded by the step itself: the standalone environment kernel took 0.505 ms per 32 steps at 4,096 environments, 15.8 us per dispatch including launch. This is the first stage of rollout-simdgroup-local-horizon and is contained in it.",
+  "confidence": 0.35,
+  "complexity": 2,
+  "compute_minutes": 20,
+  "semantics": "exact",
+  "regressions": [
+   "Eight SIMD groups at 25% lane use issue four times the instructions, so 4,096-environment throughput can fall",
+   "The Apple9 scheduler may differ from the M1/M2 parts behind the latency figures"
+  ],
+  "prior_art": "bench/RESULTS.md Phase 5 moved sampling to all 4 lanes of a row (+0.1 to +1.1%, not kept). That was the per-timestep kernel at large environment counts and did not move the physics.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 2021,
+    "quote": "if (lid < 64u && (m0 + lid) < B) {"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 2010,
+    "quote": "if (sub == 0u && eb < B) {"
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 1182,
+    "quote": "the megakernel runs env_step on 64 of each threadgroup's 256 threads"
+   },
+   {
+    "kind": "code",
+    "path": "examples/puffer_breakout.metal",
+    "line": 327,
+    "quote": "for (int column = column_from; column <= column_to; column++) {"
+   },
+   {
+    "kind": "web",
+    "url": "https://raw.githubusercontent.com/philipturner/metal-benchmarks/main/README.md",
+    "quote": "The Apple GPU core has four schedulers, each dispatching one instruction from one simd (32 threads) per cycle.",
+    "opened": true
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/m4_validation/selected.txt",
+    "quote": "env_step          0.505 ms/iter"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/jit_megakernel.hpp, MinGRU body: replace the lid < 64u guard and index m0 + lid with sub == 0u && eb < B and eb, and delete the barrier between mp_jit_sample_disc and the environment step. Second arm: 16 lanes on 4 SIMD groups, barrier kept.",
+   "measure": "Median rollout_ms, paired by seed, for both arms. Gate first: jit_megakernel test, the 30,035,968-transition replay (bench/learning/gate.py), then byte-identical net.mpw against the unpatched binary on 5 seeds. ",
+   "falsified_if": "Neither arm lowers median paired rollout_ms by at least 0.02 ms (3%), or any net.mpw hash differs."
+  }
+ },
+ {
+  "agent": "env",
+  "phase": "train",
+  "slug": "rollout-incremental-brick-encoder",
+  "title": "Updating the encoder only for bricks that changed, instead of multiplying all 108 brick columns every step, cuts the 512-environment rollout by at least 15%.",
+  "mechanism": "Weights are frozen for the horizon and 108 of 118 inputs are brick bits that change only on a hit, a refill or a reset. A persistent kernel can keep each lane's brick contribution in registers and add or subtract one weight column per changed bit. That leaves a dense product over the scalar block only and removes three of four staging rounds. A per-step dispatch would have to spill this state, so the idea depends on the persistent horizon. Observations are still written in full for the learner.",
+  "objective": "time_to_700",
+  "saving_ms": [
+   0,
+   20,
+   38
+  ],
+  "estimate_basis": "Measured inputs come from the M4 Mac mini study bundle on the cited release (SHA-256 e79de941...5223), median rollout_ms over run arms: 256x32 0.704 ms (12 runs), 512x32 0.665 ms (10 GPU-only runs), 1024x32 0.749 ms (12 runs). The frontier rollout is therefore 172 x 0.665 = 114 ms of train. One decision step is 0.665/32 = 20.8 us, and 1 us off each step is 172 x 32 us = 5.5 ms. Multiply count per decision: encoder 120 x 32 = 3,840, block 32 x 96 = 3,072, heads 128. Keeping the first 16 columns dense drops the encoder to 512, so matrix work falls 47%. The dense encoder is 60 of 108 matrix products and 8 of 13 barriers. One extra MinGRU layer cost 0.15 to 0.20 ms per rollout at 1,024 environments in the same study, or 4.7 to 6.3 us per step for 48 products and 2 barriers. The encoder is assumed to cost at least that. Net gains of 0 / 3.6 / 6.9 us per step after the delta update are assumptions.",
+  "confidence": 0.15,
+  "complexity": 4,
+  "compute_minutes": 45,
+  "semantics": "numeric",
+  "regressions": [
+   "Summation order changes, so logits round differently and policies are no longer byte-identical to the baseline",
+   "Rounding error could build up. The sum is rebuilt at every horizon start and cleared on reset",
+   "The rebuild at t = 0 adds up to 102 columns for a lane with most bricks destroyed and stalls its SIMD group. A reset or refill clears the sum and is cheap",
+   "Needs a plugin-specific hook, so other environments gain nothing"
+  ],
+  "prior_art": "None found. Searched bench, src and shaders for incremental, NNUE and delta encoders. The nearest work is bench/verification/sparse.h, which caches brick sums in the CPU evaluator, not in GPU training.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "examples/puffer_breakout.metal",
+    "line": 130,
+    "quote": "mp_write_obs(obs, tid, p, 10u + (uint32_t)i, pb_brick_alive(s, i) ? 0.0f : 1.0f);"
+   },
+   {
+    "kind": "code",
+    "path": "examples/puffer_breakout.metal",
+    "line": 71,
+    "quote": "uint32_t brick_mask[PB_BRICK_WORDS];  // bit set = destroyed"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1801,
+    "quote": "simdgroup_multiply_accumulate(acc[j], af, bf[j], acc[j]);"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1903,
+    "quote": "4,608 + 7,936 = 12,544 B on puffer_breakout"
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "\"iter\":213,\"steps\":3489792,\"elapsed_s\":0.4098,\"sps\":8516227.2,\"trained_sps\":8516227.2,\"rollout_ms\":0.667",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "New branch of emit_mingru_single_h32_body behind an off-by-default flag. Dense product over columns 0 to 15, per-lane float accumulator for columns 16 to 117, XOR of the previous and current brick masks to find changes, rebuild at t = 0, clear on reset or refill.",
+   "measure": "Median rollout_ms, maximum logit error against the dense kernel, and final score non-inferiority on fresh paired seeds. Environment state must still pass bench/learning/gate.py exactly.",
+   "falsified_if": "Median paired rollout_ms falls by less than 0.07 ms (10%), or maximum logit error exceeds 0.001, or any seed finishes below 700 when its paired control does not."
+  }
+ },
+ {
+  "agent": "env",
+  "phase": "train",
+  "slug": "rollout-pin-block-weights",
+  "title": "Holding the MinGRU block weights in threadgroup memory for the whole horizon cuts the 512-environment rollout by at least 4% with identical bits.",
+  "mechanism": "The megakernel pins the encoder and head weights once, yet every step reloads the 32 x 96 recurrent matrix from device memory in all 8 SIMD groups and re-reads its biases. The weights cannot change inside a rollout. With at most one threadgroup per core at 512 environments there is spare threadgroup memory. An earlier MLP rollout became 15.6% slower when it read weights from device memory instead of staging them, so the reverse change is plausible here.",
+  "objective": "time_to_700",
+  "saving_ms": [
+   0,
+   5.5,
+   14
+  ],
+  "estimate_basis": "Measured inputs come from the M4 Mac mini study bundle on the cited release (SHA-256 e79de941...5223), median rollout_ms over run arms: 256x32 0.704 ms (12 runs), 512x32 0.665 ms (10 GPU-only runs), 1024x32 0.749 ms (12 runs). The frontier rollout is therefore 172 x 0.665 = 114 ms of train. One decision step is 0.665/32 = 20.8 us, and 1 us off each step is 172 x 32 us = 5.5 ms. The matrix is 32 x 96 x 2 = 6,144 B, or 6,912 B at stride 36, for a total of 12,544 + 6,912 = 19,456 B. Upper value: the 15.6% MLP kernel effect applied to 114 ms is 17.8 ms, reduced to 14 because only one of two matrices is unpinned. Middle value assumes 1 us per step, 5.5 ms. Combined with rollout-stage-observation-once the total is 30,720 B, still under 32,768 B.",
+  "confidence": 0.35,
+  "complexity": 2,
+  "compute_minutes": 20,
+  "semantics": "exact",
+  "regressions": [
+   "Exceeds 16 KB, so it halves threadgroups per core above 640 environments and must be gated",
+   "The cache may already serve these 6 KB, leaving no gain",
+   "The preload adds work once per rollout"
+  ],
+  "prior_art": "bench/RESULTS.md: device-read weights slowed the fused MLP rollout and were reverted. The MinGRU megakernel was never given the staged version because its budget was fixed at 16 KB (src/jit_megakernel.hpp:1763).",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1833,
+    "quote": "simdgroup_load(bf, W_blk + (size_t)(j * 8u) * 32u + kk, 32u, ulong2(0), true);"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1763,
+    "quote": "and preloads W_enc into SRAM once"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/RESULTS.md",
+    "quote": "rollout_net 1.407 -> 1.627 ms (+15.6%) on A"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/README.md",
+    "quote": "a 32,768-byte limit"
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "\"iter\":213,\"steps\":3489792,\"elapsed_s\":0.4098,\"sps\":8516227.2,\"trained_sps\":8516227.2,\"rollout_ms\":0.667",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/jit_megakernel.hpp, MinGRU body, L == 1 and B <= 640: add threadgroup half sWb[96*36], fill it beside sEWe before t = 0, load bf from it, and read b_enc and b_blk into thread variables once.",
+   "measure": "Median rollout_ms, paired by seed. Gate first: jit_megakernel test, the 30,035,968-transition replay (bench/learning/gate.py), then byte-identical net.mpw against the unpatched binary on 5 seeds. ",
+   "falsified_if": "Median paired rollout_ms falls by less than 0.02 ms (3%), or any net.mpw hash differs."
+  }
+ },
+ {
+  "agent": "env",
+  "phase": "train",
+  "slug": "rollout-simdgroup-local-horizon",
+  "title": "Replacing all 13 threadgroup barriers per decision step with SIMD-group-local work shortens the 512-environment rollout by at least 15% with identical bits.",
+  "mechanism": "The 32-step horizon is already one dispatch, but each step passes 13 threadgroup barriers with one MinGRU layer, 416 per rollout. Nothing in the loop needs them: each SIMD group multiplies only its own 8 rows, and the encoder weights are read-only after the preload. Only observation staging and the environment step cross SIMD groups. If each SIMD group stages its own 8 rows and steps its own 8 environments, a simdgroup_barrier is enough. The eight groups then run free for the whole horizon, so a slow collision delays 8 lanes instead of 64.",
+  "objective": "time_to_700",
+  "saving_ms": [
+   3,
+   17,
+   34
+  ],
+  "estimate_basis": "Measured inputs come from the M4 Mac mini study bundle on the cited release (SHA-256 e79de941...5223), median rollout_ms over run arms: 256x32 0.704 ms (12 runs), 512x32 0.665 ms (10 GPU-only runs), 1024x32 0.749 ms (12 runs). The frontier rollout is therefore 172 x 0.665 = 114 ms of train. One decision step is 0.665/32 = 20.8 us, and 1 us off each step is 172 x 32 us = 5.5 ms. 13 barriers = 4 encoder chunks x 2, 1 after SiLU, 2 in the layer, 1 after sampling, 1 after the environment step. The cost of a barrier plus its stragglers is NOT measured. Assumed 0.05 / 0.25 / 0.5 us each gives 0.65 / 3.25 / 6.5 us per step, less about 5% for the simdgroup_barriers that remain: 3 / 17 / 34 ms. Overlaps with the staging and lane-mapping hypotheses. Do not add them.",
+  "confidence": 0.35,
+  "complexity": 3,
+  "compute_minutes": 20,
+  "semantics": "exact",
+  "regressions": [
+   "8 of 32 lanes run physics in every SIMD group, which costs throughput at 2,048 or more environments where the rollout is no longer latency-bound",
+   "Compiler rescheduling could change rounding in the recurrent update, visible as a different net.mpw hash",
+   "Episode ring order in the log can change. Weights should not",
+   "JIT source grows, adding pipeline time (0.73 ms today)"
+  ],
+  "prior_art": "None for the rollout. simdgroup_barrier already guards SIMD-local threadgroup memory in the learner (shaders/ppo.metal:1820). bench/RESULTS.md rejected a one-launch MLP rollout and a two-halves rollout, but both kept threadgroup barriers and ran at far larger environment counts.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1983,
+    "quote": "for (uint t = 0u; t < MP_JIT_T; ++t) {"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1799,
+    "quote": "threadgroup_barrier(mem_flags::mem_threadgroup);"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1801,
+    "quote": "simdgroup_load(af, sX + (sgid * 8u) * 36u + kk, 36u);"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/ppo.metal",
+    "line": 1820,
+    "quote": "simdgroup_barrier(mem_flags::mem_threadgroup);"
+   },
+   {
+    "kind": "web",
+    "url": "https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf",
+    "quote": "All threads in a SIMD-group executing the kernel, fragment, mesh, or object need to execute this function before any thread can continue execution beyond the simdgroup_barrier.",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "\"iter\":213,\"steps\":3489792,\"elapsed_s\":0.4098,\"sps\":8516227.2,\"trained_sps\":8516227.2,\"rollout_ms\":0.667",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/jit_megakernel.hpp, emit_mingru_single_h32_body only. Stage row sgid*8 + (i>>3) from lane-local indices, call mp_jit_call_env_step from the sub==0 lane with index eb, and turn every threadgroup_barrier inside the t loop and trunk into simdgroup_barrier with the same flags. Keep the weight-preload threadgroup_barrier. Frontier flags unchanged.",
+   "measure": "Median rollout_ms and launch-to-exit time, paired by seed. Gate first: jit_megakernel test, the 30,035,968-transition replay (bench/learning/gate.py), then byte-identical net.mpw against the unpatched binary on 5 seeds. ",
+   "falsified_if": "Median paired rollout_ms falls by less than 0.05 ms (7.5%), or any net.mpw hash differs."
+  }
+ },
+ {
+  "agent": "env",
+  "phase": "train",
+  "slug": "rollout-stage-observation-once",
+  "title": "Staging all 120 observation columns in one pass instead of four chunks cuts the 512-environment rollout by at least 10% with identical bits.",
+  "mechanism": "The encoder copies 32 columns at a time from device memory, with two barriers per chunk, so each step serializes four device-load round trips and eight barriers. The chunking keeps the kernel under 16 KB so two threadgroups fit on a core. At 512 environments there are only 8 threadgroups for 10 cores, so that second slot is never needed. One 64 x 124 tile leaves one load round and two barriers. The multiply-accumulate order is unchanged.",
+  "objective": "time_to_700",
+  "saving_ms": [
+   3,
+   16,
+   33
+  ],
+  "estimate_basis": "Measured inputs come from the M4 Mac mini study bundle on the cited release (SHA-256 e79de941...5223), median rollout_ms over run arms: 256x32 0.704 ms (12 runs), 512x32 0.665 ms (10 GPU-only runs), 1024x32 0.749 ms (12 runs). The frontier rollout is therefore 172 x 0.665 = 114 ms of train. One decision step is 0.665/32 = 20.8 us, and 1 us off each step is 172 x 32 us = 5.5 ms. Memory: 64 x 124 x 2 = 15,872 B for the tile (its first columns are reused for the hidden rows) + 7,936 B encoder weights = 23,808 B, under the 32,768 B device limit. Removed per step: 3 dependent device-load rounds and 6 barriers. Their cost is NOT measured. Assumed 0.2 / 1.0 / 2.0 us per removed chunk gives 0.6 / 3 / 6 us per step = 3 / 16 / 33 ms. Overlaps with rollout-simdgroup-local-horizon.",
+  "confidence": 0.4,
+  "complexity": 2,
+  "compute_minutes": 20,
+  "semantics": "exact",
+  "regressions": [
+   "Above 640 environments only one threadgroup fits per core, so the patch must be gated on the group count",
+   "Conflicts with rollout-1024-envs-8-minibatches, which needs two groups per core",
+   "A larger threadgroup allocation may itself cost time at kernel launch"
+  ],
+  "prior_art": "bench/RESULTS.md found occupancy was not FlashPPO's limit and that shrinking threadgroup memory did not pay. Nobody traded occupancy for fewer stages in the MinGRU rollout. Closest path: bench/looped_m4/README.md, staged weights beat streaming at 120 columns.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1787,
+    "quote": "for (uint k0 = 0u; k0 < MP_JIT_K8; k0 += 32u) {"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1903,
+    "quote": "4,608 + 7,936 = 12,544 B on puffer_breakout"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 2385,
+    "quote": "((B + 63u) / 64u)"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/RESULTS.md",
+    "quote": "reverted: occupancy is not FlashPPO's limit"
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "\"iter\":213,\"steps\":3489792,\"elapsed_s\":0.4098,\"sps\":8516227.2,\"trained_sps\":8516227.2,\"rollout_ms\":0.667",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "\"iter\":366,\"steps\":2998272,\"elapsed_s\":0.4249,\"sps\":7056442.2,\"trained_sps\":7056442.2,\"rollout_ms\":0.706",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/jit_megakernel.hpp: when B <= 640, declare a 64 x 124 half tile, load all 30 half4 columns per row in one loop, one barrier, then the existing kk loop over 15 column blocks in the same order. Rows 0-31 of the tile hold the hidden state afterwards with stride 124.",
+   "measure": "Median rollout_ms and launch-to-exit time, paired by seed. Gate first: jit_megakernel test, the 30,035,968-transition replay (bench/learning/gate.py), then byte-identical net.mpw against the unpatched binary on 5 seeds. ",
+   "falsified_if": "Median paired rollout_ms falls by less than 0.04 ms (6%), or any net.mpw hash differs."
+  }
+ },
+ {
+  "slug": "scorer-worker-thread-qos",
+  "agent": "sme",
+  "title": "Running each scorer worker on a new pthread created with user-initiated QoS recovers about 10 ms of time the workers spend off the CPU.",
+  "mechanism": "Scorer workers are runnable for the whole phase but hold a CPU for only about 88% of it, so other threads displace them. Trial 13 tried to raise QoS and failed because a forked child's main thread is refused. The kernel refuses threads that have opted out of QoS, while the attribute interface sets the class on newly created threads. Each child can therefore create one thread with the attribute, run the unchanged worker on it and join. The arithmetic and the schedule do not change.",
+  "objective": "utilization",
+  "phase": "verify",
+  "saving_ms": [
+   0,
+   10,
+   25
+  ],
+  "estimate_basis": "floor/*-cost.csv.json in bench/verification/evidence/measurements.json.gz, ten seeds, ten workers each. Median of sum(cpu_ns)/sum(wall_ns) is 0.884, so 11.6% x 280 ms = 32 ms of wall time is spent off the CPU. Workers were busy 98.7% of the longest worker's wall time, so queue drain is not the cause. Recovering a third gives about 10 ms. The fraction recovered is an estimate.",
+  "confidence": 0.3,
+  "complexity": 2,
+  "compute_minutes": 7,
+  "semantics": "exact",
+  "regressions": [
+   "Higher priority and power could heat a fanless machine sooner and slow later launches.",
+   "The displacing threads may already run at user-interactive QoS or be kernel work, in which case nothing changes.",
+   "Thread creation in a forked child may silently ignore the attribute. The child must read its class back and report it."
+  ],
+  "prior_art": "bench/VERIFY_UNDER_100MS.md trial 13 called pthread_set_qos_class_self_np in the forked child's main thread and got EPERM in every case. It never reached a timed pair. The difference here is a new thread created with the class in its attribute.",
+  "evidence": [
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "An isolated fork probe reproduced EPERM on the QoS call in 10/10 children."
+   },
+   {
+    "kind": "web",
+    "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/main/bsd/pthread/pthread_workqueue.c",
+    "quote": "Threads opted out of QoS can't change QoS",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://raw.githubusercontent.com/apple-oss-distributions/libpthread/main/include/pthread/qos.h",
+    "quote": "Sets the QOS class and relative priority of a pthread attribute structure which may be used to specify the requested QOS class of newly created threads.",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "bench/verification/worker.c",
+    "line": 117,
+    "quote": "if (!pid) _exit(work(s, argv[1], seed));"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "bench/verification/worker.c only. In the child, set QOS_CLASS_USER_INITIATED with pthread_attr_set_qos_class_np, create one thread that runs work(), join it and _exit with its result. Abort if pthread_get_qos_class_np does not report the requested class.",
+   "measure": "Paired verify ms on identical exports, the CPU/wall ratio from the floor probe, and episode file bytes.",
+   "falsified_if": "The class does not read back as requested, or the CPU/wall ratio rises by less than 0.03, or the median paired verify saving over 30 pairs is below 4 ms, or any episode file differs."
+  }
+ },
+ {
+  "slug": "simd-local-rollout-groups",
+  "agent": "metal",
+  "title": "Running the megakernel as 64 one-SIMD-group threadgroups of 8 environments, instead of 8 groups of 64, cuts rollout GPU time by at least 20 percent at 512 environments.",
+  "mechanism": "Each SIMD group already owns 8 complete rows of the policy. The groups of 256 only share staging copies, weights and the env step, and pay 13 threadgroup barriers per decision for it. With 32-thread groups every barrier is local to one SIMD group, no SIMD group waits while two others run env_step, and 64 independent units spread over all 10 cores (at most 7 per core against 8 today). Encoder weights are then read from device memory through the on-chip cache instead of being copied per group. A CUDA port would go the other way and widen the batch.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   24,
+   50
+  ],
+  "estimate_basis": "Rollout GPU time is 0.676 ms per iteration (median of the last rollout_ms over 300 frontier logs in bench/verification/evidence/measurements.json.gz), x 172 = 116 ms per run. Barrier price: the ablation in bench/v2/ABLATION_V2.md puts the barriers of the old backward kernel at about 0.6 ms per iteration. That workload is 131072 samples / 64 rows = 2048 tiles x 4 layers x 3 barriers = 24576 group-barriers, / 10 cores = 2458 per core, so 0.24 us each if groups on a core serialise and 0.49 us if two overlap (calculated). 13 barriers x 33 trunk passes = 429 per rollout (the last pass has fewer, so this is an upper count), 0.10 to 0.21 ms, x 172 = 18 to 36 ms. Balance: 7/8 of the per-core load bounds a further 12 percent, 14 ms. Room check: at 4096 environments the two-layer profile gives (1.543 - 0.387 per layer) + 0.505 = 1.66 ms for one layer, /8 = 0.21 ms at 512 if time were linear, against 0.676 measured, so about 80 ms per run is not explained by throughput. Mid takes 24 of it. Estimate, not measured.",
+  "confidence": 0.33,
+  "complexity": 3,
+  "compute_minutes": 12,
+  "semantics": "exact",
+  "regressions": [
+   "env_step fills 8 of 32 lanes in all 64 SIMD groups instead of 32 of 32 lanes in 16, four times the SIMD issues for that code",
+   "Seven SIMD groups per core read 7.7 KB of encoder weights from device memory. The H=64 MLP lost 15.6 percent of rollout_net time that way",
+   "Slower at 4096 environments, so it must be selected by environment count",
+   "Bits may change if the compiler rounds the restructured loop differently. A checkpoint hash mismatch then moves it to the learning check",
+   "The kernel is compiled at every launch (MP_NO_PSO_CACHE=1), so longer source can add start-up time"
+  ],
+  "prior_art": "bench/RESULTS.md \"Tried and not kept\" rejected device-read weights for the 64-wide MLP at 16384 and 4096 environments. bench/v2/ABLATION_V2.md found device-read weights neutral for the 32-wide MinGRU forward. Neither changed the threadgroup size nor ran near 512 environments. The archive shows mega 0.66 ms against single 0.82 ms at 512 (10 seeds each).",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1800,
+    "quote": "simdgroup_load(af, sX + (sgid * 8u) * 36u + kk, 36u);"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 2021,
+    "quote": "if (lid < 64u && (m0 + lid) < B) {"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1905,
+    "quote": "threadgroup half sEWe[32u * MP_JIT_K_STRIDE];"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/m4_validation/selected.txt",
+    "quote": "roll_body         1.543 ms/iter"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/m4_validation/selected.txt",
+    "quote": "env_step          0.505 ms/iter"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/mingru_minibatches.txt",
+    "quote": "roll_body         2.316 ms/iter"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/v2/ABLATION_V2.md",
+    "quote": "the barriers about 0.6"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/v2/ABLATION_V2.md",
+    "quote": "forward reading its weights from device memory instead of copying them into"
+   },
+   {
+    "kind": "web",
+    "url": "https://raw.githubusercontent.com/philipturner/metal-benchmarks/main/README.md",
+    "quote": "Note that ALU utilization maxes out at 24 simds/core. This is also the lowest occupancy you can create by over-allocating registers.",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/jit_megakernel.hpp: template emit_mingru_single_h32_body on MP_JIT_ROWS in {8, 16, 32, 64}. Replace 64u row counts and 256u thread strides, drop sEWe when ROWS=8, dispatch (B+ROWS-1)/ROWS groups of 4*ROWS threads, relax the maxTotalThreadsPerThreadgroup check. Select with a new variable MP_MEGA_ROWS. Default 64 stays.",
+   "measure": "Paired rollout_ms and launch-to-exit ms at 512 environments, ten seeds per width, then 30 pairs for the best. SHA-256 of net.mpw against the 64-row build.",
+   "falsified_if": "no width below 64 lowers median rollout_ms by at least 8 percent (0.054 ms), or the best one saves less than 8 ms of launch-to-exit over 30 pairs"
+  }
+ },
+ {
+  "agent": "fusion",
+  "slug": "single-dispatch-gradient-tail",
+  "title": "Merging the heads finalize, the backward reduce, the encoder reduce and the first grad-norm pass into one dispatch lowers launch-to-exit by at least 2 ms and leaves net.mpw byte-identical.",
+  "mechanism": "After the backward kernels each minibatch runs four tiny kernels in sequence, and each must drain before the next starts, leaving most of the GPU idle at the edges. Every gradient element is an independent sum over partials, and grad_norm_sq_p1 then squares and adds the same elements. One 128-group, 256-thread kernel can sum an element's partials in the original order, write it, square it, and do the same threadgroup reduction as today. The network has fewer than 32,768 parameters, so each thread owns at most one element, and the order of floating-point operations can match exactly.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   4,
+   9
+  ],
+  "estimate_basis": "Three dispatches removed x 4 minibatches x 172 iterations = 2,064 serialised launches. The cost of a launch and drain is not measured here. Assuming 2 us gives 4 ms, and 4.5 us gives 9 ms. Cross-check: an empty backward kernel plus its reduce cost 0.21 to 0.30 ms per iteration at 2 minibatches and 4 layers, that is 0.10 to 0.15 ms per minibatch, so a few microseconds per tiny pass is plausible but unproven. Low is 0.",
+  "confidence": 0.3,
+  "complexity": 4,
+  "compute_minutes": 10,
+  "semantics": "exact",
+  "regressions": [
+   "The three partial sets share one scratch buffer and overwrite each other today, so they need disjoint offsets",
+   "Fused element-wise branches on source type may be slower than three simple kernels",
+   "Fast-math may reorder the merged sum and break bit identity",
+   "Heads partials must stay live through the backward, which enlarges the cached working set"
+  ],
+  "prior_art": "cpu_mingru_grad_add_and_norm in src/ppo.mm already joins a gradient add with the norm, but only when the CPU shares training, which gpu-short disables. bench/RESULTS.md profiled grad_norm_sq_p1 at 0.008-0.023 ms per iteration and left it alone as below its 2% bar on other workloads with fewer updates per iteration.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/network.mm",
+    "line": 2647,
+    "quote": "dispatch_groups(enc, hl_gauss ? pso_mingru_heads_finalize_hl : pso_mingru_heads_finalize, 1u, 256u);"
+   },
+   {
+    "kind": "code",
+    "path": "src/network.mm",
+    "line": 2581,
+    "quote": "dispatch_1d(enc, pso_mingru_bwd_red_all, num_layers * (3072u + 96u), 256u);"
+   },
+   {
+    "kind": "code",
+    "path": "src/network.mm",
+    "line": 3521,
+    "quote": "dispatch_sgm_dw_db_32x128(enc, pso_sgm_dw_db_32x128, pso_sgm_dw_red,"
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 2834,
+    "quote": "dispatch_groups(enc, pso_norm_p1, 128u, 256u);"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/ppo.metal",
+    "line": 1075,
+    "quote": "for (uint i = gid * tg_size + lid; i < p.total_params; i += stride) {"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/v2/ABLATION_V2.md",
+    "quote": "| everything: an empty kernel and the reduce | 0.21 to 0.30 |"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "shaders/fused.metal: one new kernel that takes the three partial sets, writes grads and metrics, and returns the 128 norm partials. src/network.mm: give the heads, backward and encoder partials disjoint offsets inside t_dw_partials and t_db_sk_partials. src/ppo.mm: encode it in place of the four dispatches. Before building it, time 2,064 empty serial dispatches; stop if they cost under 2 ms.",
+   "measure": "Paired launch_to_exit_s; final-window train ms per iteration; net.mpw SHA-256 per seed.",
+   "falsified_if": "The empty-dispatch probe costs under 2 ms per 2,064 launches, or median paired saving is below 2 ms over 30 pairs, or any net.mpw hash differs."
+  }
+ },
+ {
+  "agent": "fusion",
+  "slug": "startup-overlap-device-creation",
+  "title": "Running the CPU-only setup alongside Metal device creation and merging three startup GPU waits into one saves at least 1.5 ms of median launch-to-exit with identical weights.",
+  "mechanism": "MTLCreateSystemDefaultDevice is the largest startup item and runs alone on the main thread. Reading shader sources, orthogonal initialisation and loading the environment plugin's CPU side need only the seed and sizes, so another thread can do them meanwhile. Startup also commits and waits three separate times, for the fp16 copy, the arena clears and the environment reset, and clears two arenas twice in one buffer. One command buffer in the same order does the same writes with one round trip.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   2.5,
+   5
+  ],
+  "estimate_basis": "Measured warm: device 16.84, 13.79 and 17.20 ms, network setup interval 5.31 ms, plugin load 0.66 ms, reset buffer 0.82 ms. The device call itself is assumed irreducible. At most 5.31 + 0.66 = 6 ms could move under it; the parts that create Metal buffers cannot, so high = 5. Mid assumes 40% of the 5.31 ms (2.1) moves or is merged plus about 0.4 from the reset wait = 2.5. The split of the 5.31 ms is not measured, so low is 0.",
+  "confidence": 0.35,
+  "complexity": 3,
+  "compute_minutes": 9,
+  "semantics": "exact",
+  "regressions": [
+   "The setup thread may contend with driver loading for the same locks and lengthen device creation",
+   "Merged startup work needs correct ordering: weights must be copied to fp16 before the first rollout reads them",
+   "Removing a duplicate clear is only safe if nothing writes the arena between the two",
+   "Extra threads at launch add variance to a short phase"
+  ],
+  "prior_art": "bench/BREAKOUT_UNDER_1S.md lists device creation, network buffers and environment reset as separate serial regions but tries no overlap. grep for std::thread and std::async in src/main.mm and src/metal_ctx.hpp found none.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/metal_ctx.hpp",
+    "line": 637,
+    "quote": "device = MTLCreateSystemDefaultDevice();"
+   },
+   {
+    "kind": "code",
+    "path": "src/network.mm",
+    "line": 832,
+    "quote": "init_weights_orthogonal(seed);"
+   },
+   {
+    "kind": "code",
+    "path": "src/network.mm",
+    "line": 1297,
+    "quote": "[cmd waitUntilCompleted];"
+   },
+   {
+    "kind": "code",
+    "path": "src/network.mm",
+    "line": 1134,
+    "quote": "[wcmd waitUntilCompleted];"
+   },
+   {
+    "kind": "code",
+    "path": "src/network.mm",
+    "line": 1131,
+    "quote": "act_arena.clear_gpu(wcmd);"
+   },
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 1260,
+    "quote": "[cmd waitUntilCompleted];"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/learning/first_launch/observations.csv",
+    "quote": "4.585458,0.0335,16.837042,9.452208,5.941459,0.028,0.010125,0.657791,5.312917,0.7305,0.817958,341.813084,0.3595,0.09475,2.325208,3.799458"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/BREAKOUT_UNDER_1S.md",
+    "quote": "| Metal device and queue | 15.681 | 13.584 |"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/main.mm and src/metal_ctx.hpp: start a thread before device creation that reads shader sources and computes the orthogonal weights into host memory. src/network.mm and src/ppo.mm: encode the fp16 copy, one set of clears and the environment reset into one command buffer committed before the first iteration, with one wait. First add phase timestamps to split the 5.3 ms interval; stop there if under 1.5 ms of it is movable.",
+   "measure": "Paired launch_to_exit_s, warm, with per-phase timestamps in a separate diagnostic build; net.mpw SHA-256 per seed.",
+   "falsified_if": "Movable CPU work measures under 1.5 ms in the diagnostic, or median paired launch-to-exit saving is below 1.5 ms over 30 pairs, or any net.mpw hash differs."
+  }
+ },
+ {
+  "slug": "tail-weight-average",
+  "agent": "field",
+  "title": "Exporting the average of the last updates' weights lets the cosine end near 134 rollouts without losing score.",
+  "mechanism": "In the archived factorial, a schedule that annealed fully beat one still at a high rate by 411 points at equal experience. Step noise in the last iterate, not missing experience, may therefore set much of the late score. Averaging weights removes that noise without spending rollouts on tiny steps. The network has about 7,100 parameters, so the average can be updated inside the existing optimizer dispatch with one more shared buffer and no extra encoder. The policy that collects data does not change.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   77,
+   107
+  ],
+  "estimate_basis": "172 - 134 = 38 rollouts x 2.07 ms (356 / 172) = 79 ms. Assumed averaging cost: 536 updates x 3 us = 1.6 ms, an estimate to be measured. High is 120 rollouts, 52 x 2.07 = 107 ms. Low is zero because averaging may only match the plain 134-rollout arm.",
+  "confidence": 0.2,
+  "complexity": 3,
+  "compute_minutes": 9,
+  "semantics": "learning",
+  "regressions": [
+   "Averaging across a fast-moving stretch of training can export a worse policy than the last iterate",
+   "The recurrent gates are nonlinear, so an averaged network may not behave like the average policy",
+   "More memory writes in the optimizer kernel on every update",
+   "The export path changes, so CPU/Metal parity has to be rechecked"
+  ],
+  "prior_art": "none found: grep for ema, polyak, averag and swa over src, shaders and bench shows only TD3 target networks and metric averages. The archived study varied learning rates and schedule length, never weight averaging.",
+  "evidence": [
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "| Cosine ends at rollout 419 vs 762 | +411.45 | +393.62 to +432.41 | +403.94 to +417.44 |",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://arxiv.org/abs/2411.18704",
+    "quote": "EMA requires less learning rate decay compared to SGD since averaging naturally reduces noise",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "src/algo_opts.hpp",
+    "line": 125,
+    "quote": "return floor + 0.5f * (base - floor) * (1.0f + static_cast<float>(std::cos(M_PI * u)));"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/opt.metal",
+    "line": 640,
+    "quote": "kernel void muon_and_adamw_step("
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "shaders/opt.metal, src/muon.hpp, src/ppo.mm: keep an equal-weight running mean of all weights over the last 96 updates (24 rollouts) and pass it to export_infer. Run --total-steps 2195456 (134 rollouts) --min-lr-ratio 0.1. Arms on the same seeds: averaged 134, last-iterate 134 with the same flags, and the unchanged 172 recipe.",
+   "measure": "Paired raw score between the averaged and last-iterate exports of the same runs, then total time and score against 172 rollouts.",
+   "falsified_if": "On 16 seeds the averaged export's mean paired gain over the last iterate is 0 points or less, or its mean is more than 17 points below the 172-rollout control, or train time saved is below 40 ms."
+  }
+ },
+ {
+  "slug": "two-minibatches-late",
+  "agent": "ppo",
+  "title": "Switching from four to two minibatches at rollout 86, with doubled learning rates from there, saves about 41 ms without lowering scores",
+  "mechanism": "Each optimizer update has a fixed GPU cost of gather, barriers, reduction and Newton-Schulz whatever its batch size. Merging pairs of 4,096-sample minibatches removes half of those fixed costs and fills the GPU better. Once the cosine is below half its peak, doubling the rate and halving the updates keeps the summed rate the same and never exceeds the original peak.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   15,
+   41,
+   50
+  ],
+  "estimate_basis": "Archived hybrid medians at 512 x 32: two minibatches 11.9 to 12.1M decisions/s, four 8.87M, so 1.365 against 1.847 ms per rollout, 0.48 ms less. Times 86 rollouts = 41 ms. The GPU-only difference has not been measured, hence the wide low end.",
+  "confidence": 0.12,
+  "complexity": 3,
+  "compute_minutes": 30,
+  "semantics": "learning",
+  "regressions": [
+   "Two updates per rollout learned worse in the archive when rates were not rescaled",
+   "Muon normalises each update, so the batch-size and learning-rate exchange known for SGD may not hold",
+   "Buffers and pipelines sized for one minibatch shape need a second set, which adds startup time"
+  ],
+  "prior_art": "The archive ran two against four minibatches for whole runs at the same rate (183 rollouts, vf 3.47: mean 681 against 823 on 3 seeds). No trial changed the count during a run or rescaled both rates with it.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/ppo.mm",
+    "line": 612,
+    "quote": "const uint32_t   total_updates_per_iter = cfg.update_epochs * cfg.num_minibatches;"
+   },
+   {
+    "kind": "code",
+    "path": "src/algo_opts.hpp",
+    "line": 124,
+    "quote": "const double u = static_cast<double>(it) / static_cast<double>(std::max(1u, total));"
+   },
+   {
+    "kind": "web",
+    "url": "https://arxiv.org/abs/1711.00489",
+    "quote": "one can usually obtain the same learning curve on both training and test sets by instead increasing the batch size during training",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+    "quote": "Four vs two updates | +123.01 | +95.30 to +148.68",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "Allocate for the larger minibatch, then from rollout 86 use two minibatches with both rates doubled. Before writing it, time gpu-short with --minibatches 2 for 10 launches: stop if it saves less than 0.25 ms per rollout. Then 60 interleaved pairs against gpu-short.",
+   "measure": "Native-log time per rollout, launch-to-exit time, paired score, seeds below 700 and 800",
+   "falsified_if": "The --minibatches 2 timing probe saves under 0.25 ms per rollout, or on 60 pairs the mean score falls more than 8.5 points, or more seeds fall below 700 than in the control"
+  }
+ },
+ {
+  "slug": "two-updates-higher-muon-rate",
+  "agent": "field",
+  "title": "Two 8,192-sample updates per rollout with a larger Muon rate learn as well as four 4,096-sample updates.",
+  "mechanism": "Doubling the minibatch costs this GPU little: an update of 8,192 samples took 0.33 ms against 0.28 ms for 4,096 in the archived logs. Muon orthogonalizes each update, so its step length comes from the rate and not from the gradient size. Halving the updates therefore halves total travel unless the rate rises. The archive tested two updates mostly at the four-update rate. The one higher-rate cell also cut the bias rate, which on its own hurt.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   60,
+   77
+  ],
+  "estimate_basis": "Reanalysis of raw train.jsonl logs in the archive (medians after rollout 10, 24 seeds each, hybrid CPU share): train_ms 1.101 for 512x32 with four updates (robust v7), 0.651 with two (robust v6). 0.450 x 172 = 77 ms. Mid pays for about 12 extra rollouts at 0.69 + 0.65 = 1.34 ms each, 16 ms, leaving about 60. GPU-only train_ms for four updates is 1.38 (30 held-out runs). The two-update GPU-only cost is not measured, so the estimate uses the hybrid difference.",
+  "confidence": 0.2,
+  "complexity": 1,
+  "compute_minutes": 10,
+  "semantics": "learning",
+  "regressions": [
+   "Nonfinite gradients: the archived high-rate stress setting (Muon 0.093, bias 0.12) left one unexplained failure",
+   "A lower score tail, seen at two updates with the old rate",
+   "Rates tuned to this game may transfer worse"
+  ],
+  "prior_art": "Archived development screens (release breakout-m4-study-1152c7c, derived/development.csv): two updates at 512x32 and 3.0M decisions scored a mean 787 at Muon 0.0627 and bias 0.1 (rates s1c00), and 770 at Muon 0.085 with bias 0.04 (s1c12). Bias 0.05 alone scored 692 (s1c02). A higher Muon rate with bias 0.1 was never run, nor were two updates with the current directional gains.",
+  "evidence": [
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "robust,v6,24,0,24,4489216,512,32,1,2,",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "rates,s1c12,6,0,5,2998272,512,32,1,2,",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://arxiv.org/pdf/2607.16169",
+    "quote": "fan-in Muon remains stable at a more aggressive effective step",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "shaders/opt.metal",
+    "line": 40,
+    "quote": "Newton-Schulz steps taken on the matrix's smaller side, and the weight moves by lr * sqrt(max(1, rows / cols))"
+   },
+   {
+    "kind": "code",
+    "path": "bench/learning/run_one.py",
+    "line": 45,
+    "quote": "--muon-momentum 0.869982362 --muon-lr 0.0627130643 --lr 0.1 --fp16"
+   }
+  ],
+  "experiment": {
+   "kind": "flags",
+   "change": "gpu-short with --minibatches 2 and --muon-lr 0.0887 (x sqrt 2) or 0.1254 (x 2), at 172 rollouts, --lr 0.1 unchanged. If one passes the screen, confirm it at the shortest budget up to 184 rollouts that passed.",
+   "measure": "Median train_ms per rollout, launch-to-exit time, paired raw score, nonfinite count.",
+   "falsified_if": "On 16 paired seeds both rates average more than 17 points below the control, or any run is nonfinite, or launch-to-exit improves by less than 30 ms."
+  }
+ },
+ {
+  "slug": "wide-encoder-staging",
+  "agent": "metal",
+  "title": "Staging all 120 observation columns at once in the megakernel removes 6 of 13 barriers per decision and saves at least 6 ms per run.",
+  "mechanism": "The encoder loop copies 32 columns at a time and pays two barriers per slice, four slices for 118 inputs. The narrow buffer exists to keep a group under 16 KB so two groups fit on a core. At 512 environments there are only 8 groups for 10 cores, so that limit buys nothing here. A 64 x 132 half buffer plus the encoder weights takes 24.8 KB, under the 32 KB limit, and needs one slice.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   8,
+   17
+  ],
+  "estimate_basis": "K8 = 120, so 4 slices x 2 barriers = 8 become 2, saving 6 per pass x 33 passes = 198 per rollout. Barrier price: the ablation in bench/v2/ABLATION_V2.md puts the barriers of the old backward kernel at about 0.6 ms per iteration. That workload is 131072 samples / 64 rows = 2048 tiles x 4 layers x 3 barriers = 24576 group-barriers, / 10 cores = 2458 per core, so 0.24 us each if groups on a core serialise and 0.49 us if two overlap (calculated). 198 x 0.24 to 0.49 us = 48 to 97 us, x 172 rollouts = 8 to 17 ms. Threadgroup memory: 64*132*2 + 32*124*2 = 16896 + 7936 = 24832 bytes. Mid uses the lower barrier price. Not additive with simd-local-rollout-groups or incremental-brick-encoder.",
+  "confidence": 0.42,
+  "complexity": 2,
+  "compute_minutes": 7,
+  "semantics": "exact",
+  "regressions": [
+   "At 1024 environments and above only one group fits per core, so it must be gated on the group count",
+   "The larger buffer may spill from on-chip memory on Apple family 9",
+   "Bits may change if the compiler rounds the restructured loop differently. A checkpoint hash mismatch then moves it to the learning check",
+   "The kernel is compiled at every launch (MP_NO_PSO_CACHE=1), so longer source can add start-up time"
+  ],
+  "prior_art": "shaders/fused.metal already widened the training forward from 32 to 64 columns per slice (\"8 -> 4 barriers\") inside 16 KB. The rollout megakernel kept 32. bench/RESULTS.md found FlashPPO no faster at two groups per core than at one with 31 KB, which removes the main objection.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1787,
+    "quote": "for (uint k0 = 0u; k0 < MP_JIT_K8; k0 += 32u) {"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1904,
+    "quote": "threadgroup half sX[64u * 36u];"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1903,
+    "quote": "-> full 2 TGs/core on Apple M4!"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/fused.metal",
+    "line": 1102,
+    "quote": "with double-wide k0 += 64 staging (0 extra SRAM, 8 -> 4 barriers!)"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/RESULTS.md",
+    "quote": "reverted: occupancy is not FlashPPO's limit"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/v2/ABLATION_V2.md",
+    "quote": "the barriers about 0.6"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/jit_megakernel.hpp, MinGRU body only: when ceil(B/64) <= 10 emit sX with row stride 132 and one staging pass (30 half4 per row), so the k0 loop runs once. Use the same stride in the SiLU, block, head and sampler reads. Keep the 32-column form otherwise.",
+   "measure": "Paired rollout_ms at 512 environments and launch-to-exit ms, ten seeds then 30. SHA-256 of net.mpw must match the base build on every seed.",
+   "falsified_if": "median paired rollout_ms falls by less than 0.025 ms (4.3 ms per run), or any net.mpw hash differs"
+  }
+ },
+ {
+  "slug": "wide-short-1024x16",
+  "agent": "field",
+  "title": "1,024 environments x 16 steps learn as well as 512 x 32 at the same samples and updates, with a cheaper rollout.",
+  "mechanism": "Steps inside a rollout run one after another, so halving the horizon nearly halves rollout latency while a wider batch fills more of the GPU. Samples per rollout, minibatch size and update count stay fixed. Wider batches also have less correlated samples. Sixteen decisions span 0.8 s of game time, above the 0.5 s below which the Isaac Gym study saw PPO struggle. The danger is that each lane sees only 2,752 decisions, less than half a full game, so late-game states may never appear.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   40,
+   49
+  ],
+  "estimate_basis": "Reanalysis of archived budget logs (medians after rollout 10, 12 runs per shape, hybrid CPU share): 512x32x4 rollout 0.679 + train 1.133 ms, 1024x16x4 rollout 0.396 + train 1.185 ms. Net 0.231 ms x 172 = 40 ms. High counts only the rollout difference, 0.283 x 172 = 49. Low is zero if extra rollouts are needed. Not measured GPU-only.",
+  "confidence": 0.15,
+  "complexity": 1,
+  "compute_minutes": 8,
+  "semantics": "learning",
+  "regressions": [
+   "Policies that stall late in a game because no lane reached those states",
+   "More bias in advantages from a shorter bootstrap window at gae-lambda 0.98",
+   "A lower score tail: one 5.0M-decision cell had a minimum of 705"
+  ],
+  "prior_art": "The archive ran this shape at 5.0M decisions with older gains (budget s4, means 800 to 844) and with only two updates at 3.0M (short s3, means 428 to 666). It never ran four updates near 2.8M or with the current gains. The run separates two confounded explanations for those failures: too few updates, or lanes too short.",
+  "evidence": [
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "budget,s4d1,3,0,3,4997120,1024,16,1,4,",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://github.com/New1Direction/metalpuffer/releases/tag/breakout-m4-study-1152c7c",
+    "quote": "short,s3d2,3,0,2,2998272,1024,16,1,2,",
+    "opened": true
+   },
+   {
+    "kind": "web",
+    "url": "https://arxiv.org/pdf/2109.11978",
+    "quote": "we find that the algorithm struggles when we provide fewer than 25 consecutive steps, corresponding to 0.5 s of simulated time",
+    "opened": true
+   },
+   {
+    "kind": "code",
+    "path": "examples/puffer_breakout.metal",
+    "line": 39,
+    "quote": "#define PB_FRAMESKIP 3"
+   },
+   {
+    "kind": "code",
+    "path": "src/algo_opts.hpp",
+    "line": 97,
+    "quote": "encoder and sequences of 8, 16, 32 or 64 steps (--bptt)"
+   }
+  ],
+  "experiment": {
+   "kind": "flags",
+   "change": "gpu-short with --num-envs 1024 --bptt 16. Four minibatches, 172 rollouts, 688 updates and 2,818,048 decisions stay the same.",
+   "measure": "rollout_ms, train_ms, launch-to-exit time, paired raw score, and the count of evaluation games reaching 864.",
+   "falsified_if": "On 16 paired seeds the mean score is more than 17 points below control, or launch-to-exit improves by less than 20 ms on 10 pairs."
+  }
+ }
+]
