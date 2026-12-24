@@ -1,0 +1,31 @@
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+
+====================================================================
+  METALPUFFER CPU vs GPU ENV PARITY TEST (64 envs x 1,000 steps)
+====================================================================
+squared    | obs_diff=0.00e+00 | rew_diff=0.00e+00 | done_diff=0.00e+00 | eps(C/G)=1022/1022 | PASS
+snake      | obs_diff=0.00e+00 | rew_diff=0.00e+00 | done_diff=0.00e+00 | eps(C/G)=3149/3149 | PASS
+breakout   | obs_diff=0.00e+00 | rew_diff=0.00e+00 | done_diff=0.00e+00 | eps(C/G)=1102/1102 | PASS
+  physics2d  (physics2d.h 200-step C11 vs Metal): max_diff=0.000e+00 | PASS
+  xpbd       (xpbd.h 3-link chain, 600 substeps, C11 vs Metal): max_diff=0.000e+00 | min_body_y=0.046 | PASS
+
+====================================================================
+  RAW ENVIRONMENT STEPPING THROUGHPUT (CPU GCD vs GPU Metal)
+====================================================================
+squared    | envs=  4096 | CPU GCD:      181.90 M SPS | GPU Metal:      867.25 M SPS | GPU/CPU:  4.77x
+squared    | envs= 16384 | CPU GCD:      235.79 M SPS | GPU Metal:     1124.98 M SPS | GPU/CPU:  4.77x
+squared    | envs= 65536 | CPU GCD:      335.22 M SPS | GPU Metal:     1063.65 M SPS | GPU/CPU:  3.17x
+snake      | envs=  4096 | CPU GCD:       44.23 M SPS | GPU Metal:       41.65 M SPS | GPU/CPU:  0.94x
+snake      | envs= 16384 | CPU GCD:       29.75 M SPS | GPU Metal:       24.59 M SPS | GPU/CPU:  0.83x
+snake      | envs= 65536 | CPU GCD:       24.02 M SPS | GPU Metal:       23.61 M SPS | GPU/CPU:  0.98x
+breakout   | envs=  4096 | CPU GCD:       82.47 M SPS | GPU Metal:      629.21 M SPS | GPU/CPU:  7.63x
+breakout   | envs= 16384 | CPU GCD:      160.52 M SPS | GPU Metal:      566.79 M SPS | GPU/CPU:  3.53x
+breakout   | envs= 65536 | CPU GCD:      204.99 M SPS | GPU Metal:      401.84 M SPS | GPU/CPU:  1.96x
+====================================================================
+
+[metalpuffer] Hardware: Apple M4 (4P+6E cores) | GPU: Apple M4 | Unified RAM: 16.0 GB | Shaders: runtime MSL
+Breakout brick test against the full 32-brick loop (GPU)
+  same_brick_and_state   PASS  0 of 16777216 cases differ; 7847085 hits, 3273634 with several bricks touched
+  cases_cover_the_wall   PASS  every brick picked at least 212637 times
+saved weights identical after 60M steps with MP_CPU_SHARE=0
+saved weights identical after 240M steps with MP_CPU_SHARE=0, seed 300001 (run after the study, see amendment 1)

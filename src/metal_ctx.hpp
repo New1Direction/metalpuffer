@@ -2233,6 +2233,7 @@ int         run_protein_sweep(const MetalCtx& ctx, const EngineConfig& base_cfg,
 int         run_grad_tests(const MetalCtx& ctx);
 int         run_env_tests(const MetalCtx& ctx);
 int         run_algo_tests(const MetalCtx& ctx);
+int         run_brick_tests(const MetalCtx& ctx);
 int         run_profile_bench(const MetalCtx& ctx);
 
 } // namespace mp
