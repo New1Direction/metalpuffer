@@ -592,12 +592,13 @@ struct MetalCtx {
     }
 
     static std::string strip_common_include(const std::string& src, const std::string& sdir = "") {
-        static const char* kLibHeaders[] = {"physics2d.h", "xpbd.h"};
+        static const char* kLibHeaders[] = {"physics2d.h", "xpbd.h", "futures.h", "drive.h"};
+        constexpr int kNumLibHeaders = 4;
         std::string out;
         out.reserve(src.size() + 1024);
         std::istringstream iss(src);
         std::string line;
-        bool inlined[2] = {false, false};
+        bool inlined[kNumLibHeaders] = {};
         while (std::getline(iss, line)) {
             if (line.find("#include \"common.h\"") != std::string::npos ||
                 line.find("#include \"../shaders/common.h\"") != std::string::npos) {
@@ -606,7 +607,7 @@ struct MetalCtx {
             }
             bool handled = false;
             if (!sdir.empty() && line.find("#include") != std::string::npos) {
-                for (int k = 0; k < 2; ++k) {
+                for (int k = 0; k < kNumLibHeaders; ++k) {
                     const std::string hn = kLibHeaders[k];
                     if (line.find("\"" + hn + "\"") != std::string::npos ||
                         line.find("\"shaders/" + hn + "\"") != std::string::npos ||
