@@ -39,6 +39,11 @@ public:
         if (@available(macOS 15.0, *)) {
             options.mathMode = MTLMathModeSafe;
             options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+        } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            options.fastMathEnabled = NO;  // the only switch before macOS 15, and fast math is the default
+#pragma clang diagnostic pop
         }
         NSError* error = nil;
         auto shader = mp::MetalCtx::strip_common_include(code.str(), "../../shaders");

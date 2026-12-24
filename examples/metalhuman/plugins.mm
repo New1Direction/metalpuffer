@@ -59,8 +59,8 @@ int main(int argc, char**) {
         cpu.fn_init(host,x,nullptr,nullptr,n,p.seed_lo,0);
         run(gpu.pso_init,{states,obs,params});
         auto y = static_cast<float*>(obs.contents);
-        for (int i = 0; i < n*MH_OBS; ++i)
-            if (!(std::abs(x[i]-y[i]) < 1e-4f)) return 1;
+        // The solver shares its arithmetic, so observations agree bit for bit, before and after a step.
+        if (std::memcmp(x,y,sizeof(x))) return 1;
         cpu.fn_step(&penv,0,n);
         run(gpu.pso_step,{states,actions,obs,rewards,done,stats,params});
         for (int i = 0; i < n; ++i) {
@@ -69,7 +69,8 @@ int main(int argc, char**) {
                 !(std::abs(r[i]-static_cast<float*>(rewards.contents)[i]) < 0.001f)) return 1;
         }
         for (int i = 0; i < n*MH_OBS; ++i)
-            if (!std::isfinite(x[i]) || !std::isfinite(y[i])) return 1;
+            if (!std::isfinite(x[i])) return 1;
+        if (std::memcmp(x,y,sizeof(x))) return 1;
         std::puts("PASS MetalPuffer CPU and Metal plugins, 4 resets and first control intervals");
     }
 }

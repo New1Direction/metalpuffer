@@ -20,14 +20,14 @@ static void sample_stride(FILE* file, const X3Model& m, const MhState& s, const 
             std::fprintf(file,",c%d_ax,c%d_az,c%d_bx,c%d_bz,c%d_radius",j,j,j,j,j);
         std::fputc('\n',file);
     }
-    std::fprintf(file,"%.2f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f",s.tick/50.,s.body.pos.x,s.body.pos.z,
+    std::fprintf(file,"%.2f,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g",s.tick/50.,s.body.pos.x,s.body.pos.z,
                  mh_lift(m,k,0),mh_lift(m,k,1),s.load[0],s.load[1]);
     for (int j = 0; j < m.nc; ++j) {
         const auto& c = m.cap[j];
         const auto& f = k.frame[c.body];
         X3Vec p = f.p+x3mul(f.rot,c.center);
         X3Vec r = c.halfLength*x3mul(f.rot,c.axis);
-        std::fprintf(file,",%.7f,%.7f,%.7f,%.7f,%.7f",p.x-r.x,p.z-r.z,p.x+r.x,p.z+r.z,c.radius);
+        std::fprintf(file,",%.9g,%.9g,%.9g,%.9g,%.9g",p.x-r.x,p.z-r.z,p.x+r.x,p.z+r.z,c.radius);
     }
     std::fputc('\n',file);
 }

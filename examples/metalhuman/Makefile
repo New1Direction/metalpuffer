@@ -1,5 +1,6 @@
 CXX := clang++
-CXXFLAGS := -I../../shaders -std=c++20 -O3 -Wall -Wextra -fobjc-arc -ffp-contract=off
+# Contract like the Metal compiler does, or the host solver and the shader round differently.
+CXXFLAGS := -I../../shaders -std=c++20 -O3 -Wall -Wextra -fobjc-arc -ffp-contract=on
 LDLIBS := -framework Metal -framework Foundation
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 PHYSICS := ../../shaders/xpbd.h ../../shaders/xpbd3.h ../../src/metal_ctx.hpp metal_runner.hpp
@@ -30,6 +31,8 @@ trainer: build/walk.dylib
 MJ = $(shell $(PYTHON) -c 'import mujoco,os; print(os.path.dirname(mujoco.__file__))')
 MJLIB := libmujoco.4.2.0.dylib
 
+# The frozen walking results were recorded without contraction. Keep them reproducible byte for byte.
+build/assess: CXXFLAGS += -ffp-contract=off
 build/assess: assess.mm reference.hpp rollout.metal $(HUMAN) ../../runtime/puffernet.h | build
 	mkdir -p build/mujoco.framework/Versions/A
 	ln -sf "$(MJ)/$(MJLIB)" build/mujoco.framework/Versions/A/$(MJLIB)
