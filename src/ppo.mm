@@ -3387,14 +3387,14 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
 
         // Zero-allocation structured JSONL logging
         if (log_fp) {
-            char jbuf[1024];
+            char jbuf[2048];  // %.9g and %.17g: every float and double reads back bit for bit
             int pos = std::snprintf(
                 jbuf, sizeof(jbuf),
-                "{\"iter\":%u,\"steps\":%llu,\"elapsed_s\":%.4f,\"sps\":%.1f,\"trained_sps\":%.1f,"
-                "\"rollout_ms\":%.3f,\"gae_ms\":%.3f,\"train_ms\":%.3f,\"sync_ms\":%.3f,"
-                "\"ep_return\":%.5f,\"ep_len\":%.2f,\"pg_loss\":%.5f,\"vf_loss\":%.5f,"
-                "\"entropy\":%.5f,\"kl\":%.6f,\"clipfrac\":%.4f,\"grad_norm\":%.4f,"
-                "\"lr\":%.6g,\"difficulty\":%.3f",
+                "{\"iter\":%u,\"steps\":%llu,\"elapsed_s\":%.17g,\"sps\":%.17g,\"trained_sps\":%.17g,"
+                "\"rollout_ms\":%.17g,\"gae_ms\":%.17g,\"train_ms\":%.17g,\"sync_ms\":%.17g,"
+                "\"ep_return\":%.9g,\"ep_len\":%.9g,\"pg_loss\":%.9g,\"vf_loss\":%.9g,"
+                "\"entropy\":%.9g,\"kl\":%.9g,\"clipfrac\":%.9g,\"grad_norm\":%.9g,"
+                "\"lr\":%.9g,\"difficulty\":%.9g",
                 m.iteration, static_cast<unsigned long long>(m.total_steps),
                 m.elapsed_sec, m.total_sps, m.trained_sps,
                 m.rollout_ms, m.gae_ms, m.train_ms, m.sync_ms,
@@ -3402,16 +3402,16 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 m.entropy, m.approx_kl, m.clipfrac, m.grad_norm,
                 m.lr, m.difficulty);
             if (self_play && pos > 0 && static_cast<size_t>(pos) < sizeof(jbuf) - 64u) {
-                pos += std::snprintf(jbuf + pos, sizeof(jbuf) - static_cast<size_t>(pos), ",\"elo\":%.1f", m.elo);
+                pos += std::snprintf(jbuf + pos, sizeof(jbuf) - static_cast<size_t>(pos), ",\"elo\":%.9g", m.elo);
             }
-            if (dist.enabled && pos > 0 && static_cast<size_t>(pos) < sizeof(jbuf) - 96u) {
+            if (dist.enabled && pos > 0 && static_cast<size_t>(pos) < sizeof(jbuf) - 128u) {
                 pos += std::snprintf(jbuf + pos, sizeof(jbuf) - static_cast<size_t>(pos),
-                                     ",\"rank\":%u,\"cluster_sps\":%.1f,\"dist_sync_ms\":%.3f",
+                                     ",\"rank\":%u,\"cluster_sps\":%.17g,\"dist_sync_ms\":%.17g",
                                      m.dist_rank, m.cluster_sps, m.dist_sync_ms);
             }
             for (uint32_t c = 0; c < num_cm && pos > 0 && static_cast<size_t>(pos) < sizeof(jbuf) - 64u; ++c) {
                 pos += std::snprintf(jbuf + pos, sizeof(jbuf) - static_cast<size_t>(pos),
-                                     ",\"%s\":%.5f", m.custom_metric_names[c].c_str(), m.custom_metric_vals[c]);
+                                     ",\"%s\":%.9g", m.custom_metric_names[c].c_str(), m.custom_metric_vals[c]);
             }
             if (pos > 0 && static_cast<size_t>(pos) < sizeof(jbuf) - 4u) {
                 jbuf[pos++] = '}';
@@ -3491,6 +3491,12 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                 r_ms = gpu_ms(prevRoll);
                 g_ms = gpu_ms(prevGae);
                 t_ms = gpu_ms_span(prevTrainFirst, prevTrain);
+                if (mega_tune && prevRoll.status != MTLCommandBufferStatusCompleted) {  // its time is not a speed
+                    std::fprintf(stderr, "[metalpuffer] WARNING: rollout autotune stopped: the %s command buffer failed\n",
+                                 prev_mega ? "JIT megakernel" : "single-encoder");
+                    mega_on   = !prev_mega;
+                    mega_tune = false;
+                }
                 if (mega_tune && prev_it >= 1u && prev_it <= 6u) {
                     mega_tune_ms[prev_mega ? 1 : 0] += r_ms;
                     mega_tune_n[prev_mega ? 1 : 0] += 1u;

@@ -127,14 +127,14 @@ inline bool write_replay_inspector(
     }
 
     auto emit_ep_json = [&](const ReplayEpisode& ep) {
-        std::fprintf(f, "{\"total_return\":%.5f,\"length\":%zu,\"steps\":[", ep.total_return, ep.steps.size());
+        std::fprintf(f, "{\"total_return\":%.9g,\"length\":%zu,\"steps\":[", ep.total_return, ep.steps.size());
         for (size_t i = 0; i < ep.steps.size(); ++i) {
             const auto& st = ep.steps[i];
             if (i > 0) std::fputc(',', f);
-            std::fprintf(f, "{\"r\":%.5f,\"v\":%.5f,\"hn\":%.4f,\"a\":[", st.reward, st.value, st.h_norm);
+            std::fprintf(f, "{\"r\":%.9g,\"v\":%.9g,\"hn\":%.9g,\"a\":[", st.reward, st.value, st.h_norm);
             for (size_t k = 0; k < st.actions.size(); ++k) {
                 if (k > 0) std::fputc(',', f);
-                if (mp_is_continuous(act_spec.action_type)) std::fprintf(f, "%.4f", st.actions[k]);
+                if (mp_is_continuous(act_spec.action_type)) std::fprintf(f, "%.9g", st.actions[k]);
                 else std::fprintf(f, "%d", static_cast<int>(st.actions[k]));
             }
             std::fprintf(f, "],\"m\":[");
@@ -150,7 +150,7 @@ inline bool write_replay_inspector(
 
     const bool is_json = (path.size() >= 5 && path.compare(path.size() - 5, 5, ".json") == 0);
     if (is_json) {
-        std::fprintf(f, "{\"env\":\"%s\",\"action_space\":\"%s\",\"w\":%u,\"h\":%u,\"difficulty\":%.3f,\"best\":",
+        std::fprintf(f, "{\"env\":\"%s\",\"action_space\":\"%s\",\"w\":%u,\"h\":%u,\"difficulty\":%.9g,\"best\":",
                      env_name.c_str(), act_spec.describe().c_str(), frame_w, frame_h, difficulty);
         emit_ep_json(best_ep);
         std::fprintf(f, ",\"worst\":");
@@ -209,7 +209,7 @@ input[type=range]{flex:1;min-width:200px}
 <script>
 const DATA = )HTML", f);
 
-    std::fprintf(f, "{\"env\":\"%s\",\"action_space\":\"%s\",\"w\":%u,\"h\":%u,\"difficulty\":%.3f,\"best\":",
+    std::fprintf(f, "{\"env\":\"%s\",\"action_space\":\"%s\",\"w\":%u,\"h\":%u,\"difficulty\":%.9g,\"best\":",
                  env_name.c_str(), act_spec.describe().c_str(), frame_w, frame_h, difficulty);
     emit_ep_json(best_ep);
     std::fputs(",\"worst\":", f);

@@ -539,6 +539,20 @@ inline MPSMatrixMultiplication* make_mps_gemm(
                                                       beta:beta];
 }
 
+// The options of every kernel that steps an env or updates weights: IEEE arithmetic and precise functions, to match the
+// C11 side. Before macOS 15 the only switch is fastMathEnabled, and it is on by default.
+inline void use_precise_math(MTLCompileOptions* opts) {
+    if (@available(macOS 15.0, *)) {
+        opts.mathMode = MTLMathModeSafe;
+        opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        opts.fastMathEnabled = NO;
+#pragma clang diagnostic pop
+    }
+}
+
 // ============================================================================
 // Metal Context: Device, Command Queue, Metallib / Dual Fast+Precise Shader Build
 // ============================================================================
@@ -714,10 +728,7 @@ struct MetalCtx {
             }
 
             MTLCompileOptions* opts_env = [[MTLCompileOptions alloc] init];
-            if (@available(macOS 15.0, *)) {
-                opts_env.mathMode = MTLMathModeSafe;
-                opts_env.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
-            }
+            use_precise_math(opts_env);
             err = nil;
             lib_env = [device newLibraryWithSource:[NSString stringWithUTF8String:env_combined.c_str()]
                                            options:opts_env
@@ -736,10 +747,7 @@ struct MetalCtx {
         if (!lib_opt) {
             MTLCompileOptions* opts_opt = [[MTLCompileOptions alloc] init];
             if (@available(macOS 14.0, *)) opts_opt.languageVersion = MTLLanguageVersion3_1;
-            if (@available(macOS 15.0, *)) {
-                opts_opt.mathMode = MTLMathModeSafe;
-                opts_opt.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
-            }
+            use_precise_math(opts_opt);
             err = nil;
             lib_opt = [device newLibraryWithSource:[NSString stringWithUTF8String:opt_combined.c_str()]
                                            options:opts_opt
@@ -1309,10 +1317,7 @@ struct GpuMetalPlugin {
         jit_full_src = full_src;
 
         MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
-        if (@available(macOS 15.0, *)) {
-            opts.mathMode = MTLMathModeSafe;
-            opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
-        }
+        use_precise_math(opts);
         NSError* err = nil;
         lib = [ctx.device newLibraryWithSource:[NSString stringWithUTF8String:full_src.c_str()]
                                        options:opts

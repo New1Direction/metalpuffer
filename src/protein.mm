@@ -155,11 +155,11 @@ int run_protein_sweep(const MetalCtx& ctx, const EngineConfig& base_cfg, uint32_
         // Append JSONL record
         std::ofstream jf(log_path, std::ios::app);
         if (jf.is_open()) {
-            char line[512];
+            char line[1024];
             std::snprintf(line, sizeof(line),
-                "{\"trial\":%u,\"env\":\"%s\",\"lr\":%.6g,\"ent_coef\":%.6g,\"clip_coef\":%.4f,"
-                "\"bptt_horizon\":%u,\"num_minibatches\":%u,\"ep_return\":%.5f,\"peak_return\":%.5f,"
-                "\"wall_sec\":%.4f,\"total_sps\":%.1f,\"had_nan\":%s}\n",
+                "{\"trial\":%u,\"env\":\"%s\",\"lr\":%.9g,\"ent_coef\":%.9g,\"clip_coef\":%.9g,"
+                "\"bptt_horizon\":%u,\"num_minibatches\":%u,\"ep_return\":%.9g,\"peak_return\":%.9g,"
+                "\"wall_sec\":%.17g,\"total_sps\":%.17g,\"had_nan\":%s}\n",
                 cand.id, env_label.c_str(), cand.lr, cand.ent_coef, cand.clip_coef,
                 cand.bptt_horizon, cand.num_minibatches, cand.ep_return, cand.peak_return,
                 cand.wall_sec, cand.total_sps, cand.had_nan ? "true" : "false");
@@ -186,7 +186,7 @@ int run_protein_sweep(const MetalCtx& ctx, const EngineConfig& base_cfg, uint32_
     if (best_ret) {
         std::printf("\nBest Pareto-Optimal Config:\n");
         std::printf("  ./metalpuffer --env %s --backend %s --num-envs %u --bptt %u "
-                    "--minibatches %u --lr %.4g --ent-coef %.4g --clip-coef %.3f --total-steps %llu\n\n",
+                    "--minibatches %u --lr %.9g --ent-coef %.9g --clip-coef %.9g --total-steps %llu\n\n",
                     env_label.c_str(),
                     (base_cfg.backend == BackendType::GPU) ? "gpu" : "cpu",
                     base_cfg.num_envs, best_ret->bptt_horizon, best_ret->num_minibatches,
