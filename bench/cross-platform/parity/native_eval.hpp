@@ -200,7 +200,7 @@ inline std::string native_paired(const NativeSide& ref, const NativeSide& nat, c
         ss += d * d;
     }
     char buf[192];
-    std::snprintf(buf, sizeof(buf), "{\"envs\":%d,\"never_diverged\":%ld,\"mean_diff\":%.9g,\"sd_diff\":%.9g}", n,
+    std::snprintf(buf, sizeof(buf), "{\"envs\":%d,\"never_diverged\":%ld,\"mean_diff\":%.17g,\"sd_diff\":%.17g}", n,
                   same, mean, n > 1 ? std::sqrt(ss / (n - 1)) : 0.0);
     return buf;
 }

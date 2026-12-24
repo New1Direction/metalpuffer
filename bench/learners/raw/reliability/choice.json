@@ -1,0 +1,17 @@
+{
+  "binary": "c6a6fdf618712f20b3411dd2f1564b94654d1c23270f25ae130c67a1af638b26",
+  "index": 1,
+  "original": {
+    "entropy": 0.04,
+    "lr": 0.008,
+    "width": 32
+  },
+  "pilot": "d15abf5abb7ec68675ea0d271d0bc1a705fd557a06e03c6be02b6e86f535bb77",
+  "screen": "9cf15ccd29e825308e0cef8c8b9d496c26bdcae8391e3fa81f4c3c212c7cc153",
+  "selected": {
+    "entropy": 0.02,
+    "lr": 0.004,
+    "width": 32
+  },
+  "source": "5a425a85d7fc1ea99054944d52c8fa1fc0e762a74da7c7495c977ec5fee30f80"
+}

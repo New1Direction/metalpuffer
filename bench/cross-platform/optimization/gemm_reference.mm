@@ -9,6 +9,7 @@
 // Each line is one shape: C[M x N] = op(A) * op(B), with K the inner dimension. A shape is timed as the GPU time of one
 // command buffer holding `reps` products, five times after one warm-up buffer; the median is reported. The inputs are
 // fp16 and so is the output, as in MetalPuffer's fp16 training passes. MPS chooses its own accumulation precision.
+// Every input element is 1, so every output element must be K. A shape whose timed output is anything else has no rate.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
@@ -37,6 +38,34 @@ MPSMatrix* matrix(id<MTLDevice> device, NSUInteger rows, NSUInteger cols, bool f
                                                                     dataType:fp32 ? MPSDataTypeFloat32
                                                                                   : MPSDataTypeFloat16];
     return [[MPSMatrix alloc] initWithBuffer:buf descriptor:desc];
+}
+
+// Fills an fp16 matrix with ones.
+void fill_ones(id<MTLCommandQueue> queue, MPSMatrix* m) {
+    id<MTLBuffer> ones = [queue.device newBufferWithLength:m.data.length options:MTLResourceStorageModeShared];
+    std::fill_n(static_cast<__fp16*>(ones.contents), m.data.length / sizeof(__fp16), static_cast<__fp16>(1.0f));
+    id<MTLCommandBuffer> cmd = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+    [blit copyFromBuffer:ones sourceOffset:0 toBuffer:m.data destinationOffset:0 size:m.data.length];
+    [blit endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+}
+
+// Whether every element of m is `want`, rounded to T, the matrix's type.
+template <typename T>
+bool all_equal(id<MTLCommandQueue> queue, MPSMatrix* m, double want) {
+    id<MTLBuffer> out = [queue.device newBufferWithLength:m.data.length options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> cmd = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+    [blit copyFromBuffer:m.data sourceOffset:0 toBuffer:out destinationOffset:0 size:m.data.length];
+    [blit endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    const T* v = static_cast<const T*>(out.contents);
+    const T w = static_cast<T>(want);
+    return cmd.status == MTLCommandBufferStatusCompleted &&
+           std::all_of(v, v + m.data.length / sizeof(T), [w](T x) { return x == w; });
 }
 
 double time_once(id<MTLCommandQueue> queue, MPSMatrixMultiplication* gemm, MPSMatrix* a, MPSMatrix* b, MPSMatrix* c,
@@ -99,9 +128,16 @@ int main() {
                                                                             interiorColumns:s.k
                                                                                       alpha:1.0
                                                                                        beta:0.0];
+            fill_ones(queue, a);
+            fill_ones(queue, b);
             time_once(queue, gemm, a, b, c, s.reps);  // warm-up
             std::vector<double> seconds;
             for (int i = 0; i < kRepeats; ++i) seconds.push_back(time_once(queue, gemm, a, b, c, s.reps));
+            const double k = static_cast<double>(s.k);
+            if (!(s.fp32_result ? all_equal<float>(queue, c, k) : all_equal<__fp16>(queue, c, k))) {
+                std::fprintf(stderr, "%s: the timed product is wrong, so it has no rate\n", s.name);
+                return 1;
+            }
             std::sort(seconds.begin(), seconds.end());
             const double median = seconds[kRepeats / 2];
             const double flop = 2.0 * static_cast<double>(s.m) * static_cast<double>(s.n) * static_cast<double>(s.k);

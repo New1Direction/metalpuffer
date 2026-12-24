@@ -52,6 +52,7 @@ GATE_SCORE = 700.0   # Phase 1: the mean evaluator score over the gate seeds
 GATE_SEEDS = tuple(range(401, 431))
 RUN_TIMEOUT_S = 1800
 SLEEP_JITTER_S = 1.0  # the wall clock and the awake clock are read a moment apart: less than this is not sleep
+SPEED_P = 0.05  # a speedup counts only if the paired sign-flip test reaches this
 NONFINITE = re.compile(r":\s*-?(nan|inf)\b", re.IGNORECASE)
 TABLE_BEGIN, TABLE_END = "<!-- table:begin -->", "<!-- table:end -->"
 TABLE_HEAD = ("| Row | Extra flags | Seeds | Training return: mean (range) | Evaluator score: mean (scored) "
@@ -196,7 +197,7 @@ def build_state() -> dict:
         "commit": _output(["git", "rev-parse", "--short=7", "HEAD"]),
         "dirty": bool(_output(["git", "status", "--porcelain", "--", *sources])),
         "binary_sha256": _sha256([ENGINE]),
-        "shaders_sha256": _sha256([*sorted((REPO / "shaders").glob("*")), REPO / ENV_PLUGIN]),
+        "shaders_sha256": _sha256([*sorted(p for p in (REPO / "shaders").glob("*") if p.is_file()), REPO / ENV_PLUGIN]),
         "mp_env": {k: v for k, v in sorted(os.environ.items()) if k.startswith("MP_")},
     }
 
@@ -208,6 +209,30 @@ def record_of(seed: int, swap: float | None, save: bool, exit_code: int, lines: 
         raise RuntimeError(f"seed {seed}: engine exit {exit_code} and no log line")
     return {"seed": seed, "swap_used_mb": swap, "saved": save, "exit_code": exit_code,
             **summarise(lines, stdout_tail)}
+
+
+def acceptance(base: dict, option: dict) -> tuple[bool, str]:
+    """Whether a kernel or build-flag change may be kept for its speed: at every seed both rows ran clean and awake,
+    saved the same checkpoint byte for byte and got the same evaluator score, and the paired speeds are higher beyond
+    noise. The sign-flip test needs at least 6 seeds for that. Run the two rows interleaved (pair.sh)."""
+    a, b = ({r["seed"]: r for r in data["runs"]} for data in (base, option))
+    if a.keys() != b.keys() or len(a) < 2:
+        return False, f"needs the same seeds in both rows, at least 2 (has {sorted(a)} and {sorted(b)})"
+    for data in (base, option):
+        for r in data["runs"]:
+            where = f"{data['row']} s{r['seed']}"
+            if r["nonfinite"] or r["stalled"] or r.get("exit_code", 0) != 0 or r.get("asleep_s"):
+                return False, f"{where} did not run clean"
+            if not r.get("checkpoint_sha256") or r.get("eval_score") is None or not r.get("sps"):
+                return False, f"{where} lacks a checkpoint hash, an evaluator score or a speed: run --save, then score"
+    for key, what in (("checkpoint_sha256", "checkpoints"), ("eval_score", "evaluator scores")):
+        differ = [seed for seed in sorted(a) if a[seed][key] != b[seed][key]]
+        if differ:
+            return False, f"different {what} at seeds {differ}: other arithmetic, so use compare --learning-check"
+    speed = paired.paired_comparison(base, option, "sps")
+    text = (f"identical checkpoints and scores at {len(a)} seeds, mean speed "
+            f"x{speed['option_mean'] / speed['base_mean']:.4f} (p = {speed['signflip_p']:.3g}, needs <= {SPEED_P})")
+    return speed["mean_diff"] > 0 and speed["signflip_p"] <= SPEED_P, text
 
 
 def asleep_seconds(wall_s: float, awake_s: float) -> float:
@@ -237,7 +262,9 @@ def run_one(row: str, seed: int, extra: list[str], save: bool) -> dict:
     (REPO / rel / "stdout.log").write_text(done.stdout + done.stderr)
     log = REPO / rel / "train.jsonl"
     lines = log.read_text().splitlines() if log.exists() else []
-    return {**record_of(seed, swap, save, done.returncode, lines, done.stdout[-600:]), "asleep_s": asleep}
+    ck = REPO / rel / "ck"
+    return {**record_of(seed, swap, save, done.returncode, lines, done.stdout[-600:]), "asleep_s": asleep,
+            "checkpoint_sha256": _sha256([ck]) if save and ck.is_file() else None}
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -299,7 +326,17 @@ def cmd_gate(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_accept(args: argparse.Namespace) -> int:
+    rows = [load_row(RESULTS, name) for name in (args.base, args.option)]
+    ok, why = acceptance(*rows) if all(rows) else (False, "no results for one of the rows")
+    print(f"ACCEPT: {'PASS' if ok else 'FAIL'}: {why}")
+    return 0 if ok else 1
+
+
 def cmd_compare(args: argparse.Namespace) -> int:
+    if args.learning_check and args.metric == "sps":
+        print("compare: --learning-check needs a score metric: a faster run is not a run that learns", file=sys.stderr)
+        return 2
     rows = {name: load_row(RESULTS, name) for name in (args.base, args.option)}
     absent = [name for name, data in rows.items() if data is None]
     if absent:
@@ -336,6 +373,10 @@ def main() -> int:
     gate.add_argument("phase", choices=["phase1"])
     gate.add_argument("--row", required=True)
     gate.set_defaults(func=cmd_gate)
+    accept = sub.add_parser("accept", help="keep a kernel or build-flag change: same checkpoints and scores, faster")
+    accept.add_argument("--base", required=True)
+    accept.add_argument("--option", required=True)
+    accept.set_defaults(func=cmd_accept)
     compare = sub.add_parser("compare")
     compare.add_argument("--base", required=True)
     compare.add_argument("--option", required=True)

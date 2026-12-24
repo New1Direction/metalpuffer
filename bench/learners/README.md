@@ -94,3 +94,17 @@ The [scaling report](experiments/CAPACITY.md) covers 12 population sizes
 on six tasks. It separates PPO training from environment stepping and
 fixed-input inference. The [audit instructions](experiments/CAPACITY.md#check-the-archived-runs)
 reproduce the tables from the compressed records without a GPU.
+
+## Follow-up experiments
+
+These studies used the [replication build](experiments/SOURCES.md) on a
+base M4. The [earlier timing study](experiments/STABILITY.md) provides
+the baseline. Each follow-up includes its protocol, compressed logs and
+Python commands for checking the results on a CPU with NumPy. The
+original [training recipes](configs/confirm.json) are unchanged.
+
+| Study | What the runs showed |
+| --- | --- |
+| [Initialization and state features](ablations/README.md) | The [20 flag combinations](ablations/RESULTS.md) included two duplicate maze controls. The [explicit zero-bias test](ablations/BIAS.md) reduced final success by 17.23 percentage points with inventory memory enabled. |
+| [PPO epoch schedules](epochs/README.md) | Two late passes [missed the Obstructed Maze return threshold](epochs/RESULTS.md). The [repeat](epochs/REPEAT.md) used three late passes on that task. All 30 scheduled runs across three tasks trained in under 30 seconds. Only 3 of 10 maze runs also exited within 30 seconds. |
+| [RedBlueDoors reliability](reliability/README.md) | The [selected settings](reliability/SCREEN.md) reduced final misses from 117 to 71 in [5,120 fresh pairs](reliability/RESULTS.md). They failed the quality comparison at 100,000 decisions. |

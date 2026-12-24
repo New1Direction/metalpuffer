@@ -8,12 +8,14 @@ after the other, with the benchmark's 2 s gap. The order is balanced: even repea
 the option first. Each run's training log and output are kept in <dir>/<config>-<default|option>-r<rep>/; its
 checkpoints stay under build/speed_runs/. <dir>/summary.json and summary.md give each run's steady-state rate, as the
 benchmark defines it (analysis/runs.py, steady_rate). The engine's logged update time is a moving average that keeps
-part of the first iteration's, so it is not reported.
+part of the first iteration's, so it is not reported. A rate alone does not justify an option: the summary also says
+whether every run logged the same training results, bit for bit. If not, learning_compare.py has to pass first.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -35,6 +37,8 @@ from runner.session import GAP_S  # noqa: E402
 RUN_TIMEOUT_S = 1800
 RUNS_DIR = Path("bench/cross-platform/build/speed_runs")
 KEPT = ("train.jsonl", "stdout.log")
+# Equal in every run of one build at one seed. The episode averages are not: they depend on the order games finish in.
+LEARNED = ("steps", "pg_loss", "vf_loss", "entropy", "kl", "clipfrac", "grad_norm", "lr")
 # name: (arm whose first-seed confirmatory command it runs, rollouts, flags whose values change)
 CONFIGS: dict[str, tuple[str, int, dict[str, str]]] = {
     "tuned": ("tuned", 6, {}),
@@ -82,34 +86,43 @@ def keep_logs(run_dir: Path, dest: Path) -> None:
         shutil.copyfile(run_dir / name, dest / name)
 
 
+def results_sha256(rows: list[dict]) -> str:
+    """A checksum of what the learner computed in every iteration. The engine logs these floats exactly."""
+    return hashlib.sha256(json.dumps([[r[k] for k in LEARNED] for r in rows]).encode()).hexdigest()
+
+
 def run_stats(rows: list[dict]) -> dict:
-    """The steady-state rate of one run's log, over the benchmark's steady-state window."""
+    """The steady-state rate of one run's log, over the benchmark's steady-state window, and its results' checksum."""
     if not rows:
         raise ValueError("the run logged nothing")
     budget = int(rows[-1]["steps"])
-    return {"steps": budget, "steady_sps": steady_rate([(int(r["steps"]), float(r["elapsed_s"])) for r in rows], budget)}
+    points = [(int(r["steps"]), float(r["elapsed_s"])) for r in rows]
+    return {"steps": budget, "steady_sps": steady_rate(points, budget), "results_sha256": results_sha256(rows)}
 
 
 def compare(runs: list[dict]) -> dict:
-    """Per configuration: each mode's rates, and the option's median rate over the default's."""
+    """Per configuration: each mode's rates, the option's median rate over the default's, and whether every run of both
+    modes logged identical results."""
     out: dict[str, dict] = {}
     for name in dict.fromkeys(r["config"] for r in runs):
         rates = {mode: [r["steady_sps"] for r in runs if r["config"] == name and r["mode"] == mode]
                  for mode in ("default", "option")}
         out[name] = {"steady_sps": rates,
-                     "ratio_of_medians": statistics.median(rates["option"]) / statistics.median(rates["default"])}
+                     "ratio_of_medians": statistics.median(rates["option"]) / statistics.median(rates["default"]),
+                     "same_results": len({r["results_sha256"] for r in runs if r["config"] == name}) == 1}
     return out
 
 
 def summary_md(option: dict[str, str], result: dict) -> str:
     lines = [f"Option: {' '.join(f'{k}={v}' for k, v in option.items())}. Steady-state agent steps/s (measured) and "
              "the option's median over the default's median (calculated).", "",
-             "| Configuration | Default: median (runs) | Option: median (runs) | Ratio |", "|---|---|---|---|"]
+             "| Configuration | Default: median (runs) | Option: median (runs) | Ratio | Same training results |",
+             "|---|---|---|---|---|"]
     for name, r in result.items():
         d, o = r["steady_sps"]["default"], r["steady_sps"]["option"]
         lines.append(f"| {name} | {statistics.median(d) / 1e6:.4f}M ({', '.join(f'{x / 1e6:.4f}' for x in d)}) | "
                      f"{statistics.median(o) / 1e6:.4f}M ({', '.join(f'{x / 1e6:.4f}' for x in o)}) | "
-                     f"{r['ratio_of_medians']:.3f} |")
+                     f"{r['ratio_of_medians']:.3f} | {'yes' if r['same_results'] else 'NO: speed only'} |")
     return "\n".join(lines) + "\n"
 
 

@@ -602,8 +602,8 @@ std::string run_free(const Opts& o, M& m) {
     std::snprintf(buf, sizeof(buf),
         "{\"envs\":%d,\"steps\":%d,\"envs_never_diverged\":%ld,\"first_divergence_step\":{\"min\":%d,\"p10\":%d,"
         "\"median\":%d,\"p90\":%d,\"max\":%d},\"reference_episodes\":%zu,\"impl_episodes\":%zu,"
-        "\"reference_mean_score\":%.6f,\"impl_mean_score\":%.6f,\"reference_mean_frames\":%.6f,"
-        "\"impl_mean_frames\":%.6f,\"first_divergence_field\":{",
+        "\"reference_mean_score\":%.17g,\"impl_mean_score\":%.17g,\"reference_mean_frames\":%.17g,"
+        "\"impl_mean_frames\":%.17g,\"first_divergence_field\":{",
         m.n, o.steps, never, divs.empty() ? -1 : divs.front(), pct(0.1), pct(0.5), pct(0.9),
         divs.empty() ? -1 : divs.back(), ref_eps.size(), impl_eps.size(), ref_eps.empty() ? 0.0 : rs / ref_eps.size(),
         impl_eps.empty() ? 0.0 : ms / impl_eps.size(), ref_eps.empty() ? 0.0 : rf / ref_eps.size(),
@@ -732,12 +732,12 @@ std::string run_speed(const Opts& o, M& m, bool* replay_identical) {
     char head[512];
     std::snprintf(head, sizeof(head),
         "{\"submission\":\"%s\",\"steps_per_block\":%d,\"warmup_blocks\":1,\"repeats\":%d,"
-        "\"transitions_per_block\":%ld,\"median_transitions_per_s\":%.1f,\"median_frames_per_s\":%.1f,"
+        "\"transitions_per_block\":%ld,\"median_transitions_per_s\":%.17g,\"median_frames_per_s\":%.17g,"
         "\"replayed_steps\":%ld,\"replay_identical\":%s,\"self_test\":%s,",
         m.speed_submission(), steps, o.repeats, (long)n * steps, median, 3.0 * median, replayed,
         *replay_identical ? "true" : "false", o.speed_self_test ? "true" : "false");
-    return std::string(head) + "\"block_seconds\":" + list(seconds, "%.6f") +
-           ",\"transitions_per_s\":" + list(rates, "%.1f") + "}";
+    return std::string(head) + "\"block_seconds\":" + list(seconds, "%.17g") +
+           ",\"transitions_per_s\":" + list(rates, "%.17g") + "}";
 }
 
 // Runs the selected mode against backend M and prints the JSON report. M provides:
