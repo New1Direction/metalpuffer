@@ -102,6 +102,6 @@ make
 - [How the engine works](docs/architecture.md) and [how to check it](bench/ENGINE_CHECKS.md)
 - [Benchmark rules](BENCHMARK_RULES.md), [what we plan to test next](bench/NEXT.md) and [release notes](RELEASE.md)
 - PufferLib on an NVIDIA RTX 5090 trained faster and scored higher in [our last comparison](bench/cross-platform/RESULTS.md)
-- Results that don't meet our rules for this page: [throughput](bench/THROUGHPUT.md) and [demo games](bench/DEMOS.md)
+- Results that don't meet our rules for this page: [throughput](bench/THROUGHPUT.md), [demo games](bench/DEMOS.md) and [CPU-only Breakout](bench/breakout_final/README.md)
 
 [License](LICENSE)
