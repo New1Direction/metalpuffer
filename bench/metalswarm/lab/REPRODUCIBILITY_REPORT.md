@@ -10,8 +10,9 @@
 
 ## The instrument
 
-- Evaluator `00901eef415f9f9b`, 26 locked files.
+- Evaluator `1da098e09a28b547`, 26 locked files.
 - 127 launches, 0 disturbed by other programs and left out of the timing, 0 failed.
+- 6 experiments ran under the earlier evaluator `00901eef415f9f9b`, at commit `28190fca`.
 - A/A control on Intel(R) Xeon(R) Processor @ 2.80GHz, linux-x86_64, 2026-12-25: passed. Two copies of one kernel differ by a factor between 0.9971 and 1.0071, limit 3%.
 
 ## Repeats

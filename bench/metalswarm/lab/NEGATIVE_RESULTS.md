@@ -26,6 +26,11 @@ None.
 
 None.
 
+## Withdrawn before testing
+
+- `breakout-adaptive-cpu-share` on macbook-air-m4: The owner decided that no loss of score is acceptable. This changes the policies, so it would have to show a score at least as good, which an equally good recipe does about 5% of the time. Not worth 150 minutes of the Mac
+- `breakout-fixed-cpu-share` on macbook-air-m4: The owner decided that no loss of score is acceptable. This changes the policies, so it would have to show a score at least as good, which an equally good recipe does about 5% of the time. Not worth 150 minutes of the Mac
+
 ## Exploratory observations
 
 - **A register-blocked kernel with constant trip counts beats the platform BLAS on the encoder's 16 by 118 by 32 product.** 0.8578 times as fast, 95% bounds 0.8479 to 0.8679. Exploratory, so it supports nothing by itself. Speedup 0.858 [0.848, 0.868], error 1 times the baseline's. `E0001-gemm-fixed-shape`, Intel(R) Xeon(R) Processor @ 2.80GHz, linux-x86_64, stated confidence 0.5.
@@ -35,12 +40,14 @@ None.
 Ideas that MetalSwarm's ledger ruled out or marked down before this laboratory existed. The learning twin counts decisions and measures no time.
 
 - `average-late-weights-stop-142`: Learning twin, 48 paired seeds: averaging the last 16 rollouts did not help. It lost 11.5 points, and stopping at 142 without averaging lost 7.8.
-- `cut-dead-cosine-tail`: Learning twin, 120 fresh paired seeds: stopping at 156 passes the 8.5-point rule but is not free. The mean fell 3.3 points (95% interval 0.9 to 5.7), with 2 seeds below 700 in both arms and 17 against 14 below 800. Stopping at 152 lost 6.9 points and at 148 lost 8.8.
+- `cut-dead-cosine-tail`: Learning twin, 120 fresh paired seeds: stopping at 156 passes the 8.5-point rule but is not free. The mean fell 3.3 points (95% interval 0.9 to 5.7), with 2 seeds below 700 in both arms and 17 against 14 below 800. Stopping at 152 lost 6.9 points and at 148 lost 8.8. The owner decided on 2026-12-25 that no loss of score is acceptable, so it is ruled out.
+- `deterministic-fixed-cpu-share`: Changes the policies. The owner decided on 2026-12-25 that no loss of score is acceptable, so this passes only if its score is shown to be at least as good. An equally good recipe would do that about 5% of the time.
 - `fill-ten-cores-640-envs`: The published runner checks 16,384 decisions per rollout and this shape has 20,480. Learning twin, 48 paired seeds: 150 rollouts of 640 environments changed the mean by -11.2 points, with an interval from -26 to +3.
 - `fixed-budget-140-rollouts`: Learning twin, 48 paired seeds: the mean fell 32.5 points (95% interval 14 to 54) and 10 seeds ended below 800 against 1. The six archived M4 runs that all passed were too few to show it.
 - `flash-fwd-heads-frontier`: Already tried. In the study archive's runtime phase, ten runs per arm on an M4 Mac mini at 512 environments, it raised median train time from 1.27 to 1.58 ms per rollout. The fusion agent searched only the checked-out files, where no trial is recorded.
 - `gpu-cpu-split-exact-scoring`: The GPU would play part of the scoring games. The evaluator must stay the same, so this is treated as not allowed unless the owner rules otherwise.
 - `hybrid-share-on-short-recipe`: Same change as mingru-cpu-share-in-short-recipe. Do not add the two savings.
+- `mingru-cpu-share-in-short-recipe`: Changes the policies. The owner decided on 2026-12-25 that no loss of score is acceptable, so this passes only if its score is shown to be at least as good. An equally good recipe would do that about 5% of the time.
 - `prespawn-blocked-scorer`: Moves the scorer's start inside the training interval, which changes the timing harness. Needs the owner's ruling.
 - `prestart-blocked-scorer`: Same change as prespawn-blocked-scorer.
 - `rollout-1024-envs-8-minibatches`: The published runner checks 16,384 decisions per rollout and this shape has 32,768.
@@ -51,8 +58,6 @@ Ideas that MetalSwarm's ledger ruled out or marked down before this laboratory e
 
 ## Not yet tested on the target Mac
 
-- `breakout-adaptive-cpu-share`: Turning the adaptive CPU+SME2 gradient share back on in the 172-rollout recipe cuts trainer time by about 36 ms without lowering scores..
-- `breakout-fixed-cpu-share`: A fixed CPU share on one CPU thread keeps weights bit-reproducible and still saves about 20 ms of training..
 - `breakout-sustained-shapes`: The Breakout trainer sustains more than 20 million decisions per second on a MacBook Air at some batch shape.
 - `cpu-read-in-cache`: One core reads a 256 KiB working set at least twice as fast as a 64 MiB one.
 - `dot-compensated`: A compensated float32 dot product is at least as fast as float64 accumulation at the same accuracy.

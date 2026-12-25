@@ -23,7 +23,10 @@ idea with a clean record is worth more than a fast number without one.
    refuses to start if one differs. Only the owner runs `lab.py lock`.
 6. **Weaken the machine.** No firmware changes, no weaker system security, no
    patched GPU code, no external storage, no result that depends on swap.
-7. **Merge.** The laboratory never merges, pushes or opens a pull request. It
+7. **Trade score for speed.** The owner's decision of 2026-12-25: no loss of learning
+   quality at all. A change passes with bit-identical policies, or with a score shown
+   to be at least as good. "No loss detected" is not enough. `judge.py` enforces it.
+8. **Merge.** The laboratory never merges, pushes or opens a pull request. It
    hands the owner a verified bundle.
 
 ## What counts as knowledge
@@ -38,7 +41,7 @@ idea with a clean record is worth more than a fast number without one.
 - **Inconclusive** is a real outcome. A wide interval is not evidence of no
   difference, and a quality difference that is not significant is not evidence
   of equal quality. Equality needs an equivalence or non-inferiority test
-  against a margin fixed in advance.
+  against a margin fixed in advance. For learning quality that margin is zero.
 - A verdict holds for one kind of machine. `macbook-air-m4` starts empty.
 
 ## Agents

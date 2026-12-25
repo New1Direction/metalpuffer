@@ -16,7 +16,8 @@
   lab.py bundle EXPERIMENT       write a self-contained copy of one result
   lab.py check-bundle FILE       check such a copy without this laboratory's record
   lab.py init                    create the agents and register hypotheses/*.json
-  lab.py lock                    for the owner: accept the current evaluator files
+  lab.py withdraw ID WHY         take a claim out of the queue for the target Mac, on the record
+  lab.py lock [WHY]              for the owner: accept the current evaluator files
 
 The record is bench/metalswarm/lab/state unless --state names another folder.
 """
@@ -113,8 +114,12 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--state", type=Path, default=HERE / "state")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
-    for name in ("init", "status", "plan", "control", "lock", "report"):
+    for name in ("init", "status", "plan", "control", "report"):
         sub.add_parser(name)
+    sub.add_parser("lock").add_argument("why", nargs="?", default="")
+    w = sub.add_parser("withdraw")
+    w.add_argument("id")
+    w.add_argument("why")
     sub.add_parser("bench").add_argument("names", nargs="*")
     c = sub.add_parser("campaign")
     for name in ("hours", "tokens", "usd", "memory_mb", "disk_mb"):
@@ -154,8 +159,12 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "lock":
             now, files = ev.evaluator_hash()
             ev.LOCK.write_text(json.dumps({"_": "Hashes of the files that decide a verdict. Only the owner changes this, with lab.py lock.", "hash": now, "files": files}, indent=1) + "\n")
-            lab.add("evaluator", hash=now, files=files)
+            lab.add("evaluator", hash=now, files=files, why=a.why)
             print(f"locked {now[:12]}, {len(files)} files")
+        elif a.cmd == "withdraw":
+            if not lab.one("select id from hypotheses where id=?", a.id) or lab.standing(a.id, "macbook-air-m4") not in director.OPEN:
+                raise ev.Refuse(f"{a.id} is not waiting for the target Mac")
+            director.set_status(lab, a.id, "macbook-air-m4", "withdrawn", a.why)
         elif a.cmd == "init":
             return init(lab)
         elif a.cmd == "status":

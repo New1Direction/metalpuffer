@@ -12,7 +12,9 @@ import random
 import statistics as st
 
 TARGET, TAIL = 700.0, 800.0
-SCORE_MARGIN = 8.5  # points: 1% of the published 853 mean
+# Points of mean score a faster recipe may lose. The owner's decision of 2026-12-25: none at all. So a
+# change that alters any policy has to show a score at least as good, and "no loss detected" is not enough.
+SCORE_MARGIN = 0.0
 # Misses among 247 archived seeds of the unchanged recipe, M4 Mac mini (ledger, ppo agent).
 ARCHIVED_RATE = {TARGET: 4 / 247, TAIL: 22 / 247}
 DRAWS = 10_000
@@ -113,7 +115,7 @@ def screen(rows, hypothesis: dict, floor: float, needed: int) -> tuple[str, str,
     if why := excess(d):
         return "rejected", why, d
     if d["score_diff"]["high"] < -SCORE_MARGIN:
-        return "rejected", f"score is worse by more than {SCORE_MARGIN} points", d
+        return "rejected", "the score is shown to be lower", d
     if d["timed_pairs"] < needed:
         return "inconclusive", f"{d['timed_pairs']} usable timing pairs of {needed}", d
     if d["gain"]["high"] < floor:
@@ -122,7 +124,8 @@ def screen(rows, hypothesis: dict, floor: float, needed: int) -> tuple[str, str,
 
 
 def confirm(rows, hypothesis: dict, floor: float, alpha: float, needed: int) -> tuple[str, str, dict]:
-    """Fresh seeds only. Passing needs a real gain and bounded harm to learning."""
+    """Fresh seeds only. Passing needs a real gain and a score shown not to be lower. An `exact` claim
+    shows that with identical policies, whose difference is zero in every pair."""
     objective, exact = hypothesis["objective"], hypothesis["semantics"] == "exact"
     if why := broken(rows, exact):
         return "rejected", why, describe(rows, objective)
@@ -132,12 +135,12 @@ def confirm(rows, hypothesis: dict, floor: float, alpha: float, needed: int) -> 
     if d["timed_pairs"] < needed:
         return "inconclusive", f"{d['timed_pairs']} usable timing pairs of {needed}", d
     if d["score_diff"]["low"] < -SCORE_MARGIN:
-        return "rejected", f"cannot rule out a score loss over {SCORE_MARGIN} points", d
+        return "rejected", "cannot rule out a loss of score", d
     if d["gain"]["low"] <= 0:
         return "rejected", "the gain's interval includes zero", d
     if d["gain"]["median"] < floor:
         return "rejected", "the median gain is below the useful minimum", d
-    return "passed", "gain confirmed on fresh seeds without a detected learning loss", d
+    return "passed", "gain confirmed on fresh seeds, and the score is shown not to be lower", d
 
 
 def cold(rows, objective: str, needed: int) -> tuple[str, str, dict]:

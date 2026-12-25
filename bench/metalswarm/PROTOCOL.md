@@ -89,11 +89,20 @@ blocks. The campaign instead compares miss counts with the control on the same
 seeds. It rejects a candidate whose excess two identical recipes would reach
 at most 5% of the time.
 
+**No loss of score is accepted.** The owner decided this on 2026-12-25. Before, a
+change could pass if its loss was shown to be under 8.5 points. In
+4,000 resamplings of the twin's scores, that rule never rejected the real 3-point
+loss from stopping early. For a change that sends training down another path, 160
+pairs show a real 3-point loss only 15% of the time, so "none detected" would mean
+little. A change
+now passes if every policy is bit-identical, or if its score is shown to be at
+least as good.
+
 | Stage | Seeds | Rejects when |
 |---|---|---|
 | Gates (patches) | none | the patch touches a locked file, the build fails, gradients or engine tests fail, or the 30M-transition environment parity test fails |
 | Screen | 12 pairs | a candidate launch fails where control finished, an `exact` claim changes one weight or episode hash, the excess of misses passes its limit, or the 80% interval already excludes a useful gain or an acceptable score |
-| Confirm | up to 160 fresh pairs, futility check halfway | any of the above, the gain's interval includes zero, or the score's lower 95% bound is more than 8.5 points down |
+| Confirm | up to 160 fresh pairs, futility check halfway | any of the above, the gain's interval includes zero, or the score's lower 95% bound is below the control's |
 | Cold | 5 clean pairs, first launch of fresh builds | the 80% interval shows slower cold launches |
 | Audit | 5 policies | the unmodified single-process evaluator does not reproduce the episode file byte for byte |
 

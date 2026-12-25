@@ -16,9 +16,9 @@ a fan**. Nothing has been measured on an Air.
 
 | Target | Archived | Distance | Read this before trying |
 |---|---|---|---|
-| Breakout time to 700 under 0.500 s | 0.664 s median: 388 ms training, 280 ms scoring | 164 ms | The scorer's measured floor is 207 ms, so it can give up at most about 73 ms. Training must then lose about 91 ms. No single open idea is that large |
+| Breakout time to 700 under 0.500 s | 0.664 s median: 388 ms training, 280 ms scoring | 164 ms | The scorer's measured floor is 207 ms, so it can give up at most about 73 ms. Training must then lose about 91 ms. No loss of score is allowed, so the way there is bit-identical changes. The 12 open ones save about 115 ms if every one works at its middle estimate, and their savings overlap. Reaching 0.500 s needs new ideas |
 | Over 20 M decisions/s sustained | 18.84 M at 2,048 environments, 7.9 M at the 512 the record recipe uses | 6% at the wide shape | Wide shapes learn less per decision. Throughput without a learning test does not count |
-| 10,000 MiniGrid agents trained and checked in 60 s | 12.64 s for 2,048 on Empty 8x8, which scales to 61.7 s | 3% on that task | The other five tasks scale to 290 to 650 s. They need fewer decisions per agent, and so a non-inferiority test on success. The trainer takes at most 4,096 agents per process |
+| 10,000 MiniGrid agents trained and checked in 60 s | 12.64 s for 2,048 on Empty 8x8, which scales to 61.7 s | 3% on that task | The other five tasks scale to 290 to 650 s. They need faster kernels, because fewer decisions per agent would have to show no loss of success at all. The trainer takes at most 4,096 agents per process |
 
 Sources: [VERIFY_UNDER_100MS](../../VERIFY_UNDER_100MS.md),
 [looped_m4](../../looped_m4/README.md),
@@ -33,10 +33,14 @@ off the machine while it times.
 1. `python3 -m unittest discover -s bench/metalswarm/lab/tests`. Then `lab.py
    bench`. The Metal programs have never run anywhere, so expect to fix something.
    A fix to a protected file needs the owner to run `lab.py lock`.
-2. Commit. Then `lab.py campaign --hours 24`. It runs the A/A control first and
+2. Commit. Measure the engine's new baseline, about 45 minutes, with
+   `campaign.py start bench/metalswarm/runs/air-baseline --baseline-only`, in
+   `bench/metalswarm`. Then its `verify`.
+3. `lab.py campaign --hours 24`. It runs the A/A control first and
    stops if that fails. Order is by value per minute, so the cheap questions go
-   first and the Breakout campaign, about five hours, goes when it fits.
-3. `lab.py verify`, then `lab.py report`. Commit the journal and store.
+   first. The queue is budgeted at about two hours. No Breakout change is in it until
+   someone writes a bit-identical engine patch.
+4. `lab.py verify`, then `lab.py report`. Commit the journal and store.
 
 Interrupt whenever you like. The same command continues.
 
@@ -66,13 +70,12 @@ In order. Each builds on the one before.
 4. **Overlap** (`concurrent`). Measure each unit alone, set equal durations, then
    register the claim that matters.
 5. **Engine patches** from the inherited ideas in the agents' memories, ranked by
-   MetalSwarm's ledger. They change kernels, so they go through its campaign runner.
+   MetalSwarm's ledger, those marked `exact` only. They keep every policy bit-identical,
+   which is the one practical way to show that no score was lost. They go through its
+   campaign runner.
 
 ## Questions only the owner can answer
 
-- `cut-dead-cosine-tail` saves about 33 ms and cost 3.3 points on the learning twin
-  (0.9 to 5.7). It passes the 8.5-point rule. Is a small loss acceptable at all?
-  Until then it stays unregistered.
 - Does "verified" for 10,000 MiniGrid agents mean the trainer's own evaluation or a
   separate evaluator inside the 60 s? The first is what `minigrid-10k-larger-processes`
   times.

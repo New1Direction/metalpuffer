@@ -22,7 +22,7 @@ import dashboard as page  # MetalSwarm's table and style
 OUT = HERE  # where the generated files go
 
 DECIDED = ("supported", "refuted", "inconclusive")
-STATUS_MARK = {"verified": "●", "supported": "◐", "refuted": "✕", "inconclusive": "?", "disputed": "!", "invalid": "⊘", "observed": "○", "blocked": "–", "registered": "·", "running": "…"}
+STATUS_MARK = {"verified": "●", "supported": "◐", "refuted": "✕", "inconclusive": "?", "disputed": "!", "invalid": "⊘", "observed": "○", "blocked": "–", "registered": "·", "running": "…", "withdrawn": "⊖"}
 
 def day(t: float) -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(t))
@@ -46,6 +46,14 @@ def ratio(n: dict | None) -> str:
     s = (n or {}).get("speedup")
     return f"{s['estimate']:.3f} [{s['low']:.3f}, {s['high']:.3f}]" if isinstance(s, dict) else f"{s:.3f} [{n['low']:.3f}, {n['high']:.3f}]" if s else "–"
 
+def again(plan: dict) -> str:
+    """How to measure an experiment again. A repeat needs the evaluator that made the claim."""
+    command = f"`python3 bench/metalswarm/lab/lab.py verify {plan['id']}`"
+    if plan["evaluator"] == json.loads(ev.LOCK.read_text())["hash"]:
+        return command
+    return f"the evaluator has changed since. `bundles/{plan['id']}.tar.gz` holds the old one and says how to run it"
+
+
 HEADER = "<!-- Written by `lab.py report` from the journal. Edit the journal's inputs, not this file. -->\n\n"
 
 def discoveries(lab: Lab, rows: list[dict]) -> str:
@@ -68,17 +76,17 @@ def discoveries(lab: Lab, rows: list[dict]) -> str:
                       *([f"- **First call:** {n['cold_speedup']['estimate']:.2f} times the baseline's speed [{n['cold_speedup']['low']:.2f}, {n['cold_speedup']['high']:.2f}]"] if "cold_speedup" in n else []),
                       *([f"- **Sustained:** {n['sustained_speedup']:.2f} times as fast in the last third of sustained runs"] if "sustained_speedup" in n else []),
                       *([f"- **Accuracy:** worst error {n['worst_error']['candidate']:.2g} rounding units against {n['worst_error']['baseline']:.2g} for the baseline"] if n.get("worst_error") else []),
-                      f"- **Limits:** {r['spec']['scope']['limits']}", f"- **Reproduce:** `python3 bench/metalswarm/lab/lab.py verify {p['id']}`", ""]
+                      f"- **Limits:** {r['spec']['scope']['limits']}", f"- **Reproduce:** {again(p)}", ""]
     return "\n".join(lines)
 
 def negatives(lab: Lab, rows: list[dict]) -> str:
     lines = ["# Negative results", "", HEADER.strip(), "", "Refuted, inconclusive, invalid and exploratory results, kept so that nobody pays for them twice. "
              "Refuted means the data exclude the predicted effect. Inconclusive means they do not settle it, which is not evidence of no effect.", ""]
-    for status, title in (("refuted", "Refuted"), ("inconclusive", "Inconclusive"), ("supported", "Supported once, not confirmed"), ("disputed", "Disputed by the verifier"), ("invalid", "Invalid candidates"), ("observed", "Exploratory observations")):
+    for status, title in (("refuted", "Refuted"), ("inconclusive", "Inconclusive"), ("supported", "Supported once, not confirmed"), ("disputed", "Disputed by the verifier"), ("invalid", "Invalid candidates"), ("withdrawn", "Withdrawn before testing"), ("observed", "Exploratory observations")):
         some = [r for r in rows if r["status"] == status and r["verdict"]]
         lines += [f"## {title}", ""]
-        if status == "invalid":
-            bad = lab.rows("select * from standing where status='invalid' order by n")
+        if status in ("invalid", "withdrawn"):
+            bad = lab.rows("select * from standing where status=? order by n", status)
             lines += [f"- `{b['hypothesis']}` on {b['site']}: {b['why']}" for b in bad] or ["None."]
         else:
             for r in some:
@@ -106,6 +114,8 @@ def reproducibility(lab: Lab, rows: list[dict]) -> str:
         lines += ["", "**No M4 has run this laboratory.** Every number below describes the machines above. The Metal, Neural Engine and SME programs have never executed."]
     lines += ["", "## The instrument", "", f"- Evaluator `{json.loads(ev.LOCK.read_text())['hash'][:16]}`, {len(ev.protected())} locked files.",
               f"- {len(runs)} launches, {sum(r['contaminated'] for r in runs)} disturbed by other programs and left out of the timing, {sum(not r['ok'] for r in runs)} failed."]
+    lines += [f"- {sum(r['plan']['evaluator'] == h for r in rows)} experiments ran under the earlier evaluator `{h[:16]}`, at commit `{next(r['plan']['commit'] for r in rows if r['plan']['evaluator'] == h)[:8]}`."
+              for h in dict.fromkeys(r["plan"]["evaluator"] for r in rows) if h != json.loads(ev.LOCK.read_text())["hash"]]
     lines += [f"- A/A control on {machine(c['host'])}, {day(c['t'])}: {'passed' if c['passed'] else '**failed**'}. Two copies of one kernel differ by a factor between {c['numbers'].get('low', math.nan):.4f} and {c['numbers'].get('high', math.nan):.4f}, limit {c['margin']:.0%}." for c in controls]
     lines += ["", "## Repeats", "", "The repeat uses separate driver, statistics and reference code, and new seeds. It shares the compiler call, the sandbox and the C host program.", ""]
     if repeats:

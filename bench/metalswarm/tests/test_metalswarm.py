@@ -109,6 +109,15 @@ class CampaignTest(Case):
         self.assertEqual(campaign.verified_by(c.log, self.slug), "verified")
         self.assertEqual(campaign.verify(self.folder), [])
 
+    def test_the_baseline_can_be_measured_alone(self):
+        campaign.create(self.folder, {**plan(MAC), **{k: v for k, v in campaign.make_plan(MAC, []).items() if k in ("order", "hypotheses", "experiments")}})
+        c = campaign.Campaign(self.folder, Machine(self.folder))
+        c.run()
+        self.assertEqual(c.log.events[-1]["event"], "finished")
+        self.assertEqual({e["slug"] for e in c.log.of("launch")}, {"baseline"})
+        self.assertEqual(len(c.log.of("sustained")), 1)
+        self.assertEqual(campaign.verify(self.folder), [])
+
     def test_simulated_is_never_verified(self):
         c = self.go(FAKE, gain=0.06)
         self.assertEqual(campaign.verified_by(c.log, self.slug), "simulated")
@@ -304,6 +313,15 @@ class JudgeTest(unittest.TestCase):
         got = judge.confirm(self.rows(40, sha=lambda i: "b" if i == 30 else "a"), self.h, 0.005, 0.01, 30)
         self.assertEqual(got[0], "rejected")
         self.assertIn("differs", got[1])
+
+    def test_no_loss_of_score_is_accepted(self):
+        """The owner's rule. A 3-point loss hidden in ordinary seed noise is not detected, and not accepted either."""
+        learning, rng = {**self.h, "semantics": "learning"}, random.Random(2)
+        verdict = lambda f: judge.confirm(self.rows(160, score=f), learning, 0.005, 0.01, 120)[:2]  # noqa: E731
+        self.assertEqual(verdict(lambda i: (853, 850 + rng.gauss(0, 14))), ("rejected", "cannot rule out a loss of score"))
+        self.assertEqual(verdict(lambda i: (rng.gauss(850, 45), rng.gauss(847, 45))), ("rejected", "cannot rule out a loss of score"))
+        self.assertEqual(verdict(lambda i: (853, 853))[0], "passed")
+        self.assertEqual(verdict(lambda i: (853, 870 + rng.gauss(0, 14)))[0], "passed")
 
     def test_noisy_pairs_leave_timing_but_not_scores(self):
         d = judge.describe(self.rows(20, dirty=lambda i: i < 5, score=lambda i: (853, 100 if i < 5 else 853)))

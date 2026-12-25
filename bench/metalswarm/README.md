@@ -52,6 +52,8 @@ lost:
 python3 bench/metalswarm/campaign.py resume bench/metalswarm/runs/air-1
 ```
 
+To measure this Mac's baseline and test nothing, add `--baseline-only` to `start`.
+
 Watch it on a live page on localhost. An open browser uses the GPU, so glance at
 it and close it. The runner waits while other programs are busy:
 
@@ -85,9 +87,10 @@ Only one launch runs at a time. The runner waits for other GPU users to go
 quiet, rests under thermal or memory pressure, and rests when the control
 drifts 5% slower than baseline.
 
-**Why 160 pairs.** Seeds differ by about 30 points, on the twin and in the M4
-archive. Resampling the twin's 48 control scores, an arm that learns exactly as
-well passes the 8.5-point rule 83% of the time with 160 pairs and 53% with 60.
+**No loss of score is accepted**, by the owner's decision. A change passes only if
+its policies are bit-identical or its score is shown to be at least as good. One
+that learns equally well by another path will almost always fail, because seeds
+differ far too much to prove equality. [Why](PROTOCOL.md#acceptance).
 
 ## The learning twin
 
@@ -146,6 +149,8 @@ points (interval 0.9 to 5.7), with 2 seeds below 700 in both arms and 17 against
 more seeds below 800. It would save about 33 ms by the ledger's arithmetic.
 Stopping at 152 lost 6.9 points and at 148 lost 8.8, so the edge is close.
 
+The owner has since ruled out any loss of score, so it will not be tested.
+
 ## Ledger
 
 `ledger.py rank --md` prints all 36 hypotheses, ranked by confidence times
@@ -158,11 +163,11 @@ The best remaining opportunities, before any Mac measurement:
 
 | # | Hypothesis | Estimated saving, ms | Confidence | Can launch now |
 |---:|---|---:|---:|---|
-| 1 | `mingru-cpu-share-in-short-recipe`: Turning the adaptive CPU+SME2 gradient share back on in the 172-rollout recipe cuts trainer time by about 36 ms without lowering scores | 15 to 43 | 0.60 | yes |
-| 2 | `cut-dead-cosine-tail`: Stopping gpu-short at rollout 156 while the cosine still ends at 172 leaves the paired score unchanged and saves about 33 ms | 20 to 45 | 0.60 | yes |
+| 1 | `mingru-cpu-share-in-short-recipe`: Turning the adaptive CPU+SME2 gradient share back on in the 172-rollout recipe cuts trainer time by about 36 ms without lowering scores | 15 to 43 | 0.60 | not worth it: it changes policies, so it must prove a score at least as good |
+| 2 | `cut-dead-cosine-tail`: Stopping gpu-short at rollout 156 while the cosine still ends at 172 leaves the paired score unchanged and saves about 33 ms | 20 to 45 | 0.60 | ruled out: it loses score |
 | 3 | `muon-threadgroup-latency`: The Muon step costs about 65 us per update regardless of batch, and at least a third of that is barriers and idle ALUs rather than Newton-Schulz arithmetic | 4 to 28 | 0.42 | needs a patch |
 | 4 | `simd-local-rollout-groups`: Running the megakernel as 64 one-SIMD-group threadgroups of 8 environments, instead of 8 groups of 64, cuts rollout GPU time by at least 20 percent at 512 environments | 0 to 50 | 0.33 | needs a patch |
-| 5 | `deterministic-fixed-cpu-share`: A fixed CPU share on one CPU thread keeps weights bit-reproducible and still saves about 20 ms of training | 0 to 35 | 0.35 | yes |
+| 5 | `deterministic-fixed-cpu-share`: A fixed CPU share on one CPU thread keeps weights bit-reproducible and still saves about 20 ms of training | 0 to 35 | 0.35 | not worth it, for the same reason |
 | 6 | `incremental-brick-encoder`: Carrying the brick part of the encoder output in registers and updating it only when a brick changes cuts rollout GPU time by at least 15 percent | 0 to 35 | 0.28 | needs a patch |
 | 7 | `open-flight-step-powered-retest`: The rejected collision-free flight step saves at least 8 ms of scoring when it is measured on fixed exports with enough pairs | 0 to 20 | 0.45 | needs a patch |
 | 8 | `lazy-pruned-shader-startup`: Compiling only the shader libraries and pipelines the run uses, with the remaining libraries built in parallel, removes at least 3 ms from the median warm launch-to-exit time without changing one byte of net.mpw | 3 to 11 | 0.50 | needs a patch |
@@ -197,7 +202,8 @@ skills in [google-gemini/demolab](https://github.com/google-gemini/demolab)
 - The Mac paths have never run on a Mac. Expect to fix something on the first
   try. `patches/lr-total-steps.patch` has not been compiled with the engine.
   Its flag parser and schedule were compiled and tested alone.
-- Six of the 36 hypotheses can be launched today. Others need an engine
+- Five of the 36 hypotheses can be launched today. All five change the policies, so
+  the no-loss rule will almost always reject them. Others need an engine
   patch first, and the dashboard says so.
 - The published runner checks 16,384 decisions per rollout, so shapes such as
   640 environments cannot be timed without changing it.

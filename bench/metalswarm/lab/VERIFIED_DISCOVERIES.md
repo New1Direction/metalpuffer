@@ -28,7 +28,7 @@ These prove that the laboratory works. **They are not evidence about Apple silic
 - **Sustained:** 1.32 times as fast in the last third of sustained runs
 - **Accuracy:** worst error 5 rounding units against 5.4 for the baseline
 - **Limits:** A microbenchmark of one shape on one machine. It does not show that any training or inference run gets faster.
-- **Reproduce:** `python3 bench/metalswarm/lab/lab.py verify E0002-gemm-wide-vectors`
+- **Reproduce:** the evaluator has changed since. `bundles/E0002-gemm-wide-vectors.tar.gz` holds the old one and says how to run it
 
 ### One core reads a 256 KiB working set at least twice as fast as a 64 MiB one
 
@@ -44,4 +44,4 @@ These prove that the laboratory works. **They are not evidence about Apple silic
 - **Test level:** 0.014 for test 2 on this kind of machine, p = 5.2e-29
 - **First call:** 17.93 times the baseline's speed [17.67, 18.20]
 - **Limits:** A microbenchmark of one shape on one machine. It does not show that any training or inference run gets faster.
-- **Reproduce:** `python3 bench/metalswarm/lab/lab.py verify E0003-cpu-read-in-cache`
+- **Reproduce:** the evaluator has changed since. `bundles/E0003-cpu-read-in-cache.tar.gz` holds the old one and says how to run it

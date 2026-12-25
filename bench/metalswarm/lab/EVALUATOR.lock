@@ -1,10 +1,10 @@
 {
  "_": "Hashes of the files that decide a verdict. Only the owner changes this, with lab.py lock.",
- "hash": "00901eef415f9f9bea48a4e2a784f65f931373923e135c0a91728daeea7d82eb",
+ "hash": "1da098e09a28b547059c1ecfbf5e782686d368506406e4e70a9fd144b6aad06e",
  "files": {
-  "campaign.py": "8421d62456f9a5cf69f7208093d5f5fafa9b6830adf4a386671b0a1c8c30a338",
+  "campaign.py": "700382978c17fe0a4cf311bde4c5e81ecb21443d3d21e99a89bb98314e33527d",
   "host.py": "12fb95fe2c29c6dcce3aa84f7ff9d4a9d63300047ce147385f757c52517f84fe",
-  "judge.py": "7989845798133af93a8adf2c1de6451bdf8c8b046556c04db8af455f7c58a2b2",
+  "judge.py": "46d59dcc88f81a37543cb3859c0691034d5a3493fa6536184460f79e11d2a1d7",
   "lab/BENCHMARK_PROTOCOL.md": "30a2992aedfb6b9f5341f2478d76bed4f6403184a157249759a3c29df9a3ff0a",
   "lab/HYPOTHESIS_SCHEMA.json": "bef1e12401cc62c11f76b00a0dfb4e80f48a90acc37b9b4a5ce16cc96ec15195",
   "lab/adapters.py": "9f277fd82dbef2da283c2c8e7f96df1e7e0a534473e5aee4c325da11b47337c2",

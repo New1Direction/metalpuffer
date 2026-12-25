@@ -512,7 +512,7 @@ def make_plan(host_facts: dict, only: list[str] | None = None, **options) -> dic
     """Everything a verdict depends on, fixed before the first launch."""
     runnable = {k: v for k, v in json.loads(EXPERIMENTS.read_text()).items() if not k.startswith("_")}
     rows = [h for h in ledger.ranked(ledger.load(ledger.MERGED)) if h["slug"] in runnable and h["runnable"]]
-    if only:
+    if only is not None:  # an empty list measures the baseline alone
         if missing := set(only) - {h["slug"] for h in rows}:
             raise SystemExit(f"not runnable: {', '.join(sorted(missing))}")
         rows = [h for h in rows if h["slug"] in only]
@@ -580,6 +580,7 @@ def main() -> int:
     p.add_argument("folder", type=Path, nargs="?")
     p.add_argument("--hours", type=float, default=DEFAULTS["hours"])
     p.add_argument("--only", nargs="+", metavar="SLUG", help="run these hypotheses only")
+    p.add_argument("--baseline-only", action="store_true", help="gates, A/A control, cold and sustained runs of the unchanged engine")
     p.add_argument("--battery", action="store_true", help="allow running without the charger")
     a = p.parse_args()
     if a.cmd != "preflight" and a.folder is None:
@@ -606,7 +607,7 @@ def main() -> int:
             # The laboratory's own journal grows while it runs and is no part of the engine.
             if dirty := git("status", "--porcelain", "--untracked-files=no", "--", ":/", ":(top,exclude)bench/metalswarm/lab/state"):
                 raise SystemExit(f"commit or stash first, a campaign runs a commit:\n{dirty}")
-            create(folder, make_plan(host.facts(), a.only, hours=a.hours, first_seed=fresh_seed(folder.parent)))
+            create(folder, make_plan(host.facts(), [] if a.baseline_only else a.only, hours=a.hours, first_seed=fresh_seed(folder.parent)))
         campaign = Campaign(folder)
         if changed := [f for f, want in campaign.plan["code"].items() if sha(HERE / f) != want]:
             raise SystemExit(f"{', '.join(changed)} changed since this campaign started. Start a new one")

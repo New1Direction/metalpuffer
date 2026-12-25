@@ -48,10 +48,19 @@
   "note": "Learning twin, 48 paired seeds: stopping at 134 with a 10% floor and averaging the last 24 rollouts lost 17.2 points and had 8 seeds below 800 against 1. Not worth a patch."
  },
  "cut-dead-cosine-tail": {
-  "note": "Learning twin, 120 fresh paired seeds: stopping at 156 passes the 8.5-point rule but is not free. The mean fell 3.3 points (95% interval 0.9 to 5.7), with 2 seeds below 700 in both arms and 17 against 14 below 800. Stopping at 152 lost 6.9 points and at 148 lost 8.8."
+  "runnable": false,
+  "note": "Learning twin, 120 fresh paired seeds: stopping at 156 passes the 8.5-point rule but is not free. The mean fell 3.3 points (95% interval 0.9 to 5.7), with 2 seeds below 700 in both arms and 17 against 14 below 800. Stopping at 152 lost 6.9 points and at 148 lost 8.8. The owner decided on 2026-12-25 that no loss of score is acceptable, so it is ruled out."
  },
  "wide-encoder-staging": {
   "runnable": false,
   "note": "Same change as rollout-stage-observation-once, proposed by two agents independently. Do not add the two savings."
+ },
+ "mingru-cpu-share-in-short-recipe": {
+  "confidence": 0.05,
+  "note": "Changes the policies. The owner decided on 2026-12-25 that no loss of score is acceptable, so this passes only if its score is shown to be at least as good. An equally good recipe would do that about 5% of the time."
+ },
+ "deterministic-fixed-cpu-share": {
+  "confidence": 0.05,
+  "note": "Changes the policies. The owner decided on 2026-12-25 that no loss of score is acceptable, so this passes only if its score is shown to be at least as good. An equally good recipe would do that about 5% of the time."
  }
 }
