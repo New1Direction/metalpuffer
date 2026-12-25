@@ -1,0 +1,326 @@
+diff --git a/src/jit_megakernel.hpp b/src/jit_megakernel.hpp
+index bf46ce4..aeffee2 100644
+--- a/src/jit_megakernel.hpp
++++ b/src/jit_megakernel.hpp
+@@ -1761,8 +1761,22 @@ inline std::string emit_mlp_self_play_h64_body() {
+ // Generator C: Single-Agent MinGRU H=32, L=1..4, K_obs<=128, discrete 1-branch O<=8.
+ // Pins h_carry[L][4] (16 VGPRs), my_rng (4 VGPRs), and Actor/Critic head weights in registers across all T steps,
+ // and preloads W_enc into SRAM once (<= 13,056 B <= 16 KB -> full 2 TGs/core occupancy on Apple M4).
+-inline std::string emit_mingru_single_h32_body() {
+-    std::string helper = R"MSL(
++//
++// `rows` is the number of environments per threadgroup, 8 per SIMD group. Each SIMD group multiplies only its own
++// 8 rows, so at rows = 8 a threadgroup is one SIMD group: every barrier is local to it and no group waits for
++// another. It then reads W_enc from device memory, because a copy per 8 rows would take 8 KB for each of the
++// 6 or 7 groups on a core. Every row sees the same operations in the same order for any `rows`.
++inline std::string emit_mingru_single_h32_body(uint32_t rows) {
++    std::string helper = "#define MP_JIT_ROWS      " + std::to_string(rows) + "u\n" + R"MSL(
++#if MP_JIT_ROWS == 8
++#define MP_JIT_BARRIER     simdgroup_barrier
++#define MP_JIT_ENC_MEM     device
++#define MP_JIT_ENC_STRIDE  MP_JIT_K_OBS
++#else
++#define MP_JIT_BARRIER     threadgroup_barrier
++#define MP_JIT_ENC_MEM     threadgroup
++#define MP_JIT_ENC_STRIDE  MP_JIT_K_STRIDE
++#endif
+ static inline void mp_jit_mingru_step_trunk(
+     device const half*       obs_step,
+     device const float*      done_step,
+@@ -1772,7 +1786,7 @@ static inline void mp_jit_mingru_step_trunk(
+     device const float*      rms_inv_std,
+     constant MpJitParams&    mp,
+     threadgroup half*        sX,
+-    threadgroup const half*  sEWe,
++    MP_JIT_ENC_MEM const half* sEWe,
+     thread half2             (&h_carry)[MP_JIT_L][4],
+     uint m0, uint sgid, uint lid, uint fr_r, uint fr_c
+ ) {
+@@ -1786,13 +1800,13 @@ static inline void mp_jit_mingru_step_trunk(
+ 
+     for (uint k0 = 0u; k0 < MP_JIT_K8; k0 += 32u) {
+         #pragma unroll
+-        for (uint idx = lid; idx < 512u; idx += 256u) {
++        for (uint idx = lid; idx < MP_JIT_ROWS * 8u; idx += MP_JIT_ROWS * 4u) {
+             const uint r  = idx >> 3;
+             const uint c4 = (idx & 7u) * 4u;
+             *(threadgroup half4*)(sX + r * 36u + c4) =
+                 mp_jit_load_obs4(obs_step, rms_mean, rms_inv_std, m0 + r, k0 + c4, B, mp.obs_dim, mp.lrn_use_rms);
+         }
+-        threadgroup_barrier(mem_flags::mem_threadgroup);
++        MP_JIT_BARRIER(mem_flags::mem_threadgroup);
+ 
+         const uint k_end = min(32u, MP_JIT_K8 - k0);
+         for (uint kk = 0u; kk < k_end; kk += 8u) {
+@@ -1800,12 +1814,12 @@ static inline void mp_jit_mingru_step_trunk(
+             simdgroup_load(af, sX + (sgid * 8u) * 36u + kk, 36u);
+             #pragma unroll
+             for (uint j = 0u; j < 4u; ++j)
+-                simdgroup_load(bf[j], sEWe + (j * 8u) * MP_JIT_K_STRIDE + k0 + kk, MP_JIT_K_STRIDE, ulong2(0), true);
++                simdgroup_load(bf[j], sEWe + (j * 8u) * MP_JIT_ENC_STRIDE + k0 + kk, MP_JIT_ENC_STRIDE, ulong2(0), true);
+             #pragma unroll
+             for (uint j = 0u; j < 4u; ++j)
+                 simdgroup_multiply_accumulate(acc[j], af, bf[j], acc[j]);
+         }
+-        threadgroup_barrier(mem_flags::mem_threadgroup);
++        MP_JIT_BARRIER(mem_flags::mem_threadgroup);
+     }
+ 
+     device const float* b_enc = weights_f32 + mp.b_enc_off;
+@@ -1815,7 +1829,7 @@ static inline void mp_jit_mingru_step_trunk(
+         const float2 u = reinterpret_cast<thread float2&>(acc[j].thread_elements()) + float2(b_enc[c], b_enc[c + 1u]);
+         *(threadgroup half2*)(sX + row * 36u + c) = half2(u * mp_jit_sigmoid2(u));
+     }
+-    threadgroup_barrier(mem_flags::mem_threadgroup);
++    MP_JIT_BARRIER(mem_flags::mem_threadgroup);
+ 
+     const bool is_done = (b < B) && (done_step[b] != 0.0f);
+     for (uint l = 0u; l < MP_JIT_L; ++l) {
+@@ -1834,7 +1848,7 @@ static inline void mp_jit_mingru_step_trunk(
+                 simdgroup_multiply_accumulate(acc[j], af, bf, acc[j]);
+             }
+         }
+-        threadgroup_barrier(mem_flags::mem_threadgroup);
++        MP_JIT_BARRIER(mem_flags::mem_threadgroup);
+ 
+         device const float* b_blk = weights_f32 + mp.b_blk_off[l];
+ #if MP_JIT_RMS_NORM
+@@ -1877,7 +1891,7 @@ static inline void mp_jit_mingru_step_trunk(
+             *(threadgroup half2*)(sX + row * 36u + c) = half2(g * h_val + (1.0f - g) * x_old);
+         }
+ #endif
+-        threadgroup_barrier(mem_flags::mem_threadgroup);
++        MP_JIT_BARRIER(mem_flags::mem_threadgroup);
+     }
+ }
+ )MSL";
+@@ -1888,7 +1902,7 @@ static inline void mp_jit_mingru_step_trunk(
+     device half* h0_saved = (device half*)buf19;
+ 
+     const uint B  = mp.B;
+-    const uint m0 = tgid * 64u;
++    const uint m0 = tgid * MP_JIT_ROWS;
+     if (m0 >= B) return;
+ 
+     const uint fq   = lane >> 2;
+@@ -1900,12 +1914,12 @@ static inline void mp_jit_mingru_step_trunk(
+     const uint env_r = sgid * 8u + (lane >> 2);
+     const uint eb    = m0 + env_r;
+ 
+-    // 4,608 + 7,936 = 12,544 B on puffer_breakout (<= 13,056 B max <= 16,384 B -> full 2 TGs/core on Apple M4!).
+-    threadgroup half sX[64u * 36u];
+-    threadgroup half sEWe[32u * MP_JIT_K_STRIDE];
++    // At 64 rows, 4,608 + 7,936 = 12,544 B on puffer_breakout (<= 13,056 B max <= 16,384 B -> full 2 TGs/core on
++    // Apple M4!). At 8 rows, 576 B.
++    threadgroup half sX[MP_JIT_ROWS * 36u];
+ 
+     if (mp.copy_from_prev != 0u) {
+-        for (uint idx = lid; idx < 64u * MP_JIT_K4; idx += 256u) {
++        for (uint idx = lid; idx < MP_JIT_ROWS * MP_JIT_K4; idx += MP_JIT_ROWS * 4u) {
+             const uint r  = idx / MP_JIT_K4;
+             const uint c4 = (idx % MP_JIT_K4) * 4u;
+             if (m0 + r < B) {
+@@ -1913,11 +1927,11 @@ static inline void mp_jit_mingru_step_trunk(
+                     *(device const half4*)(prev_obs + (size_t)(m0 + r) * MP_JIT_K_OBS + c4);
+             }
+         }
+-        if (lid < 64u && (m0 + lid) < B) {
++        if (lid < MP_JIT_ROWS && (m0 + lid) < B) {
+             dones[m0 + lid] = prev_dones[m0 + lid];
+         }
+ #if MP_JIT_HAS_MASK
+-        for (uint idx = lid; idx < 64u * MP_JIT_O; idx += 256u) {
++        for (uint idx = lid; idx < MP_JIT_ROWS * MP_JIT_O; idx += MP_JIT_ROWS * 4u) {
+             const uint r = idx / MP_JIT_O;
+             const uint c = idx % MP_JIT_O;
+             if (m0 + r < B) {
+@@ -1927,20 +1941,25 @@ static inline void mp_jit_mingru_step_trunk(
+ #else
+         (void)prev_masks;
+ #endif
+-        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
++        MP_JIT_BARRIER(mem_flags::mem_device | mem_flags::mem_threadgroup);
+     }
+ 
++#if MP_JIT_ROWS == 8
++    device const half* sEWe = weights_f16 + mp.w_enc_off;
++#else
++    threadgroup half sEWe[32u * MP_JIT_K_STRIDE];
+     // Preload W_enc into SRAM ONCE before t = 0.
+     {
+         device const half* W_enc = weights_f16 + mp.w_enc_off;
+-        for (uint idx = lid; idx < 32u * MP_JIT_K8_4; idx += 256u) {
++        for (uint idx = lid; idx < 32u * MP_JIT_K8_4; idx += MP_JIT_ROWS * 4u) {
+             const uint r  = idx / MP_JIT_K8_4;
+             const uint c4 = (idx % MP_JIT_K8_4) * 4u;
+             *(threadgroup half4*)(sEWe + r * MP_JIT_K_STRIDE + c4) =
+                 (c4 < MP_JIT_K_OBS) ? *(device const half4*)(W_enc + (size_t)r * MP_JIT_K_OBS + c4) : half4(0.0h);
+         }
+-        threadgroup_barrier(mem_flags::mem_threadgroup);
++        MP_JIT_BARRIER(mem_flags::mem_threadgroup);
+     }
++#endif
+ 
+     // Load recurrent state h_state into 16 VGPRs AND save h0_saved simultaneously (zero extra copy dispatch!).
+     half2 h_carry[MP_JIT_L][4];
+@@ -2016,9 +2035,9 @@ static inline void mp_jit_mingru_step_trunk(
+                                my_rng, actions, logprobs, values);
+         }
+ 
+-        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
++        MP_JIT_BARRIER(mem_flags::mem_device | mem_flags::mem_threadgroup);
+ 
+-        if (lid < 64u && (m0 + lid) < B) {
++        if (lid < MP_JIT_ROWS && (m0 + lid) < B) {
+             if (mp.zc_next != 0u && (t + 1u == MP_JIT_T)) {
+                 mp_jit_call_env_step(
+                     env_states,
+@@ -2049,7 +2068,7 @@ static inline void mp_jit_mingru_step_trunk(
+             }
+         }
+ 
+-        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
++        MP_JIT_BARRIER(mem_flags::mem_device | mem_flags::mem_threadgroup);
+     }
+ 
+     // Flush final recurrent state h_carry and RNG state to DRAM ONCE!
+@@ -2096,6 +2115,18 @@ static inline void mp_jit_mingru_step_trunk(
+ )MSL";
+ }
+ 
++// Environments per threadgroup for the MinGRU megakernel. At a few hundred environments, groups of 64 leave cores
++// idle (8 groups for 10 cores at 512) and make SIMD groups wait for each other, so groups of 8 are used up to one
++// group of 64 per core. They need rows of W_enc without padding. MP_MEGA_ROWS=8|16|32|64 pins the width.
++inline uint32_t mingru_megakernel_rows(uint32_t B, uint32_t K_obs) {
++    uint32_t rows = (B <= 640u) ? 8u : 64u;
++    if (const char* v = std::getenv("MP_MEGA_ROWS")) {
++        const uint32_t pinned = static_cast<uint32_t>(std::strtoul(v, nullptr, 10));
++        if (pinned == 8u || pinned == 16u || pinned == 32u || pinned == 64u) rows = pinned;
++    }
++    return (rows == 8u && (K_obs & 7u) != 0u) ? 64u : rows;
++}
++
+ inline std::string sha256_hex24(const std::string& a, const std::string& b, const std::string& c) {
+     CC_SHA256_CTX sha;
+     CC_SHA256_Init(&sha);
+@@ -2130,7 +2161,8 @@ inline id<MTLComputePipelineState> compile_jit_rollout_megakernel(
+     bool use_symlog,
+     bool hl_gauss = false,
+     bool rms_norm = false,
+-    uint32_t loop_depth = 1u
++    uint32_t loop_depth = 1u,
++    uint32_t rows = 64u
+ ) {
+     if (kind == JitMegaKind::None || !ctx.device) return nil;
+     if ((hl_gauss || rms_norm) && kind != JitMegaKind::MinGruSingleH32) return nil;
+@@ -2169,7 +2201,7 @@ inline id<MTLComputePipelineState> compile_jit_rollout_megakernel(
+             body = jit_detail::emit_mlp_single_h64_body();
+         }
+     } else if (kind == JitMegaKind::MlpSelfPlayH64)  body = jit_detail::emit_mlp_self_play_h64_body();
+-    else if (kind == JitMegaKind::MinGruSingleH32)   body = jit_detail::emit_mingru_single_h32_body();
++    else if (kind == JitMegaKind::MinGruSingleH32)   body = jit_detail::emit_mingru_single_h32_body(rows);
+     else return nil;
+ 
+     const std::string full_jit_src =
+@@ -2245,7 +2277,7 @@ inline id<MTLComputePipelineState> compile_jit_rollout_megakernel(
+         err = nil;
+         pso = [ctx.device newComputePipelineStateWithFunction:fn error:&err];
+     }
+-    if (!pso || pso.maxTotalThreadsPerThreadgroup < 256u) return nil;
++    if (!pso || pso.maxTotalThreadsPerThreadgroup < 4u * rows) return nil;
+ 
+     {
+         std::lock_guard<std::mutex> lk(cache_mu);
+@@ -2287,7 +2319,8 @@ inline void encode_jit_megakernel_rollout(
+     bool do_boot,
+     bool has_mask,
+     bool deterministic = false,
+-    bool zc_next = false
++    bool zc_next = false,
++    uint32_t rows = 64u
+ ) {
+     MpJitParams mp{};
+     mp.B               = B;
+@@ -2379,8 +2412,8 @@ inline void encode_jit_megakernel_rollout(
+ 
+     const uint32_t num_groups = (kind == JitMegaKind::MlpSelfPlayH64)
+                                     ? (((B >> 1u) + 31u) / 32u)
+-                                    : ((B + 63u) / 64u);
+-    dispatch_groups(enc, pso, num_groups, 256u);
++                                    : ((B + rows - 1u) / rows);
++    dispatch_groups(enc, pso, num_groups, 4u * rows);
+ }
+ 
+ }  // namespace mp
+diff --git a/src/ppo.mm b/src/ppo.mm
+index 768c673..f5ea2c7 100644
+--- a/src/ppo.mm
++++ b/src/ppo.mm
+@@ -1157,6 +1157,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
+ 
+     JitMegaKind jit_mega_kind = JitMegaKind::None;
+     id<MTLComputePipelineState> pso_jit_megakernel = nil;
++    uint32_t jit_mega_rows = 64u;  // environments per threadgroup
+     if (cfg.fused_env_rollout && cfg.backend == BackendType::GPU && use_fp16 && !cfg.use_bf16 && !prof_on &&
+         !has_frontend && !has_cobs && !multi_pol && act_spec.action_type == ACT_DISCRETE &&
+         act_spec.action_branches == 1u && O >= 1u && O <= 8u && std::getenv("MP_NO_MEGAKERNEL") == nullptr) {
+@@ -1169,11 +1170,13 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
+         } else if (!net.is_mlp() && !self_play && K_agents == 1u &&
+                    H == 32u && L >= 1u && L <= 4u && obs_dim_pad <= 128u) {
+             jit_mega_kind = JitMegaKind::MinGruSingleH32;
++            jit_mega_rows = jit_detail::mingru_megakernel_rows(B, obs_dim_pad);
+         }
+         if (jit_mega_kind != JitMegaKind::None) {
+             pso_jit_megakernel = compile_jit_rollout_megakernel(
+                 ctx, jit_mega_kind, espec.type, lenv.gpu_plugin.jit_full_src,
+-                obs_dim_pad, L, O, T, has_mask, net.use_symlog, net.hl_gauss, net.rms_norm, net.loop_depth
++                obs_dim_pad, L, O, T, has_mask, net.use_symlog, net.hl_gauss, net.rms_norm, net.loop_depth,
++                jit_mega_rows
+             );
+             if (!pso_jit_megakernel) jit_mega_kind = JitMegaKind::None;
+         }
+@@ -1410,7 +1413,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
+                 sl.masks, bnd_sl.masks, zc_bound ? 0u : (static_cast<size_t>(T) * step_mask_bytes),
+                 sl.last_value, policy_rngs, stats_tensor,
+                 h_state, sl.h0_saved, h_layer_stride,
+-                ep, B, T, copy_from_prev && !zc_bound, !cfg.gae_recompute, has_mask, false, zc_bound
++                ep, B, T, copy_from_prev && !zc_bound, !cfg.gae_recompute, has_mask, false, zc_bound, jit_mega_rows
+             );
+             [enc endEncoding];
+             return;
+diff --git a/src/tests_fused.mm b/src/tests_fused.mm
+index 401d466..79fb4f0 100644
+--- a/src/tests_fused.mm
++++ b/src/tests_fused.mm
+@@ -2073,9 +2073,10 @@ bool test_jit_megakernel_rollout(const MetalCtx& ctx) {
+     }
+ 
+     // ------------------------------------------------------------------------
+-    // Case 3: MinGruSingleH32 (puffer_breakout.metal, B=130 -> 2*64 + 2 tail, T=8, L=4)
++    // Case 3: MinGruSingleH32 (puffer_breakout.metal, B=130 -> 2*64 + 2 tail, T=8, L=4), at 64 and at 8
++    // environments per threadgroup (16*8 + 2 tail)
+     // ------------------------------------------------------------------------
+-    {
++    for (const uint32_t rows : {64u, 8u}) {
+         GpuMetalPlugin plug;
+         if (!plug.load(ctx, "examples/puffer_breakout.metal", true)) {
+             return report("jit_megakernel", false, "failed to load examples/puffer_breakout.metal");
+@@ -2089,7 +2090,8 @@ bool test_jit_megakernel_rollout(const MetalCtx& ctx) {
+         randomize_net_and_rms(net, 202631ULL, true);
+ 
+         id<MTLComputePipelineState> pso_mega = compile_jit_rollout_megakernel(
+-            ctx, JitMegaKind::MinGruSingleH32, EnvType::PluginGpu, plug.jit_full_src, K, L, O, T, false, false);
++            ctx, JitMegaKind::MinGruSingleH32, EnvType::PluginGpu, plug.jit_full_src, K, L, O, T, false, false,
++            false, false, 1u, rows);
+         if (!pso_mega) return report("jit_megakernel", false, "MinGruSingleH32 compile failed");
+ 
+         struct Side {
+@@ -2214,7 +2216,7 @@ bool test_jit_megakernel_rollout(const MetalCtx& ctx) {
+                     jit.masks[cur], jit.masks[prv], T * B,
+                     jit.boot[cur], jit.rngs, jit.stats,
+                     jit.h_state, jit.h0[cur], h_layer_stride,
+-                    ep_step, B, T, cprev, true, false, false);
++                    ep_step, B, T, cprev, true, false, false, false, rows);
+             });
+ 
+             const auto* ar = ref.actions[cur].ptr<int32_t>();

@@ -151,6 +151,22 @@ Stopping at 152 lost 6.9 points and at 148 lost 8.8, so the edge is close.
 
 The owner has since ruled out any loss of score, so it will not be tested.
 
+## Checking a kernel change without a Mac
+
+`emulate/` compiles the rollout kernel that the engine generates as C++ and plays
+Breakout with it: every GPU thread is a fiber, with real barriers, in random order.
+It compares every buffer of two versions byte by byte.
+
+```bash
+python3 bench/metalswarm/emulate/emulate.py PATCHED_CHECKOUT
+```
+
+`patches/simd-local-rollout-groups.patch` agreed with the unpatched kernel over
+687,360 decisions. Bugs planted in the kernel, down to one changed rounding, were
+all found. The emulator cannot measure time, and it cannot show how Apple's compiler
+rounds. The campaign checks the second on the Mac: one different weight hash in any
+pair rejects the patch.
+
 ## Ledger
 
 `ledger.py rank --md` prints all 36 hypotheses, ranked by confidence times
@@ -166,7 +182,7 @@ The best remaining opportunities, before any Mac measurement:
 | 1 | `mingru-cpu-share-in-short-recipe`: Turning the adaptive CPU+SME2 gradient share back on in the 172-rollout recipe cuts trainer time by about 36 ms without lowering scores | 15 to 43 | 0.60 | not worth it: it changes policies, so it must prove a score at least as good |
 | 2 | `cut-dead-cosine-tail`: Stopping gpu-short at rollout 156 while the cosine still ends at 172 leaves the paired score unchanged and saves about 33 ms | 20 to 45 | 0.60 | ruled out: it loses score |
 | 3 | `muon-threadgroup-latency`: The Muon step costs about 65 us per update regardless of batch, and at least a third of that is barriers and idle ALUs rather than Newton-Schulz arithmetic | 4 to 28 | 0.42 | needs a patch |
-| 4 | `simd-local-rollout-groups`: Running the megakernel as 64 one-SIMD-group threadgroups of 8 environments, instead of 8 groups of 64, cuts rollout GPU time by at least 20 percent at 512 environments | 0 to 50 | 0.33 | needs a patch |
+| 4 | `simd-local-rollout-groups`: Running the megakernel as 64 one-SIMD-group threadgroups of 8 environments, instead of 8 groups of 64, cuts rollout GPU time by at least 20 percent at 512 environments | 0 to 50 | 0.33 | yes, [patch](patches/simd-local-rollout-groups.patch) |
 | 5 | `deterministic-fixed-cpu-share`: A fixed CPU share on one CPU thread keeps weights bit-reproducible and still saves about 20 ms of training | 0 to 35 | 0.35 | not worth it, for the same reason |
 | 6 | `incremental-brick-encoder`: Carrying the brick part of the encoder output in registers and updating it only when a brick changes cuts rollout GPU time by at least 15 percent | 0 to 35 | 0.28 | needs a patch |
 | 7 | `open-flight-step-powered-retest`: The rejected collision-free flight step saves at least 8 ms of scoring when it is measured on fixed exports with enough pairs | 0 to 20 | 0.45 | needs a patch |
@@ -200,10 +216,12 @@ skills in [google-gemini/demolab](https://github.com/google-gemini/demolab)
 ## Limits
 
 - The Mac paths have never run on a Mac. Expect to fix something on the first
-  try. `patches/lr-total-steps.patch` has not been compiled with the engine.
-  Its flag parser and schedule were compiled and tested alone.
-- Five of the 36 hypotheses can be launched today. All five change the policies, so
-  the no-loss rule will almost always reject them. Others need an engine
+  try. Neither patch has been compiled with the engine. For `lr-total-steps`, the
+  flag parser and schedule were compiled and tested alone. For
+  `simd-local-rollout-groups`, the kernel ran in the emulator and the C++ was
+  type-checked against stand-ins for Apple's headers.
+- Six of the 36 hypotheses can be launched today. Five of them change the policies,
+  so the no-loss rule will almost always reject them. Others need an engine
   patch first, and the dashboard says so.
 - The published runner checks 16,384 decisions per rollout, so shapes such as
   640 environments cannot be timed without changing it.

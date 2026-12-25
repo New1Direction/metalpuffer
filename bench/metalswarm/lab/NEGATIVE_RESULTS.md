@@ -58,6 +58,7 @@ Ideas that MetalSwarm's ledger ruled out or marked down before this laboratory e
 
 ## Not yet tested on the target Mac
 
+- `breakout-simd-local-groups`: Running the Breakout rollout in threadgroups of one SIMD group shortens the time to a verified 700 without changing one bit of any policy.
 - `breakout-sustained-shapes`: The Breakout trainer sustains more than 20 million decisions per second on a MacBook Air at some batch shape.
 - `cpu-read-in-cache`: One core reads a 256 KiB working set at least twice as fast as a 64 MiB one.
 - `dot-compensated`: A compensated float32 dot product is at least as fast as float64 accumulation at the same accuracy.

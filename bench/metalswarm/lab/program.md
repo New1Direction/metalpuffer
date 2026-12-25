@@ -33,14 +33,11 @@ off the machine while it times.
 1. `python3 -m unittest discover -s bench/metalswarm/lab/tests`. Then `lab.py
    bench`. The Metal programs have never run anywhere, so expect to fix something.
    A fix to a protected file needs the owner to run `lab.py lock`.
-2. Commit. Measure the engine's new baseline, about 45 minutes, with
-   `campaign.py start bench/metalswarm/runs/air-baseline --baseline-only`, in
-   `bench/metalswarm`. Then its `verify`.
-3. `lab.py campaign --hours 24`. It runs the A/A control first and
+2. Commit. Then `lab.py campaign --hours 24`. It runs the A/A control first and
    stops if that fails. Order is by value per minute, so the cheap questions go
-   first. The queue is budgeted at about two hours. No Breakout change is in it until
-   someone writes a bit-identical engine patch.
-4. `lab.py verify`, then `lab.py report`. Commit the journal and store.
+   first. The queue is budgeted at about four and a half hours. Its last part is the
+   Breakout campaign: the engine's new baseline, then the first bit-identical patch.
+3. `lab.py verify`, then `lab.py report`. Commit the journal and store.
 
 Interrupt whenever you like. The same command continues.
 
@@ -71,8 +68,9 @@ In order. Each builds on the one before.
    register the claim that matters.
 5. **Engine patches** from the inherited ideas in the agents' memories, ranked by
    MetalSwarm's ledger, those marked `exact` only. They keep every policy bit-identical,
-   which is the one practical way to show that no score was lost. They go through its
-   campaign runner.
+   which is the one practical way to show that no score was lost. Check each one with
+   `../emulate/emulate.py` before it costs Mac time. They go through its campaign runner.
+   The first, `breakout-simd-local-groups`, is in the queue.
 
 ## Questions only the owner can answer
 

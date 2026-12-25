@@ -1,0 +1,258 @@
+// Enough of the Metal shading language, as C++, to run the rollout megakernel on a CPU.
+//
+// Every GPU thread is a fiber. A fiber runs until it reaches a barrier or a SIMD-group operation and
+// waits there for its group. The order in which fibers run is random, so code that needs a barrier it
+// does not have gives answers that change with the seed. Threadgroup memory starts as NaN.
+//
+// This shows whether two versions of a kernel do the same operations on the same values in the same
+// order. It says nothing about speed, and nothing about how Apple's compiler rounds.
+#pragma once
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ucontext.h>
+
+#include <atomic>
+#include <map>
+#include <memory>
+#include <random>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+#define __METAL_VERSION__ 320
+using uint = uint32_t;
+using ushort = uint16_t;
+using ulong = uint64_t;
+using half = _Float16;
+
+namespace emu {
+
+struct Meeting {  // one rendezvous point of a SIMD group or a threadgroup
+    uint size = 0, arrived = 0;
+    uint64_t epoch = 0;
+    alignas(16) unsigned char in[32][16], out[32][16];
+};
+
+struct Group {
+    Meeting all;
+    std::vector<std::unique_ptr<Meeting>> simd;
+    std::map<std::string, std::vector<unsigned char>> memory;
+};
+
+struct Fiber {
+    ucontext_t context;
+    std::vector<unsigned char> stack;
+    Group *group;
+    uint tgid, sgid, lid, lane;
+    bool done = false;
+    const Meeting *waits = nullptr;
+    uint64_t until = 0;
+    void (*body)(void *, Fiber &);
+    void *argument;
+};
+
+inline Fiber *now;
+inline ucontext_t scheduler;
+
+inline void meet(Meeting &m, const void *value, size_t bytes) {
+    if (value) memcpy(m.in[now->lane], value, bytes);
+    if (++m.arrived == m.size) {
+        m.arrived = 0;
+        memcpy(m.out, m.in, sizeof m.in);
+        ++m.epoch;
+        return;
+    }
+    now->waits = &m, now->until = m.epoch;
+    swapcontext(&now->context, &scheduler);
+}
+
+template <class T> T *threadgroup_memory(const char *name, size_t count) {
+    std::vector<unsigned char> &v = now->group->memory[name];
+    if (v.empty()) v.assign(count * sizeof(T), 0xff);
+    return reinterpret_cast<T *>(v.data());
+}
+
+inline void start(unsigned a, unsigned b) {
+    Fiber *f = reinterpret_cast<Fiber *>((uintptr_t)a << 32 | b);
+    f->body(f->argument, *f);
+    f->done = true;
+    swapcontext(&f->context, &scheduler);
+}
+
+// Runs `groups` threadgroups of `threads` threads, all at once and interleaved at random.
+inline void dispatch(uint groups, uint threads, uint64_t seed, void (*body)(void *, Fiber &), void *argument) {
+    std::vector<std::unique_ptr<Group>> all;
+    std::vector<std::unique_ptr<Fiber>> fibers;
+    for (uint g = 0; g < groups; ++g) {
+        all.push_back(std::make_unique<Group>());
+        all[g]->all.size = threads;
+        for (uint s = 0; s < threads / 32; ++s) all[g]->simd.push_back(std::make_unique<Meeting>()), all[g]->simd[s]->size = 32;
+        for (uint t = 0; t < threads; ++t) {
+            auto f = std::make_unique<Fiber>();
+            f->group = all[g].get(), f->tgid = g, f->sgid = t / 32, f->lid = t, f->lane = t % 32;
+            f->body = body, f->argument = argument;
+            f->stack.resize(64 << 10);
+            getcontext(&f->context);
+            f->context.uc_stack.ss_sp = f->stack.data(), f->context.uc_stack.ss_size = f->stack.size(), f->context.uc_link = nullptr;
+            const uintptr_t p = reinterpret_cast<uintptr_t>(f.get());
+            makecontext(&f->context, reinterpret_cast<void (*)()>(start), 2, (unsigned)(p >> 32), (unsigned)p);
+            fibers.push_back(std::move(f));
+        }
+    }
+    std::mt19937_64 random(seed);
+    std::vector<Fiber *> live;
+    for (auto &f : fibers) live.push_back(f.get());
+    while (!live.empty()) {
+        bool moved = false;
+        for (size_t i = live.size(); i > 1; --i) std::swap(live[i - 1], live[random() % i]);
+        size_t kept = 0;
+        for (Fiber *f : live) {
+            if (!f->waits || f->waits->epoch != f->until) {
+                f->waits = nullptr, now = f, moved = true;
+                swapcontext(&scheduler, &f->context);
+            }
+            if (!f->done) live[kept++] = f;
+        }
+        live.resize(kept);
+        if (!moved) fputs("deadlock: some threads of a group never reached its barrier\n", stderr), exit(3);
+    }
+}
+
+}  // namespace emu
+
+// The C library has put functions with these names in the global namespace, for double as well.
+#define fabs metal_fabs
+#define abs metal_abs
+#define exp metal_exp
+#define log metal_log
+#define rint metal_rint
+#define sqrt metal_sqrt
+#define tanh metal_tanh
+#define copysign metal_copysign
+#define fma metal_fma
+#define fmin metal_fmin
+#define fmax metal_fmax
+
+namespace metal {
+
+template <class T, int N> struct vec;
+template <class T> struct vec<T, 2> {
+    T x, y;
+    vec() = default;
+    vec(T a) : x(a), y(a) {}
+    vec(T a, T b) : x(a), y(b) {}
+    template <class U> explicit vec(const vec<U, 2> &v) : x((T)v.x), y((T)v.y) {}
+};
+template <class T> struct vec<T, 4> {
+    T x, y, z, w;
+    vec() = default;
+    vec(T a) : x(a), y(a), z(a), w(a) {}
+    vec(T a, T b, T c, T d) : x(a), y(b), z(c), w(d) {}
+    template <class U> explicit vec(const vec<U, 4> &v) : x((T)v.x), y((T)v.y), z((T)v.z), w((T)v.w) {}
+};
+
+template <class T, class F> vec<T, 2> map(const vec<T, 2> &a, const vec<T, 2> &b, F f) { return {f(a.x, b.x), f(a.y, b.y)}; }
+template <class T, class F> vec<T, 4> map(const vec<T, 4> &a, const vec<T, 4> &b, F f) { return {f(a.x, b.x), f(a.y, b.y), f(a.z, b.z), f(a.w, b.w)}; }
+template <class T> struct same { using type = T; };
+#define EMU_OP(op)                                                                                                                  \
+    template <class T, int N> vec<T, N> operator op(const vec<T, N> &a, const vec<T, N> &b) { return map(a, b, [](T p, T q) -> T { return p op q; }); } \
+    template <class T, int N> vec<T, N> operator op(const vec<T, N> &a, typename same<T>::type b) { return a op vec<T, N>(b); }     \
+    template <class T, int N> vec<T, N> operator op(typename same<T>::type a, const vec<T, N> &b) { return vec<T, N>(a) op b; }     \
+    template <class T, int N> vec<T, N> &operator op##=(vec<T, N> &a, const vec<T, N> &b) { return a = a op b; }
+EMU_OP(+) EMU_OP(-) EMU_OP(*) EMU_OP(/)
+#undef EMU_OP
+template <class T, int N> vec<T, N> operator-(const vec<T, N> &a) { return map(a, a, [](T p, T) -> T { return -p; }); }
+
+using float2 = vec<float, 2>;
+using float4 = vec<float, 4>;
+using half2 = vec<half, 2>;
+using half4 = vec<half, 4>;
+using ulong2 = vec<ulong, 2>;
+
+inline float dot(float2 a, float2 b) { return a.x * b.x + a.y * b.y; }
+inline float dot(float4 a, float4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+#define EMU_F1(name, call)                             \
+    inline float name(float x) { return call; }        \
+    template <int N> vec<float, N> name(vec<float, N> v) { return map(v, v, [](float x, float) { return call; }); }
+EMU_F1(fabs, ::fabsf(x)) EMU_F1(abs, ::fabsf(x)) EMU_F1(exp, ::expf(x)) EMU_F1(log, ::logf(x)) EMU_F1(rint, ::rintf(x))
+EMU_F1(rsqrt, 1.0f / ::sqrtf(x)) EMU_F1(sqrt, ::sqrtf(x)) EMU_F1(tanh, ::tanhf(x))
+#undef EMU_F1
+inline float copysign(float a, float b) { return ::copysignf(a, b); }
+template <int N> vec<float, N> copysign(vec<float, N> a, vec<float, N> b) { return map(a, b, [](float p, float q) { return ::copysignf(p, q); }); }
+inline float fma(float a, float b, float c) { return ::fmaf(a, b, c); }
+inline float fmin(float a, float b) { return ::fminf(a, b); }
+inline float fmax(float a, float b) { return ::fmaxf(a, b); }
+template <class T> T min(T a, T b) { return b < a ? b : a; }
+template <class T> T max(T a, T b) { return a < b ? b : a; }
+inline float clamp(float x, float a, float b) { return ::fminf(::fmaxf(x, a), b); }
+template <class T> T select(T a, T b, bool c) { return c ? b : a; }
+template <class T, class U> T as_type(U u) {
+    static_assert(sizeof(T) == sizeof(U));
+    T t;
+    memcpy(&t, &u, sizeof t);
+    return t;
+}
+namespace fast { using metal::exp; using metal::log; }
+
+enum class mem_flags : uint { mem_none = 0, mem_device = 1, mem_threadgroup = 2 };
+inline mem_flags operator|(mem_flags a, mem_flags b) { return (mem_flags)((uint)a | (uint)b); }
+inline void threadgroup_barrier(mem_flags) { emu::meet(emu::now->group->all, nullptr, 0); }
+inline void simdgroup_barrier(mem_flags) { emu::meet(*emu::now->group->simd[emu::now->sgid], nullptr, 0); }
+
+template <class T> T simd_shuffle(T value, uint lane) {
+    static_assert(sizeof(T) <= 16);
+    emu::Meeting &m = *emu::now->group->simd[emu::now->sgid];
+    emu::meet(m, &value, sizeof(T));
+    memcpy(&value, m.out[lane], sizeof(T));
+    return value;
+}
+template <class T> T simd_shuffle_xor(T value, uint mask) { return simd_shuffle(value, emu::now->lane ^ mask); }
+
+// Each lane owns two neighboring elements of an 8x8 matrix, in the layout the engine relies on.
+inline uint own_row() { const uint q = emu::now->lane >> 2; return (q & 4u) + ((emu::now->lane >> 1) & 3u); }
+inline uint own_column() { const uint q = emu::now->lane >> 2; return ((q & 2u) << 1) + ((emu::now->lane & 1u) << 1); }
+template <class T, int R, int C> struct simdgroup_matrix {
+    T m[R][C];
+    vec<T, 2> &thread_elements() { return *reinterpret_cast<vec<T, 2> *>(&m[own_row()][own_column()]); }
+};
+using simdgroup_float8x8 = simdgroup_matrix<float, 8, 8>;
+using simdgroup_half8x8 = simdgroup_matrix<half, 8, 8>;
+template <class T, int R, int C> simdgroup_matrix<T, R, C> make_filled_simdgroup_matrix(T v) {
+    simdgroup_matrix<T, R, C> a;
+    for (auto &r : a.m) for (T &x : r) x = v;
+    return a;
+}
+template <class T> void simdgroup_load(simdgroup_matrix<T, 8, 8> &a, const T *from, ulong stride, ulong2 = 0ul, bool transpose = false) {
+    // A lane needs its own row of the left factor, which is loaded as it lies, and its own two columns of the
+    // right one, which is loaded transposed.
+    const uint r = own_row(), c = own_column();
+    for (uint i = 0; i < 8; ++i) {
+        if (transpose) a.m[i][c] = from[c * stride + i], a.m[i][c + 1] = from[(c + 1) * stride + i];
+        else a.m[r][i] = from[r * stride + i];
+    }
+}
+inline void simdgroup_multiply_accumulate(simdgroup_float8x8 &out, const simdgroup_half8x8 &a, const simdgroup_half8x8 &b, const simdgroup_float8x8 &c) {
+    const uint r = own_row(), first = own_column();
+    for (uint j = first; j < first + 2; ++j) {
+        float s = c.m[r][j];
+        for (int k = 0; k < 8; ++k) s = ::fmaf((float)a.m[r][k], (float)b.m[k][j], s);
+        out.m[r][j] = s;
+    }
+}
+
+using atomic_uint = std::atomic<uint>;
+using std::memory_order_relaxed;
+inline uint atomic_fetch_add_explicit(atomic_uint *a, uint v, std::memory_order o) { return a->fetch_add(v, o); }
+
+}  // namespace metal
+
+constexpr half operator""h(long double v) { return (half)v; }
+#define kernel
+#define device
+#define thread
+#define threadgroup
+#define constant const
