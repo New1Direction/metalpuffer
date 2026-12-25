@@ -39,8 +39,16 @@ overlapping GPU work.
 
 ## Watch it learn
 
-Run `make demo-walk` in the checkout root. It needs only the Command Line
-Tools. The engine trains on the GPU with `walk.metal` while a window plays
+![Five metal mannequins on a running track fall over, wobble, then walk while a chart shows each attempt lasting longer](../../assets/metalhuman-demo.gif)
+
+The clip shows four moments of one run at normal speed. Recording it slowed
+that run to about 75 seconds. A walker turns turquoise after 20 seconds on
+its feet. The stepping rhythm is built in. Training learns the corrections
+that keep the body upright.
+
+Run `make demo-walk` in the checkout root. Press **Space** for new attempts and
+**Esc** to close the window, which also stops the training. It needs only the
+Command Line Tools. The engine trains on the GPU with `walk.metal` while a window plays
 the policy it exported last. The window steps the same solver on the CPU,
 without exploration noise, so a walker in it does better than the average
 training episode. A walker that stays up keeps the policy it started with.

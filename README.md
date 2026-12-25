@@ -14,24 +14,21 @@ Train a policy, evaluate a checkpoint or add your own simulation in C11 or Metal
 
 [Build](#build) · [Training examples](#training-examples) · [CLI reference](#cli-flag-reference) · [Benchmark results](bench/RESULTS.md) · [Self-play study](bench/logs/h2h-b48/README.md) · [MetalHuman](examples/metalhuman/README.md)
 
-## Watch a human learn to walk
+## Meet 1,000 people who don't exist
 
-![Five metal mannequins on a running track fall over, wobble, then walk while a chart shows each attempt lasting longer](assets/metalhuman-demo.gif)
+![A crowd of synthetic people in plain sweaters, and one of them up close](examples/metalhuman/people/people.jpg)
 
 ```bash
-git clone --depth 1 https://github.com/New1Direction/metalpuffer.git && make -C metalpuffer demo-walk
+git clone --depth 1 https://github.com/New1Direction/metalpuffer.git && make -C metalpuffer people
 ```
 
-A policy trains on your Mac's GPU while the window plays its newest version.
-It takes about a minute on a base M3 MacBook Air, with no Python or PyTorch.
-The clip shows four moments of one run at normal speed. Recording it slowed
-that run to about 75 seconds. A walker turns turquoise after 20 seconds on
-its feet.
+Google's [GNM Head](https://github.com/google/GNM) model running live on Metal.
+Every face is a random sample from it. Move the cursor and they look at it,
+click a face to bring that person forward, press **Space** and they smile.
 
-The stepping rhythm is built in. Training learns the corrections that keep
-the body upright. Press **Space** for new attempts and **Esc** to close the
-window, which also stops the training.
-[How MetalHuman works](examples/metalhuman/README.md)
+The first run downloads 57 MB from Google. It needs an Apple silicon Mac whose
+GPU supports ray tracing in Metal, and has been tested on one, an M3 MacBook Air.
+[How it works, its limits and credits](examples/metalhuman/people/README.md)
 
 ## Try the MiniGrid demo
 
