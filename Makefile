@@ -11,7 +11,7 @@ OBJS     := $(SRCS:.mm=.o)
 XC_METAL    := $(shell xcrun -sdk macosx -f metal 2>/dev/null)
 XC_METALLIB := $(shell xcrun -sdk macosx -f metallib 2>/dev/null)
 
-.PHONY: all clean shaders examples demo demo-walk
+.PHONY: all clean shaders examples demo demo-walk people
 
 all: metalpuffer shaders
 
@@ -22,6 +22,10 @@ demo:
 # Watch a simulated human learn to walk, in about a minute.
 demo-walk:
 	@$(MAKE) -C examples/metalhuman demo
+
+# Meet 1,000 people who don't exist (downloads Google's GNM Head once, 57 MB).
+people:
+	@$(MAKE) -C examples/metalhuman/people
 
 metalpuffer: $(OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $(OBJS) $(LDFLAGS)

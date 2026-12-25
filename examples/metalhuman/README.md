@@ -2,7 +2,8 @@
 
 MetalHuman adds articulated 3D capsules to MetalPuffer. The solver runs in both
 Apple Metal and native C++. MuJoCo supplies an independent reference. It is
-never called from the solver. This directory has its own optional test
+never called from the solver. For faces, see [the people demo](people/README.md):
+1,000 synthetic heads from Google's GNM model, live on Metal. This directory has its own optional test
 dependencies. The MiniGrid demo is unchanged.
 
 ## Walking results
