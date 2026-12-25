@@ -6,9 +6,9 @@ Refuted, inconclusive, invalid and exploratory results, kept so that nobody pays
 
 ## Refuted
 
-- **A compensated float32 dot product is at least as fast as float64 accumulation at the same accuracy.** At most 0.8651 times as fast, 1 was predicted. Speedup 0.853 [0.841, 0.865], error 0.98 times the baseline's. `E0004-dot-compensated`, Intel(R) Xeon(R) Processor @ 2.80GHz, linux-x86_64, stated confidence 0.12.
-- **Blocking eight rows instead of four makes the full-width kernel at least 5% faster by loading each row of B half as often.** At most 0.9682 times as fast, 1.05 was predicted. Speedup 0.964 [0.961, 0.968], error 1 times the baseline's. `E0005-gemm-wide-eight-rows`, Intel(R) Xeon(R) Processor @ 2.80GHz, linux-x86_64, stated confidence 0.08.
-- **Spreading a float32 sum over 64 lanes keeps its error within 1.5 times that of float64 accumulation while running at least 1.5 times as fast.** Typical error is 6.23 times the baseline's, the limit is 1.5. Speedup 1.908 [1.891, 1.925], error 6.2 times the baseline's. `E0006-dot-float32-lanes`, Intel(R) Xeon(R) Processor @ 2.80GHz, linux-x86_64, stated confidence 0.04.
+- **A compensated float32 dot product is at least as fast as float64 accumulation at the same accuracy.** At most 0.8536 times as fast, 1 was predicted. Speedup 0.849 [0.844, 0.854], error 1 times the baseline's. `E0010-dot-compensated`, Intel(R) Xeon(R) Processor @ 2.80GHz, linux-x86_64, stated confidence 0.12.
+- **Blocking eight rows instead of four makes the full-width kernel at least 5% faster by loading each row of B half as often.** At most 1.002 times as fast, 1.05 was predicted. Speedup 0.997 [0.992, 1.002], error 1 times the baseline's. `E0011-gemm-wide-eight-rows`, Intel(R) Xeon(R) Processor @ 2.80GHz, linux-x86_64, stated confidence 0.08.
+- **Spreading a float32 sum over 64 lanes keeps its error within 1.5 times that of float64 accumulation while running at least 1.5 times as fast.** Typical error is 6.27 times the baseline's, the limit is 1.5. Speedup 1.962 [1.947, 1.976], error 6.3 times the baseline's. `E0012-dot-float32-lanes`, Intel(R) Xeon(R) Processor @ 2.80GHz, linux-x86_64, stated confidence 0.04.
 
 ## Inconclusive
 
@@ -33,7 +33,7 @@ None.
 
 ## Exploratory observations
 
-- **A register-blocked kernel with constant trip counts beats the platform BLAS on the encoder's 16 by 118 by 32 product.** 0.8578 times as fast, 95% bounds 0.8479 to 0.8679. Exploratory, so it supports nothing by itself. Speedup 0.858 [0.848, 0.868], error 1 times the baseline's. `E0001-gemm-fixed-shape`, Intel(R) Xeon(R) Processor @ 2.80GHz, linux-x86_64, stated confidence 0.5.
+- **A register-blocked kernel with constant trip counts beats the platform BLAS on the encoder's 16 by 118 by 32 product.** 0.8418 times as fast, 95% bounds 0.8364 to 0.8473. Exploratory, so it supports nothing by itself. Speedup 0.842 [0.836, 0.847], error 1 times the baseline's. `E0007-gemm-fixed-shape`, Intel(R) Xeon(R) Processor @ 2.80GHz, linux-x86_64, stated confidence 0.5.
 
 ## Inherited from MetalSwarm
 
