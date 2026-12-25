@@ -6,6 +6,7 @@ Run from the repository root: python3 bench/cross-platform/tests/test_speed_comp
 from __future__ import annotations
 
 import json
+import math
 import sys
 import tempfile
 import unittest
@@ -24,7 +25,8 @@ TUNED = json.loads(TUNED_PATH.read_text())
 
 
 def rows(points: list[tuple[int, float, float]]) -> list[dict]:
-    return [{"steps": s, "elapsed_s": t, "train_ms": u} for s, t, u in points]
+    learned = dict.fromkeys(speed_compare.LEARNED, 0.0)
+    return [{**learned, "steps": s, "elapsed_s": t, "train_ms": u} for s, t, u in points]
 
 
 class SteadyRateTest(unittest.TestCase):
@@ -95,10 +97,24 @@ class StatsTest(unittest.TestCase):
     def test_a_run_s_rate_covers_the_steady_window_only(self):
         stats = speed_compare.run_stats(rows([(5, 0.5, 900.0), (20, 2.0, 100.0), (60, 4.0, 300.0),
                                               (100, 6.0, 200.0)]))
-        self.assertEqual(stats, {"steps": 100, "steady_sps": 20.0})
+        self.assertEqual((stats["steps"], stats["steady_sps"]), (100, 20.0))
+
+    def test_the_results_checksum_ignores_times_and_episode_order_and_catches_the_last_bit_of_a_result(self):
+        row = {"elapsed_s": 1.0, "sps": 10.0, "ep_return": 3.0, **{k: 0.1 for k in speed_compare.LEARNED}}
+        same = {**row, "elapsed_s": 2.0, "sps": 5.0, "ep_return": 4.0}
+        self.assertEqual(speed_compare.results_sha256([row]), speed_compare.results_sha256([same]))
+        changed = {**row, "kl": math.nextafter(0.1, 1.0)}
+        self.assertNotEqual(speed_compare.results_sha256([row]), speed_compare.results_sha256([changed]))
+
+    def test_an_option_whose_runs_logged_other_results_is_marked_speed_only(self):
+        runs = [{"config": "c", "mode": m, "steady_sps": v, "results_sha256": h}
+                for m, v, h in (("default", 10.0, "a"), ("option", 99.0, "b"))]
+        result = speed_compare.compare(runs)
+        self.assertFalse(result["c"]["same_results"])
+        self.assertIn("NO: speed only", speed_compare.summary_md({"MP_X": "1"}, result))
 
     def test_the_ratio_is_the_option_s_median_rate_over_the_default_s(self):
-        runs = [{"config": "c", "mode": m, "steady_sps": v}
+        runs = [{"config": "c", "mode": m, "steady_sps": v, "results_sha256": "a"}
                 for m, v in (("default", 10.0), ("option", 12.0), ("default", 20.0), ("option", 13.0),
                              ("default", 30.0), ("option", 99.0))]
         self.assertAlmostEqual(speed_compare.compare(runs)["c"]["ratio_of_medians"], 13.0 / 20.0)

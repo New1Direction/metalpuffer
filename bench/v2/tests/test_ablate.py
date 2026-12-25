@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
+from argparse import Namespace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -91,6 +92,40 @@ class RecordTest(unittest.TestCase):
     def test_a_run_that_left_no_log_is_a_fault_of_the_harness(self) -> None:
         with self.assertRaises(RuntimeError):
             ablate.record_of(301, 0.0, False, 1, [], "")
+
+
+def scored(row: str, speed: float, **changes: object) -> dict:
+    runs = [{"seed": s, "nonfinite": False, "stalled": False, "exit_code": 0, "asleep_s": 0.0,
+             "sps": speed * (1 + s % 7 / 1000), "checkpoint_sha256": f"{s:064x}", "eval_score": 700.0 + s}
+            for s in range(301, 307)]
+    return {"row": row, "flags": [], "runs": [*runs[:-1], {**runs[-1], **changes}]}
+
+
+class AcceptanceTest(unittest.TestCase):
+    BASE = scored("base", 5.0e6)
+
+    def test_a_faster_row_with_the_same_checkpoints_and_scores_is_accepted(self) -> None:
+        self.assertTrue(ablate.acceptance(self.BASE, scored("option", 6.0e6))[0])
+
+    def test_speed_alone_is_never_accepted(self) -> None:
+        for change, reason in ((dict(checkpoint_sha256="0" * 64), "checkpoints"), (dict(eval_score=1.0), "scores"),
+                               (dict(checkpoint_sha256=None), "lacks"), (dict(eval_score=None), "lacks"),
+                               (dict(nonfinite=True), "clean"), (dict(asleep_s=9.0), "clean"),
+                               (dict(seed=399), "same seeds")):
+            with self.subTest(change=change):
+                ok, why = ablate.acceptance(self.BASE, scored("option", 9.0e9, **change))
+                self.assertFalse(ok)
+                self.assertIn(reason, why)
+
+    def test_a_speedup_within_the_noise_is_refused(self) -> None:
+        self.assertFalse(ablate.acceptance(self.BASE, self.BASE)[0])
+        self.assertFalse(ablate.acceptance(self.BASE, scored("option", 6.0e6, sps=4.0e6))[0])  # one seed slower
+        two = [{**row, "runs": row["runs"][:2]} for row in (self.BASE, scored("option", 6.0e6))]
+        self.assertFalse(ablate.acceptance(*two)[0])  # both seeds faster, but 2 seeds cannot show it
+
+    def test_a_learning_check_on_speed_is_refused(self) -> None:
+        args = Namespace(base="A0-baseline", option="A1a-clamp", metric="sps", learning_check=True)
+        self.assertEqual(ablate.cmd_compare(args), 2)
 
 
 class SeedsTest(unittest.TestCase):

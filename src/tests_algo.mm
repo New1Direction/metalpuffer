@@ -651,6 +651,42 @@ bool test_init_uniform(const MetalCtx& ctx) {
                   detail);
 }
 
+// The JSON export must give back every weight bit for bit. The weights here are the hard cases: signed zeros, the
+// smallest and largest subnormals, FLT_MIN, FLT_MAX and random bit patterns over all exponents.
+bool test_json_export_exact(const MetalCtx& ctx) {
+    InitCase c(ctx);
+    float* w = c.net.layers[0].W_blk.host_ptr;
+    const size_t n = static_cast<size_t>(3u * InitCase::H) * InitCase::H;
+    const uint32_t edges[] = {0x00000000u, 0x80000000u, 0x00000001u, 0x80000001u, 0x007fffffu, 0x00800000u,
+                              0x7f7fffffu, 0xff7fffffu, 0x3f800001u, 0x3f7fffffu, 0x4b800001u};
+    Pcg32 rng;
+    pcg32_seed(&rng, 21ULL, 9ULL);
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t bits = i < std::size(edges) ? edges[i] : pcg32_next(&rng);
+        if ((bits & 0x7f800000u) == 0x7f800000u) bits &= ~0x40000000u;  // no infinities or NaNs
+        std::memcpy(&w[i], &bits, sizeof(bits));
+    }
+    const std::string path = [[NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]] UTF8String];
+    const bool wrote = c.net.export_infer_json(path);
+    const std::string text = MetalCtx::read_text_file(path);
+    std::remove(path.c_str());
+    const size_t at = text.find("\"W_blk\": [");
+    size_t bad = n;
+    if (wrote && at != std::string::npos) {
+        bad = 0;
+        const char* p = text.c_str() + at + std::strlen("\"W_blk\": [");
+        for (size_t i = 0; i < n; ++i) {  // through a double, as a JSON reader does
+            char* end = nullptr;
+            const float back = static_cast<float>(std::strtod(p, &end));
+            bad += std::memcmp(&back, &w[i], sizeof(back)) != 0;
+            p = end + 1;
+        }
+    }
+    char detail[96];
+    std::snprintf(detail, sizeof(detail), "%zu of %zu weights changed in the JSON export", bad, n);
+    return report("json_export_exact", bad == 0, detail);
+}
+
 }  // namespace
 
 int run_algo_tests(const MetalCtx& ctx) {
@@ -689,6 +725,7 @@ int run_algo_tests(const MetalCtx& ctx) {
         test_tensor_core_cnn_and_flash_entity(ctx),
         test_vtrace_and_rmsnorm(ctx),
         test_round4_flash_zero_gather(ctx),
+        test_json_export_exact(ctx),
     };
     const size_t total = sizeof(results) / sizeof(results[0]);
     const size_t passed = static_cast<size_t>(std::count(results, results + total, true));

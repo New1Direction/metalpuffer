@@ -2189,10 +2189,7 @@ inline id<MTLComputePipelineState> compile_jit_rollout_megakernel(
     }
 
     MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
-    if (@available(macOS 15.0, *)) {
-        opts.mathMode = MTLMathModeSafe;
-        opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
-    }
+    use_precise_math(opts);
     NSError* err = nil;
     id<MTLLibrary> lib = [ctx.device newLibraryWithSource:[NSString stringWithUTF8String:full_jit_src.c_str()]
                                                   options:opts

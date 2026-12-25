@@ -47,11 +47,12 @@ examples/shm_bridge.dylib: examples/shm_bridge.c envs/plugin_abi.h envs/puffer_e
 ifneq ($(strip $(XC_METAL)),)
 shaders: default.metallib
 
-default.metallib: $(SHADERS) shaders/common.h
+# The compiler defaults to fast math. envs.metal and opt.metal need the precise math src/metal_ctx.hpp gives them.
+default.metallib: $(SHADERS) shaders/common.h Makefile
 	$(XC_METAL) -c -I shaders shaders/puffernet.metal -o shaders/puffernet.air
 	$(XC_METAL) -c -I shaders shaders/ppo.metal       -o shaders/ppo.air
-	$(XC_METAL) -c -I shaders shaders/envs.metal      -o shaders/envs.air
-	$(XC_METAL) -c -I shaders shaders/opt.metal       -o shaders/opt.air
+	$(XC_METAL) -c -fno-fast-math -I shaders shaders/envs.metal -o shaders/envs.air
+	$(XC_METAL) -c -fno-fast-math -I shaders shaders/opt.metal  -o shaders/opt.air
 	$(XC_METAL) -c -I shaders shaders/fused.metal     -o shaders/fused.air
 	$(XC_METALLIB) shaders/puffernet.air shaders/ppo.air shaders/envs.air shaders/opt.air shaders/fused.air -o default.metallib
 	rm -f shaders/*.air

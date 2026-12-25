@@ -405,13 +405,13 @@ TrainResult run_td3_training(const MetalCtx& ctx, const EngineConfig& cfg) {
             }
             if (log_fp) {
                 std::fprintf(log_fp,
-                    "{\"iter\":%u,\"steps\":%llu,\"elapsed_sec\":%.4f,\"total_sps\":%.1f,"
-                    "\"ep_return\":%.4f,\"ep_length\":%.2f,\"q_loss\":%.6f,\"mean_q\":%.4f,\"lr\":%.6g",
+                    "{\"iter\":%u,\"steps\":%llu,\"elapsed_sec\":%.17g,\"total_sps\":%.17g,"
+                    "\"ep_return\":%.9g,\"ep_length\":%.9g,\"q_loss\":%.9g,\"mean_q\":%.9g,\"lr\":%.9g",
                     iter, static_cast<unsigned long long>(total_steps), now - t_start, sps,
                     ep_ret, ep_len, q_loss, mean_q, cur_lr);
                 for (uint32_t c = 0; c < num_cm; ++c) {
                     float cv = (ep_ring_count > 0) ? static_cast<float>(cm_sum[c] / static_cast<double>(ep_ring_count)) : 0.0f;
-                    std::fprintf(log_fp, ",\"%s\":%.5f", espec.custom_metric_names[c].c_str(), cv);
+                    std::fprintf(log_fp, ",\"%s\":%.9g", espec.custom_metric_names[c].c_str(), cv);
                 }
                 std::fprintf(log_fp, "}\n");
                 std::fflush(log_fp);
