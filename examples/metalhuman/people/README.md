@@ -30,19 +30,26 @@ creases, blotches and stubble. It comes from Lee Perry-Smith's scan (credit
 below), fitted to Google's average head. His eyebrows, beard, moles and overall
 colouring were taken out, so nobody here looks like him.
 
-**Ours:** the rest. GNM has no skin, hair or clothes. [`gnm.metal`](gnm.metal)
-draws the skin tones, eyes, shirts and light. [`hair.hpp`](hair.hpp) grows nine
-hairstyles, strand by strand, and drapes them over the head and shoulders.
+**From a Blender artist:** the hair. Daniel Bystedt combed the strands (credit
+below). [`hair.hpp`](hair.hpp) fits them to GNM's head, cuts them into ten
+styles and fills in more strands between his.
+
+**Ours:** the rest. GNM has no skin colour, hair or clothes. [`gnm.metal`](gnm.metal)
+draws the skin tones, eyes and light. At rest, lips are closed, lids sit where
+they should, and necks and jaws are slimmer than a random sample's. Everyone has
+GNM's average teeth, set back a little. The sweater is cut from GNM's body model.
+`make check` turns all of that off.
 
 ## Limits
 
 - Heads and shoulders only.
 - Everyone shares the same pores and creases, in their own skin tone.
+- Open smiles look less real than closed ones, and people far back have simpler hair.
 - Hair swings with the head but does not bump into the shoulders as it moves.
 - Needs an Apple silicon Mac whose GPU supports ray tracing in Metal. Tested on
   one Mac, a MacBook Air M3.
 - The first start takes a few seconds longer, to grow the hair. It is kept in
-  `data/hair.bin` (61 MB).
+  `data/hair.bin` (115 MB).
 
 ## Credits
 
@@ -54,5 +61,15 @@ The images in [`skin/`](skin) are adapted from "Infinite, 3D Head Scan" by
 under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Morgan McGuire and
 Guedis Cardenas converted the original. Changes: moved to GNM's layout; brows,
 beard, moles and skin tone removed; relief turned into slopes.
+
+The strands in [`hair/`](hair) are adapted from
+["Hair Styles"](https://www.blender.org/download/demo-files/#hair) by
+[Daniel Bystedt](https://www.artstation.com/dbystedt), published by Blender under
+CC BY-SA. Changes: fitted to GNM's head, resampled and rounded to 0.05 mm. They, and
+the hair made from them, are shared under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
+`skin/shirt.npz` is cut from Google's GNM Body, under the Apache License 2.0.
+Changes: arms lowered, surface smoothed and moved outwards, a collar added.
 
 The film-like colours follow Troy Sobotka's AgX, in Benjamin Wrensch's short form.

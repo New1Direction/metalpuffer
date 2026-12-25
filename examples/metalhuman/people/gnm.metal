@@ -4,24 +4,17 @@
 using namespace metal;
 using namespace raytracing;
 
-struct Counts { uint identity, expression, regions, keep, people, strands, dress, turn, share; };  // share: one ray in this many, a different one each turn
+struct Counts { uint identity, expression, regions, keep, people, strands, dress, turn, share, points; };  // share: one ray in this many, a different one each turn
 struct Bone { packed_float3 x, y, z, t; };  // a point p goes to x*p.x+y*p.y+z*p.z+t
 struct Light { packed_float3 at, u, v, color; };  // a rectangle: centre, half sides, brightness
-struct Scene { float4x4 view; packed_float3 eye; float time; Light lights[4]; packed_float3 sky; float exposure; float2 pixels; float focus, blur; float fade, pad[3]; };
-constant float Styles = 9;  // hair.hpp has this many; one more is none
+struct Scene { float4x4 view; packed_float3 eye; float time; Light lights[4]; packed_float3 sky; float exposure; float2 pixels, pad; };
+constant float Styles = 10;  // hair.hpp has this many; one more is shaved
 constant bool close [[function_constant(0)]];  // someone near enough for pores and freckles
 struct Look { float lips, lash, tooth, part, irisX, irisY; };
-struct Tint { packed_float3 skin; float blood; packed_float3 iris; float freckles; packed_float3 hair; float stubble; float gloss, seed, style, brows; packed_float3 shirt; float lit; packed_float3 place; };
+struct Tint { packed_float3 skin; float blood; packed_float3 iris; float freckles; packed_float3 hair; float stubble; float gloss, seed, style, brows; packed_float3 shirt; float lit; packed_float3 place; float lashes; };
 
 // ---- where things are on the average head ----
 
-// Where hair grows on the average head: 1 on the scalp, falling to 0 over the hairline
-static float scalp(float3 r) {
-    float x = abs(r.x);
-    float line = r.z > 0.02 ? mix(0.316f,0.366f,smoothstep(0.045f,0.098f,r.z)) : mix(0.248f,0.318f,smoothstep(-0.055f,0.02f,r.z))-0.002;
-    line -= 0.012*smoothstep(0.05,0.066,x)*smoothstep(0.02,0.045,r.z);
-    return smoothstep(-0.006,0.008,r.y-line);
-}
 static float beard(float3 r) {
     float x = abs(r.x);
     float cheek = mix(0.232f,0.262f,smoothstep(0.03f,0.068f,x));
@@ -30,41 +23,40 @@ static float beard(float3 r) {
     return max(jaw,lip*(close ? 1.0 : 0.45));  // a coarse mesh smears a moustache
 }
 
+static float3 shade(float3 hair) { return hair*min(1.f,0.08/max(hair.x,1e-3f)); }  // brows are darker than fair hair
 static float brow(float3 r) {
     float x = (abs(r.x)-0.0125)/0.044;
     if (x < -0.05 || x > 1 || r.z < 0.06) return 0;
-    float mid = 0.3185+0.0085*sin(saturate(x)*2.25)-0.0035*x, half_ = mix(0.0034,0.0010,smoothstep(0.3,1.0,x));
-    return smoothstep(half_*1.35,half_*0.5,abs(r.y-mid))*smoothstep(-0.05,0.12,x);
+    float mid = 0.3178+0.0080*sin(saturate(x)*2.25)-0.0035*x, half_ = mix(0.0044,0.0016,smoothstep(0.25,1.0,x));
+    return smoothstep(half_*1.6,half_*0.2,abs(r.y-mid))*smoothstep(-0.05,0.12,x);
 }
-// A crew-neck shirt: everything below the base of the neck
-static float shirt(float3 r) {
-    float ring = length(float2(r.x*0.90,r.z+0.004));
-    return smoothstep(-0.0012,0.0012,min(ring-0.062,0.176-0.80*max(0.f,r.z)+0.10*max(0.f,-r.z)-r.y));
-}
-
 // ---- the model: average face + identity shapes + expression shapes, then four joints ----
 
-// How far that cap stands off the head: curls are nearly all cap
-static float cap(float3 r, float style) {
-    float line = r.z > 0.02 ? mix(0.316f,0.366f,smoothstep(0.045f,0.098f,r.z)) : mix(0.248f,0.318f,smoothstep(-0.055f,0.02f,r.z));
-    float deep = style == 4 ? 0.052 : style == 3 ? 0.034 : 0, lumps = 0.9+0.2*sin(r.x*190+2*sin(r.z*120))*sin(r.y*170)*sin(r.z*180);
-    return style >= Styles ? 0 : scalp(r)*(0.0015+deep*lumps*smoothstep(0.0,0.028,r.y-line)*mix(0.65,1.0,smoothstep(0.30,0.385,r.y)));
+// A crowd wears fewer strands, over a cap
+static float cap(float3 r, float style, float grown) {
+    float deep = style == 4 ? 0.020 : style == 3 ? 0.008 : 0.002;
+    return style >= Styles ? 0 : smoothstep(0.05,0.6,grown)*deep*mix(0.7,1.0,smoothstep(0.30,0.385,r.y));
 }
+// The row of hair.hpp's table of where hair grows; the shaved have a buzz cut's
+static uint crop(float style) { return style >= Styles ? 2 : uint(style); }
 
+// who holds this person's identity, then the expression they wear at rest
 kernel void neutral(constant Counts& s [[buffer(0)]], device const uint* keep [[buffer(1)]], device const packed_float3* mean [[buffer(2)]],
                     device const packed_float3* basis [[buffer(3)]], device const float* who [[buffer(4)]],
-                    device packed_float3* out [[buffer(5)]], device const Tint* tints [[buffer(6)]], device const Look* look [[buffer(7)]],
-                    uint2 id [[thread_position_in_grid]]) {
+                    device packed_float3* out [[buffer(5)]], device const Tint* tints [[buffer(6)]], device const packed_float3* moves [[buffer(7)]],
+                    device const int* rows [[buffer(8)]], device const uchar* roots [[buffer(9)]],
+                    device const Look* look [[buffer(10)]], uint2 id [[thread_position_in_grid]]) {
     uint v = keep[id.x];
-    float3 p = mean[v];
+    float3 r = mean[v], p = r;
     device const packed_float3* b = basis+v*s.identity;
-    device const float* w = who+id.y*s.identity;
+    device const float* w = who+id.y*(s.identity+s.expression);
     for (uint k = 0; k < s.identity; ++k) p += w[k]*float3(b[k]);
-    float3 r = mean[v];
-    if (s.dress && look[v].part == 0) {  // hair and cloth have some thickness
-        if (s.dress == 1) p += normalize(r-float3(0,0.30,-0.012))*cap(r,tints[id.y].style);  // a crowd wears fewer strands over a cap
-        p += normalize(float3(r.x,0.05,r.z+0.004))*shirt(r)*0.0035;
+    for (uint i = 0; i < s.regions; ++i) {
+        device const int* row = rows+(v*s.regions+i)*3;
+        for (int k = 0; k < row[2]; ++k) p += w[s.identity+row[1]+k]*float3(moves[row[0]+k]);
     }
+    if (s.dress > 0 && (look[v].part == 3 || look[v].part == 4)) p += look[v].part == 3 && look[v].lash > 0.5 ? float3(0,-0.0060,-0.0050) : float3(0,0.0004,-0.0026);  // or a broad smile pushes the teeth through the lips, and shows both rows
+    if (s.dress == 1) p += normalize(r-float3(0,0.30,-0.012))*cap(r,tints[id.y].style,float(roots[crop(tints[id.y].style)*s.points+v])/255);
     out[id.y*s.keep+id.x] = p;
 }
 
@@ -161,7 +153,7 @@ kernel void light(constant Counts& s [[buffer(0)]], constant Scene& scene [[buff
         if (dot(N,d) < 0 && thin) {
             auto hit = nearest.intersect(ray(float3(p[id])-N*6e-4,d,0,0.03),mesh);
             if (hit.type != intersection_type::none)
-                sum += (k < 2 ? past[k] : past.z)*float3(l.color)*area/(r*r)*0.30*exp(-hit.distance*float3(170,800,1300));
+                sum += (k < 2 ? past[k] : past.z)*float3(l.color)*area/(r*r)*0.10*exp(-hit.distance*float3(170,800,1300));
         }
     }
     float open = 0;
@@ -183,21 +175,34 @@ kernel void spread(device const uint* first [[buffer(0)]], device const uint* li
                    device const Lit* in [[buffer(3)]], device Lit* out [[buffer(4)]], device const Look* look [[buffer(5)]],
                    device const uint* keep [[buffer(6)]], uint id [[thread_position_in_grid]]) {
     Lit me = in[id];
-    if (look[keep[id]].part == 0) {
+    if (look[keep[id]].part == 0 || look[keep[id]].part == 5) {
         float3 sum = float3(me.glow.rgb), all = 1;
         float4 seen = float4(me.seen);
         float n = 1;
         for (uint i = first[id]; i < first[id+1]; ++i) {
             uint o = list[i];
             float d = distance(float3(p[id]),float3(p[o]))/1e-3;
-            float3 w = exp(-d*d/(2*float3(2.0*2.0,1.2*1.2,0.9*0.9)));
+            float3 w = look[keep[id]].part == 5 ? float3(1) : exp(-d*d/(2*float3(2.0*2.0,1.2*1.2,0.9*0.9)));
             sum += w*float3(in[o].glow.rgb);
             all += w;
             seen += float4(in[o].seen);
             ++n;
         }
-        me.glow.rgb = half3(sum/all);
+        sum /= all;
+        if (look[keep[id]].part == 0) sum = max(sum,float3(max(sum.y,sum.z),sum.z,0));  // skin glows red in the shade, never blue in the light
+        me.glow.rgb = half3(sum);
         me.seen = half4(seen/n);
+    } else if (look[keep[id]].part == 1) {  // under a lid the eye is dark, but its edge is soft: borrow from the open part
+        float4 sum = float4(me.glow)*(me.glow.a+0.004), seen = float4(me.seen)*(me.glow.a+0.004);
+        float all = me.glow.a+0.004;
+        for (uint i = first[id]; i < first[id+1]; ++i) {
+            Lit o = in[list[i]];
+            float w = o.glow.a+0.004;
+            sum += w*float4(o.glow);
+            seen += w*float4(o.seen);
+            all += w;
+        }
+        me = {half4(sum/all),half4(seen/all)};
     }
     out[id] = me;
 }
@@ -257,7 +262,13 @@ kernel void bake(texture3d<float,access::write> out [[texture(0)]], uint3 id [[t
     out.write(float4(g/40,surface(x)-1),id);
 }
 
-static float3 room(float3 d) { return mix(float3(0.010,0.011,0.013),float3(0.035,0.038,0.045),smoothstep(-0.4,0.9,d.y)); }
+static float3 room(float3 d) { return mix(float3(0.10,0.095,0.09),float3(0.34,0.34,0.345),smoothstep(-0.6,0.9,d.y)); }
+// The paper behind everyone, lit from the middle. People far away fade into it.
+static float3 wall(float2 at, constant Scene& s) {
+    float2 d = (at/s.pixels-float2(0.5,0.40))*float2(s.pixels.x/s.pixels.y,1);
+    return mix(float3(0.86,0.845,0.825),float3(0.40,0.39,0.38),smoothstep(0.05,1.15,length(d)));
+}
+static float2 onScreen(float4 at, constant Scene& s) { return (float2(at.x,-at.y)/at.w*0.5+0.5)*s.pixels; }
 
 // What a mirror at P would show along R, with the lamps' edges softened
 static float3 reflection(float3 P, float3 R, constant Scene& s, float soft, float4 seen) {
@@ -302,7 +313,7 @@ struct Point {
     float4 at [[position]];
     float3 p, n, rest, glow;
     float4 seen;
-    float open;
+    float open, grown;
     float4 look;  // lips, lash line, tooth, part
     float2 iris, uv;
     uint who [[flat]];
@@ -311,7 +322,7 @@ struct Point {
 vertex Point face(uint v [[vertex_id]], uint who [[instance_id]], constant Counts& s [[buffer(0)]], constant Scene& scene [[buffer(1)]],
                   device const packed_float3* p [[buffer(2)]], device const packed_float3* n [[buffer(3)]], device const Lit* lit [[buffer(4)]],
                   device const uint* keep [[buffer(5)]], device const packed_float3* mean [[buffer(6)]], device const Look* look [[buffer(7)]], device const Tint* tints [[buffer(8)]],
-                  device const packed_float2* flat [[buffer(9)]]) {
+                  device const packed_float2* flat [[buffer(9)]], device const uchar* roots [[buffer(10)]]) {
     Point o;
     uint i = who*s.keep+v, m = keep[v];
     o.p = p[i];
@@ -323,6 +334,7 @@ vertex Point face(uint v [[vertex_id]], uint who [[instance_id]], constant Count
     o.look = float4(look[m].lips,look[m].lash,look[m].tooth,look[m].part);
     o.iris = float2(look[m].irisX,look[m].irisY);
     o.uv = flat[m];
+    o.grown = float(roots[crop(tints[who].style)*s.points+m])/255;
     o.at = scene.view*float4(o.p+float3(tints[who].place),1);
     o.who = who;
     return o;
@@ -334,37 +346,51 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
     device const Tint& tint = tints[i.who];
     float3 N = normalize(i.n), V = normalize(float3(scene.eye)-float3(tint.place)-i.p), r = i.rest;
     int part = int(i.look.w+0.5);
-    float away = distance(float3(scene.eye),i.p+float3(tint.place));
     float3 color, gleam, fold = float3(0.5,0.5,1);
     float gloss = 1, lips = 0;
     if (part == 1) {  // eyeball: white, iris, pupil
         float a = length(i.iris), turn = atan2(i.iris.y,i.iris.x);
         float veins = pow(layers(float3(i.iris*3,tint.seed)*4),4)*smoothstep(1.2,3.2,a);
-        float inner = smoothstep(2.3,3.3,-sign(r.x)*i.iris.x);  // the pink corner by the nose
-        float3 white = mix(float3(0.62,0.585,0.56),float3(0.50,0.23,0.20),0.8*inner)*mix(float3(1),float3(0.95,0.55,0.48),saturate(veins*2+0.25*smoothstep(1.6,3.6,a)));
+        float inner = smoothstep(1.75,2.7,-sign(r.x)*i.iris.x);  // the pink corner by the nose
+        float3 white = mix(float3(0.43,0.385,0.355),float3(0.46,0.22,0.19),0.8*inner)*mix(float3(1),float3(0.95,0.55,0.48),saturate(veins*2+0.25*smoothstep(1.6,3.6,a)));
+        white *= mix(0.80,0.42,smoothstep(1.0,2.5,a));  // the ball turns away
         float threads = 0.55*noise(float3(cos(turn),sin(turn),a*0.12)*22+tint.seed)+0.45*noise(float3(cos(turn),sin(turn),a*0.3)*48+tint.seed);
         float3 iris = float3(tint.iris)*(0.35+1.5*threads)*mix(1.f,0.75f,smoothstep(0.5,0.95,a));
-        iris = mix(iris,float3(tint.iris)*float3(1.35,1.0,0.6),0.45*smoothstep(0.62,0.42,a+0.12*threads));
-        iris *= smoothstep(0.36,0.44,a);
-        iris *= 1-0.75*smoothstep(0.80,1.0,a);
+        iris = mix(iris,float3(tint.iris)*float3(1.35,1.0,0.6),0.45*smoothstep(0.70,0.48,a+0.12*threads));
+        iris *= smoothstep(0.42,0.49,a);
+        iris *= 1-0.80*smoothstep(0.70,0.98,a);
         color = mix(iris,white,smoothstep(0.88,1.16,a));
         // the cornea bends light onto the far side of the iris
         gleam = 0;
-        float3 out = color*i.glow/M_PI_F*mix(0.40f,1.05f,smoothstep(0.05,0.6,i.open));
-        return float4(out*scene.exposure*tint.lit,away);
+        float3 out = color*i.glow/M_PI_F*mix(0.30f,1.0f,smoothstep(0.05,0.65,i.open))*mix(1.0f,0.42f,smoothstep(0.05,0.80,i.iris.y));  // the lid and lashes shade it
+        return float4(mix(wall(i.at.xy,scene),out*scene.exposure,tint.lit),1);
     }
-    if (part == 3) color = mix(float3(0.42,0.15,0.14),float3(0.60,0.56,0.48),smoothstep(0.35,0.65,i.look.z));
+    if (part == 3) color = mix(float3(0.42,0.15,0.14),float3(0.62,0.56,0.47),smoothstep(0.35,0.65,i.look.z));
     else if (part == 4) color = float3(0.42,0.14,0.13)*(0.8+0.4*noise(r*2500));
+    else if (part == 5) {  // cotton: soft folds, a knit too fine to count, a ribbed collar
+        float3 q = r+tint.seed;
+        float rib = i.look.x, knit = noise(float3(r.x*1500,r.y*900,r.z*1500));
+        auto fold_ = [&](float3 x) { return noise(x*float3(11,6,11)); };
+        float3 slope = float3(fold_(q+float3(2e-3,0,0)),fold_(q+float3(0,2e-3,0)),fold_(q+float3(0,0,2e-3)))-fold_(q);
+        N = normalize(N-(slope-N*dot(slope,N))*0.35*(1-0.8*rib));
+        if (rib > 0.5) N = normalize(N+0.25*sin(atan2(r.x,r.z+0.01)*170)*normalize(cross(N,float3(0,1,0))));
+        color = float3(tint.shirt)*(0.86+0.28*knit)*(1-(tint.lit == 1 && scene.eye[2] < 2.2 ? 0.12 : 0.0)*smoothstep(0.42,0.5,rib)*smoothstep(0.62,0.52,rib));  // the seam, when near enough to see
+    }
     else {
         // Real skin: colour variation, relief and stubble from a photographed head, laid over this person's own tone
         constexpr sampler on(filter::linear,mip_filter::linear,address::clamp_to_edge,max_anisotropy(8));
         float3 q = r+tint.seed*0.37, ratio = tone.sample(on,i.uv).rgb;
         ratio *= ratio*2.2;
         fold = relief.sample(on,i.uv).rgb;
+        float neck = max(smoothstep(0.206,0.186,r.y+0.35*max(0.f,r.z-0.10)),0.8*smoothstep(0.057,0.070,abs(r.x))*step(r.z,0.075));  // the scan is coarse here
+        fold = mix(fold,float3(0.5,0.5,1),0.85*neck);
+        ratio = mix(ratio,float3(1),neck);
+        float mouth = smoothstep(1.35,0.75,length(float2(r.x/0.034,(r.y-0.229)/0.017)))*step(0.08,r.z);  // the scan's lips are not where these are
+        ratio = mix(ratio,float3(mix(1.0,dot(ratio,float3(0.3,0.5,0.2)),0.5)),mouth);
         if (close) gloss = 2*sheen.sample(on,i.uv).r;
         float dark = saturate(1.15-2.4*tint.skin[1]), fine = noise(q*900)-0.5;
-        lips = smoothstep(0.35,0.75,i.look.x);
-        color = float3(tint.skin)*pow(ratio,float3(mix(1.0,0.72,dark)*mix(1.0,0.78,lips)));
+        lips = smoothstep(0.12,0.60,i.look.x);
+        color = float3(tint.skin)*mix(float3(1),pow(float3(tint.skin),float3(0.10,0.33,0.22)),lips*(1-0.45*dark))*pow(ratio,float3(mix(1.0,0.72,dark)*mix(1.0,0.35,lips)));
         float x = abs(r.x);
         float cheek = exp(-(pow((x-0.040)/0.018,2)+pow((r.y-0.262)/0.016,2)))*step(0.05,r.z);
         float nose = exp(-(pow(x/0.016,2)+pow((r.y-0.266)/0.012,2)))*smoothstep(0.115,0.135,r.z);
@@ -373,13 +399,16 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
         float spots = !close || tint.freckles == 0 ? 0 : smoothstep(0.42,0.18,dots(q*330))*smoothstep(0.45,0.62,layers(q*140))*tint.freckles*step(0.05,r.z)*exp(-pow((r.y-0.272)/0.03,2));
         color *= 1-0.7*float3(0.35,0.5,0.6)*spots;
         float strands = 0.5+0.5*noise(float3(r.x*1500,r.y*320,r.z*320)+tint.seed);
-        float cap = scalp(r), cloth = shirt(r);
+        float cap = i.grown;
+        float3 fuzz = min(float3(tint.hair),0.5*float3(tint.skin)+0.02);
         float grown = saturate(1.5*(1-fold.z)-0.3)*(r.y > 0.3 ? 0.55*tint.brows*exp(-pow((r.y-0.3215)/0.0065,4)) : 1.3*tint.stubble);
-        color = mix(color,color*0.25+float3(tint.hair)*0.6,saturate(grown));
-        color = mix(color,float3(tint.hair)*(0.6+0.9*strands),saturate(tint.brows*brow(r)*(close ? 0.05+0.25*strands : 1.0)));
-        if (tint.style < Styles) color = mix(color,float3(tint.hair)*(0.35+1.1*strands),smoothstep(0.40,0.85,cap+0.45*(strands-0.5)));
+        color = mix(color,color*0.25+fuzz*0.6,saturate(grown));
+        color = mix(color,shade(tint.hair)*(0.6+0.9*strands),saturate(tint.brows*brow(r)*(close ? 0.22+0.30*strands : 0.75)));
+        if (tint.style < Styles) color = mix(color,color*float3(0.30,0.26,0.24)+float3(tint.hair)*(0.25+0.5*strands),(close ? 0.80 : 1.0)*smoothstep(0.10,0.85,cap+0.25*(strands-0.5)));
         else color *= 1-cap*(0.10+0.22*smoothstep(0.35,0.75,noise(r*1400)))*float3(1.0,0.95,0.86);  // shaved
-        color *= 1-float3(0.30,0.42,0.42)*i.look.y;  // the lash line
+        color *= 1-float3(0.42,0.52,0.52)*(close ? 1.0 : 1.7)*i.look.y;  // the lash line
+        float lid = (abs(r.x)-0.0321)/0.0128, high = r.y-0.3022-0.0083*pow(max(0.f,1-lid*lid),0.72);  // the crease of the upper lid
+        if (abs(lid) < 1 && r.z > 0.09) color *= 1-float3(0.30,0.42,0.45)*(0.45+0.55*fract(tint.seed*7.3))*smoothstep(1.0,0.7,abs(lid))*(high > 0 ? exp(-pow(high/0.0016,2)) : exp(-pow(high/0.00045,2)));
         if (close) {
             constexpr sampler tile(filter::linear,mip_filter::linear,address::repeat,max_anisotropy(4));
             float4 g = pores.sample(tile,q/0.012), h = pores.sample(tile,q.yzx/0.029+0.3);
@@ -389,27 +418,23 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
             float2 ux = dfdx(i.uv), uy = dfdy(i.uv);
             float side = ux.x*uy.y-ux.y*uy.x < 0 ? -1 : 1;
             float3 T = normalize((px*uy.y-py*ux.y)*side+1e-12), B = normalize((py*ux.x-px*uy.x)*side+1e-12);
-            float2 tilt = (fold.xy-0.5)*float2(1,-1)*16*mix(0.26,0.40,lips)*(1-0.8*step(0.5,cap));
+            float2 tilt = (fold.xy-0.5)*float2(1,-1)*16*mix(0.26,0.21,lips)*(1-0.8*step(0.5,cap));
             N = normalize(N-tilt.x*T-tilt.y*B);
         }
-        gleam = float3(lips,cap,cloth);
-        if (cloth > 0.5) {
-            float2 k = float2(atan2(r.x,r.z)*95,r.y*900);
-            color = float3(tint.shirt)*(0.75+0.35*noise(float3(k,0)*1.7)+0.12*sin(k.x*6.28)*sin(k.y));
-        }
+        gleam = float3(lips,cap,0);
     }
-    bool wet = part != 0;
+    bool wet = part == 3 || part == 4;
+    if (part == 5) gleam = float3(0,0,1);
     float3 glow = i.glow;
     float3 key = normalize(float3(scene.lights[0].at)-i.p);
-    glow *= 1+float3(0.45,0.85,1.05)*dot(N-normalize(i.n),key)*i.seen[0];  // the fine surface catches the main lamp; red light spreads past it
+    glow *= 1+mix(float3(0.45,0.85,1.05),float3(0.62),lips)*clamp(dot(N-normalize(i.n),key),-0.35,0.35)*i.seen[0];  // the fine surface catches the main lamp; red light spreads past it
     float edge = pow(1-saturate(dot(N,V)),5), F = mix(0.028,1.0,edge*(wet ? 1 : 0.28));
     float3 s = wet ? 0.8*highlights(i.p,N,V,scene,0.22,i.seen)*F
-                   : (1-0.92*smoothstep(0.3,0.7,max(gleam.y,gleam.z)))*tint.gloss*gloss*(close ? 0.62*highlights(i.p,N,V,scene,0.55,i.seen)+0.17*highlights(i.p,N,V,scene,mix(0.36,0.30,gleam.x),i.seen)
-                                                                                      : highlights(i.p,N,V,scene,0.52,i.seen,2))*F;
-    float3 mirror = room(reflect(-V,N))*F*i.open;
+                   : (1-0.92*smoothstep(0.3,0.7,max(gleam.y,gleam.z)))*tint.gloss*gloss*(close ? 0.42*highlights(i.p,N,V,scene,0.55,i.seen)+0.27*highlights(i.p,N,V,scene,mix(0.33,0.30,gleam.x),i.seen)
+                                                                                      : 0.5*highlights(i.p,N,V,scene,0.62,i.seen,2))*F;
+    float3 mirror = room(reflect(-V,N))*F*i.open*(wet ? 1.0 : 0.5);
     float3 out = color*glow/M_PI_F*(1-F)+s+mirror;
-    out *= smoothstep(0.105,0.185,r.y)*smoothstep(0.125,0.060,abs(r.x));  // the bust ends in the dark
-    return float4(out*scene.exposure*tint.lit,away);
+    return float4(mix(wall(i.at.xy,scene),out*scene.exposure,tint.lit),1);
 }
 
 // The clear front of the eye: reflections only
@@ -435,10 +460,10 @@ vertex Hair strand(uint v [[vertex_id]], uint id [[instance_id]], constant Count
     float3 N = normalize(w*float3(n[o+h.a])+h.u*float3(n[o+h.b])+h.v*float3(n[o+h.c]));
     bool lash = h.kind > 0.5 && h.kind < 1.5;
     float3 flat = normalize(h.lay.x*(b-a)+h.lay.y*(c-a)+h.lay.z*(lash ? normalize(cross(b-a,c-a)) : N));
-    float t = float(v/2)/3;
+    float t = float(v/2)/3, length_ = h.length*(lash ? tints[who].lashes : 1);
     float3 up = lash ? flat : normalize(mix(flat,N,h.lift));
-    float3 at = w*a+h.u*b+h.v*c+h.length*(up*t+(flat-up)*t*t*0.5);
-    if (lash) at.y += h.lift*h.length*t*t;  // lashes curl up
+    float3 at = w*a+h.u*b+h.v*c+length_*(up*t+(flat-up)*t*t*0.5);
+    if (lash) at.y += h.lift*length_*t*t;  // lashes curl up
     Hair out;
     out.along = normalize(up+(flat-up)*t+float3(0,lash ? 2*h.lift*t : 0,0));
     float3 place = tints[who].place, V = normalize(float3(scene.eye)-place-at);
@@ -450,7 +475,7 @@ vertex Hair strand(uint v [[vertex_id]], uint id [[instance_id]], constant Count
     out.p = at;
     out.at = scene.view*float4(at+place,1);
     out.t = t;
-    out.cover = saturate(h.width/wide*(lash ? 1.5 : 1.2))*(1-0.6*t*t);
+    out.cover = saturate(h.width/wide*(lash ? 2.0 : 2.2))*(1-0.6*t*t);
     out.n = N;
     out.kind = h.kind;
     out.glow = w*float3(lit[o+h.a].glow.rgb)+h.u*float3(lit[o+h.b].glow.rgb)+h.v*float3(lit[o+h.c].glow.rgb);
@@ -462,7 +487,7 @@ vertex Hair strand(uint v [[vertex_id]], uint id [[instance_id]], constant Count
 
 struct Thin { float4 color [[color(0),index(0)]], cover [[color(0),index(1)]]; };
 fragment Thin strands(Hair i [[stage_in]], constant Scene& scene [[buffer(0)]], device const Tint* tints [[buffer(1)]]) {
-    float3 T = normalize(i.along), V = normalize(float3(scene.eye)-float3(tints[i.who].place)-i.p), hair = float3(tints[i.who].hair)*(0.65+0.7*fract(i.luck*91));
+    float3 T = normalize(i.along), V = normalize(float3(scene.eye)-float3(tints[i.who].place)-i.p), hair = shade(tints[i.who].hair)*(0.65+0.7*fract(i.luck*91));  // brows are darker than hair
     if (i.kind > 0.5 && i.kind < 1.5) hair = min(hair*0.4,0.02);  // lashes are darker
     float3 out = hair*i.glow/M_PI_F*mix(0.45,1.15,i.t);
     for (uint k = 0; k < 4; ++k) {
@@ -475,16 +500,16 @@ fragment Thin strands(Hair i [[stage_in]], constant Scene& scene [[buffer(0)]], 
         float face = smoothstep(-0.35,0.3,dot(i.n,d));
         out += float3(l.color)*power*i.seen[k]*face*(0.0075*pow(across,110)+0.30*hair*pow(across,16)+0.0025*pow(across,30));
     }
-    return {float4(out*scene.exposure*tints[i.who].lit,distance(float3(scene.eye),i.p+float3(tints[i.who].place))),float4(i.cover)};
+    return {float4(mix(wall(i.at.xy,scene),out*scene.exposure,tints[i.who].lit),1),float4(i.cover)};
 }
 
 // ---- hairstyles: strands made by hair.hpp for the average head, hung on this one ----
 
 struct Hung { packed_half3 from; ushort at; uchar4 seen; };
-constant uint Points = 16;
+constant uint Piece = 7;  // as in hair.hpp
 
 kernel void hang(device const Hung* h [[buffer(0)]], device const packed_float3* p [[buffer(1)]], device const float4* weights [[buffer(2)]],
-                 device const Bone* bones [[buffer(3)]], device packed_float3* out [[buffer(4)]], device const uint* place [[buffer(5)]], device const packed_float3* mean [[buffer(6)]], constant packed_float3& sway [[buffer(7)]], uint id [[thread_position_in_grid]]) {
+                 device const Bone* bones [[buffer(3)]], device packed_float3* out [[buffer(4)]], device const uint* place [[buffer(5)]], device const packed_float3* mean [[buffer(6)]], constant packed_float3& sway [[buffer(7)]], constant uint& Points [[buffer(8)]], uint id [[thread_position_in_grid]]) {
     // Where the hair would be if it hung on this point of the head, or on those its neighbours hang on: the average
     float3 mine = float3(half3(h[id].from))/16+float3(mean[h[id].at]), sum = 0;
     int k = id%Points;
@@ -507,7 +532,7 @@ static float3 fibre(float3 T, float3 V, float3 L, float3 color, float rough, flo
     float cp = dot(lp,vp)/sqrt(dot(lp,lp)*dot(vp,vp)+1e-4), ch = sqrt(saturate(0.5+0.5*cp)), a = rough*rough, sum = sl+sv;
     auto F = [](float c) { return 0.046+0.954*pow(1-saturate(c),5); };
     float sa = sin(-0.07), ca = cos(-0.07), shift = 2*sa*(ca*ch*sqrt(max(0.f,1-sv*sv))+sa*sv);
-    float3 out = bell(a*1.414*max(ch,0.15),sum-shift)*0.085*ch*min(F(sqrt(saturate(0.5+0.5*vl))),0.14);
+    float3 out = bell(a*1.414*max(ch,0.15),sum-shift)*0.060*ch*min(F(sqrt(saturate(0.5+0.5*vl))),0.14);
     float n = 1.19/cd+0.36*cd, k = 1/n, h = ch*(1+k*(0.6-0.8*cp)), f = F(cd*sqrt(saturate(1-h*h)));
     out += bell(a*0.5,sum-0.035)*exp(-3.65*cp-3.98)*(1-f)*(1-f)*pow(color,float3(0.5*sqrt(saturate(1-h*h*k*k))/cd))*back;
     f = F(cd*0.5);
@@ -515,7 +540,7 @@ static float3 fibre(float3 T, float3 V, float3 L, float3 color, float rough, flo
     return out;
 }
 kernel void gild(device const packed_float3* p [[buffer(0)]], device const Hung* h [[buffer(1)]], constant Scene& scene [[buffer(2)]],
-                 constant Tint& tint [[buffer(3)]], device half4* out [[buffer(4)]], uint id [[thread_position_in_grid]]) {
+                 constant Tint& tint [[buffer(3)]], device half4* out [[buffer(4)]], constant uint& Points [[buffer(5)]], uint id [[thread_position_in_grid]]) {
     uint k = id%Points, hair = id/Points;
     float luck = hash(float3(hair*0.37,hair%97,3)), t = float(k)/(Points-1);
     float3 at = p[id], V = normalize(float3(scene.eye)-float3(tint.place)-at);
@@ -529,31 +554,32 @@ kernel void gild(device const packed_float3* p [[buffer(0)]], device const Hung*
         float3 d = float3(l.at)-at;
         float r = length(d), seen = past[min(i,2u)];
         d /= r;
-        float3 power = float3(l.color)*4*length(cross(float3(l.u),float3(l.v)))/(r*r)*seen;
+        float3 power = float3(l.color)*(i > 1 ? 1.6 : 4.0)*length(cross(float3(l.u),float3(l.v)))/(r*r)*seen;
         sum += power*(fibre(T,V,d,color,0.29,seen)*M_PI_F*0.55+sqrt(color)*saturate((dot(round,d)+1)/4)/M_PI_F*pow(color/grey,float3(1-seen))*0.55*mix(0.3f,1.f,saturate(grey*4)));
     }
     out[id] = half4(half3((sum+color*float3(scene.sky)*past.w*2.2)*scene.exposure),half(luck));
 }
 
-struct Lock { float4 at [[position]]; half3 glow; half cover; float away; };
+struct Lock { float4 at [[position]]; half3 glow; half cover; };
+// Hair is drawn in pieces, furthest first: order lists them
+struct Cut { uint points; float width, cover; };
 vertex Lock lock(uint v [[vertex_id]], uint id [[instance_id]], constant Scene& scene [[buffer(0)]], constant Tint& tint [[buffer(1)]],
-                 device const packed_float3* p [[buffer(2)]], device const half4* glow [[buffer(3)]], constant float& width [[buffer(4)]]) {
-    uint k = v/2, i = id*Points+k;
-    float3 at = p[i], along = normalize(float3(p[id*Points+min(k+1,Points-1)])-float3(p[id*Points+(k > 0 ? k-1 : 0)])+1e-9);
+                 device const packed_float3* p [[buffer(2)]], device const half4* glow [[buffer(3)]], constant Cut& cut [[buffer(4)]], device const uint* order [[buffer(5)]]) {
+    uint pieces = (cut.points-1)/Piece, first = order[id]/pieces*cut.points, k = order[id]%pieces*Piece+v/2, i = first+k;
+    float3 at = p[i], along = normalize(float3(p[first+min(k+1,cut.points-1)])-float3(p[first+(k > 0 ? k-1 : 0)])+1e-9);
     float3 V = normalize(float3(scene.eye)-float3(tint.place)-at);
     Lock o;
     float4 q = scene.view*float4(at+float3(tint.place),1);
     float pixel = 2*q.w/(scene.pixels.y*length(float3(scene.view[0].y,scene.view[1].y,scene.view[2].y)));
-    float wide = max(width,pixel*1.15), t = float(k)/(Points-1);
+    float wide = max(cut.width,pixel*1.15), t = float(k)/(cut.points-1);
     at += normalize(cross(along,V))*(v&1 ? 0.5 : -0.5)*wide;
     o.at = scene.view*float4(at+float3(tint.place),1);
-    o.glow = glow[i].rgb*half(tint.lit);
-    o.away = distance(float3(scene.eye),at+float3(tint.place));
-    o.cover = half(saturate(1.7*width/wide)*smoothstep(1.02,0.72,t)*smoothstep(0.0,0.10,t+0.03));
+    o.glow = half3(mix(wall(onScreen(o.at,scene),scene),float3(glow[i].rgb),tint.lit));
+    o.cover = half(saturate(cut.cover*cut.width/wide)*smoothstep(1.04,0.70,t)*smoothstep(-0.02,0.06,t));
     return o;
 }
 
-fragment Thin locks(Lock i [[stage_in]]) { return {float4(float3(i.glow),i.away),float4(i.cover)}; }
+fragment Thin locks(Lock i [[stage_in]]) { return {float4(float3(i.glow),1),float4(i.cover)}; }
 
 // The crowd's hair: a few wide strands of the same styles
 struct Few { uint hairs, points, keep; float width; };
@@ -581,8 +607,7 @@ vertex Lock tuft(uint v [[vertex_id]], uint id [[instance_id]], constant Scene& 
     }
     Lock o;
     o.at = scene.view*float4(q+float3(tint.place)+normalize(cross(T,V))*(v&1 ? 0.5 : -0.5)*few.width*(0.7+0.6*luck)*(1-0.7*t*t),1);
-    o.glow = half3(sum*scene.exposure*tint.lit);
-    o.away = distance(float3(scene.eye),q+float3(tint.place));
+    o.glow = half3(mix(wall(onScreen(o.at,scene),scene),sum*scene.exposure,tint.lit));
     o.cover = 1;
     return o;
 }
@@ -595,37 +620,19 @@ vertex Screen screen(uint v [[vertex_id]]) {
     return {float4(q*2-1,0.9999,1),float2(q.x,1-q.y)};
 }
 fragment float4 backdrop(Screen i [[stage_in]], constant Scene& s [[buffer(0)]]) {
-    float2 d = (i.uv-float2(0.5,0.42))*float2(s.pixels.x/s.pixels.y,1);
-    float3 c = mix(float3(0.050,0.056,0.066),float3(0.0045,0.005,0.0065),smoothstep(0.05,0.85,length(d)));
-    return float4(c*s.fade,60);
+    return float4(wall(i.at.xy,s),1);
 }
-// Out-of-focus blur: each pixel gathers the neighbours whose own blur reaches it. Alpha holds the distance.
-static float spreadOf(float d, constant Scene& s) { return clamp(s.blur*(d-s.focus)/d,-1.f,1.f)*s.pixels.y*0.011; }
 // Troy Sobotka's AgX, in Benjamin Wrensch's short form
 static float3 film(float3 c) {
     c = float3x3(float3(0.842479062253094,0.0423282422610123,0.0423756549057051),float3(0.0784335999999992,0.878468636469772,0.0784336),float3(0.0792237451477643,0.0791661274605434,0.879142973793104))*c;
     float3 x = saturate((log2(max(c,1e-10))+12.47393)/(12.47393+4.026069)), y = x*x, z = y*y;
     c = 15.5*z*y-40.14*z*x+31.96*z-6.868*y*x+0.4298*y+0.1191*x-0.00232;
-    c = pow(max(c,0),float3(1.22));
-    c = mix(float3(dot(c,float3(0.2126,0.7152,0.0722))),c,1.22);
+    c = pow(max(c,0),float3(1.46));
+    c = mix(float3(dot(c,float3(0.2126,0.7152,0.0722))),c,1.38);
     return saturate(float3x3(float3(1.19687900512017,-0.0528968517574562,-0.0529716355144438),float3(-0.0980208811401368,1.15190312990417,-0.0980434501171241),float3(-0.0990297440797205,-0.0989611768448433,1.15107367264116))*c);
 }
 fragment float4 finish(Screen i [[stage_in]], texture2d<float> image [[texture(0)]], constant Scene& s [[buffer(0)]]) {
-    constexpr sampler at(filter::linear,address::clamp_to_edge);
-    float4 me = image.sample(at,i.uv);
-    float mine = abs(spreadOf(me.a,s)), most = s.pixels.y*0.011*min(1.f,s.blur), n = 1;
-    float3 c = min(me.rgb,6);
-    float turn = 6.28*hash(float3(i.at.xy,1));
-    for (int k = 1; k < 24 && most > 0.7; ++k) {
-        float r = most*sqrt(k/24.0), a = k*2.39996323+turn;
-        float4 q = image.sample(at,i.uv+r*float2(cos(a),sin(a))/s.pixels);
-        float its = abs(spreadOf(q.a,s));
-        if (q.a > me.a) its = min(its,mine+0.5);  // what is behind does not blur over what is in front
-        float w = smoothstep(r-1,r+1,its);
-        c += w*min(q.rgb,6);
-        n += w;
-    }
-    c /= n;
+    float3 c = min(image.read(uint2(i.at.xy)).rgb,6);
     c = film(c);
     return float4(c+(hash(float3(i.at.xy,s.time))-0.5)/255*1.5,1);
 }
