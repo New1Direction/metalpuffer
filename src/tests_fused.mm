@@ -4172,15 +4172,15 @@ bool test_vtrace_and_rmsnorm(const MetalCtx& ctx) {
     // ------------------------------------------------------------------------
     // Check 2: Register RMSNorm Rollout vs JIT Megakernel vs Fast-Train Forward
     // ------------------------------------------------------------------------
-    size_t rms_jit_act_diff = 0;
+    size_t rms_jit_act_diff = 0, rms_obs_bad_rows = 0;
     double rms_jit_val_err = 0.0, rms_train_val_err = 0.0, rms_effect_diff = 0.0;
     {
         constexpr uint32_t B = 64u, T = 8u, H = 32u, L = 4u, O = BREAKOUT_ACTIONS;
-        constexpr uint32_t obs_dim = BREAKOUT_OBS_DIM, K = 24u;  // 21 padded to 24 (multiple of 8 for can_fuse_rollout)
+        constexpr uint32_t obs_dim = BREAKOUT_OBS_DIM, K = (obs_dim + 7u) & ~7u;  // multiple of 8 for can_fuse_rollout
         PufferNet net;
         net.init(ctx, K, H, L, ActionSpec::discrete(O), B, T, B, 202693ULL, true, false, ConvSpec{}, false, 0u,
                  ARCH_MINGRU, false);
-        net.obs_dim       = obs_dim;  // Breakout writes 21 obs into stride-24 rows
+        net.obs_dim       = obs_dim;  // Breakout writes obs_dim cells into stride-K rows
         net.rms_norm      = true;
         net.fused_rollout = true;
         net.fused_scan    = true;
@@ -4310,6 +4310,22 @@ bool test_vtrace_and_rmsnorm(const MetalCtx& ctx) {
         }
         for (uint32_t b = 0; b < B; ++b) {
             rms_jit_val_err = std::max(rms_jit_val_err, static_cast<double>(std::fabs(ref.boot.host_ptr[b] - jit.boot.host_ptr[b])));
+        }
+
+        // Every environment's last observation row must still describe its own final state. A row stride shorter than
+        // the observation lets one environment write into the next one's row, and which write lands last is a race.
+        constexpr double OBS_TOL = 1e-3;  // half-float rounding of values in [-1, 1]
+        for (const Side* s : {&ref, &jit, &plain}) {
+            for (uint32_t b = 0; b < B; ++b) {
+                const BreakoutState& st = reinterpret_cast<const BreakoutState*>(s->states.raw_ptr)[b];
+                const half_t* row       = reinterpret_cast<const half_t*>(s->obs.raw_ptr) + (static_cast<size_t>(T) * B + b) * K;
+                const float want[5]     = {st.paddle_x, st.ball_x, st.ball_y, st.ball_vx * 40.0f, st.ball_vy * 40.0f};
+                bool row_ok = true;
+                for (uint32_t k = 0; k < 5u; ++k) row_ok = row_ok && std::fabs(static_cast<double>(row[k]) - want[k]) < OBS_TOL;
+                for (uint32_t i = 0; i < BREAKOUT_BRICKS; ++i)
+                    row_ok = row_ok && (row[5u + i] != static_cast<half_t>(0.0f)) == (st.bricks[i] != 0u);
+                if (!row_ok) ++rms_obs_bad_rows;
+            }
         }
 
         // Fast-Train Forward parity vs Rollout values with rms_norm=true
@@ -4621,11 +4637,11 @@ bool test_vtrace_and_rmsnorm(const MetalCtx& ctx) {
 
     char detail[240];
     std::snprintf(detail, sizeof(detail),
-                  "vt: on=%.1e shift=%.2f ref=%.1e ppo=%.0f | rms: jit=%zu/%.1e fwd=%.1e cpu=%.1e fd64=%.1e",
+                  "vt: on=%.1e shift=%.2f ref=%.1e ppo=%.0f | rms: obs=%zu jit=%zu/%.1e fwd=%.1e cpu=%.1e fd64=%.1e",
                   vt_onpol_diff, vt_offpol_shift, vt_ref64_rel, cpu_ppo_vt_rel,
-                  rms_jit_act_diff, rms_jit_val_err, rms_train_val_err, rms_cpu_grad_rel, rms_fd64_rel);
+                  rms_obs_bad_rows, rms_jit_act_diff, rms_jit_val_err, rms_train_val_err, rms_cpu_grad_rel, rms_fd64_rel);
     const bool ok = vt_onpol_diff < 1e-5 && vt_offpol_shift > 1e-2 && vt_ref64_rel < 1e-4 && cpu_ppo_vt_rel == 0.0 &&
-                    rms_effect_diff > 0.1 && rms_jit_act_diff == 0u && rms_jit_val_err < 2e-3 &&
+                    rms_effect_diff > 0.1 && rms_obs_bad_rows == 0u && rms_jit_act_diff == 0u && rms_jit_val_err < 2e-3 &&
                     rms_train_val_err < 3e-3 && rms_cpu_grad_rel < 5e-3 && rms_cpu_met_err < 1e-3 &&
                     rms_fd64_rel < 2e-2;
     return report("vtrace_and_rmsnorm", ok, detail);
