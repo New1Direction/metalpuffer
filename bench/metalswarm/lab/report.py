@@ -54,12 +54,16 @@ def again(plan: dict) -> str:
     return f"the evaluator has changed since. `bundles/{plan['id']}.tar.gz` holds the old one and says how to run it"
 
 
+SHARED_COST = ("Speedups are understated. Every timed batch also pays for waking the benchmark process, 0.15 to 0.2 ms on the Linux machine, and in the matrix "
+               "experiments about 0.8 ms more for writing fresh output, out of some 4 ms. Both arms pay the same, so the ratio is pulled toward 1. This can hide a real "
+               "gain and cannot make a slower kernel look faster. The protocol says the round trip takes some 10 us. That is wrong on this machine.")
+
 HEADER = "<!-- Written by `lab.py report` from the journal. Edit the journal's inputs, not this file. -->\n\n"
 
 def discoveries(lab: Lab, rows: list[dict]) -> str:
     good = [r for r in rows if r["status"] == "verified" and r["verdict"]]
     lines = ["# Verified discoveries", "", HEADER.strip(), "", "A result is listed here only after a frozen plan, a passed test at its own level, and a separate confirmation on new seeds. "
-             "Each one holds for the machine it names and for nothing else.", ""]
+             "Each one holds for the machine it names and for nothing else.", "", SHARED_COST, ""]
     for target, title, empty in ((True, "On the target, a MacBook Air with M4", "None. No experiment has run on the target yet."), (False, "On other machines", "None.")):
         lines += [f"## {title}", ""]
         some = [r for r in good if r["plan"]["target"] == target]
@@ -116,6 +120,7 @@ def reproducibility(lab: Lab, rows: list[dict]) -> str:
               f"- {len(runs)} launches, {sum(r['contaminated'] for r in runs)} disturbed by other programs and left out of the timing, {sum(not r['ok'] for r in runs)} failed."]
     lines += [f"- {sum(r['plan']['evaluator'] == h for r in rows)} experiments ran under the earlier evaluator `{h[:16]}`, at commit `{next(r['plan']['commit'] for r in rows if r['plan']['evaluator'] == h)[:8]}`."
               for h in dict.fromkeys(r["plan"]["evaluator"] for r in rows) if h != json.loads(ev.LOCK.read_text())["hash"]]
+    lines += [f"- {SHARED_COST}"]
     lines += [f"- A/A control on {machine(c['host'])}, {day(c['t'])}: {'passed' if c['passed'] else '**failed**'}. Two copies of one kernel differ by a factor between {c['numbers'].get('low', math.nan):.4f} and {c['numbers'].get('high', math.nan):.4f}, limit {c['margin']:.0%}." for c in controls]
     lines += ["", "## Repeats", "", "The repeat uses separate driver, statistics and reference code, and new seeds. It shares the compiler call, the sandbox and the C host program.", ""]
     if repeats:

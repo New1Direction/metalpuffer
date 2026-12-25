@@ -1,6 +1,6 @@
 {
  "_": "Hashes of the files that decide a verdict. Only the owner changes this, with lab.py lock.",
- "hash": "1da098e09a28b547059c1ecfbf5e782686d368506406e4e70a9fd144b6aad06e",
+ "hash": "d81214118d5e2f68d2af6cd529ef4e1fd6218dbc714184b6ebe5bc0031873a34",
  "files": {
   "campaign.py": "700382978c17fe0a4cf311bde4c5e81ecb21443d3d21e99a89bb98314e33527d",
   "host.py": "12fb95fe2c29c6dcce3aa84f7ff9d4a9d63300047ce147385f757c52517f84fe",
@@ -24,7 +24,7 @@
   "lab/programs/metal_dispatch.mm": "dfe4f3fc2bac7204833d6ed6cb00d7d1441d0762627a5d04b9c20fb74bb6e57a",
   "lab/programs/occupancy.mm": "ab1fea94ec6e583457beb20bce97a87657c0eb512f359b81857cb1d78cc43496",
   "lab/programs/reference.c": "a52094622b455ac222711c0776c749948221deed11dd876d4a3ec52dcec4c521",
-  "lab/record.py": "44146e2e59d5db465f4bc281bd9a8c5a989b83855c7c1e5a73678a7a30a80464",
+  "lab/record.py": "071118adf053d9676a980e5b101c798788eb956edde1c7a1e9e2cfffb6b756df",
   "lab/rules.py": "ee9d9cf31b8bcc88d9b2b8176ff2a4f18ef162154f3064120c0ceca8a1f1c291",
   "lab/verifier.py": "6fafa943146dd5791a9ba15461fbcd4c645150a13357e75f82db10c0f876710a",
   "trial.py": "02bde633154fb7bd961d4c9426689b060262d3d6b26411ea27bad7e4545c1e04"

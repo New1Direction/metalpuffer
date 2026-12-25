@@ -4,6 +4,8 @@
 
 A result is listed here only after a frozen plan, a passed test at its own level, and a separate confirmation on new seeds. Each one holds for the machine it names and for nothing else.
 
+Speedups are understated. Every timed batch also pays for waking the benchmark process, 0.15 to 0.2 ms on the Linux machine, and in the matrix experiments about 0.8 ms more for writing fresh output, out of some 4 ms. Both arms pay the same, so the ratio is pulled toward 1. This can hide a real gain and cannot make a slower kernel look faster. The protocol says the round trip takes some 10 us. That is wrong on this machine.
+
 ## On the target, a MacBook Air with M4
 
 None. No experiment has run on the target yet.

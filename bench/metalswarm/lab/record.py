@@ -51,7 +51,7 @@ class Journal(campaign.Log):
         self.path = path
         with self._locked():  # the base class repairs a torn last line, so it must be alone
             super().__init__(path)
-        self.size = path.stat().st_size if path.exists() else 0
+            self.size = path.stat().st_size if path.exists() else 0  # before anyone else can append
 
     def refresh(self) -> None:
         """Read lines appended by other processes, checking the chain."""

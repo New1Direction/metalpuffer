@@ -3,6 +3,7 @@
 Kernels here are compiled and run for real, in the sandbox. Engines, Macs and agents are stand-ins.
 """
 
+import contextlib
 import json
 import multiprocessing
 import os
@@ -67,6 +68,24 @@ class Record(Case):
         [w.start() for w in workers]
         [w.join() for w in workers]
         self.assertEqual(len(Journal(path).events), 100)
+
+    def test_a_line_added_the_moment_the_journal_opens_is_not_missed(self):
+        path = self.folder / "s/journal.jsonl"
+        Journal(path).add("note", text="first")
+
+        class Interrupted(Journal):
+            """Another process appends as soon as this one lets go of the lock for the first time."""
+
+            @contextlib.contextmanager
+            def _locked(self):
+                with super()._locked():
+                    yield
+                if not hasattr(self, "met"):
+                    self.met = True
+                    Journal(path).add("note", text="from the other process")
+
+        Interrupted(path).add("note", text="last")
+        self.assertEqual([e["text"] for e in Journal(path).events], ["first", "from the other process", "last"])
 
     def test_a_torn_line_is_set_aside(self):
         lab = self.lab()
@@ -248,13 +267,19 @@ class Cheats(Case):
 
     def test_a_planted_effect_is_found_at_its_size(self):
         p = plan({"launches": 10, "blocks": 5, "min_speedup": 1.5})
-        code = {"baseline": (HERE / "cheats/slow_twice.c").read_bytes(), "candidate": (HERE / "cheats/slow_once.c").read_bytes()}
+        # Eight products against four. The evaluator should say a little less than 2, and 1.90 is what it says
+        # on the Linux machine: a batch also pays for waking the process and for writing fresh output, the same
+        # in both arms. With that cost measured and taken out, the ratio is 1.97.
+        text = (HERE / "cheats/slow_twice.c").read_text()
+        body = text[text.index("#ifndef ONCE"): text.rindex("}")]
+        code = {arm: text.replace(body, "    once(A, B, C);\n" * n).encode() for arm, n in zip(ev.ARMS, (8, 4))}
         bench = ev.Bench(p, code, self.folder / "state", self.folder / "work")
         p["passes"] = bench.calibrate()
         rows = [{**bench.launch(SECRET, i), "contaminated": False} for i in range(10)]
         verdict, _, n = rules.decide(rows, p["accept"], 0.05)
         self.assertEqual(verdict, "supported", n)
-        self.assertAlmostEqual(n["speedup"]["estimate"], 2.0, delta=0.2)
+        self.assertGreater(n["speedup"]["estimate"], 1.7)
+        self.assertLess(n["speedup"]["estimate"], 2.1)
 
 
 @unittest.skipUnless(shutil.which("clang") and (shutil.which("bwrap") or ev.MAC), "needs clang and a sandbox")
