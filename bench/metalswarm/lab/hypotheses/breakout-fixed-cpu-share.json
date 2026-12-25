@@ -1,0 +1,69 @@
+{
+ "id": "breakout-fixed-cpu-share",
+ "agent": "het-concurrency",
+ "title": "A fixed CPU share on one CPU thread keeps weights bit-reproducible and still saves about 20 ms of training.",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "web",
+   "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+   "quote": "| Fixed split, one CPU thread | **24** | **24** | 8 | 3.0146 → 3.0146 |",
+   "opened": true
+  },
+  {
+   "kind": "web",
+   "url": "https://raw.githubusercontent.com/tzakharko/m4-sme-exploration/main/reports/01-sme-overview.md",
+   "quote": "At the same time, a single core is able to fully saturate local SME resources (if done correctly).",
+   "opened": true
+  },
+  {
+   "kind": "code",
+   "path": "src/cpu_mingru.mm",
+   "line": 1259,
+   "quote": "const uint32_t c = next_chunk.fetch_add(1u, std::memory_order_relaxed);"
+  },
+  {
+   "kind": "code",
+   "path": "src/cpu_mingru.mm",
+   "line": 1378,
+   "quote": "bal_[idx(MinGruShareKind::Sync)].share.store(auto_ ? kInitialShare : std::min(fixed_share, kMaxShareSync));"
+  }
+ ],
+ "mechanism": "Two things make the adaptive share irreproducible: the split follows measured time, and worker threads steal chunks, which changes the order gradients are summed. A fixed fraction removes the first and one CPU thread removes the second. One core can saturate its cluster's SME unit, and two threads already matched six in the archive, so losing the helpers may cost little. The fixed fraction applies to both the in-step and the deferred job, so it cannot suit both and should give up part of the adaptive gain.",
+ "prediction": "At least 5 ms off the median time to a verified 700 on 160 paired seeds, out of about 664 ms.",
+ "falsified_if": "Any repeated seed gives a different net.mpw hash, or the best share saves less than 8 ms median train time over 30 pairs, or it has more final scores below 700 than the control.",
+ "variables": {
+  "independent": [
+   "gpu-short with MP_ROLLOUT_PATH=mega MP_CPU_THREADS=1 and MP_CPU_SHARE in {0.15, 0.25, 0.35}. Screen on 8 development seeds, each run twice, then confirm one value on 30 fresh paired seeds against MP_C"
+  ],
+  "controlled": [
+   "fresh seed shared by both arms of a pair",
+   "engine commit, environment, evaluator and clock",
+   "cooldown and quiet check before every launch"
+  ]
+ },
+ "correctness": "Environment, rewards, evaluator and clock are locked. The mean score's lower 95% bound may not fall more than 8.5 points, and misses may not exceed what two identical recipes would show.",
+ "verification": "Raw files are rehashed, every verdict is recomputed, and the unmodified evaluator replays five policies byte for byte.",
+ "confidence": 0.3,
+ "scope": {
+  "platforms": [
+   "macos-arm64"
+  ],
+  "limits": "One recipe for one game. MetalSwarm's own campaign rules decide it, not this laboratory's."
+ },
+ "budget": {
+  "minutes": 150,
+  "memory_mb": 3000,
+  "disk_mb": 1500
+ },
+ "impact": 1.0,
+ "experiment": {
+  "runner": "breakout",
+  "campaign": "deterministic-fixed-cpu-share"
+ },
+ "accept": {
+  "min_speedup": 1.0,
+  "launches": 160,
+  "blocks": 1
+ }
+}

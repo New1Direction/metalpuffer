@@ -117,14 +117,14 @@ def wait_for_quiet(tries: int = 60) -> bool:
     return False
 
 
-def foreign(before: dict, after: dict, wall_s: float) -> dict:
-    """GPU time of every process except the trainer, as a share of wall time. None if IORegistry gave nothing."""
+def foreign(before: dict, after: dict, wall_s: float, own: tuple[str, ...] = ("metalpuffer",)) -> dict:
+    """GPU time of every process except the ones named in `own`, as a share of wall time. None if IORegistry gave nothing."""
     if not before or not after:
         return {"percent": None, "top": ""}
     use: dict[str, float] = {}
     for cid, (who, ns) in after.items():
         name = who.split(":", 1)[-1]
-        if name != "metalpuffer":
+        if name not in own:
             use[name] = use.get(name, 0) + ns - before.get(cid, (who, 0))[1]
     top = max(use, key=use.get, default="")
     return {"percent": max(0.0, sum(use.values()) / 1e9 / max(wall_s, 1e-3) * 100), "top": top}

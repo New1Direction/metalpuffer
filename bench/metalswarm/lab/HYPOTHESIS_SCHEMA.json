@@ -1,0 +1,55 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "MetalSwarm laboratory hypothesis",
+ "description": "One claim that could be false, with everything needed to test it fixed in advance. hypothesis.py checks this schema and then what a schema cannot: that quotes exist, that the owner is a registered agent, and that the claim was not already decided.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": ["id", "agent", "title", "mode", "evidence", "mechanism", "prediction", "falsified_if", "variables", "correctness", "verification", "confidence", "scope", "budget", "experiment", "accept"],
+ "properties": {
+  "id": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 60},
+  "agent": {"type": "string", "description": "Owner, an id in AGENT_REGISTRY.json"},
+  "title": {"type": "string", "minLength": 20, "description": "One sentence that could be false"},
+  "mode": {"enum": ["exploratory", "confirmatory"], "description": "Exploratory work suggests claims and can never support one"},
+  "evidence": {"type": "array", "minItems": 1, "description": "The original support. Repository quotes are checked against the file",
+   "items": {"type": "object", "required": ["kind", "quote"], "properties": {
+    "kind": {"enum": ["code", "artifact", "web", "journal"]}, "quote": {"type": "string", "minLength": 8},
+    "path": {"type": "string"}, "line": {"type": "integer"}, "url": {"type": "string"}, "opened": {"type": "boolean"}, "event": {"type": "integer", "description": "For kind journal: the event that holds the observation"}}}},
+  "mechanism": {"type": "string", "minLength": 40, "description": "Why it should be true on this hardware"},
+  "prediction": {"type": "string", "minLength": 20, "pattern": "[0-9]", "description": "What will be measured, with a number"},
+  "falsified_if": {"type": "string", "minLength": 20, "pattern": "[0-9]", "description": "The result that kills it, with a number. The machine-readable form is `accept`"},
+  "variables": {"type": "object", "additionalProperties": false, "required": ["independent", "controlled"], "properties": {
+   "independent": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 3}},
+   "controlled": {"type": "array", "minItems": 2, "items": {"type": "string", "minLength": 3}}}},
+  "correctness": {"type": "string", "minLength": 20, "description": "What must stay true of the answers"},
+  "verification": {"type": "string", "minLength": 20, "description": "How a separate check could contradict the result"},
+  "confidence": {"type": "number", "minimum": 0, "maximum": 1, "description": "The owner's probability that it will be supported. Scored after the verdict"},
+  "scope": {"type": "object", "additionalProperties": false, "required": ["platforms", "limits"], "properties": {
+   "platforms": {"type": "array", "minItems": 1, "items": {"enum": ["macos-arm64", "linux-x86_64"]}},
+   "limits": {"type": "string", "minLength": 10, "description": "What the result will not show"}}},
+  "budget": {"type": "object", "additionalProperties": false, "required": ["minutes", "memory_mb", "disk_mb"], "properties": {
+   "minutes": {"type": "number", "minimum": 0.1, "maximum": 1440}, "memory_mb": {"type": "number", "minimum": 1, "maximum": 12000}, "disk_mb": {"type": "number", "minimum": 0, "maximum": 5000}}},
+  "impact": {"type": "number", "minimum": 0, "maximum": 1, "description": "Worth to the program if true: 1 moves a headline target, 0.1 is a local fact. Default 0.3"},
+  "follows": {"type": "object", "additionalProperties": false, "required": ["id", "difference"], "properties": {"id": {"type": "string"}, "difference": {"type": "string", "minLength": 20}},
+   "description": "Needed when an earlier, decided hypothesis tested nearly the same thing"},
+  "experiment": {"type": "object", "additionalProperties": false, "required": ["runner"], "properties": {
+   "runner": {"enum": ["kernel", "program", "population", "breakout", "sweep"]},
+   "workload": {"type": "object", "additionalProperties": false, "required": ["op", "k", "pool"], "properties": {
+    "op": {"enum": ["gemm", "dot"]}, "m": {"type": "integer", "minimum": 1, "maximum": 4096}, "k": {"type": "integer", "minimum": 1, "maximum": 65536}, "n": {"type": "integer", "minimum": 1, "maximum": 4096}, "pool": {"type": "integer", "minimum": 1, "maximum": 65536}}},
+   "baseline": {"type": "string", "description": "kernel: a protected file in baselines/, or the kernel of a candidate. The experiment waits until that candidate is verified on the same kind of machine"},
+   "candidate": {"type": "string", "description": "kernel: candidates/ID/kernel.c"},
+   "program": {"enum": ["memory", "metal_dispatch", "occupancy", "gpu_memory", "concurrent"]},
+   "arms": {"type": "object", "additionalProperties": false, "required": ["baseline", "candidate"], "properties": {"baseline": {}, "candidate": {}}},
+   "expected_work": {"type": "integer", "minimum": 1},
+   "clock": {"enum": ["wall", "gpu_ns"]},
+   "campaign": {"type": "string", "description": "breakout: a slug in ../experiments.json"},
+   "task": {"type": "integer"}, "learners": {"type": "integer"}, "steps": {"type": "integer"},
+   "points": {"type": "array"}, "seconds": {"type": "number"}}},
+  "accept": {"type": "object", "additionalProperties": false, "required": ["min_speedup", "launches", "blocks"], "properties": {
+   "min_speedup": {"type": "number", "minimum": 1, "maximum": 1000, "description": "Baseline time over candidate time. The claim is that the true value exceeds this"},
+   "min_cold_speedup": {"type": "number", "minimum": 0.2, "description": "Refuted if the first call is shown to be slower than this. Default 0.8"},
+   "max_error": {"type": "number", "minimum": 0, "description": "Worst error allowed, in units of u * sum|a||b|. At most k, the textbook limit, which is also the default"},
+   "max_error_ratio": {"type": "number", "minimum": 1, "maximum": 3, "description": "Non-inferiority margin for typical error against the baseline. Default 1.5"},
+   "launches": {"type": "integer", "minimum": 8, "maximum": 400}, "blocks": {"type": "integer", "minimum": 1, "maximum": 400},
+   "sustained_s": {"type": "number", "minimum": 0, "maximum": 1800}, "sustained_pairs": {"type": "integer", "minimum": 0, "maximum": 20}}}
+ }
+}

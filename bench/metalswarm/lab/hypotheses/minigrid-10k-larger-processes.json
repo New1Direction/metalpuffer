@@ -1,0 +1,83 @@
+{
+ "id": "minigrid-10k-larger-processes",
+ "agent": "het-economics",
+ "title": "Training 10,000 Empty 8 by 8 policies in three processes instead of five is at least 2% faster and changes no policy",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "artifact",
+   "path": "bench/learners/experiments/CAPACITY.md",
+   "quote": "| 2,048 | 32,768 | 173.87 |"
+  },
+  {
+   "kind": "artifact",
+   "path": "bench/learners/experiments/CAPACITY.md",
+   "quote": "| Empty 8 | 4,005,888 | 11.779 | 12.620 | 12.638 |"
+  },
+  {
+   "kind": "artifact",
+   "path": "bench/learners/experiments/CAPACITY.md",
+   "quote": "All 257,922 overlapping checkpoint records matched after excluding the two timing fields"
+  },
+  {
+   "kind": "code",
+   "path": "src/learners/config.hpp",
+   "line": 265,
+   "quote": "c.learners > 4096"
+  }
+ ],
+ "mechanism": "Each process pays for startup, seven evaluations and teardown, 0.86 s of 12.64 s at 2,048 learners. The trainer accepts at most 4,096 learners, so 10,000 need three processes. Records at smaller sizes show that a policy does not depend on how many train beside it.",
+ "prediction": "At least 1.02 times as fast, launch to last exit. Scaling the archived run gives 61.7 s for 10,000, so this alone could reach 60 s.",
+ "falsified_if": "The upper bound of the speedup is below 1.02, or one weight or evaluation digest differs.",
+ "variables": {
+  "independent": [
+   "process sizes: 4 x 2,048 + 1,808 or 2 x 4,096 + 1,808"
+  ],
+  "controlled": [
+   "recipe, decisions and evaluation games per policy",
+   "the same 10,000 training seeds in both arms",
+   "order of the arms, random",
+   "engine commit"
+  ]
+ },
+ "correctness": "All 10,000 policies finish one million decisions without a fault, and each has the same weight and evaluation digest in both arms.",
+ "verification": "The verifier repeats whole launches on new seeds and compares every digest again.",
+ "confidence": 0.5,
+ "scope": {
+  "platforms": [
+   "macos-arm64"
+  ],
+  "limits": "One easy task. At the archived rates the five other tasks need 290 to 650 s for 10,000 policies, so this says nothing about them."
+ },
+ "budget": {
+  "minutes": 45,
+  "memory_mb": 6000,
+  "disk_mb": 5
+ },
+ "impact": 0.8,
+ "experiment": {
+  "runner": "population",
+  "task": 1,
+  "learners": 10000,
+  "steps": 1000000,
+  "arms": {
+   "baseline": [
+    2048,
+    2048,
+    2048,
+    2048,
+    1808
+   ],
+   "candidate": [
+    4096,
+    4096,
+    1808
+   ]
+  }
+ },
+ "accept": {
+  "min_speedup": 1.02,
+  "launches": 8,
+  "blocks": 1
+ }
+}

@@ -12,6 +12,10 @@ stand-in trainer. Its first real run will be yours. Results so far come from
 the [learning twin](#the-learning-twin), which counts decisions and says
 nothing about milliseconds. The built page is [dashboard.html](dashboard.html).
 
+This campaign tests Breakout time-to-700. The [laboratory](lab/README.md) built on
+top of it tests any hardware claim, keeps a permanent record and can run this
+campaign as one of its experiments.
+
 ## Run the campaign
 
 You need an M4 Mac, the Xcode command line tools and Python 3.10 or later. Plug
@@ -21,7 +25,7 @@ disk is free. Use a full clone, because the parity gate compares against an
 old commit.
 
 ```bash
-git clone -b claude/metalswarm https://github.com/New1Direction/metalpuffer.git
+git clone -b claude/metalswarm-lab https://github.com/New1Direction/metalpuffer.git
 ```
 
 ```bash
@@ -40,6 +44,7 @@ Run for at most 24 hours. It ends earlier when it runs out of experiments:
 python3 bench/metalswarm/campaign.py start bench/metalswarm/runs/air-1
 ```
 
+A new campaign starts after the highest seed any earlier one in this checkout used.
 After Ctrl-C, a crash or a reboot, continue. At most one pair of launches is
 lost:
 

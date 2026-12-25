@@ -1,0 +1,78 @@
+# Program
+
+You are running the MetalSwarm laboratory on a base M4 MacBook Air. This file is
+the human's half of the loop: what to aim at and in what order. It borrows its
+shape from [autoresearch](https://github.com/karpathy/autoresearch): one locked
+evaluator, one place to edit, and a loop that keeps or discards. It differs in
+one way that matters. A better number is not kept until a second, separate
+measurement agrees.
+
+Read [RESEARCH_CONSTITUTION.md](RESEARCH_CONSTITUTION.md) first.
+
+## Targets
+
+They are targets, not promises. The archived figures come from a **Mac mini with
+a fan**. Nothing has been measured on an Air.
+
+| Target | Archived | Distance | Read this before trying |
+|---|---|---|---|
+| Breakout time to 700 under 0.500 s | 0.664 s median: 388 ms training, 280 ms scoring | 164 ms | The scorer's measured floor is 207 ms, so it can give up at most about 73 ms. Training must then lose about 91 ms. No single open idea is that large |
+| Over 20 M decisions/s sustained | 18.84 M at 2,048 environments, 7.9 M at the 512 the record recipe uses | 6% at the wide shape | Wide shapes learn less per decision. Throughput without a learning test does not count |
+| 10,000 MiniGrid agents trained and checked in 60 s | 12.64 s for 2,048 on Empty 8x8, which scales to 61.7 s | 3% on that task | The other five tasks scale to 290 to 650 s. They need fewer decisions per agent, and so a non-inferiority test on success. The trainer takes at most 4,096 agents per process |
+
+Sources: [VERIFY_UNDER_100MS](../../VERIFY_UNDER_100MS.md),
+[looped_m4](../../looped_m4/README.md),
+[CAPACITY](../../learners/experiments/CAPACITY.md). The engine has changed since
+those runs, so the first job on the Air is a new baseline.
+
+## First day on the Air
+
+Plug in, turn off Low Power Mode, close everything, use a full clone, and stay
+off the machine while it times.
+
+1. `python3 -m unittest discover -s bench/metalswarm/lab/tests`. Then `lab.py
+   bench`. The Metal programs have never run anywhere, so expect to fix something.
+   A fix to a protected file needs the owner to run `lab.py lock`.
+2. Commit. Then `lab.py campaign --hours 24`. It runs the A/A control first and
+   stops if that fails. Order is by value per minute, so the cheap questions go
+   first and the Breakout campaign, about five hours, goes when it fits.
+3. `lab.py verify`, then `lab.py report`. Commit the journal and store.
+
+Interrupt whenever you like. The same command continues.
+
+## The loop after that
+
+1. `lab.py status` and `lab.py plan`. Read [NEGATIVE_RESULTS.md](NEGATIVE_RESULTS.md)
+   before having ideas.
+2. Pick agents with open questions that the new results touch. `lab.py think
+   AGENT --usd 1` starts one, or `lab.py brief AGENT` prints its memory for a
+   session you run yourself. At most three at once, and none while the machine is
+   timing.
+3. Register what survives. Explore first when you cannot say what number to expect.
+4. Run a campaign. Verify. Report.
+5. Turn each verdict into the next question, the refuted ones first: what was
+   wrong with the mechanism?
+
+## Where to look next
+
+In order. Each builds on the one before.
+
+1. **Hand-off costs** (`metal_dispatch`). They price persistent execution, indirect
+   commands and event-driven scoring before anyone writes them.
+2. **Register pressure and working sets** (`occupancy`, `gpu_memory`). They say which
+   tensors are worth fusing.
+3. **The matrix unit at small shapes** (`gemm-sme-outer`). If it wins, sweep shapes
+   for the crossover and try the CPU gradient path.
+4. **Overlap** (`concurrent`). Measure each unit alone, set equal durations, then
+   register the claim that matters.
+5. **Engine patches** from the inherited ideas in the agents' memories, ranked by
+   MetalSwarm's ledger. They change kernels, so they go through its campaign runner.
+
+## Questions only the owner can answer
+
+- `cut-dead-cosine-tail` saves about 33 ms and cost 3.3 points on the learning twin
+  (0.9 to 5.7). It passes the 8.5-point rule. Is a small loss acceptable at all?
+  Until then it stays unregistered.
+- Does "verified" for 10,000 MiniGrid agents mean the trainer's own evaluation or a
+  separate evaluator inside the 60 s? The first is what `minigrid-10k-larger-processes`
+  times.

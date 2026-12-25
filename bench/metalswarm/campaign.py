@@ -57,6 +57,15 @@ DEFAULTS = {
     "first_seed": 20_000_001,
 }
 
+
+def fresh_seed(*folders: Path) -> int:
+    """The first seed no campaign on this checkout has used, so a second campaign's seeds are new too."""
+    logs = {p for f in (HERE / "runs", HERE / "lab/state/campaigns", *folders) for p in f.glob("*/events.jsonl")}
+    used = [json.loads(line).get("seed", 0) for p in logs for line in p.read_bytes().rpartition(b"\n")[0].splitlines()
+            if b'"event": "pair"' in line]
+    return max([DEFAULTS["first_seed"] - 1, *used]) + 1
+
+
 # Everything that defines the task, the score or the clock.
 LOCKED = ("bench/cross-platform", "bench/head_to_head", "bench/learning", "bench/verification",
           "examples/puffer_breakout.metal", "envs", "runtime")
@@ -108,7 +117,7 @@ class Log:
                 self.events.append(event)
                 self.tip = hashlib.sha256(line.encode()).hexdigest()
 
-    def add(self, kind: str, **data) -> dict:
+    def add(self, kind: str, /, **data) -> dict:
         event = {"n": len(self.events), "t": time.time(), "event": kind, **data, "prev": self.tip}
         line = json.dumps(event, sort_keys=True, allow_nan=False)
         with self.path.open("a") as f:
@@ -119,7 +128,7 @@ class Log:
         self.tip = hashlib.sha256(line.encode()).hexdigest()
         return event
 
-    def of(self, kind: str, **match) -> list[dict]:
+    def of(self, kind: str, /, **match) -> list[dict]:
         return [e for e in self.events if e["event"] == kind and all(e.get(k) == v for k, v in match.items())]
 
 
@@ -594,9 +603,10 @@ def main() -> int:
     folder = a.folder.resolve()
     with host.exclusive():
         if a.cmd == "start":
-            if dirty := git("status", "--porcelain", "--untracked-files=no"):
+            # The laboratory's own journal grows while it runs and is no part of the engine.
+            if dirty := git("status", "--porcelain", "--untracked-files=no", "--", ":/", ":(top,exclude)bench/metalswarm/lab/state"):
                 raise SystemExit(f"commit or stash first, a campaign runs a commit:\n{dirty}")
-            create(folder, make_plan(host.facts(), a.only, hours=a.hours))
+            create(folder, make_plan(host.facts(), a.only, hours=a.hours, first_seed=fresh_seed(folder.parent)))
         campaign = Campaign(folder)
         if changed := [f for f, want in campaign.plan["code"].items() if sha(HERE / f) != want]:
             raise SystemExit(f"{', '.join(changed)} changed since this campaign started. Start a new one")

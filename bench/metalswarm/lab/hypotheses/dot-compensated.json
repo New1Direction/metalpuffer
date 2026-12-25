@@ -1,0 +1,65 @@
+{
+ "id": "dot-compensated",
+ "agent": "num-accumulators",
+ "title": "A compensated float32 dot product is at least as fast as float64 accumulation at the same accuracy",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "code",
+   "path": "bench/metalswarm/lab/baselines/dot_f64.c",
+   "line": 1,
+   "quote": "float32 inputs accumulated in float64"
+  },
+  {
+   "kind": "code",
+   "path": "src/ppo.mm",
+   "line": 3910,
+   "quote": "double sum_nll = 0.0, sum_ent = 0.0, sum_acc = 0.0, sum_gn = 0.0;"
+  }
+ ],
+ "mechanism": "The engine sums its statistics in float64. Error-free transformations recover every rounding error with float32 operations alone. They need about seven operations per term against one, but float32 vectors hold twice the elements and need no conversion.",
+ "prediction": "At least 1.0 times as fast with typical error at most 1.5 times the baseline's, over 4,096 terms. An unjournaled trial gave 0.94 on x86.",
+ "falsified_if": "The upper bound of the speedup is below 1.0, or the error limit is broken.",
+ "variables": {
+  "independent": [
+   "accumulator: float64 or compensated float32"
+  ],
+  "controlled": [
+   "inputs, drawn fresh for each batch and the same for both arms",
+   "compiler, flags and shape constants",
+   "one thread, processes interleaved in random order",
+   "amount of work per batch, set from the baseline alone"
+  ]
+ },
+ "correctness": "Every output finite and within k rounding units, and typical error no more than 1.5 times the baseline's.",
+ "verification": "A separate process rebuilds both arms from stored sources, measures them on new seeds with its own driver, checks sampled outputs with exactly rounded sums and applies a randomization test.",
+ "confidence": 0.12,
+ "scope": {
+  "platforms": [
+   "macos-arm64",
+   "linux-x86_64"
+  ],
+  "limits": "A microbenchmark of one shape on one machine. It does not show that any training or inference run gets faster."
+ },
+ "budget": {
+  "minutes": 2,
+  "memory_mb": 500,
+  "disk_mb": 5
+ },
+ "impact": 0.2,
+ "experiment": {
+  "runner": "kernel",
+  "workload": {
+   "op": "dot",
+   "k": 4096,
+   "pool": 8
+  },
+  "baseline": "baselines/dot_f64.c",
+  "candidate": "candidates/dot-compensated/kernel.c"
+ },
+ "accept": {
+  "min_speedup": 1.0,
+  "launches": 24,
+  "blocks": 12
+ }
+}

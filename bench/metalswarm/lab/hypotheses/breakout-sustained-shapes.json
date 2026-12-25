@@ -1,0 +1,72 @@
+{
+ "id": "breakout-sustained-shapes",
+ "agent": "het-thermal",
+ "title": "The Breakout trainer sustains more than 20 million decisions per second on a MacBook Air at some batch shape",
+ "mode": "exploratory",
+ "evidence": [
+  {
+   "kind": "artifact",
+   "path": "bench/looped_m4/README.md",
+   "quote": "| [1 layer, 4 minibatches, 2,048 environments](results/s5b_L1M4_B2048.json) | 18.84M |"
+  }
+ ],
+ "mechanism": "The best archived rate is 18.84 million on a Mac mini with a fan. More environments per dispatch use the GPU better, and a fanless machine will slow down after minutes of work. The two effects oppose each other.",
+ "prediction": "The last third of a 120 s run exceeds 20 million decisions per second at one or more shapes.",
+ "falsified_if": "No shape exceeds 20 million in the last third of its run.",
+ "variables": {
+  "independent": [
+   "environments per rollout: 512 to 8,192"
+  ],
+  "controlled": [
+   "recipe apart from the shape",
+   "120 s per shape",
+   "engine commit"
+  ]
+ },
+ "correctness": "The trainer runs to the end of the interval without an error. Learning is not judged here.",
+ "verification": "An independent repeat after a cold start would show whether the plateau is stable.",
+ "confidence": 0.25,
+ "scope": {
+  "platforms": [
+   "macos-arm64"
+  ],
+  "limits": "Throughput only. Larger shapes learn less per decision, so a fast shape is a lead and not a result."
+ },
+ "budget": {
+  "minutes": 15,
+  "memory_mb": 4000,
+  "disk_mb": 5
+ },
+ "impact": 0.7,
+ "experiment": {
+  "runner": "sweep",
+  "seconds": 120,
+  "points": [
+   {
+    "envs": 512,
+    "minibatches": 4
+   },
+   {
+    "envs": 1024,
+    "minibatches": 4
+   },
+   {
+    "envs": 2048,
+    "minibatches": 4
+   },
+   {
+    "envs": 4096,
+    "minibatches": 4
+   },
+   {
+    "envs": 8192,
+    "minibatches": 4
+   }
+  ]
+ },
+ "accept": {
+  "min_speedup": 1.0,
+  "launches": 8,
+  "blocks": 1
+ }
+}

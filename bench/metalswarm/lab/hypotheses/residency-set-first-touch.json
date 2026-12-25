@@ -1,0 +1,58 @@
+{
+ "id": "residency-set-first-touch",
+ "agent": "mem-residency",
+ "title": "Adding a new 64 MiB buffer to a residency set makes its first GPU use at least 5% faster",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "code",
+   "path": "src/arena.hpp",
+   "line": 93,
+   "quote": "buf = [device newBufferWithLength:total_bytes options:opts];"
+  }
+ ],
+ "mechanism": "The first command that uses a buffer waits while the driver maps it for the GPU. A residency set requests that before the command is committed, so part of it could overlap with encoding. Filling the buffer on the CPU is in both arms and may hide the effect.",
+ "prediction": "At least 1.05 times as fast from allocation to completion.",
+ "falsified_if": "The upper bound of the speedup is below 1.05.",
+ "variables": {
+  "independent": [
+   "residency set: absent or present"
+  ],
+  "controlled": [
+   "work per call, proved by data the GPU writes",
+   "fresh processes interleaved in random order",
+   "one queue, nothing else on the GPU",
+   "macOS version and power state"
+  ]
+ },
+ "correctness": "The checksum of every pass equals the value computed on the CPU.",
+ "verification": "A separate process repeats both arms alone, one process at a time, with its own clock and a randomization test on new launches.",
+ "confidence": 0.2,
+ "scope": {
+  "platforms": [
+   "macos-arm64"
+  ],
+  "limits": "One synthetic workload on one machine. A trainer gains only if this cost is a real share of its time."
+ },
+ "budget": {
+  "minutes": 3,
+  "memory_mb": 1500,
+  "disk_mb": 5
+ },
+ "impact": 0.2,
+ "experiment": {
+  "runner": "program",
+  "program": "gpu_memory",
+  "arms": {
+   "baseline": "bytes=67108864 passes=1 op=read fresh=1",
+   "candidate": "bytes=67108864 passes=1 op=read fresh=1 residency=1"
+  },
+  "expected_work": 67108864
+ },
+ "accept": {
+  "min_speedup": 1.05,
+  "launches": 24,
+  "blocks": 8,
+  "min_cold_speedup": 0.5
+ }
+}

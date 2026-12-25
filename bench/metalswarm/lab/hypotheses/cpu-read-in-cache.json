@@ -1,0 +1,65 @@
+{
+ "id": "cpu-read-in-cache",
+ "agent": "mem-caches",
+ "title": "One core reads a 256 KiB working set at least twice as fast as a 64 MiB one",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "code",
+   "path": "bench/metalswarm/lab/programs/memory.c",
+   "line": 1,
+   "quote": "CPU memory traffic by working set"
+  },
+  {
+   "kind": "code",
+   "path": "src/cpu_mingru.mm",
+   "line": 528,
+   "quote": "hot on L1 stack so r = t*S + s streams monotonically through L1/L2 cache"
+  }
+ ],
+ "mechanism": "256 KiB fits in a level-two cache on both machines, and 64 MiB fits in no cache on either. A single core streams from its cache at the width of its load ports and from memory at the rate its miss buffers allow.",
+ "prediction": "Reading 256 MiB in total is at least 2 times as fast from the small working set.",
+ "falsified_if": "The upper bound of the ratio is below 2.",
+ "variables": {
+  "independent": [
+   "working set: 64 MiB or 256 KiB"
+  ],
+  "controlled": [
+   "bytes read per batch",
+   "one thread",
+   "reads only, with a checksum the evaluator predicts",
+   "processes interleaved in random order"
+  ]
+ },
+ "correctness": "The checksum and byte count of every batch equal the values computed by the evaluator.",
+ "verification": "A separate process repeats both working sets alone with its own clock and a randomization test, and checks the same checksums.",
+ "confidence": 0.8,
+ "scope": {
+  "platforms": [
+   "macos-arm64",
+   "linux-x86_64"
+  ],
+  "limits": "A microbenchmark of one shape on one machine. It does not show that any training or inference run gets faster."
+ },
+ "budget": {
+  "minutes": 2,
+  "memory_mb": 500,
+  "disk_mb": 5
+ },
+ "impact": 0.2,
+ "experiment": {
+  "runner": "program",
+  "program": "memory",
+  "arms": {
+   "baseline": "bytes=67108864 passes=4 threads=1 op=read",
+   "candidate": "bytes=262144 passes=1024 threads=1 op=read"
+  },
+  "expected_work": 268435456
+ },
+ "accept": {
+  "min_speedup": 2.0,
+  "launches": 16,
+  "blocks": 8,
+  "min_cold_speedup": 0.5
+ }
+}

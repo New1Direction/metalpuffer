@@ -1,0 +1,220 @@
+{
+ "_": "What is known about the target, and how. `published` is a vendor statement. `measured elsewhere` is this repository's measurement on another M4. `code comment` is an unverified note in the source. `unmeasured` is a gap to fill. lab.py report writes measured_on_target from the journal and nothing else.",
+ "target": {
+  "name": "MacBook Air, base M4",
+  "site": "macbook-air-m4",
+  "model_identifiers": [
+   "Mac16,12",
+   "Mac16,13"
+  ],
+  "cooling": "no fan",
+  "note": "Sold with an 8-core or a 10-core GPU. The journal records which one ran."
+ },
+ "facts": [
+  {
+   "name": "model identifiers",
+   "value": [
+    "Mac16,12",
+    "Mac16,13"
+   ],
+   "status": "published",
+   "source": {
+    "kind": "web",
+    "url": "https://support.apple.com/en-us/102869",
+    "quote": "Mac16,12 / Mac16,13"
+   }
+  },
+  {
+   "name": "CPU",
+   "value": "4 performance and 6 efficiency cores",
+   "status": "published",
+   "source": {
+    "kind": "web",
+    "url": "https://support.apple.com/en-us/122209",
+    "quote": "10-core CPU with 4 performance cores and 6 efficiency cores"
+   }
+  },
+  {
+   "name": "GPU cores",
+   "value": "8 or 10",
+   "status": "published",
+   "source": {
+    "kind": "web",
+    "url": "https://support.apple.com/en-us/122209",
+    "quote": "Apple M4, 10-core CPU, and 8-core GPU"
+   }
+  },
+  {
+   "name": "memory bandwidth",
+   "value": "120 GB/s",
+   "status": "published",
+   "source": {
+    "kind": "web",
+    "url": "https://support.apple.com/en-us/122209",
+    "quote": "120GB/s memory bandwidth"
+   }
+  },
+  {
+   "name": "matrix unit",
+   "value": "SME and SME2, 512-bit streaming vectors, no SVE outside streaming mode",
+   "status": "code comment",
+   "source": {
+    "kind": "repository",
+    "path": "src/sme2_gemm.hpp",
+    "quote": "Apple M4 implements SME / SME2 (512-bit SVL: 16x16 FP32 ZA0..ZA3 tiles"
+   }
+  },
+  {
+   "name": "matrix unit, small products through Accelerate, one thread",
+   "value": "1.07 TFLOPS, about half its float32 peak",
+   "status": "measured elsewhere",
+   "source": {
+    "kind": "repository",
+    "path": "bench/RESULTS.md",
+    "quote": "On one thread the matrix products alone run at 1.07 TFLOPS, about half of the unit's fp32 peak"
+   },
+   "machine": "Mac mini, Mac16,10, with a fan"
+  },
+  {
+   "name": "matrix unit sharing",
+   "value": "saturates at about 3 performance-core threads",
+   "status": "measured elsewhere",
+   "source": {
+    "kind": "repository",
+    "path": "bench/RESULTS.md",
+    "quote": "The performance cores' unit is saturated at about 3 threads"
+   },
+   "machine": "Mac mini, Mac16,10, with a fan"
+  },
+  {
+   "name": "GPU clock under training load",
+   "value": "1,578 MHz for whole runs, no throttling",
+   "status": "measured elsewhere",
+   "source": {
+    "kind": "repository",
+    "path": "bench/RESULTS.md",
+    "quote": "top clock (1578 MHz) for whole runs at 10-15 W: no throttling"
+   },
+   "machine": "Mac mini, Mac16,10, with a fan",
+   "warning": "A fanless machine may not hold this."
+  },
+  {
+   "name": "CPU load slows the GPU's rollout",
+   "value": "5% with 9 register-only threads",
+   "status": "measured elsewhere",
+   "source": {
+    "kind": "repository",
+    "path": "bench/RESULTS.md",
+    "quote": "trainer's rollout time on A from 1.505 to 1.586 ms (+5%)"
+   },
+   "machine": "Mac mini, Mac16,10, with a fan"
+  },
+  {
+   "name": "Breakout decisions per second, best archived shape",
+   "value": "18.84 million at 2,048 environments",
+   "status": "measured elsewhere",
+   "source": {
+    "kind": "repository",
+    "path": "bench/looped_m4/README.md",
+    "quote": "| [1 layer, 4 minibatches, 2,048 environments](results/s5b_L1M4_B2048.json) | 18.84M |"
+   },
+   "machine": "Mac mini, Mac16,10, with a fan"
+  },
+  {
+   "name": "Breakout time to a verified 700",
+   "value": "664 ms median of 30",
+   "status": "measured elsewhere",
+   "source": {
+    "kind": "repository",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "| Launch to verified file | 873.661 ms | 1,764.282 ms | 664.171 ms |"
+   },
+   "machine": "Mac mini, Mac16,10, with a fan"
+  },
+  {
+   "name": "MiniGrid, 2,048 policies on Empty 8x8",
+   "value": "12.64 s from launch to exit",
+   "status": "measured elsewhere",
+   "source": {
+    "kind": "repository",
+    "path": "bench/learners/experiments/CAPACITY.md",
+    "quote": "| Empty 8 | 4,005,888 | 11.779 | 12.620 | 12.638 |"
+   },
+   "machine": "base M4, model not named in the study"
+  },
+  {
+   "name": "learners per trainer process",
+   "value": "at most 4,096",
+   "status": "code",
+   "source": {
+    "kind": "repository",
+    "path": "src/learners/config.hpp",
+    "quote": "c.learners > 4096"
+   }
+  },
+  {
+   "name": "commit and wait cost",
+   "value": null,
+   "status": "unmeasured",
+   "source": null,
+   "suite": "dispatch"
+  },
+  {
+   "name": "live registers before throughput falls",
+   "value": null,
+   "status": "unmeasured",
+   "source": null,
+   "suite": "occupancy"
+  },
+  {
+   "name": "GPU bandwidth by working set",
+   "value": null,
+   "status": "unmeasured",
+   "source": null,
+   "suite": "gpu-memory"
+  },
+  {
+   "name": "CPU bandwidth by working set",
+   "value": null,
+   "status": "unmeasured",
+   "source": null,
+   "suite": "cpu-memory"
+  },
+  {
+   "name": "GPU, Neural Engine and matrix unit overlap",
+   "value": null,
+   "status": "unmeasured",
+   "source": null,
+   "suite": "concurrent"
+  },
+  {
+   "name": "Neural Engine placement of a small convolution network",
+   "value": null,
+   "status": "unmeasured",
+   "source": null,
+   "suite": "concurrent"
+  },
+  {
+   "name": "time until heat slows sustained training",
+   "value": null,
+   "status": "unmeasured",
+   "source": null,
+   "suite": "breakout-sustained-shapes"
+  }
+ ],
+ "interfaces": {
+  "used": [
+   "Metal",
+   "Core ML",
+   "MLComputePlan",
+   "Accelerate",
+   "Arm C Language Extensions for SME"
+  ],
+  "not_used": [
+   "private Neural Engine frameworks",
+   "patched GPU machine code",
+   "powermetrics, which needs an administrator"
+  ]
+ },
+ "measured_on_target": {}
+}

@@ -1,0 +1,32 @@
+{
+ "_": "Hashes of the files that decide a verdict. Only the owner changes this, with lab.py lock.",
+ "hash": "00901eef415f9f9bea48a4e2a784f65f931373923e135c0a91728daeea7d82eb",
+ "files": {
+  "campaign.py": "8421d62456f9a5cf69f7208093d5f5fafa9b6830adf4a386671b0a1c8c30a338",
+  "host.py": "12fb95fe2c29c6dcce3aa84f7ff9d4a9d63300047ce147385f757c52517f84fe",
+  "judge.py": "7989845798133af93a8adf2c1de6451bdf8c8b046556c04db8af455f7c58a2b2",
+  "lab/BENCHMARK_PROTOCOL.md": "30a2992aedfb6b9f5341f2478d76bed4f6403184a157249759a3c29df9a3ff0a",
+  "lab/HYPOTHESIS_SCHEMA.json": "bef1e12401cc62c11f76b00a0dfb4e80f48a90acc37b9b4a5ce16cc96ec15195",
+  "lab/adapters.py": "9f277fd82dbef2da283c2c8e7f96df1e7e0a534473e5aee4c325da11b47337c2",
+  "lab/baselines/dot_f64.c": "835bf3586a8a6769052bd9b9f823671579cd8698120a981d7573201caa9304d7",
+  "lab/baselines/gemm_blas.c": "b10e3f4224855262b95a794878fde4d5363b549a5315088fbd43d1db784b14ae",
+  "lab/director.py": "153aa053cf77cf413f6a0dd76445a5e01b8693b8efa0530fd63ff6d5076a2e79",
+  "lab/evaluator.py": "de0d003f58350b7fa0621f475fc5a42b0448a3d2e1bad575a247675850545421",
+  "lab/hypothesis.py": "849ce1c120e8b44228639b0f985481156262ea3c53b92b1e332fd8ee4b0782f9",
+  "lab/programs/concurrent.mm": "b92b5fa1a52c4385471f6e3c451f847a4924522e1c8845892b95009ecf740861",
+  "lab/programs/gpu_memory.mm": "2bf0f5b9248dde6bf0ba237abbac0b6be96b82ebf16c14b5c0ab45f7e5583da1",
+  "lab/programs/kernel_host.c": "0ffa8fb7d9c94b9142b9b65e8c60ed3aecd48ff43db6224160031aac477d274f",
+  "lab/programs/lab_host.h": "701825e7cef49ccc6d8163cb2bffa78c858568163ee6d16a58a9b8126adb5398",
+  "lab/programs/lab_kernel.h": "d57b3423696a6521cdf362859ddfb4a879bab30683c47b1b4fc79f9f90154916",
+  "lab/programs/lab_metal.h": "6d6a1dc15e5dc1bc756683f449cc4d3456eb008dfd320b66975eb5fddb73f488",
+  "lab/programs/make_model.py": "fcbcd071f9c54c4eb9fe6f742f7d472186878f1be056da34ee1bb3417be38828",
+  "lab/programs/memory.c": "ea47f001d9a0f49e3c77aa975953905a585b5a11c826f36af675bc367bd712f2",
+  "lab/programs/metal_dispatch.mm": "dfe4f3fc2bac7204833d6ed6cb00d7d1441d0762627a5d04b9c20fb74bb6e57a",
+  "lab/programs/occupancy.mm": "ab1fea94ec6e583457beb20bce97a87657c0eb512f359b81857cb1d78cc43496",
+  "lab/programs/reference.c": "a52094622b455ac222711c0776c749948221deed11dd876d4a3ec52dcec4c521",
+  "lab/record.py": "44146e2e59d5db465f4bc281bd9a8c5a989b83855c7c1e5a73678a7a30a80464",
+  "lab/rules.py": "ee9d9cf31b8bcc88d9b2b8176ff2a4f18ef162154f3064120c0ceca8a1f1c291",
+  "lab/verifier.py": "6fafa943146dd5791a9ba15461fbcd4c645150a13357e75f82db10c0f876710a",
+  "trial.py": "02bde633154fb7bd961d4c9426689b060262d3d6b26411ea27bad7e4545c1e04"
+ }
+}

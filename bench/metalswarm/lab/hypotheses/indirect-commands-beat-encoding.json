@@ -1,0 +1,58 @@
+{
+ "id": "indirect-commands-beat-encoding",
+ "agent": "mtl-persistent",
+ "title": "Replaying 256 dispatches from an indirect command buffer is faster than encoding them again each time",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "code",
+   "path": "src/ppo.mm",
+   "line": 1896,
+   "quote": "eliminating 2*T Metal command-buffer commits + waitUntilCompleted kernel-driver round-trips"
+  }
+ ],
+ "mechanism": "An indirect command buffer is encoded once and replayed, which removes the CPU's share of a repeated schedule. The GPU still has to decode the commands and honor a barrier for each, which may cost more than the encoding it saves.",
+ "prediction": "At least 1.1 times as fast end to end for 256 dispatches of 1,024 threads.",
+ "falsified_if": "The upper bound of the speedup is below 1.1.",
+ "variables": {
+  "independent": [
+   "schedule: encoded each time or replayed"
+  ],
+  "controlled": [
+   "work per call, proved by data the GPU writes",
+   "fresh processes interleaved in random order",
+   "one queue, nothing else on the GPU",
+   "macOS version and power state"
+  ]
+ },
+ "correctness": "The work counter computed from the output buffer equals the declared work in every call.",
+ "verification": "A separate process repeats both arms alone, one process at a time, with its own clock and a randomization test on new launches.",
+ "confidence": 0.35,
+ "scope": {
+  "platforms": [
+   "macos-arm64"
+  ],
+  "limits": "One synthetic workload on one machine. A trainer gains only if this cost is a real share of its time."
+ },
+ "budget": {
+  "minutes": 3,
+  "memory_mb": 1500,
+  "disk_mb": 5
+ },
+ "impact": 0.4,
+ "experiment": {
+  "runner": "program",
+  "program": "metal_dispatch",
+  "arms": {
+   "baseline": "mode=serial dispatches=256 threads=1024",
+   "candidate": "mode=commands dispatches=256 threads=1024"
+  },
+  "expected_work": 262144
+ },
+ "accept": {
+  "min_speedup": 1.1,
+  "launches": 24,
+  "blocks": 10,
+  "min_cold_speedup": 0.2
+ }
+}

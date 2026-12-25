@@ -1,0 +1,518 @@
+{
+ "_": "The 32 research agents. This file defines them. What each has learned is in the journal: lab.py brief AGENT prints it.",
+ "divisions": [
+  {
+   "id": "compiler",
+   "name": "Compiler intelligence",
+   "agents": [
+    {
+     "id": "cmp-agx",
+     "name": "AGX code generation",
+     "specialization": "How Metal source becomes Apple GPU instructions, judged from public signals: pipeline limits, occupancy counters and timing. Disassembly is reading only. No patched machine code runs here.",
+     "reads": [
+      "src/jit_megakernel.hpp",
+      "shaders/fused.metal",
+      "bench/metalswarm/lab/programs/occupancy.mm"
+     ],
+     "questions": [
+      "Does maxTotalThreadsPerThreadgroup drop exactly when a kernel starts to spill on the M4, or earlier?"
+     ],
+     "ideas": []
+    },
+    {
+     "id": "cmp-llvm",
+     "name": "LLVM on the CPU side",
+     "specialization": "What clang does with the engine's C and C++ kernels: vector width, contraction, unrolling, inlining.",
+     "reads": [
+      "src/cpu_mingru.mm",
+      "bench/verification/sparse.h",
+      "bench/metalswarm/lab/candidates/gemm-wide-vectors/kernel.c"
+     ],
+     "questions": [
+      "Which hot loops in the CPU scorer does Apple clang leave below full vector width?",
+      "Does -mcpu=apple-m4 change scorer output bits, or only its speed?"
+     ],
+     "ideas": []
+    },
+    {
+     "id": "cmp-shaders",
+     "name": "Shader compilation and startup",
+     "specialization": "Library and pipeline creation, caches and binary archives: the time between launch and the first dispatch.",
+     "reads": [
+      "src/metal_ctx.hpp",
+      "src/network.mm"
+     ],
+     "questions": [
+      "How much of the 44 to 46 ms outside the native training log is shader compilation on a MacBook Air?"
+     ],
+     "ideas": [
+      "lazy-pruned-shader-startup",
+      "startup-overlap-device-creation"
+     ]
+    },
+    {
+     "id": "cmp-specialize",
+     "name": "Specialization",
+     "specialization": "Function constants, shape constants and weight pinning: what the compiler can do when it knows more.",
+     "reads": [
+      "src/jit_megakernel.hpp",
+      "src/flash_spec.hpp"
+     ],
+     "questions": [
+      "Which run-time constants of the rollout kernel are still loaded from buffers?"
+     ],
+     "ideas": [
+      "rollout-pin-block-weights"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "numerics",
+   "name": "Numerical science",
+   "agents": [
+    {
+     "id": "num-precision",
+     "name": "Precision",
+     "specialization": "Where float16, bfloat16 and float32 are each enough, shown by error measurements and never by a score alone.",
+     "reads": [
+      "src/sme2_gemm.hpp",
+      "shaders/bf16.metal",
+      "bench/learning/README.md"
+     ],
+     "questions": [
+      "What caused the nonfinite gradient on seed 252009 that the learning study left unresolved?"
+     ],
+     "ideas": [
+      "nonfinite-not-gpu-fp16-overflow",
+      "backward-partials-cap"
+     ]
+    },
+    {
+     "id": "num-accumulators",
+     "name": "Accumulators",
+     "specialization": "Summation order, lane counts and compensation: what each costs and what error it leaves.",
+     "reads": [
+      "bench/metalswarm/lab/programs/reference.c",
+      "bench/metalswarm/lab/baselines/dot_f64.c"
+     ],
+     "questions": [
+      "At what length does a compensated float32 sum beat float64 accumulation on 128-bit NEON, where float64 has only two lanes?"
+     ],
+     "ideas": []
+    },
+    {
+     "id": "num-decomposition",
+     "name": "Decomposition",
+     "specialization": "Exact ways to split and fuse matrix work: blocking, low-rank factors, incremental updates.",
+     "reads": [
+      "src/muon.hpp",
+      "shaders/opt.metal"
+     ],
+     "questions": [
+      "Can the encoder's product be updated from the previous step's when only a few bricks change, with a proven error bound?"
+     ],
+     "ideas": [
+      "incremental-brick-encoder",
+      "rollout-incremental-brick-encoder"
+     ]
+    },
+    {
+     "id": "num-reference",
+     "name": "References",
+     "specialization": "Independent high-precision answers and error units for every kernel the laboratory times.",
+     "reads": [
+      "bench/metalswarm/lab/programs/reference.c",
+      "bench/metalswarm/lab/verifier.py",
+      "bench/cross-platform/optimization/gemm_reference.mm"
+     ],
+     "questions": [
+      "How should the reference score GPU outputs whose sum order is not fixed?"
+     ],
+     "ideas": []
+    }
+   ]
+  },
+  {
+   "id": "metal",
+   "name": "Metal GPU",
+   "agents": [
+    {
+     "id": "mtl-fusion",
+     "name": "Fusion",
+     "specialization": "Merging dispatches so that data stays in registers and threadgroup memory instead of crossing a buffer.",
+     "reads": [
+      "shaders/fused.metal",
+      "src/ppo.mm"
+     ],
+     "questions": [
+      "Which of the four updates per rollout still writes a tensor that only the next dispatch reads?"
+     ],
+     "ideas": [
+      "concurrent-update-encoder",
+      "single-dispatch-gradient-tail",
+      "muon-threadgroup-latency",
+      "flash-fwd-heads-frontier"
+     ]
+    },
+    {
+     "id": "mtl-occupancy",
+     "name": "Occupancy",
+     "specialization": "Register pressure, SIMD-group counts and idle lanes.",
+     "reads": [
+      "bench/metalswarm/lab/programs/occupancy.mm",
+      "shaders/envs.metal"
+     ],
+     "questions": [
+      "How many live 32-bit values per thread does the M4 hold before throughput falls?"
+     ],
+     "ideas": [
+      "simd-local-rollout-groups",
+      "megakernel-idle-core-probe",
+      "rollout-simdgroup-local-horizon"
+     ]
+    },
+    {
+     "id": "mtl-persistent",
+     "name": "Persistent execution",
+     "specialization": "Keeping the GPU fed: fewer command buffers, indirect dispatch, events instead of waits.",
+     "reads": [
+      "bench/metalswarm/lab/programs/metal_dispatch.mm",
+      "src/ppo.mm"
+     ],
+     "questions": [
+      "What does one commit and wait cost on a MacBook Air, and how many does the 172-rollout recipe make?"
+     ],
+     "ideas": []
+    },
+    {
+     "id": "mtl-simulation",
+     "name": "Simulation",
+     "specialization": "The environment kernels. Transitions, rewards and terminations must stay identical bit for bit.",
+     "reads": [
+      "shaders/envs.metal",
+      "examples/puffer_breakout.metal",
+      "envs/minigrid/step.h"
+     ],
+     "questions": [
+      "Which share of a rollout is environment stepping and which is inference at 512 environments?"
+     ],
+     "ideas": [
+      "rollout-stage-observation-once",
+      "wide-encoder-staging",
+      "rollout-env-on-sampling-lanes",
+      "fill-ten-cores-640-envs",
+      "rollout-1024-envs-8-minibatches"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "memory",
+   "name": "Unified memory",
+   "agents": [
+    {
+     "id": "mem-caches",
+     "name": "Caches",
+     "specialization": "Working-set boundaries for the CPU clusters and the GPU.",
+     "reads": [
+      "bench/metalswarm/lab/programs/memory.c",
+      "bench/metalswarm/lab/programs/gpu_memory.mm"
+     ],
+     "questions": [
+      "At which buffer size does GPU copy bandwidth on the MacBook Air fall to its DRAM value?"
+     ],
+     "ideas": []
+    },
+    {
+     "id": "mem-bandwidth",
+     "name": "Bandwidth",
+     "specialization": "Who gets the bytes when CPU, GPU and ANE all want them.",
+     "reads": [
+      "bench/metalswarm/lab/programs/memory.c",
+      "bench/metalswarm/lab/programs/concurrent.mm"
+     ],
+     "questions": [
+      "How much GPU bandwidth is lost while four performance cores stream reads?"
+     ],
+     "ideas": []
+    },
+    {
+     "id": "mem-residency",
+     "name": "Residency",
+     "specialization": "Residency sets, heaps and first-touch cost.",
+     "reads": [
+      "bench/metalswarm/lab/programs/gpu_memory.mm",
+      "src/arena.hpp"
+     ],
+     "questions": [
+      "Does an MTLResidencySet shorten the first dispatch that touches a new buffer?"
+     ],
+     "ideas": []
+    },
+    {
+     "id": "mem-shared",
+     "name": "Shared buffers",
+     "specialization": "Avoiding copies between CPU and GPU views of the same data.",
+     "reads": [
+      "src/arena.hpp",
+      "src/learners/storage.hpp"
+     ],
+     "questions": [
+      "Can the 10,000-policy population fit within the Air's memory without swap for the object-memory tasks?"
+     ],
+     "ideas": []
+    }
+   ]
+  },
+  {
+   "id": "ane",
+   "name": "Neural Engine",
+   "agents": [
+    {
+     "id": "ane-placement",
+     "name": "Placement",
+     "specialization": "Which operations Core ML really runs on the ANE, read from the public MLComputePlan.",
+     "reads": [
+      "bench/metalswarm/lab/programs/concurrent.mm"
+     ],
+     "questions": [
+      "Does the policy network of the Breakout agent place on the ANE at batch 512, and at what latency?"
+     ],
+     "ideas": []
+    },
+    {
+     "id": "ane-graph",
+     "name": "Graph optimization",
+     "specialization": "Shapes, layouts and operator choices the ANE accepts without falling back.",
+     "reads": [
+      "bench/metalswarm/lab/programs/concurrent.mm"
+     ],
+     "questions": [
+      "Which layout keeps a 118 to 32 projection on the ANE?"
+     ],
+     "ideas": []
+    },
+    {
+     "id": "ane-training",
+     "name": "Training",
+     "specialization": "Whether any gradient work can run there through supported interfaces.",
+     "reads": [
+      "bench/metalswarm/lab/RESEARCH_CONSTITUTION.md"
+     ],
+     "questions": [
+      "Is there a supported way to update weights on the ANE without rebuilding the model? If not, record that and stop."
+     ],
+     "ideas": []
+    },
+    {
+     "id": "ane-pipelines",
+     "name": "Pipelines",
+     "specialization": "Feeding the ANE from the GPU and back without copies.",
+     "reads": [
+      "bench/metalswarm/lab/programs/concurrent.mm"
+     ],
+     "questions": [
+      "What is the round trip for one small prediction whose input is a Metal shared buffer?"
+     ],
+     "ideas": []
+    }
+   ]
+  },
+  {
+   "id": "sme",
+   "name": "CPU matrix unit",
+   "agents": [
+    {
+     "id": "sme-kernels",
+     "name": "Matrix kernels",
+     "specialization": "Shape-specialized SME products against Accelerate.",
+     "reads": [
+      "src/sme2_gemm.hpp",
+      "bench/metalswarm/lab/candidates/gemm-sme-outer/kernel.c"
+     ],
+     "questions": [
+      "Below which shape does entering streaming mode cost more than the matrix unit saves?"
+     ],
+     "ideas": []
+    },
+    {
+     "id": "sme-streaming",
+     "name": "Streaming mode",
+     "specialization": "The cost of entering and leaving streaming mode and of saving ZA.",
+     "reads": [
+      "src/sme2_gemm.hpp"
+     ],
+     "questions": [
+      "How many nanoseconds does one empty streaming call take on a performance core?"
+     ],
+     "ideas": []
+    },
+    {
+     "id": "sme-vector",
+     "name": "Vector operations",
+     "specialization": "NEON and streaming vector code in the CPU scorer. Every episode file must stay byte-identical.",
+     "reads": [
+      "bench/verification/direct.c",
+      "bench/verification/policy.h"
+     ],
+     "questions": [
+      "Does the collision-free flight step pay when measured on fixed policies with enough pairs?"
+     ],
+     "ideas": [
+      "open-flight-step-powered-retest",
+      "interleave-encoder-position-chains"
+     ]
+    },
+    {
+     "id": "sme-scheduling",
+     "name": "CPU scheduling",
+     "specialization": "Threads, quality of service and the one matrix unit each cluster shares.",
+     "reads": [
+      "bench/verification/worker.c",
+      "src/cpu_share.mm"
+     ],
+     "questions": [
+      "Does a second thread on the same cluster gain anything from SME?"
+     ],
+     "ideas": [
+      "scorer-worker-thread-qos"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "heterogeneous",
+   "name": "Heterogeneous scheduling",
+   "agents": [
+    {
+     "id": "het-concurrency",
+     "name": "Concurrency",
+     "specialization": "Splitting one job over GPU, ANE and CPU.",
+     "reads": [
+      "src/cpu_share.mm",
+      "bench/metalswarm/lab/programs/concurrent.mm"
+     ],
+     "questions": [
+      "Does CPU gradient work shorten the short recipe on a fanless machine, or only move heat?"
+     ],
+     "ideas": [
+      "mingru-cpu-share-in-short-recipe",
+      "hybrid-share-on-short-recipe",
+      "deterministic-fixed-cpu-share",
+      "gpu-cpu-split-exact-scoring"
+     ]
+    },
+    {
+     "id": "het-sync",
+     "name": "Synchronization",
+     "specialization": "Fences, events and hand-offs between processors.",
+     "reads": [
+      "src/ppo.mm",
+      "bench/metalswarm/lab/programs/metal_dispatch.mm"
+     ],
+     "questions": [
+      "What is the shortest GPU to CPU hand-off with a shared event on the Air?"
+     ],
+     "ideas": [
+      "prespawn-blocked-scorer",
+      "prestart-blocked-scorer"
+     ]
+    },
+    {
+     "id": "het-thermal",
+     "name": "Thermal behavior",
+     "specialization": "What a fanless machine sustains, and how long it takes to get there.",
+     "reads": [
+      "bench/metalswarm/host.py",
+      "bench/metalswarm/lab/adapters.py"
+     ],
+     "questions": [
+      "How many minutes of training pass before the Air's throughput falls 5%?"
+     ],
+     "ideas": []
+    },
+    {
+     "id": "het-economics",
+     "name": "Economics",
+     "specialization": "How many decisions, updates and joules a result needs. Learning changes need their own non-inferiority test.",
+     "reads": [
+      "bench/metalswarm/twin/twin.cpp",
+      "bench/learners/experiments/CAPACITY.md"
+     ],
+     "questions": [
+      "Which MiniGrid tasks keep their success rate with fewer than one million decisions per policy?"
+     ],
+     "ideas": [
+      "cut-dead-cosine-tail",
+      "fixed-budget-140-rollouts",
+      "average-late-weights-stop-142",
+      "tail-weight-average",
+      "two-minibatches-late",
+      "two-updates-higher-muon-rate",
+      "wide-short-1024x16",
+      "rescreen-gains-at-150-rollouts"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "verification",
+   "name": "Independent verification",
+   "agents": [
+    {
+     "id": "ver-reproduction",
+     "name": "Reproduction",
+     "specialization": "Repeats every supported claim from stored sources with separate code and new seeds.",
+     "reads": [
+      "bench/metalswarm/lab/verifier.py"
+     ],
+     "questions": [
+      "Does a claim verified on one MacBook Air survive a reboot and a different day?"
+     ],
+     "ideas": [],
+     "role": "reproduction"
+    },
+    {
+     "id": "ver-statistics",
+     "name": "Statistics",
+     "specialization": "Error rates, power and the difference between no effect and no evidence.",
+     "reads": [
+      "bench/metalswarm/lab/rules.py",
+      "bench/metalswarm/judge.py"
+     ],
+     "questions": [
+      "How many launches does a 2% speedup need, given the spread the A/A control measures on the Air?"
+     ],
+     "ideas": []
+    },
+    {
+     "id": "ver-integrity",
+     "name": "Benchmark integrity",
+     "specialization": "Tries to cheat the evaluator, and turns each success into a test.",
+     "reads": [
+      "bench/metalswarm/lab/evaluator.py",
+      "bench/metalswarm/lab/tests/test_lab.py"
+     ],
+     "questions": [
+      "Which claims depend on the kernel host, the one part that the evaluator and the verifier share?"
+     ],
+     "ideas": []
+    },
+    {
+     "id": "ver-learning",
+     "name": "Learning quality",
+     "specialization": "Held-out evaluation, non-inferiority margins and environment parity.",
+     "reads": [
+      "bench/metalswarm/judge.py",
+      "bench/learners/QUALITY.md"
+     ],
+     "questions": [
+      "What margin on MiniGrid success rate would a user of these policies accept?"
+     ],
+     "ideas": []
+    }
+   ]
+  }
+ ]
+}
