@@ -245,7 +245,7 @@ Check the record, from a clone of the repository:
   python3 bench/metalswarm/lab/lab.py check-bundle THIS_FILE.tar.gz
 
 Audit it, and measure it again on your machine if it was supported:
-  mkdir -p empty && python3 metalswarm/lab/verifier.py plan.json verdict.json rows.json sources empty
+  mkdir -p empty && python3 metalswarm/lab/verifier.py plan.json verdict.json rows.json sources "$PWD/empty"
 """.encode()
     data["MANIFEST.sha256"] = "".join(f"{digest(v)}  {k}\n" for k, v in sorted(data.items())).encode()
     raw = io.BytesIO()
