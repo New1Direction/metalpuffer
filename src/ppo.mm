@@ -3443,7 +3443,17 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         char suffix[32];
         std::snprintf(suffix, sizeof suffix, ".%012llu",
                       static_cast<unsigned long long>(static_cast<uint64_t>(iters_done) * steps_per_iter));
-        for (uint32_t p = 0; p < num_pols; ++p) {
+        for (uint32_t p = 0; p < num_pols && !cfg.export_infer_path.empty(); ++p) {
+            // Renamed into place, so another program can load the latest policy while training runs.
+            const std::string path = (p == 0u) ? cfg.export_infer_path : (cfg.export_infer_path + ".p" + std::to_string(p));
+            const size_t dot = path.rfind('.');
+            const std::string tmp = path + ".tmp" + (dot == std::string::npos ? "" : path.substr(dot));
+            if (!nets[p].export_infer(tmp) || std::rename(tmp.c_str(), path.c_str()) != 0) {
+                std::fprintf(stderr, "[metalpuffer] ERROR: could not export %s\n", path.c_str());
+            }
+        }
+        if (log_fp) std::fflush(log_fp);
+        for (uint32_t p = 0; p < num_pols && !cfg.save_path.empty(); ++p) {
             const std::string base = (p == 0u) ? cfg.save_path : (cfg.save_path + ".p" + std::to_string(p));
             if (!nets[p].save_checkpoint(base + suffix)) {
                 std::fprintf(stderr, "[metalpuffer] ERROR: could not save checkpoint %s%s\n", base.c_str(), suffix);

@@ -14,7 +14,25 @@ Train a policy, evaluate a checkpoint or add your own simulation in C11 or Metal
 
 [Build](#build) · [Training examples](#training-examples) · [CLI reference](#cli-flag-reference) · [Benchmark results](bench/RESULTS.md) · [Self-play study](bench/logs/h2h-b48/README.md) · [MetalHuman](examples/metalhuman/README.md)
 
-## Try the demo
+## Watch a human learn to walk
+
+![Five simulated humans fall over, wobble, then walk while a chart shows each attempt lasting longer](assets/metalhuman-demo.gif)
+
+```bash
+git clone --depth 1 https://github.com/New1Direction/metalpuffer.git && make -C metalpuffer demo-walk
+```
+
+A policy trains on your Mac's GPU while the window plays its newest version.
+It takes about a minute on a base M3 MacBook Air, with no Python or PyTorch.
+The clip shows four moments of one run at normal speed. Recording it slowed
+that run to 67 seconds.
+
+The stepping rhythm is built in. Training learns the corrections that keep
+the body upright. Press **Space** for new attempts and **Esc** to close the
+window, which also stops the training.
+[How MetalHuman works](examples/metalhuman/README.md)
+
+## Try the MiniGrid demo
 
 On an Apple silicon Mac with Xcode Command Line Tools, run this in the
 checkout to build the trainer locally and watch 512 policies learn

@@ -56,13 +56,24 @@ train: build/walk.dylib
 # The same task on the engine itself: no Python, no PyTorch, about a minute on a base M3.
 SEED ?= 7
 NATIVE := examples/metalhuman/build/native-$(SEED)
+RECIPE := ./metalpuffer --env-metal examples/metalhuman/walk.metal --arch mlp --hidden 128 --layers 2 \
+	  --num-envs 2048 --bptt 32 --epochs 5 --minibatches 8 --obs-rms --squash-actions --ent-coef 0 --lr 3e-4 \
+	  --target-kl 0.008 --gamma 0.99 --gae-lambda 0.95 --total-steps 4194304 --seed $(SEED) --no-tui
 .PHONY: train-metal
 train-metal: | build
 	$(MAKE) -C ../.. metalpuffer
-	cd ../.. && ./metalpuffer --env-metal examples/metalhuman/walk.metal --arch mlp --hidden 128 --layers 2 \
-	  --num-envs 2048 --bptt 32 --epochs 5 --minibatches 8 --obs-rms --squash-actions --ent-coef 0 --lr 3e-4 \
-	  --target-kl 0.008 --gamma 0.99 --gae-lambda 0.95 --total-steps 4194304 --seed $(SEED) --no-tui \
-	  --log $(NATIVE).jsonl --export-infer $(NATIVE).mpw
+	cd ../.. && $(RECIPE) --log $(NATIVE).jsonl --export-infer $(NATIVE).mpw
+
+# The same training with a window beside it that plays the newest policy.
+build/demo: demo.mm $(HUMAN) ../../runtime/puffernet.h | build
+	$(CXX) $(CXXFLAGS) $< $(LDLIBS) -framework Cocoa -framework QuartzCore -o $@
+
+DEMO := examples/metalhuman/build/demo
+.PHONY: demo
+demo: build/demo
+	@$(MAKE) -s -j4 -C ../.. metalpuffer
+	@cd ../.. && $(DEMO) $(DEMOFLAGS) --policy $(DEMO).mpw --log $(DEMO).jsonl -- \
+	  $(RECIPE) --log $(DEMO).jsonl --export-infer $(DEMO).mpw --save-every 2
 
 check-score:
 	$(PYTHON) -m unittest -v test_protocol

@@ -11,13 +11,17 @@ OBJS     := $(SRCS:.mm=.o)
 XC_METAL    := $(shell xcrun -sdk macosx -f metal 2>/dev/null)
 XC_METALLIB := $(shell xcrun -sdk macosx -f metallib 2>/dev/null)
 
-.PHONY: all clean shaders examples demo
+.PHONY: all clean shaders examples demo demo-walk
 
 all: metalpuffer shaders
 
 # Keep the demo self-contained. MiniGrid compiles its Metal sources at runtime.
 demo:
 	@bash scripts/demo.sh
+
+# Watch a simulated human learn to walk, in about a minute.
+demo-walk:
+	@$(MAKE) -C examples/metalhuman demo
 
 metalpuffer: $(OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $(OBJS) $(LDFLAGS)

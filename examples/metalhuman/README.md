@@ -36,6 +36,24 @@ contact compliance. See the [failure log](results/FAILURES.md) for the
 initial slide mismatch, early falls and the evaluation excluded due to
 overlapping GPU work.
 
+## Watch it learn
+
+Run `make demo-walk` in the checkout root. It needs only the Command Line
+Tools. The engine trains on the GPU with `walk.metal` while a window plays
+the policy it exported last. The window steps the same solver on the CPU,
+without exploration noise, so a walker in it does better than the average
+training episode. A walker that stays up keeps the policy it started with.
+
+Drawing leaves the result alone: seed 7 gives the same weights with and
+without the window. `make -C examples/metalhuman train-metal` runs the same
+training without a window. After a fall the motors go limp. Limbs do not
+collide with each other, so a fallen body can overlap itself.
+
+This recipe is separate from the frozen policy above. On a base M3 MacBook
+Air it takes 4.19M steps and about 52 seconds, or about a minute with the
+window on screen. The PyTorch recipe below needs 0.82M steps and about 26
+seconds on the same Mac.
+
 ## Reproduce the checks
 
 Use an Apple silicon Mac with Command Line Tools and Python 3.13. Close other

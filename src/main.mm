@@ -368,7 +368,7 @@ static void print_usage() {
         "  --seed <u64>            Random seed (default: 42)\n"
         "  --save <path>           Save binary weights (+ obs_rms/symlog/conv/entity) checkpoint\n"
         "  --save-best <path>      Auto-save best-performing checkpoint during training\n"
-        "  --save-every <N>        Also save <save path>.<steps> every N iterations (needs --save)\n"
+        "  --save-every <N>        Also save <save path>.<steps> every N iterations, and refresh --export-infer\n"
         "  --log <path.jsonl>      Write zero-alloc structured JSONL metrics per iteration\n"
         "  --load <path>           Load binary weights checkpoint at startup\n"
         "  --export-infer <path>   Export standalone runtime weights (.json for JS / .mpw for C11)\n"
@@ -703,8 +703,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--loop-depth > 1 requires --arch mlp\n");
         return 1;
     }
-    if (cfg.save_every_iters > 0u && cfg.save_path.empty()) {
-        std::fprintf(stderr, "--save-every needs --save <path>: periodic checkpoints are named <path>.<steps>\n");
+    if (cfg.save_every_iters > 0u && cfg.save_path.empty() && cfg.export_infer_path.empty()) {
+        std::fprintf(stderr, "--save-every needs --save <path> (periodic checkpoints are named <path>.<steps>) "
+                             "or --export-infer <path> (refreshed in place)\n");
         return 1;
     }
 
