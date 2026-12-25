@@ -56,6 +56,12 @@ kernel void neutral(constant Counts& s [[buffer(0)]], device const uint* keep [[
         for (int k = 0; k < row[2]; ++k) p += w[s.identity+row[1]+k]*float3(moves[row[0]+k]);
     }
     if (s.dress > 0 && (look[v].part == 3 || look[v].part == 4)) p += look[v].part == 3 && look[v].lash > 0.5 ? float3(0,0.0026,-0.0044) : float3(0,0.0004,-0.0026);  // or a broad smile pushes the teeth through the lips; the lower row closes behind the upper one
+    if (s.dress > 0 && look[v].part == 3 && look[v].lips > 0) {  // nobody's teeth are quite straight: each one turned, longer or further back by a little
+        float seed = tints[id.y].seed, crooked = 0.3+1.7*fract(seed*3.7)*fract(seed*3.7), longer = fract(seed*11.3)-0.5;
+        float3 h = (fract(look[v].lips*float3(17.3,41.9,73.1)+seed*float3(5.7,3.1,9.3))-0.5)*crooked*look[v].tooth, out = normalize(float3(r.x,0,r.z-0.085));
+        bool lower = look[v].lash > 0.5;
+        p += out*(look[v].irisY*h.x*(lower ? 0.0010 : 0.0007)+h.z*0.0005)+float3(0,(lower ? 1 : -1)*look[v].irisX*look[v].tooth*(h.y*0.0009+longer*0.0012*(lower ? 0.3 : exp(-r.x*r.x/1.3e-4))),0);  // some have longer front teeth
+    }
     if (s.dress == 1) p += normalize(r-float3(0,0.30,-0.012))*cap(r,tints[id.y].style,float(roots[crop(tints[id.y].style)*s.points+v])/255);
     out[id.y*s.keep+id.x] = p;
 }
@@ -347,7 +353,7 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
     float3 N = normalize(i.n), V = normalize(float3(scene.eye)-float3(tint.place)-i.p), r = i.rest;
     int part = int(i.look.w+0.5);
     float3 color, gleam, fold = float3(0.5,0.5,1);
-    float gloss = 1, lips = 0;
+    float gloss = 1, lips = 0, dim = 1;
     if (part == 1) {  // eyeball: white, iris, pupil
         float a = length(i.iris), turn = atan2(i.iris.y,i.iris.x);
         float veins = pow(layers(float3(i.iris*3,tint.seed)*4),4)*smoothstep(1.2,3.2,a);
@@ -366,12 +372,22 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
         return float4(mix(wall(i.at.xy,scene),out*scene.exposure,tint.lit),1);
     }
     if (part == 3) {  // enamel: yellower at the neck, clearer at the edge, dark where two teeth meet
-        float down = i.iris.x, luck = i.look.x, age = fract(tint.seed*7.3);
-        float3 enamel = mix(float3(0.69,0.59,0.43),float3(0.79,0.735,0.63),smoothstep(0.03,0.45,down));
-        enamel = mix(enamel,float3(0.60,0.59,0.56),0.55*smoothstep(0.82,1.0,down))*pow(float3(0.95,0.925,0.86),luck*0.6+age*1.3);
-        enamel *= mix(float3(1),float3(0.62,0.54,0.47),smoothstep(0.88,1.0,abs(i.iris.y)));
-        color = mix(float3(0.46,0.205,0.175)*(0.85+0.3*noise(r*1400)),enamel,smoothstep(0.35,0.65,i.look.z));
-        N = normalize(N+0.10*(float3(noise(r*float3(900,350,900)),noise(r*700+9),noise(r*700+31))-0.5));
+        float down = i.iris.x, across = i.iris.y, luck = i.look.x, age = fract(tint.seed*7.3), tooth = smoothstep(0.35,0.65,i.look.z);
+        bool lower = i.look.y > 0.5;
+        float far = smoothstep(1.2,2.2,distance(float3(scene.eye),float3(tint.place)+i.p));  // a few pixels cannot show the lines between teeth, only darken
+        float side = abs(atan2(r.x,r.z-0.085)), canine = exp(-pow((side-(lower ? 0.37 : 0.50))/0.07,2));
+        float3 enamel = mix(float3(0.67,0.535,0.395),float3(0.81,0.735,0.64),smoothstep(0.02,0.50,down));
+        enamel = mix(enamel,float3(0.57,0.555,0.545),0.6*smoothstep(0.74,0.93,down)*(1-0.5*canine));  // light passes through the edge
+        enamel = mix(enamel,float3(0.78,0.74,0.65),0.5*smoothstep(0.955,0.985,down));                // but not its very rim
+        enamel *= pow(float3(0.955,0.905,0.835),luck*0.6+age*1.9+0.8*canine)*(0.94+0.12*noise(float3(across*1.3,down*2.2,luck*50+tint.seed)));
+        enamel *= mix(float3(1),float3(0.55,0.45,0.37),smoothstep(0.90,1.0,abs(across))*(1-0.8*far));
+        color = mix(float3(0.43,0.170,0.145)*(0.85+0.3*noise(r*1400)),enamel,tooth);
+        dim = mix(1.0,0.34,smoothstep(0.30,1.30,side))*(lower ? 0.72 : 1);
+        dim = mix(dim,1.35*sqrt(dim),far);  // the cheeks and lips shade the sides
+        // Enamel is not flat: three faint upright lobes, and ripples across them. They break the lamps into glints.
+        float3 along = normalize(cross(float3(0,1,0),N)+1e-6);
+        N = normalize(N+tooth*along*(0.30*across+0.10*sin(across*7.0+luck*9)*(0.4+0.6*down)+0.16*(noise(float3(r.x*1300,r.y*420,luck*40))-0.5))
+                       +float3(0,1,0)*(tooth*(0.22*(down-0.45)*(lower ? 1 : -1)+0.05*(noise(float3(r.x*500,r.y*3600,luck*70))-0.5))+0.09*(noise(r*700+9)-0.5)));
     }
     else if (part == 4) color = float3(0.42,0.14,0.13)*(0.8+0.4*noise(r*2500));
     else if (part == 5) {  // cotton: soft folds, a knit too fine to count, a ribbed collar
@@ -439,12 +455,13 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
     if (part == 0) glow = max(glow,float3(0.16,0.055,0.040));  // the corners of a mouth are dark, not black
     float3 key = normalize(float3(scene.lights[0].at)-i.p);
     glow *= 1+mix(float3(0.45,0.85,1.05),float3(0.62),lips)*clamp(dot(N-normalize(i.n),key),-0.35,0.35)*i.seen[0];  // the fine surface catches the main lamp; red light spreads past it
-    float edge = pow(1-saturate(dot(N,V)),5), F = mix(0.028,1.0,edge*(part == 3 ? 0.12 : wet ? 0.6 : 0.28));
-    float3 s = wet ? (0.7*highlights(i.p,N,V,scene,0.13,i.seen)+0.5*highlights(i.p,N,V,scene,0.35,i.seen))*F
+    float edge = pow(1-saturate(dot(N,V)),5), F = mix(part == 3 ? 0.050 : 0.028,1.0,edge*(part == 3 ? 0.12 : wet ? 0.6 : 0.28));
+    float3 s = part == 3 ? (0.80*highlights(i.p,N,V,scene,0.11,i.seen)+0.40*highlights(i.p,N,V,scene,0.34,i.seen))*F*dim*mix(0.35,1.0,smoothstep(0.35,0.65,i.look.z))
+                   : wet ? (0.7*highlights(i.p,N,V,scene,0.13,i.seen)+0.5*highlights(i.p,N,V,scene,0.35,i.seen))*F
                    : (1-0.92*smoothstep(0.3,0.7,max(gleam.y,gleam.z)))*tint.gloss*gloss*(close ? 0.42*highlights(i.p,N,V,scene,0.55,i.seen)+0.27*highlights(i.p,N,V,scene,mix(0.33,0.30,gleam.x),i.seen)
                                                                                       : 0.5*highlights(i.p,N,V,scene,0.62,i.seen,2))*F;
-    float3 mirror = room(reflect(-V,N))*F*i.open*(wet ? 1.0 : 0.5);
-    float3 out = color*glow/M_PI_F*(1-F)+s+mirror;
+    float3 mirror = room(reflect(-V,N))*F*i.open*(wet ? 1.0 : 0.5)*dim;
+    float3 out = color*glow*dim/M_PI_F*(1-F)+s+mirror;
     return float4(mix(wall(i.at.xy,scene),out*scene.exposure,tint.lit),1);
 }
 

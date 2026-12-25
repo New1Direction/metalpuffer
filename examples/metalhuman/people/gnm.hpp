@@ -426,6 +426,52 @@ struct Model {
             }
         }
 
+        // Real teeth touch along most of their height, not at one point: fill what is left between them, level by level
+        for (int pass = 0; pass < 6; ++pass) {
+            constexpr size_t Levels = 12;
+            std::vector<std::vector<std::array<double,3>>> skin(each.size());
+            for (size_t i = 0; i < on.size(); ++i) if (on[i] >= 0) {
+                std::array<double,3> p{};
+                for (auto& [v,w] : fine_.at[i]) for (size_t k = 0; k < 3; ++k) p[k] += double(w)*P(v)[k];
+                skin[size_t(on[i])].push_back(p);
+            }
+            std::vector<std::array<double,2>> move(old.size(),{0,0});
+            for (auto& r : row) for (size_t k = 0; k+1 < r.size(); ++k) {
+                size_t ia = size_t(r[k]), ib = size_t(r[k+1]);
+                Tooth &a = each[ia], &b = each[ib];
+                double x = b.c[0]-a.c[0], z = b.c[2]-a.c[2], l = std::hypot(x,z), low = std::max(a.bottom,b.bottom), high = std::min(a.top,b.top);
+                x /= l; z /= l;
+                std::array<double,Levels> ends, starts, gap;
+                ends.fill(-1e9); starts.fill(1e9);
+                auto level = [&](double y) { return std::clamp((y-low)/(high-low)*double(Levels),0.,double(Levels)-1e-6); };
+                for (auto& p : skin[ia]) { double& e = ends[size_t(level(p[1]))]; e = std::max(e,p[0]*x+p[2]*z); }
+                for (auto& p : skin[ib]) { double& s = starts[size_t(level(p[1]))]; s = std::min(s,p[0]*x+p[2]*z); }
+                for (size_t i = 0; i < Levels; ++i) gap[i] = ends[i] > -1 && starts[i] < 1 ? std::clamp(starts[i]-ends[i]+0.0001,0.,0.004) : 0;
+                for (size_t i = 0; i < old.size(); ++i) if (tooth[i] == int(ia) || tooth[i] == int(ib)) {
+                    bool first = tooth[i] == int(ia);
+                    Tooth& t = first ? a : b;
+                    const float* p = P(old[i]);
+                    double q[3] = {p[0],p[1],p[2]}, u = across(t,q)/(first ? t.hi : t.lo);  // 0 in its middle, 1 at the side they share
+                    if (u <= 0) continue;
+                    double at = level(p[1])-0.5, f = std::floor(at), g = std::lerp(gap[size_t(std::max(f,0.))],gap[size_t(std::min(f+1,double(Levels-1)))],at-f);
+                    double down = t.lower ? (p[1]-t.bottom)/(t.top-t.bottom) : (t.top-p[1])/(t.top-t.bottom);  // neck to edge
+                    auto ease = [](double lo, double hi, double v) { v = std::clamp((v-lo)/(hi-lo),0.,1.); return v*v*(3-2*v); };
+                    double want = std::lerp(0.55,1.0,ease(0.10,0.42,down))*std::lerp(1.0,0.35,ease(0.78,1.0,down))*ease(0.15,0.75,u);
+                    double by = (first ? 0.5 : -0.5)*g*want*0.6;
+                    move[i][0] += by*x;
+                    move[i][1] += by*z;
+                }
+            }
+            for (size_t i = 0; i < old.size(); ++i) { P(old[i])[0] += float(move[i][0]); P(old[i])[2] += float(move[i][1]); }
+        }
+        for (size_t k = 0; k < each.size(); ++k) each[k].wide[0] = each[k].wide[1] = 1, each[k].lo = 1e9, each[k].hi = -1e9;
+        for (size_t i = 0; i < on.size(); ++i) if (on[i] >= 0) {
+            double p[3] = {};
+            for (auto& [v,w] : fine_.at[i]) for (size_t k = 0; k < 3; ++k) p[k] += double(w)*P(v)[k];
+            Tooth& t = each[size_t(on[i])];
+            t.lo = std::min(t.lo,across(t,p)); t.hi = std::max(t.hi,across(t,p));
+        }
+
         size_t n = fine_.at.size(), I = size_t(identity)*3, from = identityBasis.size(), G = size_t(regions);
         uint32_t head = uint32_t(points);
         identityBasis.resize(from+n*I,0.f);
@@ -596,7 +642,7 @@ struct Model {
                 goals.push_back({cheek[side],1,0.0012,1});
                 goals.push_back({cheek[side],2,0.0008,0.5});
             }
-            goals.push_back({middle,1,0.0003,1});
+            goals.push_back({middle,1,-0.0006,1});
             goals.push_back({below,1,-0.0006,1});
             size_t G = goals.size();
             std::vector<double> W(G*N,0), M(G*(G+1),0);
