@@ -13,14 +13,18 @@
 #include "metalhuman.h"
 #include "../../runtime/puffernet.h"
 
-constexpr int Walkers = 5, Caps = X3_CAPS, Down = 65;  // 1.3 s on the ground, then a new attempt
+constexpr int Walkers = 5, Caps = X3_CAPS, Bones = X3_BODIES, Down = 65;  // 1.3 s on the ground, then a new attempt
 constexpr double Tick = MH_DT*MH_SUB, Lane = 1.25, Stagger = 0.42, Goal = MH_TICKS*Tick;
-constexpr int Wide = 1140, Tall = 736, Top = 60, Stage = 470;
-constexpr int Ink = 0xf1f5f5, Quiet = 0xa6b4bc, Sea = 0x64e0be, Pink = 0xf5a28e, Blue = 0x8fb8fc;
-constexpr int Base = 0x0a1016, Fill = 0x121c25, Border = 0x263540;
+constexpr int Wide = 1200, Tall = 750;
+constexpr int Ink = 0xfff4ea, Quiet = 0xf3c9b4, Sea = 0x4ff0cf, Base = 0x3a0d07;
+
+constexpr MTLPixelFormat Format = MTLPixelFormatBGRA8Unorm_sRGB;
 
 struct Vec4 { float x,y,z,w; };
-struct Scene { Vec4 eye, right, up, forward, tint[Walkers], bound[Walkers], a[Walkers*Caps], b[Walkers*Caps]; };
+struct Scene {
+    Vec4 eye, right, up, forward, sunRight, sunUp, center, look[Walkers], bound[Walkers];
+    Vec4 a[Walkers*Caps], b[Walkers*Caps], bone[Walkers*Bones*3];
+};
 struct Policy {
     MPInferNet net = {};
     bool ok = false;
@@ -31,14 +35,14 @@ struct Policy {
     ~Policy() { mp_infer_free(&net); }
 };
 struct Attempt { double start, up; bool fell; int lane; };
-struct Pose { X3Vec a[Caps], b[Caps]; };
+struct Pose { X3Vec p[Bones]; X3Rot rot[Bones]; };
 
 struct Walker {
     MhState s = {};
     MPInferState memory = {};
     std::shared_ptr<Policy> policy;
     Pose last, now;
-    float tint[3] = {0.80f,0.84f,0.85f};
+    float fallen = 0, goal = 0;
     double shift = 0;  // where this attempt's x = 0 is on the floor
     int down = 0, attempt = -1;
     double x() const { return shift+s.body.pos.x; }
@@ -56,19 +60,22 @@ struct Demo {
     unsigned seed = 1;
     bool training = false, trained = false, failed = false;
 
-    Demo() { mh_model(m); }
+    X3Vec rest[Bones];  // where each body sits when the figure stands straight, as in mannequin.bin
+
+    Demo() {
+        mh_model(m);
+        X3State still = {};
+        still.rot = x3identity();
+        X3Motion k;
+        x3forward(m,still,k);
+        for (int i = 0; i < Bones; ++i) rest[i] = k.frame[i].p;
+    }
 
     void pose(Walker& w) {
         X3Motion k;
         x3forward(m,w.s.body,k);
         w.last = w.now;
-        for (int i = 0; i < Caps; ++i) {
-            const auto& c = m.cap[i];
-            const auto& f = k.frame[c.body];
-            X3Vec p = f.p+x3mul(f.rot,c.center), r = c.halfLength*x3mul(f.rot,c.axis);
-            w.now.a[i] = p-r;
-            w.now.b[i] = p+r;
-        }
+        for (int i = 0; i < Bones; ++i) { w.now.p[i] = k.frame[i].p; w.now.rot[i] = k.frame[i].rot; }
     }
     void begin(Walker& w) {
         w.s = {};
@@ -136,9 +143,8 @@ struct Demo {
             step(w);
             if (!w.down) { sum += w.x(); ++n; }
             const auto& it = attempts[w.attempt];
-            const float goal[3][3] = {{0.80f,0.84f,0.85f},{0.88f,0.42f,0.33f},{0.25f,0.78f,0.62f}};
-            const float* g = goal[w.down ? 1 : it.up >= Goal ? 2 : 0];
-            for (int i = 0; i < 3; ++i) w.tint[i] += (g[i]-w.tint[i])*(w.down == 1 ? 1.f : 0.08f);
+            w.fallen += ((w.down ? 1.f : 0.f)-w.fallen)*(w.down ? 0.10f : 0.25f);
+            w.goal += ((!w.down && it.up >= Goal ? 1.f : 0.f)-w.goal)*0.08f;
         }
         // Follow whoever is on their feet.
         double want = n ? (sum/n-camera)*1.6 : 0;
@@ -149,75 +155,114 @@ struct Demo {
 
     Scene scene(float mix, float aspect) const {
         Scene s = {};
-        X3Vec eye = x3v(float(camera)+2.5f,-4.6f,1.7f), at = x3v(float(camera)+0.3f,1.6f,0.66f);
+        // The camera walks along and sways a little.
+        float sway = float(std::sin(clock*0.21)), x = float(camera);
+        X3Vec at = x3v(x+0.42f,1.75f,0.66f), eye = x3v(x+3.55f+0.45f*sway,-4.55f+0.20f*sway,1.32f);
         X3Vec f = x3norm(at-eye), r = x3norm(x3cross(f,x3unit(2))), u = x3cross(r,f);
-        float half = 0.275f;
-        s.eye = {eye.x,eye.y,eye.z,0};
-        s.right = {r.x,r.y,r.z,half*aspect};
-        s.up = {u.x,u.y,u.z,half};
-        s.forward = {f.x,f.y,f.z,0};
+        float half = 0.268f;
+        auto vec = [](X3Vec v, float w) { return Vec4{v.x,v.y,v.z,w}; };
+        s.eye = vec(eye,0);
+        s.right = vec(r,half*aspect);
+        s.up = vec(u,half);
+        s.forward = vec(f,0);
+        X3Vec sun = x3v(-0.4016f,-0.4417f,0.8023f), across = x3norm(x3cross(x3unit(2),sun));  // Sun in demo.metal
+        s.sunRight = vec(across,4.2f);
+        s.sunUp = vec(x3cross(sun,across),3.4f);
+        s.center = vec(x3v(x,2.5f,0.6f),6.f);
         for (int i = 0; i < Walkers; ++i) {
             const auto& w = walkers[i];
             X3Vec move = x3v(float(w.shift+(i-2)*Stagger),float(i*Lane),0), low = x3v(1e6f,1e6f,1e6f), high = -low;
+            X3Vec p[Bones];
+            X3Rot rot[Bones];
+            for (int j = 0; j < Bones; ++j) {
+                auto between = [&](X3Vec a, X3Vec b) { return a+mix*(b-a); };
+                p[j] = between(w.last.p[j],w.now.p[j])+move;
+                rot[j].x = x3norm(between(w.last.rot[j].x,w.now.rot[j].x));
+                rot[j].y = x3norm(between(w.last.rot[j].y,w.now.rot[j].y));
+                rot[j].z = x3cross(rot[j].x,rot[j].y);
+                X3Vec t = p[j]-x3mul(rot[j],rest[j]);
+                for (int k = 0; k < 3; ++k) s.bone[(i*Bones+j)*3+k] = {rot[j].x[k],rot[j].y[k],rot[j].z[k],t[k]};
+            }
             for (int j = 0; j < Caps; ++j) {
-                X3Vec a = w.last.a[j]+mix*(w.now.a[j]-w.last.a[j])+move, b = w.last.b[j]+mix*(w.now.b[j]-w.last.b[j])+move;
-                float radius = m.cap[j].radius;
-                s.a[i*Caps+j] = {a.x,a.y,a.z,radius};
-                s.b[i*Caps+j] = {b.x,b.y,b.z,0};
-                for (X3Vec p : {a,b}) for (int k = 0; k < 3; ++k) {
-                    low[k] = std::min(low[k],p[k]-radius);
-                    high[k] = std::max(high[k],p[k]+radius);
+                const auto& c = m.cap[j];
+                X3Vec o = p[c.body]+x3mul(rot[c.body],c.center), h = c.halfLength*x3mul(rot[c.body],c.axis), a = o-h, b = o+h;
+                s.a[i*Caps+j] = vec(a,c.radius);
+                s.b[i*Caps+j] = vec(b,0);
+                for (X3Vec q : {a,b}) for (int k = 0; k < 3; ++k) {
+                    low[k] = std::min(low[k],q[k]-c.radius);
+                    high[k] = std::max(high[k],q[k]+c.radius);
                 }
             }
             X3Vec c = 0.5f*(low+high), d = high-c;
-            s.bound[i] = {c.x,c.y,c.z,std::sqrt(x3dot(d,d))};
-            s.tint[i] = {w.tint[0],w.tint[1],w.tint[2],0};
+            s.bound[i] = vec(c,std::sqrt(x3dot(d,d)));
+            s.look[i] = {w.fallen,w.goal,high.z,0};
         }
         return s;
     }
 };
 
+// Where a point just above a walker is on screen, in points from the top left: over the head, or over a fallen body.
+static NSPoint above(const Scene& s, int walker) {
+    const Vec4 *a = &s.a[walker*Caps+2], *b = &s.b[walker*Caps+2];  // the head
+    const Vec4 &c = s.bound[walker], &look = s.look[walker];
+    float x = (a->x+b->x)/2, y = (a->y+b->y)/2;
+    float v[3] = {x+look.x*(c.x-x)-s.eye.x,y+look.x*(c.y-y)-s.eye.y,look.z+0.16f-s.eye.z};
+    auto along = [&](const Vec4& d) { return d.x*v[0]+d.y*v[1]+d.z*v[2]; };
+    float z = along(s.forward);
+    return NSMakePoint(Wide*(0.5+0.5*along(s.right)/(z*s.right.w)),Tall*(0.5-0.5*along(s.up)/(z*s.up.w)));
+}
+
 struct Painter {
-    static constexpr int Around = 20, Rings = 17, Indices = (Rings-1)*Around*6;  // as in demo.metal
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     id<MTLCommandQueue> queue = [device newCommandQueue];
-    id<MTLRenderPipelineState> back, shadow, body;
+    id<MTLRenderPipelineState> back, body, shade;
     id<MTLDepthStencilState> always, nearest;
-    id<MTLBuffer> index;
-    id<MTLTexture> samples, depth;
+    id<MTLBuffer> mesh;
+    id<MTLTexture> samples, depth, map;
+    uint32_t points = 0, corners = 0;
 
-    explicit Painter(const char* source) {
+    explicit Painter(const std::string& dir) {
         NSError* error = nil;
-        NSString* code = [NSString stringWithContentsOfFile:@(source) encoding:NSUTF8StringEncoding error:&error];
+        NSString* code = [NSString stringWithContentsOfFile:@((dir+"demo.metal").c_str()) encoding:NSUTF8StringEncoding error:&error];
         auto lib = code ? [device newLibraryWithSource:code options:nil error:&error] : nil;
-        auto build = [&](NSString* name) -> id<MTLRenderPipelineState> {
+        auto build = [&](NSString* name, bool visible) -> id<MTLRenderPipelineState> {
             if (!lib) return nil;
             auto d = [MTLRenderPipelineDescriptor new];
             d.vertexFunction = [lib newFunctionWithName:[name stringByAppendingString:@"_vertex"]];
-            d.fragmentFunction = [lib newFunctionWithName:[name stringByAppendingString:@"_fragment"]];
-            d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
             d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
-            d.rasterSampleCount = 4;
+            if (visible) {
+                d.fragmentFunction = [lib newFunctionWithName:[name stringByAppendingString:@"_fragment"]];
+                d.colorAttachments[0].pixelFormat = Format;
+                d.rasterSampleCount = 4;
+            }
             return [device newRenderPipelineStateWithDescriptor:d error:&error];
         };
-        back = build(@"back");
-        shadow = build(@"shadow");
-        body = build(@"body");
-        if (!back || !shadow || !body) {
+        back = build(@"back",true);
+        body = build(@"body",true);
+        shade = build(@"shade",false);
+        if (!back || !body || !shade) {
             std::fprintf(stderr,"demo: %s\n",error.localizedDescription.UTF8String ?: "cannot build the shader");
             std::exit(2);
         }
+        NSData* file = [NSData dataWithContentsOfFile:@((dir+"mannequin.bin").c_str())];
+        if (file.length > 12 && !std::memcmp(file.bytes,"MHM1",4)) {
+            std::memcpy(&points,(const char*)file.bytes+4,4);
+            std::memcpy(&corners,(const char*)file.bytes+8,4);
+        }
+        if (!points || file.length != 12+size_t(points)*28+size_t(corners)*2) {
+            std::fprintf(stderr,"demo: cannot read %smannequin.bin\n",dir.c_str());
+            std::exit(2);
+        }
+        mesh = [device newBufferWithBytes:(const char*)file.bytes+12 length:file.length-12 options:MTLResourceStorageModeShared];
         auto d = [MTLDepthStencilDescriptor new];
         always = [device newDepthStencilStateWithDescriptor:d];
         d.depthCompareFunction = MTLCompareFunctionLess;
         d.depthWriteEnabled = YES;
         nearest = [device newDepthStencilStateWithDescriptor:d];
-        std::vector<uint16_t> at;
-        for (int r = 0; r+1 < Rings; ++r) for (int k = 0; k < Around; ++k) {
-            int n = (k+1)%Around, a = r*Around+k, b = r*Around+n, c = a+Around, e = b+Around;
-            for (int v : {a,b,c,b,e,c}) at.push_back(uint16_t(v));
-        }
-        index = [device newBufferWithBytes:at.data() length:at.size()*2 options:MTLResourceStorageModeShared];
+        auto t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:2048 height:1660 mipmapped:NO];
+        t.usage = MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+        t.storageMode = MTLStorageModePrivate;
+        map = [device newTextureWithDescriptor:t];
     }
     id<MTLCommandBuffer> draw(id<MTLTexture> target, const Scene& s) {
         if (samples.width != target.width || samples.height != target.height) {
@@ -229,9 +274,27 @@ struct Painter {
                 d.storageMode = MTLStorageModeMemoryless;
                 return [device newTextureWithDescriptor:d];
             };
-            samples = make(MTLPixelFormatBGRA8Unorm);
+            samples = make(Format);
             depth = make(MTLPixelFormatDepth32Float);
         }
+        auto cmd = [queue commandBuffer];
+        auto data = [device newBufferWithBytes:&s length:sizeof(s) options:MTLResourceStorageModeShared];
+        auto figures = [&](id<MTLRenderCommandEncoder> enc, id<MTLRenderPipelineState> pipeline) {
+            [enc setRenderPipelineState:pipeline];
+            [enc setDepthStencilState:nearest];
+            [enc setVertexBuffer:data offset:0 atIndex:0];
+            [enc setVertexBuffer:mesh offset:0 atIndex:1];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:corners indexType:MTLIndexTypeUInt16 indexBuffer:mesh
+                     indexBufferOffset:size_t(points)*28 instanceCount:Walkers];
+            [enc endEncoding];
+        };
+        auto sun = [MTLRenderPassDescriptor renderPassDescriptor];
+        sun.depthAttachment.texture = map;
+        sun.depthAttachment.loadAction = MTLLoadActionClear;
+        sun.depthAttachment.clearDepth = 1;
+        sun.depthAttachment.storeAction = MTLStoreActionStore;
+        figures([cmd renderCommandEncoderWithDescriptor:sun],shade);
+
         auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = samples;
         pass.colorAttachments[0].resolveTexture = target;
@@ -241,21 +304,13 @@ struct Painter {
         pass.depthAttachment.loadAction = MTLLoadActionClear;
         pass.depthAttachment.clearDepth = 1;
         pass.depthAttachment.storeAction = MTLStoreActionDontCare;
-        auto cmd = [queue commandBuffer];
         auto enc = [cmd renderCommandEncoderWithDescriptor:pass];
-        auto data = [device newBufferWithBytes:&s length:sizeof(s) options:MTLResourceStorageModeShared];
-        [enc setVertexBuffer:data offset:0 atIndex:0];
         [enc setFragmentBuffer:data offset:0 atIndex:0];
+        [enc setFragmentTexture:map atIndex:0];
         [enc setDepthStencilState:always];
         [enc setRenderPipelineState:back];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        for (auto pipeline : {shadow,body}) {
-            if (pipeline == body) [enc setDepthStencilState:nearest];
-            [enc setRenderPipelineState:pipeline];
-            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:Indices indexType:MTLIndexTypeUInt16 indexBuffer:index
-                     indexBufferOffset:0 instanceCount:Walkers*Caps];
-        }
-        [enc endEncoding];
+        figures(enc,body);
         return cmd;
     }
 };
@@ -263,20 +318,23 @@ struct Painter {
 static NSColor* color(int rgb, double alpha = 1) {
     return [NSColor colorWithSRGBRed:(rgb>>16)/255. green:((rgb>>8)&255)/255. blue:(rgb&255)/255. alpha:alpha];
 }
-static void rect(double x, double y, double w, double h, int rgb, double r = 0) {
-    [color(rgb) setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x,y,w,h) xRadius:r yRadius:r] fill];
+static NSFont* face(double size, double weight, bool wide) {
+    if (@available(macOS 13.0,*)) if (wide) return [NSFont systemFontOfSize:size weight:weight width:NSFontWidthExpanded];
+    return [NSFont monospacedDigitSystemFontOfSize:size weight:weight];
 }
-static void dot(double x, double y, double d, int rgb, double alpha = 1) {
-    [color(rgb,alpha) setFill];
-    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-d/2,y-d/2,d,d)] fill];
+static double text(NSString* value, double x, double y, double size, int rgb, double weight = NSFontWeightRegular, bool right = false, bool wide = false) {
+    auto attrs = @{NSFontAttributeName:face(size,weight,wide),NSForegroundColorAttributeName:color(rgb)};
+    double w = [value sizeWithAttributes:attrs].width;
+    [value drawAtPoint:NSMakePoint(right ? x-w : x,y) withAttributes:attrs];
+    return w;
 }
-static void text(NSString* value, double x, double y, double size, int rgb, double weight = NSFontWeightRegular,
-                 bool mono = false, bool right = false) {
-    NSFont* font = mono ? [NSFont monospacedSystemFontOfSize:size weight:weight] : [NSFont systemFontOfSize:size weight:weight];
-    auto attrs = @{NSFontAttributeName:font,NSForegroundColorAttributeName:color(rgb)};
-    if (right) x -= [value sizeWithAttributes:attrs].width;
-    [value drawAtPoint:NSMakePoint(x,y) withAttributes:attrs];
+static void bar(double x, double y, double w, double h, NSColor* paint) {
+    [paint setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x,y,w,h) xRadius:w/2 yRadius:w/2] fill];
+}
+static NSString* tag(const Demo& d, const Walker& w) {
+    double up = d.attempts[w.attempt].up;
+    return up >= Goal ? @"20 s" : [NSString stringWithFormat:@"%.1f",up];
 }
 
 @interface MHPanel : NSView
@@ -287,85 +345,111 @@ static void text(NSString* value, double x, double y, double size, int rgb, doub
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     const Demo& d = *self.demo;
-    rect(0,0,Wide,Top,Base);
-    rect(0,Top+Stage,Wide,Tall-Top-Stage,Base);
-    text(@"MetalPuffer",26,18,22,Ink,NSFontWeightBold);
-    text(@"MetalHuman   /   learning to walk",175,25,14,Quiet);
-    NSString* state = d.failed ? @"TRAINING STOPPED" : d.training ? [NSString stringWithFormat:@"TRAINING  %2.0f s",d.elapsed] :
-                      d.trained ? [NSString stringWithFormat:@"TRAINED IN %.0f s",d.elapsed] : @"TRAINED POLICY";
-    int tone = d.failed ? Pink : d.training ? Sea : Blue;
-    text(state,Wide-26,24,13,tone,NSFontWeightSemibold,true,true);
-    rect(26,Top-3,Wide-52,3,tone);
+    const double left = 36, right = Wide-36, base = Tall-60, high = 66;
+    [[[NSGradient alloc] initWithColorsAndLocations:color(Base,0),0.,color(Base,0.72),0.36,color(Base,0.96),1.,nil]
+        drawInRect:NSMakeRect(0,base-high-90,Wide,Tall-base+high+90) angle:90];
+    text(@"Learning to walk",left,28,34,Ink,NSFontWeightBold,false,true);
+    text(d.failed ? @"Training stopped" : d.training ? @"Training on this Mac" : d.trained ? @"Trained on this Mac" : @"Trained policy",
+         left+2,74,15,Quiet,NSFontWeightMedium);
+    if (d.training || d.trained || d.failed)
+        text([NSString stringWithFormat:@"%.0f s",d.elapsed],right,28,34,d.trained ? Sea : Ink,NSFontWeightBold,true,true);
+    if (long minutes = long(double(d.steps)*Tick/60))
+        text(minutes < 60 ? [NSString stringWithFormat:@"%ld min of practice",minutes] :
+             [NSString stringWithFormat:@"%ld hour%s of practice",(minutes+30)/60,minutes < 90 ? "" : "s"],right,74,15,Quiet,NSFontWeightMedium,true);
 
     // Every attempt in this window, by when it began and how long it stayed up.
-    const double left = 26, top = Top+Stage+14, high = 150, wide = 700, x0 = left+54, x1 = left+wide-22, y0 = top+118, y1 = top+44;
-    rect(left,top,wide,high,Fill,10);
-    text(@"Seconds on their feet, one dot per attempt",left+16,top+12,13,Ink,NSFontWeightSemibold);
-    double span = std::max(60.,d.clock+2);
-    for (int s = 0; s <= 20; s += 10) {
-        double y = y0+(y1-y0)*s/20;
-        rect(x0,y,x1-x0,1,Border);
-        text([NSString stringWithFormat:@"%d",s],x0-10,y-8,11,Quiet,NSFontWeightRegular,true,true);
-    }
-    int every = span > 400 ? 120 : span > 150 ? 60 : 20;
-    for (int s = 0; s <= span; s += every)
-        text([NSString stringWithFormat:@"%d s",s],x0+(x1-x0)*s/span+(s ? 9 : 0),y0+8,11,Quiet,NSFontWeightRegular,true,s > 0);
+    double span = std::max(60.,d.clock+2), room = right-left-44;
+    text(@"Seconds on their feet, one bar per attempt",left,base-high-26,13,Ink,NSFontWeightSemibold);
+    [color(Ink,0.22) setFill];
+    NSRectFill(NSMakeRect(left,base-high,room,1));
+    NSRectFill(NSMakeRect(left,base,room,1));
+    text(@"20 s",right,base-high-8,12,Quiet,NSFontWeightMedium,true);
+    text(@"0",right,base-8,12,Quiet,NSFontWeightMedium,true);
     for (const auto& a : d.attempts) {
-        double x = x0+12+(x1-x0-24)*a.start/span+(a.lane-2)*4, y = y0+(y1-y0)*std::min(a.up,Goal)/Goal;
-        dot(x,y,7,a.up >= Goal ? Sea : a.fell ? Pink : Ink,a.fell && a.up < Goal ? 0.75 : 1);
+        double x = left+4+(room-34)*a.start/span+a.lane*5, h = std::max(3.,high*std::min(a.up,Goal)/Goal);
+        bar(x,base-h,3.5,h,a.up >= Goal ? color(Sea) : color(Ink,a.fell ? 0.55 : 1));
     }
-
-    double px = left+wide+16, pw = Wide-26-px;
-    rect(px,top,pw,high,Fill,10);
-    int full = int(std::count_if(d.attempts.begin(),d.attempts.end(),[](auto& a) { return a.up >= Goal; }));
-    double best = 0;
-    for (const auto& a : d.attempts) best = std::max(best,a.up);
-    long minutes = long(double(d.steps)*Tick/60);
-    NSString* practice = d.steps ? [NSString stringWithFormat:@"%ld h %02ld min",minutes/60,minutes%60] : @"–";
-    NSString* longest = best >= Goal ? @"20 s, the goal" : [NSString stringWithFormat:@"%.1f s",best];
-    struct { NSString* label; NSString* value; int tone; } rows[] = {
-        {@"On their feet now",[NSString stringWithFormat:@"%d of %d",d.standing(),Walkers],Ink},
-        {@"Longest attempt",longest,best >= Goal ? Sea : Ink},
-        {@"Attempts that lasted 20 s",[NSString stringWithFormat:@"%d",full],full ? Sea : Ink},
-        {@"Simulated practice",practice,Ink}};
-    for (int i = 0; i < 4; ++i) {
-        text(rows[i].label,px+16,top+16+32*i,13,Quiet);
-        text(rows[i].value,px+pw-16,top+15+32*i,14,rows[i].tone,NSFontWeightSemibold,true,true);
-    }
-    text(@"The stepping rhythm is built in. Training learns how not to fall. Each new attempt uses the newest policy.",
-         26,Tall-30,12,Quiet);
-    text(@"Space  New attempts     Esc  Close",Wide-26,Tall-30,12,Quiet,NSFontWeightRegular,false,true);
+    text(@"The stepping rhythm is built in. Training teaches them not to fall.",left,Tall-38,12.5,Quiet);
+    text(@"Space  Try again      Esc  Close",right,Tall-38,12.5,Quiet,NSFontWeightRegular,true);
 }
 @end
+
+// The seconds above each walker's head.
+struct Tags {
+    CALayer* pill[Walkers];
+    CATextLayer* value[Walkers];
+    Tags() {
+        for (int i = 0; i < Walkers; ++i) {
+            pill[i] = [CALayer layer];
+            pill[i].cornerRadius = 12;
+            pill[i].zPosition = -i;  // the nearest walker in front
+            pill[i].bounds = CGRectMake(0,0,50,24);
+            value[i] = [CATextLayer layer];
+            value[i].frame = CGRectMake(0,3.5,50,18);
+            value[i].font = (__bridge CFTypeRef)[NSFont monospacedDigitSystemFontOfSize:14 weight:NSFontWeightSemibold];
+            value[i].fontSize = 14;
+            value[i].alignmentMode = kCAAlignmentCenter;
+            [pill[i] addSublayer:value[i]];
+        }
+    }
+    void attach(CALayer* root, double scale) {
+        for (int i = 0; i < Walkers; ++i) { value[i].contentsScale = pill[i].contentsScale = scale; [root addSublayer:pill[i]]; }
+    }
+    // The layers' own y axis points up.
+    void place(const Demo& d, const Scene& s) {
+        [CATransaction begin];
+        CATransaction.disableActions = YES;
+        for (int i = 0; i < Walkers; ++i) {
+            const auto& w = d.walkers[i];
+            NSPoint at = above(s,i);
+            bool goal = d.attempts[w.attempt].up >= Goal;
+            NSString* now = tag(d,w);
+            if (![now isEqual:value[i].string]) value[i].string = now;
+            pill[i].position = CGPointMake(at.x,Tall-at.y);
+            pill[i].opacity = 1-0.35f*w.fallen;
+            pill[i].backgroundColor = (goal ? color(Sea) : color(Base,0.72)).CGColor;
+            value[i].foregroundColor = color(goal ? Base : Ink).CGColor;
+        }
+        [CATransaction commit];
+    }
+};
 
 // The same picture as a file, after simulating up to the given number of seconds.
 static bool shot(Demo& demo, Painter& painter, const std::string& file, double seconds) {
     while (demo.clock < seconds) demo.advance();
     constexpr int k = 2;
-    auto d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:Wide*k height:Stage*k mipmapped:NO];
+    auto d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:Format width:Wide*k height:Tall*k mipmapped:NO];
     d.usage = MTLTextureUsageRenderTarget;
     d.storageMode = MTLStorageModeShared;
     auto target = [painter.device newTextureWithDescriptor:d];
-    auto cmd = painter.draw(target,demo.scene(1,float(Wide)/Stage));
+    auto scene = demo.scene(1,float(Wide)/Tall);
+    auto cmd = painter.draw(target,scene);
     [cmd commit];
     [cmd waitUntilCompleted];
     if (cmd.status != MTLCommandBufferStatusCompleted) return false;
     std::printf("drawn in %.2f ms of GPU time\n",(cmd.GPUEndTime-cmd.GPUStartTime)*1000);
-    std::vector<uint8_t> px(size_t(Wide)*k*Stage*k*4);
-    [target getBytes:px.data() bytesPerRow:Wide*k*4 fromRegion:MTLRegionMake2D(0,0,Wide*k,Stage*k) mipmapLevel:0];
+    std::vector<uint8_t> px(size_t(Wide)*k*Tall*k*4);
+    [target getBytes:px.data() bytesPerRow:Wide*k*4 fromRegion:MTLRegionMake2D(0,0,Wide*k,Tall*k) mipmapLevel:0];
     for (size_t i = 0; i < px.size(); i += 4) std::swap(px[i],px[i+2]);
     unsigned char* planes[] = {px.data()};
-    auto stage = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:planes pixelsWide:Wide*k pixelsHigh:Stage*k bitsPerSample:8
+    auto stage = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:planes pixelsWide:Wide*k pixelsHigh:Tall*k bitsPerSample:8
         samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:Wide*k*4 bitsPerPixel:32];
     auto page = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil pixelsWide:Wide*k pixelsHigh:Tall*k bitsPerSample:8
         samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
     page.size = NSMakeSize(Wide,Tall);
     auto context = [NSGraphicsContext graphicsContextWithBitmapImageRep:page];
     [NSGraphicsContext setCurrentContext:context];
-    [stage drawInRect:NSMakeRect(0,Tall-Top-Stage,Wide,Stage)];
+    [stage drawInRect:NSMakeRect(0,0,Wide,Tall)];
     auto panel = [[MHPanel alloc] initWithFrame:NSMakeRect(0,0,Wide,Tall)];
     panel.demo = &demo;
     [panel displayRectIgnoringOpacity:panel.bounds inContext:context];
+    [NSGraphicsContext setCurrentContext:context];
+    CALayer* over = [CALayer layer];
+    over.frame = NSMakeRect(0,0,Wide,Tall);
+    Tags tags;
+    tags.attach(over,k);
+    tags.place(demo,scene);
+    [over renderInContext:context.CGContext];
     return [[page representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(file.c_str()) atomically:YES];
 }
 
@@ -377,6 +461,7 @@ static bool shot(Demo& demo, Painter& painter, const std::string& file, double s
     NSWindow* window;
     CAMetalLayer* layer;
     MHPanel* panel;
+    std::unique_ptr<Tags> tags;
     dispatch_semaphore_t slots;
     double started, launched, before, owed, painted, looked, limit, worst;
     long frames, shown;
@@ -390,28 +475,36 @@ static bool shot(Demo& demo, Painter& painter, const std::string& file, double s
     (void)note;
     NSRect all = NSMakeRect(0,0,Wide,Tall);
     window = [[NSWindow alloc] initWithContentRect:all
-        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskFullSizeContentView
         backing:NSBackingStoreBuffered defer:NO];
     window.releasedWhenClosed = NO;
     window.title = @"MetalHuman";
+    window.titleVisibility = NSWindowTitleHidden;
+    window.titlebarAppearsTransparent = YES;
+    window.movableByWindowBackground = YES;
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     window.backgroundColor = color(Base);
     window.delegate = self;
     NSView* root = [[NSView alloc] initWithFrame:all];
     root.wantsLayer = YES;
-    NSView* stage = [[NSView alloc] initWithFrame:NSMakeRect(0,Tall-Top-Stage,Wide,Stage)];
+    NSView* stage = [[NSView alloc] initWithFrame:all];
     layer = [CAMetalLayer layer];
     layer.device = painter->device;
-    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    layer.pixelFormat = Format;
     double scale = std::min(1.5,double(window.backingScaleFactor));  // leaves the GPU to the trainer
     layer.contentsScale = scale;
-    layer.drawableSize = CGSizeMake(Wide*scale,Stage*scale);
+    layer.drawableSize = CGSizeMake(Wide*scale,Tall*scale);
     stage.layer = layer;
     stage.wantsLayer = YES;
     panel = [[MHPanel alloc] initWithFrame:all];
     panel.demo = demo;
     [root addSubview:stage];
     [root addSubview:panel];
+    NSView* labels = [[NSView alloc] initWithFrame:all];
+    labels.wantsLayer = YES;
+    tags = std::make_unique<Tags>();
+    tags->attach(labels.layer,window.backingScaleFactor);
+    [root addSubview:labels];
     window.contentView = root;
     [window center];
     if (limit > 0) [window orderFrontRegardless];  // a timed check leaves the keyboard alone
@@ -472,7 +565,9 @@ static bool shot(Demo& demo, Painter& painter, const std::string& file, double s
     }
     id<MTLTexture> target = drawable ? drawable.texture : hidden;
     if (!target) { dispatch_semaphore_signal(slot); return; }
-    auto cmd = painter->draw(target,demo->scene(float(owed/Tick),float(Wide)/Stage));
+    auto scene = demo->scene(float(owed/Tick),float(Wide)/Tall);
+    tags->place(*demo,scene);
+    auto cmd = painter->draw(target,scene);
     [cmd addCompletedHandler:^(id<MTLCommandBuffer>) { dispatch_semaphore_signal(slot); }];
     if (drawable) { [cmd presentDrawable:drawable]; ++shown; }
     [cmd commit];
@@ -522,7 +617,7 @@ int main(int argc, char** argv) {
             return 2;
         }
         CFRelease(screen);
-        Painter painter((dir+"demo.metal").c_str());
+        Painter painter(dir);
         NSTask* trainer = nil;
         if (i+1 < argc) {
             // Only this demo's own files, so an old policy is never shown as a new one.

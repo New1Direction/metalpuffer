@@ -16,7 +16,7 @@ Train a policy, evaluate a checkpoint or add your own simulation in C11 or Metal
 
 ## Watch a human learn to walk
 
-![Five simulated humans fall over, wobble, then walk while a chart shows each attempt lasting longer](assets/metalhuman-demo.gif)
+![Five metal mannequins on a running track fall over, wobble, then walk while a chart shows each attempt lasting longer](assets/metalhuman-demo.gif)
 
 ```bash
 git clone --depth 1 https://github.com/New1Direction/metalpuffer.git && make -C metalpuffer demo-walk
@@ -25,7 +25,8 @@ git clone --depth 1 https://github.com/New1Direction/metalpuffer.git && make -C 
 A policy trains on your Mac's GPU while the window plays its newest version.
 It takes about a minute on a base M3 MacBook Air, with no Python or PyTorch.
 The clip shows four moments of one run at normal speed. Recording it slowed
-that run to 67 seconds.
+that run to about 75 seconds. A walker turns turquoise after 20 seconds on
+its feet.
 
 The stepping rhythm is built in. Training learns the corrections that keep
 the body upright. Press **Space** for new attempts and **Esc** to close the

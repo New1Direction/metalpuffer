@@ -49,6 +49,12 @@ without the window. `make -C examples/metalhuman train-metal` runs the same
 training without a window. After a fall the motors go limp. Limbs do not
 collide with each other, so a fallen body can overlap itself.
 
+The metal figure is only a skin. Each part moves with its physics body, and
+the physics still sees 15 capsules. Its hands reach a little further than the
+capsules do. The figure is the mannequin from
+[Quaternius' Universal Animation Library](https://quaternius.itch.io/universal-animation-library)
+(CC0), fitted to these bones by `mannequin.py`.
+
 This recipe is separate from the frozen policy above. On a base M3 MacBook
 Air it takes 4.19M steps and about 52 seconds, or about a minute with the
 window on screen. The PyTorch recipe below needs 0.82M steps and about 26
