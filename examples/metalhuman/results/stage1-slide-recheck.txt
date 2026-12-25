@@ -1,0 +1,4 @@
+physics_cases on Apple M4
+cpu slide PASS both_contact=1 xy_max_m=2.9397444e-06 speed_error_at_200ms_m_s=8.1156624e-06 test_distance_m=0.36869131 test_end_speed_m_s=1.6559204e-06 mujoco_distance_m=0.36869094 mujoco_end_speed_m_s=5.6449763e-09
+metal slide PASS both_contact=1 xy_max_m=2.9174593e-06 speed_error_at_200ms_m_s=7.7932623e-06 test_distance_m=0.36869126 test_end_speed_m_s=1.8328216e-06 mujoco_distance_m=0.36869094 mujoco_end_speed_m_s=5.6449763e-09
+slide PASS

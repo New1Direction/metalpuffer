@@ -1,0 +1,177 @@
+{
+  "sha256": "707494eae632f29032b895f410e91fe2f1c2ac459ca5e6c7eea42f3eb5042fdf",
+  "mujoco_version": "4.2.0",
+  "seeds": [
+    104729,
+    130363,
+    155921,
+    181081,
+    206369
+  ],
+  "count": 20,
+  "passed": true,
+  "metal": {
+    "groups": {
+      "104729": {
+        "n": 20,
+        "survived": 20,
+        "walks": 20,
+        "outcomes": {
+          "walk": 20
+        },
+        "median_s": 20.0,
+        "median_m": 14.96061375,
+        "median_lateral_m": 0.05274257485,
+        "median_landings": 41.0,
+        "median_support": 1.0
+      },
+      "130363": {
+        "n": 20,
+        "survived": 20,
+        "walks": 20,
+        "outcomes": {
+          "walk": 20
+        },
+        "median_s": 20.0,
+        "median_m": 14.96384765,
+        "median_lateral_m": 0.052195928999999995,
+        "median_landings": 41.0,
+        "median_support": 1.0
+      },
+      "155921": {
+        "n": 20,
+        "survived": 20,
+        "walks": 20,
+        "outcomes": {
+          "walk": 20
+        },
+        "median_s": 20.0,
+        "median_m": 14.9490819,
+        "median_lateral_m": 0.052396365900000005,
+        "median_landings": 40.0,
+        "median_support": 1.0
+      },
+      "181081": {
+        "n": 20,
+        "survived": 20,
+        "walks": 20,
+        "outcomes": {
+          "walk": 20
+        },
+        "median_s": 20.0,
+        "median_m": 14.952726349999999,
+        "median_lateral_m": 0.053650661349999997,
+        "median_landings": 41.0,
+        "median_support": 1.0
+      },
+      "206369": {
+        "n": 20,
+        "survived": 20,
+        "walks": 20,
+        "outcomes": {
+          "walk": 20
+        },
+        "median_s": 20.0,
+        "median_m": 14.95545005,
+        "median_lateral_m": 0.0528577091,
+        "median_landings": 41.0,
+        "median_support": 1.0
+      }
+    },
+    "total": {
+      "n": 100,
+      "survived": 100,
+      "walks": 100,
+      "outcomes": {
+        "walk": 100
+      },
+      "median_s": 20.0,
+      "median_m": 14.95930815,
+      "median_lateral_m": 0.05268482025,
+      "median_landings": 41.0,
+      "median_support": 1.0
+    }
+  },
+  "mujoco": {
+    "groups": {
+      "104729": {
+        "n": 20,
+        "survived": 20,
+        "walks": 20,
+        "outcomes": {
+          "walk": 20
+        },
+        "median_s": 20.0,
+        "median_m": 15.25303555,
+        "median_lateral_m": 0.055895105,
+        "median_landings": 41.0,
+        "median_support": 1.0
+      },
+      "130363": {
+        "n": 20,
+        "survived": 20,
+        "walks": 20,
+        "outcomes": {
+          "walk": 20
+        },
+        "median_s": 20.0,
+        "median_m": 15.25765465,
+        "median_lateral_m": 0.0609361492,
+        "median_landings": 41.0,
+        "median_support": 1.0
+      },
+      "155921": {
+        "n": 20,
+        "survived": 20,
+        "walks": 20,
+        "outcomes": {
+          "walk": 20
+        },
+        "median_s": 20.0,
+        "median_m": 15.2456155,
+        "median_lateral_m": 0.0689820312,
+        "median_landings": 40.0,
+        "median_support": 1.0
+      },
+      "181081": {
+        "n": 20,
+        "survived": 20,
+        "walks": 20,
+        "outcomes": {
+          "walk": 20
+        },
+        "median_s": 20.0,
+        "median_m": 15.2444725,
+        "median_lateral_m": 0.05665229075,
+        "median_landings": 41.0,
+        "median_support": 1.0
+      },
+      "206369": {
+        "n": 20,
+        "survived": 20,
+        "walks": 20,
+        "outcomes": {
+          "walk": 20
+        },
+        "median_s": 20.0,
+        "median_m": 15.246443750000001,
+        "median_lateral_m": 0.0579994973,
+        "median_landings": 41.0,
+        "median_support": 1.0
+      }
+    },
+    "total": {
+      "n": 100,
+      "survived": 100,
+      "walks": 100,
+      "outcomes": {
+        "walk": 100
+      },
+      "median_s": 20.0,
+      "median_m": 15.2497845,
+      "median_lateral_m": 0.05824859625,
+      "median_landings": 41.0,
+      "median_support": 1.0
+    }
+  }
+}
