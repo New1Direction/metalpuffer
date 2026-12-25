@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Rebuild and rerun a README number on this Mac, then check that the policies learned.
+
+    make reproduce              PufferLib Breakout, 30 seeds, about two minutes
+    make reproduce-cpu          The same game trained on the CPU alone, 30 seeds, about a minute
+    make reproduce-fourrooms    2,048 FourRooms policies, 10 launches, about 12 minutes
+
+Needs an Apple silicon Mac with the Xcode Command Line Tools. Nothing is
+downloaded. Results go to a new folder under bench/reproduce/runs/.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import platform
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import summary
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+BREAKOUT_TARGET = 700
+BREAKOUT_GAMES = 1024
+GPU_RECIPE = dict(
+    name="PufferLib Breakout",
+    launch=["bench/learning/run_one.py", "--preset", "gpu-short"],
+    hidden=32,
+    notes=[],
+    build=[
+        ("the trainer", ["make", "-j4", "metalpuffer"]),
+        ("the CPU scorer", ["bash", "bench/head_to_head/build_eval.sh"]),
+        ("the scoring queue", ["bash", "bench/learning/build_queue.sh"]),
+    ],
+)
+CPU_RECIPE = dict(
+    name="PufferLib Breakout, trained on the CPU alone,",
+    launch=["bench/cpu_breakout/run_one.py"],
+    hidden=24,
+    notes=["The policy reads 8 of the 118 observations. It never sees the bricks."],
+    build=[("the CPU-only trainer and the scorers", ["bash", "bench/cpu_breakout/build.sh"])],
+)
+FOURROOMS_TASK = 4
+FOURROOMS_POLICIES = 2048
+FOURROOMS_TARGET = 0.99
+POLICY_TARGET = 0.95
+
+
+def text(*command):
+    done = subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return done.stdout.strip()
+
+
+def cpu_idle():
+    """Percent of CPU left idle by everything on this Mac over one second."""
+    found = re.findall(r"([\d.]+)% idle", text("top", "-l", "2", "-s", "1", "-n", "0"))
+    return float(found[-1]) if found else None
+
+
+def machine():
+    """What the result depends on. No user or host names."""
+    return dict(
+        cpu_idle_percent=cpu_idle(),
+        chip=text("sysctl", "-n", "machdep.cpu.brand_string"),
+        model=text("sysctl", "-n", "hw.model"),
+        memory_gb=int(text("sysctl", "-n", "hw.memsize")) // 2**30,
+        macos=text("sw_vers", "-productVersion"),
+        compiler=text("clang", "--version").splitlines()[0],
+        commit=text("git", "rev-parse", "HEAD"),
+        modified_files=len(text("git", "status", "--porcelain", "--untracked-files=no").splitlines()),
+        power=text("pmset", "-g", "batt").splitlines()[0],
+        thermal=text("pmset", "-g", "therm").splitlines(),
+        swap=text("sysctl", "-n", "vm.swapusage"),
+        memory_free=text("memory_pressure", "-Q").splitlines()[-1],
+        time_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+
+
+def build(steps):
+    for label, command in steps:
+        print(f"Building {label}...", flush=True)
+        begin = time.monotonic()
+        done = subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if done.returncode:
+            sys.exit(f"Building {label} failed.\n{done.stdout[-3000:]}")
+        print(f"  done in {time.monotonic() - begin:.0f} s", flush=True)
+
+
+def breakout_launch(seed, folder, recipe):
+    script, *flags = recipe["launch"]
+    command = [sys.executable, script, str(seed), str(folder), *flags]
+    try:
+        done = subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=900)
+    except subprocess.TimeoutExpired:
+        return dict(seed=seed, ok=False, error="timeout")
+    if done.returncode:
+        return dict(seed=seed, ok=False, error=(done.stderr.strip().splitlines() or ["no message"])[-1])
+    got = json.loads((folder / "result.json").read_text())
+    if got["episodes"] != BREAKOUT_GAMES:
+        return dict(seed=seed, ok=False, error=f"{got['episodes']} games scored")
+    return dict(
+        seed=seed, ok=True, score=got["score"], truncated=got["truncated"],
+        launch_to_exit_s=got["launch_to_exit_s"], launch_to_score_s=got["launch_to_score_s"],
+        steps=got["steps"], games=got["episodes"], weights_sha256=got["mpw_sha256"],
+        games_sha256=got["episode_sha256"],
+    )
+
+
+def show_breakout(row, note=""):
+    if row["ok"]:
+        print(f"  seed {row['seed']}  score {row['score']:6.1f}  trained {row['launch_to_exit_s']:.3f} s"
+              f"  scored {row['launch_to_score_s']:.3f} s{note}", flush=True)
+    else:
+        print(f"  seed {row['seed']}  FAILED  {row['error']}{note}", flush=True)
+
+
+def crosscheck(folder, seed, hidden):
+    """Replay one policy in the original scorer, which shares no scheduling code."""
+    out = folder / str(seed) / "original.csv.gz"
+    done = subprocess.run([sys.executable, "bench/head_to_head/evaluate.py", "--policy",
+                    f"mpw:{folder / str(seed) / 'net.mpw'}", "--hidden", str(hidden), "--layers", "1",
+                    "--episodes", str(BREAKOUT_GAMES), "--seed", str(7_000_000 + seed),
+                    "--crosscheck", "--out", str(out)],
+                   cwd=ROOT, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if done.returncode:
+        print(f"  original scorer, seed {seed}: {(done.stderr.strip().splitlines() or ['failed'])[-1]}")
+        return False
+    return out.read_bytes() == (folder / str(seed) / "episodes.csv.gz").read_bytes()
+
+
+def run_breakout(folder, options, recipe=GPU_RECIPE):
+    build(recipe["build"])
+    before = machine()
+    print(f"{recipe['name']} on {before['chip']}. {options.runs} seeds, one at a time.")
+    first = breakout_launch(options.seed, folder / str(options.seed), recipe)
+    show_breakout(first, "  (first launch, reported alone)")
+    seeds = range(options.seed + 1, options.seed + 1 + options.runs)
+    rows = []
+    for seed in seeds:
+        rows.append(breakout_launch(seed, folder / str(seed), recipe))
+        show_breakout(rows[-1])
+    result = summary.breakout(rows, BREAKOUT_TARGET)
+    checked = [r["seed"] for r in rows if r["ok"]][:options.crosscheck]
+    same = [crosscheck(folder, seed, recipe["hidden"]) for seed in checked]
+    result = dict(result, first_launch=first, original_scorer=dict(policies=len(same), identical=sum(same)))
+    print(f"\n{result['reached_target']} of {result['runs']} policies averaged at least "
+          f"{BREAKOUT_TARGET} of 864 points.")
+    if result["finished"]:
+        a, b = result["launch_to_exit_s"], result["launch_to_score_s"]
+        print(f"Mean score {result['score']['mean']:.1f}, lowest {result['score']['lowest']:.1f}.")
+        print(f"Launch to trained policy {a['median']:.3f} s median, {a['worst']:.3f} s worst.")
+        print(f"Launch to scored policy  {b['median']:.3f} s median, {b['worst']:.3f} s worst.")
+    print(f"The original scorer gave the same games for {sum(same)} of {len(same)} policies checked.")
+    for note in ["Every game starts the same way, apart from which side each new ball goes.", *recipe["notes"]]:
+        print(note)
+    return before, rows, result
+
+
+def run_cpu_breakout(folder, options):
+    return run_breakout(folder, options, CPU_RECIPE)
+
+
+def fourrooms_launch(seed, save):
+    sys.path.insert(0, str(ROOT / "bench/learners"))
+    import quality
+    flags = quality.flags(json.loads(quality.FILE.read_text()), FOURROOMS_TASK, seed, FOURROOMS_POLICIES)
+    # The same policies before any training, played over the same games.
+    before = subprocess.run(["./metalpuffer", *map(str, flags), "--mode", "eval", "--jsonl", "-"],
+                            cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if before.returncode:
+        return dict(seed=seed, ok=False, error="scoring the untrained policies failed")
+    untrained = json.loads(before.stdout.splitlines()[-1])["success"]
+    command = ["./metalpuffer", *map(str, flags + quality.MARKS), "--jsonl", "-"]
+    if save:
+        command += ["--save-dir", str(save)]
+    begin = time.monotonic()
+    try:
+        done = subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=1800)
+    except subprocess.TimeoutExpired:
+        return dict(seed=seed, ok=False, error="timeout")
+    seconds = time.monotonic() - begin
+    if done.returncode:
+        return dict(seed=seed, ok=False, error=(done.stderr.strip().splitlines() or ["no message"])[-1])
+    records = [json.loads(line) for line in done.stdout.splitlines()]
+    last = records[-1]
+    final = [r for r in records if r["type"] == "policy" and r["steps"] == 1_000_000]
+    if last["type"] != "summary" or last["faults"] or len(final) != FOURROOMS_POLICIES:
+        return dict(seed=seed, ok=False, error="incomplete or faulty run")
+    return dict(
+        seed=seed, ok=True, untrained=untrained, sps=last["sps"], train_s=last["train_s"], success=last["success"],
+        launch_to_exit_s=seconds, faults=last["faults"], decisions=last["training_decisions"],
+        wins=[r["eval_success"] for r in sorted(final, key=lambda r: r["learner"])],
+        digests=[r["eval_digest"] for r in sorted(final, key=lambda r: r["learner"])],
+    )
+
+
+def run_fourrooms(folder, options):
+    build([("the trainer", ["make", "-j4", "metalpuffer"])])
+    before = machine()
+    print(f"FourRooms on {before['chip']}. {options.runs} launches of {FOURROOMS_POLICIES:,} policies.")
+    rows = []
+    for i in range(options.runs):
+        last = i == options.runs - 1
+        row = fourrooms_launch(options.seed + i * FOURROOMS_POLICIES, folder / "weights" if last else None)
+        rows.append(row)
+        if row["ok"]:
+            print(f"  seeds from {row['seed']}  {row['sps'] / 1e6:.2f}M decisions/s  "
+                  f"{row['success']:.2%} of games won  {row['launch_to_exit_s']:.1f} s", flush=True)
+        else:
+            print(f"  seeds from {row['seed']}  FAILED  {row['error']}", flush=True)
+    result = summary.fourrooms(rows, FOURROOMS_TARGET, POLICY_TARGET)
+    if result["finished"]:
+        print(f"\n{result['policies_at_target']:,} of {result['policies']:,} policies won at least "
+              f"{POLICY_TARGET:.0%} of 100 games. Lowest {result['lowest_policy']:.0%}.")
+        print(f"They won {result['success']['mean']:.2%} of their final games, against "
+              f"{result['untrained']:.2%} before training.")
+        print("They see a 5x5 patch, their position and the way to the goal, not MiniGrid's 7x7 view.")
+        print(f"Median {result['decisions_per_s']['median'] / 1e6:.2f}M training decisions/s, "
+              f"{result['launch_to_exit_s']['median']:.1f} s from launch to exit.")
+    return before, rows, result
+
+
+def save(folder, name, before, rows, result):
+    record = dict(benchmark=name, before=before, after=machine(), result=result, launches=rows)
+    (folder / "result.json").write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
+    plain = [k for k in sorted({k for r in rows for k in r}) if k not in ("wins", "digests")]
+    with (folder / "launches.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, plain, extrasaction="ignore", lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+BENCHMARKS = {
+    "breakout": (run_breakout, 280000, 30),
+    "cpu-breakout": (run_cpu_breakout, 290000, 30),
+    "fourrooms": (run_fourrooms, 30000001, 10),
+}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("benchmark", choices=BENCHMARKS)
+    p.add_argument("--runs", type=int, help="How many counted launches. The default is the published count.")
+    p.add_argument("--seed", type=int, help="First seed. The default is the published block.")
+    p.add_argument("--crosscheck", type=int, default=1, help="Breakout policies to replay in the original scorer.")
+    p.add_argument("--out", type=Path, help="A new folder for the results.")
+    options = p.parse_args()
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        sys.exit("This needs an Apple silicon Mac and a native arm64 terminal.")
+    job, seed, runs = BENCHMARKS[options.benchmark]
+    options.seed = seed if options.seed is None else options.seed
+    options.runs = runs if options.runs is None else options.runs
+    if options.runs < 1 or options.seed < 0 or options.crosscheck < 0:
+        p.error("--runs must be at least 1, and --seed and --crosscheck cannot be negative")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    folder = (options.out or HERE / "runs" / f"{options.benchmark}-{stamp}").resolve()
+    folder.mkdir(parents=True, exist_ok=False)
+    before, rows, result = job(folder, options)
+    save(folder, options.benchmark, before, rows, result)
+    print(f"Saved to {folder.relative_to(ROOT) if ROOT in folder.parents else folder}")
+    found = summary.problems(result)
+    if found:
+        sys.exit(f"NOT REPRODUCED: {'; '.join(found)}.")
+    print("LEARNING REPRODUCED. Times depend on your Mac and are not part of this verdict.")
+
+
+if __name__ == "__main__":
+    main()
