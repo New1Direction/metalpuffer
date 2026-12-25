@@ -55,7 +55,7 @@ kernel void neutral(constant Counts& s [[buffer(0)]], device const uint* keep [[
         device const int* row = rows+(v*s.regions+i)*3;
         for (int k = 0; k < row[2]; ++k) p += w[s.identity+row[1]+k]*float3(moves[row[0]+k]);
     }
-    if (s.dress > 0 && (look[v].part == 3 || look[v].part == 4)) p += look[v].part == 3 && look[v].lash > 0.5 ? float3(0,-0.0060,-0.0050) : float3(0,0.0004,-0.0026);  // or a broad smile pushes the teeth through the lips, and shows both rows
+    if (s.dress > 0 && (look[v].part == 3 || look[v].part == 4)) p += look[v].part == 3 && look[v].lash > 0.5 ? float3(0,0.0026,-0.0044) : float3(0,0.0004,-0.0026);  // or a broad smile pushes the teeth through the lips; the lower row closes behind the upper one
     if (s.dress == 1) p += normalize(r-float3(0,0.30,-0.012))*cap(r,tints[id.y].style,float(roots[crop(tints[id.y].style)*s.points+v])/255);
     out[id.y*s.keep+id.x] = p;
 }
@@ -192,7 +192,7 @@ kernel void spread(device const uint* first [[buffer(0)]], device const uint* li
         if (look[keep[id]].part == 0) sum = max(sum,float3(max(sum.y,sum.z),sum.z,0));  // skin glows red in the shade, never blue in the light
         me.glow.rgb = half3(sum);
         me.seen = half4(seen/n);
-    } else if (look[keep[id]].part == 1) {  // under a lid the eye is dark, but its edge is soft: borrow from the open part
+    } else if (look[keep[id]].part == 1 || look[keep[id]].part == 3) {  // under a lid the eye is dark, but its edge is soft: borrow from the open part. So do teeth
         float4 sum = float4(me.glow)*(me.glow.a+0.004), seen = float4(me.seen)*(me.glow.a+0.004);
         float all = me.glow.a+0.004;
         for (uint i = first[id]; i < first[id+1]; ++i) {
@@ -365,7 +365,14 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
         float3 out = color*i.glow/M_PI_F*mix(0.30f,1.0f,smoothstep(0.05,0.65,i.open))*mix(1.0f,0.42f,smoothstep(0.05,0.80,i.iris.y));  // the lid and lashes shade it
         return float4(mix(wall(i.at.xy,scene),out*scene.exposure,tint.lit),1);
     }
-    if (part == 3) color = mix(float3(0.42,0.15,0.14),float3(0.62,0.56,0.47),smoothstep(0.35,0.65,i.look.z));
+    if (part == 3) {  // enamel: yellower at the neck, clearer at the edge, dark where two teeth meet
+        float down = i.iris.x, luck = i.look.x, age = fract(tint.seed*7.3);
+        float3 enamel = mix(float3(0.69,0.59,0.43),float3(0.79,0.735,0.63),smoothstep(0.03,0.45,down));
+        enamel = mix(enamel,float3(0.60,0.59,0.56),0.55*smoothstep(0.82,1.0,down))*pow(float3(0.95,0.925,0.86),luck*0.6+age*1.3);
+        enamel *= mix(float3(1),float3(0.62,0.54,0.47),smoothstep(0.88,1.0,abs(i.iris.y)));
+        color = mix(float3(0.46,0.205,0.175)*(0.85+0.3*noise(r*1400)),enamel,smoothstep(0.35,0.65,i.look.z));
+        N = normalize(N+0.10*(float3(noise(r*float3(900,350,900)),noise(r*700+9),noise(r*700+31))-0.5));
+    }
     else if (part == 4) color = float3(0.42,0.14,0.13)*(0.8+0.4*noise(r*2500));
     else if (part == 5) {  // cotton: soft folds, a knit too fine to count, a ribbed collar
         float3 q = r+tint.seed;
@@ -418,18 +425,22 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
             float2 ux = dfdx(i.uv), uy = dfdy(i.uv);
             float side = ux.x*uy.y-ux.y*uy.x < 0 ? -1 : 1;
             float3 T = normalize((px*uy.y-py*ux.y)*side+1e-12), B = normalize((py*ux.x-px*uy.x)*side+1e-12);
-            float2 tilt = (fold.xy-0.5)*float2(1,-1)*16*mix(0.26,0.21,lips)*(1-0.8*step(0.5,cap));
+            float2 tilt = (fold.xy-0.5)*float2(1,-1)*16*mix(0.26,0.11,lips)*(1-0.8*step(0.5,cap));
             N = normalize(N-tilt.x*T-tilt.y*B);
         }
+        if (lips > 0) N = normalize(N+lips*(1-smoothstep(0.1,0.5,i.look.z))*float3(0.34*(noise(float3(r.x*2400,r.y*260,tint.seed))+0.5*noise(float3(r.x*5200,r.y*420,tint.seed+5))-0.75),0,0));  // fine upright lines
         gleam = float3(lips,cap,0);
     }
+    float inside = part == 3 || part == 4 ? 1 : part == 0 ? smoothstep(0.15,0.85,i.look.z) : 0;
+    if (part == 0) color = mix(color,float3(0.25,0.070,0.055),inside);
     bool wet = part == 3 || part == 4;
     if (part == 5) gleam = float3(0,0,1);
-    float3 glow = i.glow;
+    float3 glow = i.glow+inside*float3(0.20,0.075,0.055)*smoothstep(0.055,0.115,r.z);  // light that has bounced around the mouth
+    if (part == 0) glow = max(glow,float3(0.16,0.055,0.040));  // the corners of a mouth are dark, not black
     float3 key = normalize(float3(scene.lights[0].at)-i.p);
     glow *= 1+mix(float3(0.45,0.85,1.05),float3(0.62),lips)*clamp(dot(N-normalize(i.n),key),-0.35,0.35)*i.seen[0];  // the fine surface catches the main lamp; red light spreads past it
-    float edge = pow(1-saturate(dot(N,V)),5), F = mix(0.028,1.0,edge*(wet ? 1 : 0.28));
-    float3 s = wet ? 0.8*highlights(i.p,N,V,scene,0.22,i.seen)*F
+    float edge = pow(1-saturate(dot(N,V)),5), F = mix(0.028,1.0,edge*(part == 3 ? 0.12 : wet ? 0.6 : 0.28));
+    float3 s = wet ? (0.7*highlights(i.p,N,V,scene,0.13,i.seen)+0.5*highlights(i.p,N,V,scene,0.35,i.seen))*F
                    : (1-0.92*smoothstep(0.3,0.7,max(gleam.y,gleam.z)))*tint.gloss*gloss*(close ? 0.42*highlights(i.p,N,V,scene,0.55,i.seen)+0.27*highlights(i.p,N,V,scene,mix(0.33,0.30,gleam.x),i.seen)
                                                                                       : 0.5*highlights(i.p,N,V,scene,0.62,i.seen,2))*F;
     float3 mirror = room(reflect(-V,N))*F*i.open*(wet ? 1.0 : 0.5);

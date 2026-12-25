@@ -37,14 +37,16 @@ styles and fills in more strands between his.
 **Ours:** the rest. GNM has no skin colour, hair or clothes. [`gnm.metal`](gnm.metal)
 draws the skin tones, eyes and light. At rest, lips are closed, lids sit where
 they should, and necks and jaws are slimmer than a random sample's. Everyone has
-GNM's average teeth, set back a little. The sweater is cut from GNM's body model.
+GNM's average teeth, smoothed, closed up and set back a little, and open smiles
+curve more than a random sample's. The sweater is cut from GNM's body model.
 `make check` turns all of that off.
 
 ## Limits
 
 - Heads and shoulders only.
 - Everyone shares the same pores and creases, in their own skin tone.
-- Open smiles look less real than closed ones, and people far back have simpler hair.
+- Everyone has the same teeth, and open smiles look less real than closed ones.
+- People far back have simpler hair and mouths.
 - Hair swings with the head but does not bump into the shoulders as it moves.
 - Needs an Apple silicon Mac whose GPU supports ray tracing in Metal. Tested on
   one Mac, a MacBook Air M3.

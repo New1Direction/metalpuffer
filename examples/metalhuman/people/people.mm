@@ -768,6 +768,7 @@ struct World {
                 auto [tongue,count] = s.model.range["tongue"];
                 std::fill_n(m.begin()+tongue,count,0.f);
             }
+            if (label == 10) s.model.beam(m.data(),1);
             if (label == 5 || label == 10) s.model.squint(m.data(),0.0011f);  // smiles narrow the eyes
             for (int part = 1; part >= 0; --part) {
                 moods.push_back(m);
