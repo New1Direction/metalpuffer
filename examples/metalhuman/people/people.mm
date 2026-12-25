@@ -1,10 +1,14 @@
 // People who do not exist: Google's GNM head model on Metal, live. See README.md.
 #import <AppKit/AppKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <MetalKit/MetalKit.h>
+#import <Vision/Vision.h>
 #include <simd/simd.h>
 #include <atomic>
+#include <mutex>
 #include "gnm.hpp"
 #include "hair.hpp"
+#include "face.hpp"
 
 using V3 = simd_float3;
 struct F3 { float x, y, z; };
@@ -711,6 +715,97 @@ static void evaluate(Studio& s, const std::string& in, const std::string& out) {
     std::fclose(f);
 }
 
+// ---- your face ----
+
+// The camera, and what it last saw. Pictures are read as they arrive and then dropped: nothing is saved or sent.
+struct Mirror {
+    face::Reader reader;
+    explicit Mirror(Studio& s, const std::string& dir) : reader(s.model,s.people,s.moods,dir) {}
+
+    std::mutex lock;             // guards what follows
+    std::optional<face::Found> found;
+    int pictures = 0, faces = 0;
+    double ready = 0;            // how much of your relaxed face it knows, 0 to 1
+    std::atomic<bool> restart = false;
+
+    void see(CVPixelBufferRef b) {  // one picture, luma first; read as in a mirror
+        if (restart.exchange(false)) {
+            reader.again();
+            std::lock_guard hold(lock);
+            found.reset();
+            ready = 0;
+        }
+        auto request = [VNDetectFaceLandmarksRequest new];
+        request.constellation = VNRequestFaceLandmarksConstellation76Points;
+        auto look = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:b orientation:kCGImagePropertyOrientationUpMirrored options:@{}];
+        [look performRequests:@[request] error:nil];
+        VNFaceObservation* best = nil;  // the nearest face
+        for (VNFaceObservation* f in request.results)
+            if (f.landmarks.allPoints.pointCount == face::N && (!best || f.boundingBox.size.width > best.boundingBox.size.width)) best = f;
+        std::optional<face::Found> now;
+        if (best && best.landmarks.confidence > 0.3f) {
+            double w = double(CVPixelBufferGetWidth(b)), h = double(CVPixelBufferGetHeight(b));
+            const CGPoint* q = [best.landmarks.allPoints pointsInImageOfSize:CGSizeMake(w,h)];
+            std::array<face::V2,face::N> x;
+            for (size_t i = 0; i < x.size(); ++i) x[i] = {q[i].x-w/2,q[i].y-h/2};
+            CVPixelBufferLockBaseAddress(b,kCVPixelBufferLock_ReadOnly);
+            auto luma = static_cast<const uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(b,0));
+            size_t row = CVPixelBufferGetBytesPerRowOfPlane(b,0);
+            now = reader.read(x,0.85*std::max(w,h),[&](double u, double v) {
+                return double(luma[size_t(std::clamp(h/2-v,0.0,h-1))*row+size_t(std::clamp(w/2-u,0.0,w-1))]);
+            });
+            CVPixelBufferUnlockBaseAddress(b,kCVPixelBufferLock_ReadOnly);
+        }
+        std::lock_guard hold(lock);
+        ++pictures;
+        ready = reader.ready();
+        if (now) { found = std::move(now); ++faces; }
+    }
+};
+
+@interface Camera : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
+@property (nonatomic) Mirror* mirror;
+- (NSString*)start;  // nil, or what went wrong
+- (void)stop;
+@end
+
+@implementation Camera {
+    AVCaptureSession* session;
+    dispatch_queue_t queue;
+}
+- (NSString*)start {
+    // The Mac's own camera first, then one plugged in; a phone only if there is nothing else.
+    AVCaptureDevice* from = nil;
+    for (AVCaptureDeviceType type in @[AVCaptureDeviceTypeBuiltInWideAngleCamera,AVCaptureDeviceTypeExternal])
+        if (!from) from = [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:@[type] mediaType:AVMediaTypeVideo position:AVCaptureDevicePositionUnspecified].devices.firstObject;
+    if (!from) from = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+    if (!from) return @"No camera found.";
+    auto in = [AVCaptureDeviceInput deviceInputWithDevice:from error:nil];
+    auto out = [AVCaptureVideoDataOutput new];
+    session = [AVCaptureSession new];
+    if (!in || ![session canAddInput:in] || ![session canAddOutput:out]) return @"The camera is not available.";
+    [session addInput:in];
+    [session addOutput:out];
+    if ([session canSetSessionPreset:AVCaptureSessionPreset1280x720]) session.sessionPreset = AVCaptureSessionPreset1280x720;
+    out.videoSettings = @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)};
+    out.alwaysDiscardsLateVideoFrames = YES;
+    if (!queue) queue = dispatch_queue_create("camera",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INTERACTIVE,0));
+    [out setSampleBufferDelegate:self queue:queue];
+    auto s = session;
+    dispatch_async(queue,^{ [s startRunning]; });
+    return nil;
+}
+- (void)stop {  // and the light next to the camera goes out
+    auto s = session;
+    session = nil;
+    if (s) dispatch_async(queue,^{ [s stopRunning]; });
+}
+- (void)captureOutput:(AVCaptureOutput*)o didOutputSampleBuffer:(CMSampleBufferRef)b fromConnection:(AVCaptureConnection*)c {
+    (void)o; (void)c;
+    @autoreleasepool { if (CVPixelBufferRef p = CMSampleBufferGetImageBuffer(b)) _mirror->see(p); }
+}
+@end
+
 // ---- the crowd ----
 
 struct Someone {
@@ -749,6 +844,61 @@ struct World {
     float angle = 0;
     int pick = 5;                // the label the next smile uses
     const V3 stage = {0,0.12f,1.05f};
+
+    // Someone copying you
+    struct Copy {
+        bool on = false;
+        float much = 0;               // 0 their own life, 1 yours
+        float unseen = 99;            // seconds since your face was last read
+        std::vector<float> mood, goal;  // without the lids, which move faster than the rest
+        float shut[2] = {0,0}, toShut[2] = {0,0};
+        V3 turn = {0,0,0}, toTurn = {0,0,0}, lean = {0,0,0}, toLean = {0,0,0};
+        simd_float2 gaze = {0,0}, toGaze = {0,0};
+    } copy;
+
+    void follow(const face::Found& f) {  // a new picture of you
+        auto& c = copy;
+        c.goal = f.mood;
+        // Lips that touch, touch. Lids close exactly as far as yours.
+        auto shut = f.mood;
+        s.model.seal(shut.data());
+        float apart = step(0.0008f,0.0024f,float(f.gap));
+        for (size_t k = 0; k < c.goal.size(); ++k) c.goal[k] = mix(shut[k],c.goal[k],apart);
+        const char* side[] = {"right_eye_region","left_eye_region"};
+        for (int e = 0; e < 2; ++e) {
+            auto [first,count] = s.model.range[side[e]];
+            const float* lid = &moods.back()[size_t(first)];
+            float *m = &c.goal[size_t(first)], along = 0, all = 0;
+            for (int k = 0; k < count; ++k) { along += m[k]*lid[k]; all += lid[k]*lid[k]; }
+            for (int k = 0; k < count; ++k) m[k] -= lid[k]*along/all;
+            c.toShut[e] = float(f.shut[e])*(f.shut[e] > 0 ? 1.10f : 0.5f);
+        }
+        c.toTurn = {float(f.turn.x),float(f.turn.y),float(f.turn.z)};
+        c.toLean = simd_clamp(V3{float(f.lean.x),float(f.lean.y),float(f.lean.z)}*0.6f,V3{-0.09f,-0.05f,-0.12f},V3{0.09f,0.05f,0.10f});
+        if (std::isfinite(f.gaze.x)) c.toGaze = {float(f.gaze.x),float(f.gaze.y)};
+        if (c.mood.empty()) c.mood.assign(c.goal.size(),0.f);
+        c.unseen = 0;
+    }
+
+    void ease(float dt) {  // still when you are still, quick when you are quick
+        auto& c = copy;
+        c.unseen += dt;
+        c.much += std::clamp((c.on && c.unseen < 0.6f ? 1.f : 0.f)-c.much,-dt/0.5f,dt/0.35f);
+        if (c.goal.empty()) return;
+        auto rate = [&](float far, float calm, float brisk) { return 1-std::exp(-dt/mix(0.090f,0.022f,step(calm,brisk,far))); };
+        for (auto& [name,part] : s.model.range) {
+            auto [first,count] = part;
+            float far = 0;
+            for (int k = first; k < first+count; ++k) far += (c.goal[size_t(k)]-c.mood[size_t(k)])*(c.goal[size_t(k)]-c.mood[size_t(k)]);
+            bool mouth = name == "lower_face_region";  // a still face reads as wandering 0.35 here, 0.2 around the eyes
+            float q = rate(std::sqrt(far),mouth ? 0.35f : 0.2f,mouth ? 1.2f : 0.7f);
+            for (int k = first; k < first+count; ++k) c.mood[size_t(k)] += (c.goal[size_t(k)]-c.mood[size_t(k)])*q;
+        }
+        for (int e = 0; e < 2; ++e) c.shut[e] += (c.toShut[e]-c.shut[e])*(1-std::exp(-dt/mix(0.080f,0.012f,step(0.05f,0.25f,std::abs(c.toShut[e]-c.shut[e])))));
+        c.turn += (c.toTurn-c.turn)*rate(simd_length(c.toTurn-c.turn),0.01f,0.07f);
+        c.lean += (c.toLean-c.lean)*rate(simd_length(c.toLean-c.lean),0.002f,0.02f);
+        c.gaze += (c.toGaze-c.gaze)*rate(simd_length(c.toGaze-c.gaze),0.03f,0.12f);
+    }
 
     float any(float a, float b) { return std::uniform_real_distribution<float>(a,b)(rng); }
 
@@ -883,10 +1033,11 @@ struct World {
         bool on = chosen >= 0;
         spot += std::clamp((on ? 1.f : 0.f)-spot,-dt/1.5f,dt/1.5f);
         look(dt);
+        ease(dt);
         for (auto& c : crowd) c->now = 1-c->now;
         for (auto& f : front) f->now = 1-f->now;
         V3 aim = still > 2.5f ? eye : eye+ray(mouse,ratio)*(on ? 0.75f : 1.25f);
-        size_t E = size_t(s.model.expression), I = size_t(s.model.identity);
+        size_t E = size_t(s.model.expression), I = size_t(s.model.identity), right = size_t(s.model.range["right_eye_region"].first);  // the left eye comes before it
         for (auto& w : changed) w[0] = 1<<30, w[1] = 0;
         for (size_t i = 0; i < all.size(); ++i) {
             Someone& p = all[i];
@@ -935,6 +1086,16 @@ struct World {
             float breath = 0.006f*std::sin(time*1.3f+float(i)*1.7f), tilt = 0.05f*std::sin(time*0.37f+float(i)*3.3f);
             float meet = std::min(0.12f,0.031f/simd_length(aim-p.place-V3{0,0.30f,0.09f}));  // both eyes look at the same point
             V3 turns[] = {{p.pitch*0.20f+breath,p.yaw*0.25f,tilt*0.3f},{p.pitch*0.80f,p.yaw*0.75f,tilt},{p.eyePitch,p.eyeYaw-meet,0},{p.eyePitch,p.eyeYaw+meet,0}};
+            float yours = int(i) == chosen ? copy.much*copy.much*(3-2*copy.much) : 0;
+            V3 lean = {0,0,0};
+            if (yours > 0) {
+                V3 t = copy.turn, k = {yours,yours,yours}, g = {copy.gaze.y,copy.gaze.x,0};
+                turns[0] = simd_mix(turns[0],t*0.25f+V3{breath,0,0},k);
+                turns[1] = simd_mix(turns[1],t*0.75f,k);
+                turns[2] = simd_mix(turns[2],g-V3{0,meet,0},k);
+                turns[3] = simd_mix(turns[3],g+V3{0,meet,0},k);
+                lean = copy.lean*yours;
+            }
             bool fresh = p.change < 1;
             if (fresh) { p.change = std::min(1.f,p.change+dt/0.9f); }
             Person me = fresh ? now(p) : p.next;
@@ -951,9 +1112,10 @@ struct World {
                     float* m = c.mood()+size_t(slot)*E;
                     std::fill_n(m,E,0.f);
                     for (auto& q : parts) for (size_t k = 0; k < E; ++k) m[k] += q.much*moods[q.which][k];
+                    if (yours > 0) for (size_t k = 0; k < E; ++k) m[k] = mix(m[k],copy.mood[k]+moods.back()[k]*copy.shut[k < right ? 1 : 0],yours);
                 }
                 c.tints()[slot] = me.tint;
-                c.stand(slot,me.who.data(),turns,V3{0,0,0});
+                c.stand(slot,me.who.data(),turns,lean);
             };
             int g = group(int(i)), slot = int(i)-first[g];
             Cast& c = *crowd[g];
@@ -1033,6 +1195,7 @@ struct World {
 
 @interface Stage : MTKView <MTKViewDelegate>
 @property (nonatomic) World* world;
+@property (nonatomic) std::string face;  // where points.txt and eyes.npz are
 @property (nonatomic) float limit;  // quit after this many seconds; 0 means never
 - (void)prepare;
 @end
@@ -1041,8 +1204,11 @@ struct World {
     dispatch_semaphore_t slots;
     CFTimeInterval last, began;
     std::atomic<double> gpu;
-    int drawn;
+    int drawn, faces;
     NSTextField* hint;
+    std::unique_ptr<Mirror> mirror;
+    Camera* camera;
+    double alone;  // since a face was last seen
 }
 - (void)prepare {
     self.delegate = self;
@@ -1051,7 +1217,7 @@ struct World {
     self.autoResizeDrawable = NO;
     slots = dispatch_semaphore_create(2);
     [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseMoved|NSTrackingActiveInKeyWindow|NSTrackingInVisibleRect owner:self userInfo:nil]];
-    hint = [NSTextField labelWithString:@"Click a face.   Space: everyone smiles.   R: everyone becomes someone else."];
+    hint = [NSTextField labelWithString:@"Click a face.   C: one copies you.   Space: everyone smiles.   R: everyone becomes someone else."];
     hint.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
     hint.textColor = [NSColor colorWithWhite:0.1 alpha:0.75];
     hint.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1064,6 +1230,52 @@ struct World {
     _world->all[size_t(first)].out = 1;
     _world->idle = -1000;
     [self fit];
+}
+- (void)say:(NSString*)what for:(double)seconds {  // 0: until something else is said
+    if (![hint.stringValue isEqualToString:what]) hint.stringValue = what;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hush) object:nil];
+    hint.animator.alphaValue = 1;
+    if (seconds > 0) [self performSelector:@selector(hush) withObject:nil afterDelay:seconds];
+}
+- (void)hush { [NSAnimationContext runAnimationGroup:^(NSAnimationContext* c) { c.duration = 1; self->hint.animator.alphaValue = 0; }]; }
+- (void)copyMe {  // the camera is on from here until C, Esc or a click ends it
+    if (![NSBundle.mainBundle objectForInfoDictionaryKey:@"NSCameraUsageDescription"]) return [self say:@"To use the camera, start this with: make people" for:5];
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL yes) { dispatch_async(dispatch_get_main_queue(),^{
+        if (!yes) return [self say:@"To allow the camera: System Settings, Privacy & Security, Camera." for:8];
+        World& w = *self->_world;
+        if (w.copy.on) return;
+        if (!self->mirror) self->mirror = std::make_unique<Mirror>(w.s,self->_face);
+        if (!self->camera) self->camera = [Camera new];
+        self->camera.mirror = self->mirror.get();
+        self->mirror->restart = true;
+        if (NSString* wrong = [self->camera start]) return [self say:wrong for:5];
+        if (w.chosen < 0) w.choose(std::min(3,int(w.all.size())-1));
+        w.copy.on = true;
+        self->alone = CACurrentMediaTime();
+        [self say:@"Relax your face and look here." for:0];
+    }); }];
+}
+- (void)stopCopying {
+    if (!_world->copy.on) return;
+    _world->copy.on = false;
+    [camera stop];
+    [self hush];
+}
+- (void)watch:(CFTimeInterval)now {  // take over what the camera last saw
+    World& w = *_world;
+    if (!w.copy.on) return;
+    if (w.chosen < 0) return [self stopCopying];
+    w.idle = 0;
+    std::lock_guard hold(mirror->lock);
+    if (mirror->restart) return;  // what it last saw is from before
+    if (mirror->found && mirror->faces != faces) {
+        bool first = w.copy.unseen > 0.6f;
+        faces = mirror->faces;
+        alone = now;
+        w.follow(*mirror->found);
+        if (first) [self say:@"C: stop.   N: start again from a relaxed face.   R: become someone else." for:5];
+    } else if (mirror->ready > 0 && mirror->ready < 1) alone = now;
+    else if (now-alone > 2.5) { alone = 1e18; [self say:@"I can't see your face." for:0]; }
 }
 - (void)fit {  // 1.5 pixels a point keeps 60 frames a second on an M3 Air
     double k = std::min(1.5,1900/std::max(1.0,double(self.bounds.size.width)));
@@ -1085,6 +1297,7 @@ struct World {
     }
     id<CAMetalDrawable> to = view.currentDrawable;
     if (!to) { dispatch_semaphore_signal(slots); return; }
+    [self watch:now];
     w.update(dt,float(to.texture.width)/float(to.texture.height));
     auto cmd = w.draw([w.s.queue commandBuffer],to.texture,w.frames ? 1 : int(w.all.size()));
     [cmd presentDrawable:to];
@@ -1108,7 +1321,7 @@ struct World {
 - (void)mouseDragged:(NSEvent*)e { [self mouseMoved:e]; }
 - (void)mouseDown:(NSEvent*)e {
     [self mouseMoved:e];
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext* c) { c.duration = 1; self->hint.animator.alphaValue = 0; }];
+    [self hush];
     World& w = *_world;
     w.idle = 0;
     int i = w.under(w.mouse,float(self.bounds.size.width/self.bounds.size.height));
@@ -1121,6 +1334,8 @@ struct World {
     if (k == 27) { if (w.chosen >= 0) w.choose(-1); else [self.window close]; }
     else if (k == ' ') { w.pick = 5; w.begin(World::Smile); }
     else if (k == 'r') w.begin(World::Change);
+    else if (k == 'c') { if (w.copy.on) [self stopCopying]; else [self copyMe]; }
+    else if (k == 'n' && w.copy.on) { mirror->restart = true; w.copy.unseen = 99; [self say:@"Relax your face and look here." for:0]; }
     else if (k >= '1' && k <= '9') {
         int labels[] = {10,0,4,12,19,18,15,2,13};
         w.pick = labels[k-'1'];
@@ -1158,6 +1373,7 @@ int main(int argc, char** argv) {
                 window.releasedWhenClosed = NO;
                 auto view = [[Stage alloc] initWithFrame:frame device:s.device];
                 view.world = &world;
+                view.face = o["dir"]+"/face";
                 view.limit = o.count("limit") ? std::stof(o["limit"]) : 0;
                 [view prepare];
                 window.contentView = view;

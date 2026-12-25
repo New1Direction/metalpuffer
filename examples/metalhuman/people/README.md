@@ -18,6 +18,22 @@ The first run downloads 57 MB from Google and checks it.
 | Space | Everyone smiles |
 | 1 to 9 | Other expressions |
 | R | Everyone becomes someone else |
+| C | One of them copies your face, through the camera; C again to stop |
+
+## Your face on someone else
+
+Press C, relax your face for a second, then talk, blink, wink, look around or
+tilt your head. N learns your relaxed face again, R gives you a new person.
+
+macOS asks for the camera the first time, and may ask again after a rebuild. The
+video stays on this Mac: each picture is read, then dropped, and nothing is saved or
+sent. The camera is off until you press C and goes off when you stop.
+
+Apple's Vision framework finds 76 points on your face. [`face.hpp`](face.hpp)
+works out which GNM expression and head turn explain them best, and learns what is
+your face and what is only your expression as it goes. A small network
+(`face/eyes.npz`), trained only on people from this demo, reads the eyelids and
+where you look.
 
 ## What is whose
 
@@ -49,6 +65,9 @@ a random sample's. The sweater is cut from GNM's body model.
 - Everyone's teeth are variations on one set, and open smiles look a little posed.
 - People far back have simpler hair and mouths.
 - Hair swings with the head but does not bump into the shoulders as it moves.
+- Copying your face misses your tongue, softens smiles, and is only roughly right about
+  where you look. Start with a relaxed face: a smile at the start is taken for your
+  normal face.
 - Needs an Apple silicon Mac whose GPU supports ray tracing in Metal. Tested on
   one Mac, a MacBook Air M3.
 - The first start takes a few seconds longer, to grow the hair. It is kept in
