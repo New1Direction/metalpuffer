@@ -38,7 +38,8 @@ def record(lab: Lab) -> list[dict]:
         p = f["plan"]
         verdict = lab.journal.of("verdict", experiment=p["id"])
         checks = lab.journal.of("verification", experiment=p["id"])
-        out.append({"plan": p, "frozen": f, "spec": names[p["version"]]["spec"], "verdict": verdict[0] if verdict else None, "check": checks[-1] if checks else None,
+        later = any(q["plan"]["hypothesis"] == p["hypothesis"] and q["plan"]["site"] == p["site"] and q["n"] > f["n"] for q in lab.journal.of("frozen"))
+        out.append({"plan": p, "frozen": f, "latest": not later, "spec": names[p["version"]]["spec"], "verdict": verdict[0] if verdict else None, "check": checks[-1] if checks else None,
                     "status": lab.standing(p["hypothesis"], p["site"])})
     return out
 
@@ -54,14 +55,13 @@ def again(plan: dict) -> str:
     return f"the evaluator has changed since. `bundles/{plan['id']}.tar.gz` holds the old one and says how to run it"
 
 
-SHARED_COST = ("Speedups are understated. Every timed batch also pays for waking the benchmark process, 0.15 to 0.2 ms on the Linux machine, and in the matrix "
-               "experiments about 0.8 ms more for writing fresh output, out of some 4 ms. Both arms pay the same, so the ratio is pulled toward 1. This can hide a real "
-               "gain and cannot make a slower kernel look faster. The protocol says the round trip takes some 10 us. That is wrong on this machine.")
+SHARED_COST = ("Each batch also pays for waking the benchmark process. The evaluator measures that with empty requests and takes the least of them out of both arms. "
+               "Experiments whose plan names an older evaluator did not do this, and their speedups are understated by a few percent.")
 
 HEADER = "<!-- Written by `lab.py report` from the journal. Edit the journal's inputs, not this file. -->\n\n"
 
 def discoveries(lab: Lab, rows: list[dict]) -> str:
-    good = [r for r in rows if r["status"] == "verified" and r["verdict"]]
+    good = [r for r in rows if r["status"] == "verified" and r["verdict"] and r["latest"]]
     lines = ["# Verified discoveries", "", HEADER.strip(), "", "A result is listed here only after a frozen plan, a passed test at its own level, and a separate confirmation on new seeds. "
              "Each one holds for the machine it names and for nothing else.", "", SHARED_COST, ""]
     for target, title, empty in ((True, "On the target, a MacBook Air with M4", "None. No experiment has run on the target yet."), (False, "On other machines", "None.")):
@@ -87,7 +87,7 @@ def negatives(lab: Lab, rows: list[dict]) -> str:
     lines = ["# Negative results", "", HEADER.strip(), "", "Refuted, inconclusive, invalid and exploratory results, kept so that nobody pays for them twice. "
              "Refuted means the data exclude the predicted effect. Inconclusive means they do not settle it, which is not evidence of no effect.", ""]
     for status, title in (("refuted", "Refuted"), ("inconclusive", "Inconclusive"), ("supported", "Supported once, not confirmed"), ("disputed", "Disputed by the verifier"), ("invalid", "Invalid candidates"), ("withdrawn", "Withdrawn before testing"), ("observed", "Exploratory observations")):
-        some = [r for r in rows if r["status"] == status and r["verdict"]]
+        some = [r for r in rows if r["status"] == status and r["verdict"] and r["latest"]]
         lines += [f"## {title}", ""]
         if status in ("invalid", "withdrawn"):
             bad = lab.rows("select * from standing where status=? order by n", status)
@@ -187,7 +187,7 @@ def dashboard(lab: Lab, rows: list[dict]) -> str:
         body.append("<div class=box><b>No experiment has run on a MacBook Air.</b> Everything measured below comes from the machine it names. It shows that the laboratory works and says nothing about Apple silicon.</div>")
     body.append("<div class=tiles>" + "".join(f"<div><b>{n}</b><span>{t}</span></div>" for n, t in tiles) + "</div>")
     timed = [(r["plan"]["hypothesis"], s["estimate"], s["low"], s["high"], r["plan"]["accept"]["min_speedup"], f"{r['status']}: {r['verdict']['reason']}")
-             for r in rows if r["verdict"] and (s := r["verdict"]["numbers"].get("speedup"))]
+             for r in rows if r["verdict"] and r["latest"] and (s := r["verdict"]["numbers"].get("speedup"))]
     body += ["<h2>Speed against each baseline</h2>", "<p class=dim>Baseline time over candidate time, with 95% one-sided bounds. The dashed line is no change. A solid tick is the least that was predicted. A fast candidate can still be refuted for its accuracy.</p>",
              intervals(sorted(timed, key=lambda t: -t[1]), "times as fast", log=True) if timed else "<p>No experiment has been timed yet.</p>"]
     table = []

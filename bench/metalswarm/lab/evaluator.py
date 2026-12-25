@@ -370,9 +370,15 @@ class Process:
         word, _, body = line.decode(errors="replace").partition(" ")
         return word, body
 
+    def ping(self) -> int:
+        """Nanoseconds to wake the process and hear back from it, with nothing done in between."""
+        return self._ask(b"ping\n")[0]
+
     def run(self, args: str) -> tuple[int, dict]:
         """(nanoseconds on this process's clock, the reply)."""
-        message = f"run {args}\n".encode()
+        return self._ask(f"run {args}\n".encode())
+
+    def _ask(self, message: bytes) -> tuple[int, dict]:
         try:
             start = time.perf_counter_ns()
             os.write(self.p.stdin.fileno(), message)
@@ -556,7 +562,8 @@ class Bench:
         """One fresh pair of processes. Everything random about it follows from the secret."""
         rng, after, x = stream(secret, f"launch {index}"), stream(secret, f"checks {index}"), self.plan["accept"]
         order = rng.sample(ARMS, 2)
-        row = {"launch": index, "order": order, "warm": [], "cold": None, "errors": None, "fault": None}
+        row = {"launch": index, "order": order, "warm": [], "empty": [], "cold": None, "errors": None, "fault": None}
+        wall = self.x.get("clock", "wall") == "wall"  # a GPU clock does not see the conversation
         tally: dict = {}
         if self.kernel:
             self.fresh_memory()
@@ -564,15 +571,18 @@ class Bench:
         try:
             for arm in order:
                 live[arm] = self.start(arm)
+            if wall:  # a third process that is only ever pinged, so that neither arm is woken more often
+                live["empty"] = self.start("baseline")
             passes = self.plan["passes"]
             self.refill(rng.getrandbits(64))
             cold = {arm: self.time(live[arm], arm, 1, tally, after) for arm in order}
             row["cold"] = [cold[a] for a in ARMS]
             for block in range(-1, x["blocks"]):  # the first block warms up and is not recorded
                 self.refill(rng.getrandbits(64))
-                ns = {arm: self.time(live[arm], arm, passes, tally, after) for arm in rng.sample(ARMS, 2)}
+                ns = {arm: live[arm].ping() if arm == "empty" else self.time(live[arm], arm, passes, tally, after) for arm in rng.sample(sorted(live), len(live))}
                 if block >= 0:
                     row["warm"].append([ns[a] for a in ARMS])
+                    row["empty"] += [ns["empty"]] if wall else []
         except Fault as e:
             if e.arm == "baseline" or not self.kernel:  # a protected program that fails settles nothing
                 raise Refuse(f"{e}. No comparison is possible") from None
@@ -608,7 +618,8 @@ class Bench:
 
 
 def sustained_speedup(rows: list[dict]) -> float:
-    """Median over pairs of the speed ratio in the last third of each run, when heat has built up."""
+    """Median over pairs of the speed ratio in the last third of each run, when heat has built up. The shared
+    cost stays in, which cannot move the ratio to the other side of 1."""
 
     def tail(times):
         return st.median(times[-max(1, len(times) // 3):])

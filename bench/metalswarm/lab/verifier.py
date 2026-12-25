@@ -60,11 +60,18 @@ def interval(values: list[float], rng: random.Random) -> tuple[float, float]:
 
 
 def reanalyse(rows: list[dict], accept: dict) -> dict:
-    """Speedup from raw rows: log ratio of the arms' median batch times, one value per launch."""
-    clean = [r for r in rows if not r["contaminated"] and not r["fault"]]
+    """Speedup from raw rows: log ratio of the arms' median batch times, one value per launch. The least time
+    of any empty request is taken out of both. A launch where that is over half of an arm's time is not used."""
+    clean, values, idle = [], [], sorted([ns for r in rows for ns in r.get("empty") or []] or [0])[0]
+    for r in rows:
+        if r["contaminated"] or r["fault"]:
+            continue
+        slow, fast = (st.median(b[i] for b in r["warm"]) for i in (0, 1))
+        if 2 * idle <= min(slow, fast):
+            clean.append(r)
+            values.append(math.log((slow - idle) / (fast - idle)))
     if len(clean) < max(5, math.ceil(0.75 * accept["launches"])):
         return {"clean": len(clean)}
-    values = [math.log(st.median(b[0] for b in r["warm"]) / st.median(b[1] for b in r["warm"])) for r in clean]
     rng = random.Random(1)
     low, high = interval(values, rng)
     return {"clean": len(values), "speedup": math.exp(st.fmean(values)), "low": math.exp(low), "high": math.exp(high),
@@ -177,6 +184,22 @@ def measure(bench, arm: str, passes: int, batches: int, pool, rng) -> tuple[floa
     return st.median(times), errors
 
 
+def idle_times(bench, count: int) -> list[int]:
+    """What asking for nothing costs, from a process that does nothing else and rests between requests."""
+    if bench.kernel:
+        bench.fresh_memory()  # the process needs its file, although it will never be asked to use it
+    p, clock, times = bench.start("baseline"), time.CLOCK_MONOTONIC_RAW, []
+    try:
+        for _ in range(count):
+            time.sleep(0.004)  # about as long as a process waits for its next batch
+            t = time.clock_gettime_ns(clock)
+            p.ping()
+            times.append(time.clock_gettime_ns(clock) - t)
+    finally:
+        p.close()
+    return times
+
+
 def replicate(plan: dict, sources: dict[str, bytes], state: Path) -> dict:
     """An independent measurement of a supported claim. One test at 5%, fixed in advance."""
     accept, rng = plan["accept"], random.Random(secrets.randbits(128))
@@ -190,8 +213,12 @@ def replicate(plan: dict, sources: dict[str, bytes], state: Path) -> dict:
                 return {"verdict": FAILED, "reason": f"replication: {faults[0]}", "numbers": {}, "rows": rows}
         pool = array.array("f", (rng.gauss(0, 0.5) for _ in range(2 * sum(ev.sizes(bench.x["workload"], plan["passes"])[:2])))) if bench.kernel else None
         for i in range(0 if rows else accept["launches"]):
-            watch, order, ns = ev.Watch(), rng.sample(ev.ARMS, 2), {}
+            watch, order, ns, empty = ev.Watch(), rng.sample([*ev.ARMS, "empty"], 3), {}, []
             for arm in order:
+                if arm == "empty":
+                    if bench.x.get("clock", "wall") == "wall":
+                        empty = idle_times(bench, accept["blocks"])
+                    continue
                 try:
                     ns[arm], errors = measure(bench, arm, plan["passes"], accept["blocks"], pool, rng)
                 except ev.Fault as x:
@@ -202,7 +229,7 @@ def replicate(plan: dict, sources: dict[str, bytes], state: Path) -> dict:
                     worst[arm] = max(worst[arm], *errors)
                     squares[arm] += [e * e for e in errors]
             seen = watch.end(uses_gpu=not bench.kernel and bench.x["program"] != "memory")
-            rows.append({"launch": i, "order": order, "warm": [[ns["baseline"], ns["candidate"]]], "fault": None, "errors": None, **seen})
+            rows.append({"launch": i, "order": order, "warm": [[ns["baseline"], ns["candidate"]]], "empty": empty, "fault": None, "errors": None, **seen})
     now = reanalyse(rows, accept)
     numbers = {**now, "min_speedup": accept["min_speedup"], "worst_error": worst if bench.kernel else None}
     if bench.kernel:

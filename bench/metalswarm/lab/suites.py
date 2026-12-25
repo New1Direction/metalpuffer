@@ -31,6 +31,7 @@ def program(suite: dict, state: Path, work: Path) -> list[dict]:
         watch, p = ev.Watch(), bench.start("baseline")
         try:
             timed = [p.run(args) for _ in range(SUITES["repeats"] + 1)]
+            idle = min(p.ping() for _ in range(SUITES["repeats"]))  # not part of the work. A GPU clock does not see it
         finally:
             seen = watch.end(uses_gpu=suite["program"] != "memory")
             p.close()
@@ -38,7 +39,7 @@ def program(suite: dict, state: Path, work: Path) -> list[dict]:
             raise ev.Refuse("the memory program did not do the declared work")
         if len({r["work"] for _, r in timed}) != 1:
             raise ev.Refuse(f"{label}: the work changed between calls")
-        ns = [r[suite["clock"]] if "clock" in suite else t for t, r in timed]
+        ns = [r[suite["clock"]] if "clock" in suite else t - idle for t, r in timed]
         work_done = timed[0][1]["work"]
         convert = (lambda t: work_done / t) if suite.get("rate") else (lambda t: t * suite["scale"] / suite["per"])
         warm = [convert(t) for t in ns[1:]]

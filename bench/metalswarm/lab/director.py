@@ -200,6 +200,19 @@ def set_status(lab: Lab, hid: str, site: str, status: str, why: str = "") -> Non
         lab.add("status", hypothesis=hid, site=site, status=status, why=why)
 
 
+def again(lab: Lab, hid: str, why: str, facts: dict | None = None) -> None:
+    """Reopen a decided hypothesis on this kind of machine, because the evaluator has changed since. Only then:
+    measuring again with the same instrument until the answer is welcome is not a test. The earlier
+    experiment stays, and the new one uses up its own share of the error budget."""
+    site = ev.site(facts or ev.facts())
+    past = [e["plan"] for e in lab.journal.of("frozen") if e["plan"]["hypothesis"] == hid and e["plan"]["site"] == site]
+    if not past or lab.standing(hid, site) in OPEN:
+        raise ev.Refuse(f"{hid} has no verdict on {site} to repeat")
+    if past[-1]["evaluator"] == ev.require_lock():
+        raise ev.Refuse(f"{hid} was decided with this evaluator. `lab.py verify {past[-1]['id']}` checks it")
+    set_status(lab, hid, site, "registered", why)
+
+
 def run(lab: Lab, hid: str, budget: Budget, facts: dict | None = None, say=print) -> dict:
     """Take one hypothesis as far as it goes: launches, verdict, verification, lasting record."""
     facts = facts or ev.facts()
@@ -227,7 +240,8 @@ def run(lab: Lab, hid: str, budget: Budget, facts: dict | None = None, say=print
 def _experiment(lab: Lab, hid: str, spec: dict, budget: Budget, facts: dict, work: Path, say) -> dict:
     site = ev.site(facts)
     judged = [e["plan"] for e in lab.journal.of("frozen") if e["plan"]["hypothesis"] == hid and e["plan"]["site"] == site and lab.journal.of("verdict", experiment=e["plan"]["id"])]
-    if judged and lab.journal.of("verdict", experiment=judged[-1]["id"])[0]["verdict"] != "abandoned":
+    last = lab.journal.of("verdict", experiment=judged[-1]["id"])[0] if judged else None
+    if last and last["verdict"] != "abandoned" and not any(e["n"] > last["n"] for e in lab.journal.of("status", hypothesis=hid, site=site)):
         return finish(lab, judged[-1], spec, say)  # stopped between the verdict and its verification
     open_plan = [e["plan"] for e in lab.journal.of("frozen") if e["plan"]["hypothesis"] == hid and e["plan"]["site"] == ev.site(facts) and not lab.journal.of("verdict", experiment=e["plan"]["id"])]
     if open_plan:

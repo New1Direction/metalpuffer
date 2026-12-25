@@ -1,6 +1,7 @@
 // The conversation between the evaluator and a benchmark process. The evaluator writes one line
 // and stops its own clock when the reply arrives, so nothing in this process can touch the timing.
 //   run ARGS   ->  ok JSON     do the work described by ARGS
+//   ping       ->  ok {}       do nothing, which shows what the conversation itself costs
 //   (startup)  ->  ready JSON  facts about this process
 // End of input ends the process.
 #pragma once
@@ -16,6 +17,11 @@ static int lab_serve(const char *facts, lab_run run) {
     fflush(stdout);
     while (fgets(line, sizeof line, stdin)) {
         line[strcspn(line, "\n")] = 0;
+        if (!strcmp(line, "ping")) {
+            puts("ok {}");
+            fflush(stdout);
+            continue;
+        }
         if (strncmp(line, "run ", 4)) return 2;
         strcpy(reply, "{}");
         const int failed = run(line + 4, reply, sizeof reply);

@@ -21,11 +21,17 @@ abandoned on the record and starts over.
 ## Timing
 
 - **The clock is outside.** The evaluator writes a line to the benchmark process
-  and stops its clock when the reply arrives. A batch lasts at least about 4 ms,
-  so the round trip of some 10 us is small and equal for both arms.
+  and stops its clock when the reply arrives. A batch lasts at least about 4 ms.
+- **The shared cost is taken out.** Waking a process and hearing back costs 0.1 to
+  0.2 ms on the Linux machine, the same for both arms, which would pull every ratio
+  toward 1. In each block a third process gets an empty request. The least time that
+  any of them took in the experiment is subtracted from both arms. The least and not
+  the usual, because taking out too much would exaggerate every speedup. If it is more than half
+  of an arm's time, the launch is not used. GPU clocks do not see this cost.
 - **Warm:** after one unrecorded block, each block times both arms once, in random
   order. A launch's value is the median over blocks of log(baseline / candidate).
-- **Cold:** the first call in a fresh process. It is recorded and judged apart.
+- **Cold:** the first call in a fresh process. It is recorded and judged apart, and
+  keeps the shared cost, because a first call really pays it.
 - **Sustained:** each arm alone, back to back, for a declared time. The value is
   the ratio in the last third, when heat has built up. It can only reject.
 - **The unit is the launch.** Every launch gets new processes and new memory pages.
@@ -98,7 +104,7 @@ out. Breakout campaigns use their own level of 0.05 / 8.
 ## The second opinion
 
 The verifier is a separate process with its own driver, analysis and arithmetic:
-one live process at a time, whole runs instead of interleaved blocks, normal
+one busy process at a time, its own measure of the shared cost, whole runs instead of interleaved blocks, normal
 instead of uniform inputs, exactly rounded sums on outputs sampled from every
 timed batch, and a sign-flip randomization test. It confirms only if three quarters
 of its launches were undisturbed and its own lower bound exceeds the predicted
@@ -120,6 +126,10 @@ planted cheats.
 
 ## What this cannot show
 
+- Every call writes fresh memory. That adds 0.1 to 0.2 ms to a matrix batch, and it
+  stays in, because an empty kernel overstates it by three to five times: a real
+  kernel overlaps those writes with its work. Speedups are therefore understated by
+  a few percent. A planted effect of 2 is measured as about 1.93.
 - The bounds cover variation from launch to launch and nothing else. A different
   way of timing can move the ratio by more than their width, which is why the
   verifier's number is published beside the first one.

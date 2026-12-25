@@ -5,7 +5,7 @@ replication is the launch, never the batch: batches inside a process share its m
 so counting them would make intervals far too narrow.
 
 A launch row: {"warm": [[baseline_ns, candidate_ns], ...], "cold": [baseline_ns, candidate_ns],
-"errors": {"baseline": e, "candidate": e} or None, "fault": None or text, "contaminated": bool}
+"empty": [ns, ...], "errors": {"baseline": e, "candidate": e} or None, "fault": None or text, "contaminated": bool}
 """
 
 from __future__ import annotations
@@ -88,22 +88,41 @@ def test_level(index: int, discoveries: int, level: float = LEVEL) -> float:
 
 # Verdicts
 
-def launch_effect(row: dict) -> float:
-    """log(baseline time / candidate time) for one launch: the median over its interleaved blocks."""
-    return st.median(math.log(a / b) for a, b in row["warm"])
+MOST_SHARED = 0.5  # of the faster arm's time. Beyond that the difference is mostly noise
+
+
+def shared_cost(rows: list[dict]) -> float:
+    """Nanoseconds that a batch spends on being asked for and not on the work. This is the least that any
+    empty request took in the whole experiment, because taking out too much would exaggerate every
+    speedup and taking out too little only hides some of it."""
+    return min((ns for r in rows for ns in r.get("empty") or ()), default=0)
+
+
+def measurable(row: dict, shared: float) -> bool:
+    """Whether a launch's batches are long enough for the shared cost to be taken out."""
+    return shared <= MOST_SHARED * min(st.median(b[i] for b in row["warm"]) for i in (0, 1))
+
+
+def launch_effect(row: dict, shared: float = 0) -> float:
+    """log(baseline time / candidate time) for one launch, without the cost that both share: the median over
+    its interleaved blocks."""
+    return st.median(math.log(max(a - shared, 1) / max(b - shared, 1)) for a, b in row["warm"])
 
 
 def summarize(rows: list[dict], accept: dict) -> dict:
     """Every number a verdict uses, as plain ratios. A launch whose timing was disturbed by another
-    program, by the limits fixed in the plan, leaves the timing and stays in the correctness checks."""
-    clean = [r for r in rows if not r["contaminated"] and not r["fault"]]
+    program, by the limits fixed in the plan, or whose batches were too short, leaves the timing and
+    stays in the correctness checks."""
+    shared = shared_cost(rows)
+    clean = [r for r in rows if not r["contaminated"] and not r["fault"] and measurable(r, shared)]
     need = math.log(accept["min_speedup"])
     out = {"launches": len(rows), "clean": len(clean), "faults": [r["fault"] for r in rows if r["fault"]]}
     if len(clean) > 1:
-        warm = one_sample([launch_effect(r) for r in clean], need)
+        warm = one_sample([launch_effect(r, shared) for r in clean], need)
         cold = one_sample([math.log(r["cold"][0] / r["cold"][1]) for r in clean])
         out["speedup"] = {"estimate": math.exp(warm["mean"]), "low": math.exp(warm["low"]), "high": math.exp(warm["high"]), "p": warm["p"]}
         out["cold_speedup"] = {"estimate": math.exp(cold["mean"]), "low": math.exp(cold["low"]), "high": math.exp(cold["high"])}
+        out["shared_ms"] = shared / 1e6
         out["seconds_per_batch"] = {arm: st.median(b[i] for r in clean for b in r["warm"]) / 1e9 for i, arm in enumerate(("baseline", "candidate"))}
     scored = [r["errors"] for r in rows if r.get("errors")]
     if scored:
@@ -148,9 +167,10 @@ def decide(rows: list[dict], accept: dict, alpha: float) -> tuple[str, str, dict
 
 def equivalent(rows: list[dict], margin: float) -> tuple[bool, dict]:
     """Two one-sided tests. True only if the arms are shown to differ by less than the margin."""
-    clean = [r for r in rows if not r["contaminated"] and not r["fault"]]
+    shared = shared_cost(rows)
+    clean = [r for r in rows if not r["contaminated"] and not r["fault"] and measurable(r, shared)]
     if len(clean) < 5:
         return False, {"clean": len(clean)}
-    e = one_sample([launch_effect(r) for r in clean])
+    e = one_sample([launch_effect(r, shared) for r in clean])
     limit = math.log(1 + margin)
     return -limit < e["low"] and e["high"] < limit, {"clean": len(clean), "low": math.exp(e["low"]), "high": math.exp(e["high"]), "margin": margin}

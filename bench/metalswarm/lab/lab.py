@@ -16,6 +16,7 @@
   lab.py bundle EXPERIMENT       write a self-contained copy of one result
   lab.py check-bundle FILE       check such a copy without this laboratory's record
   lab.py init                    create the agents and register hypotheses/*.json
+  lab.py again ID WHY            reopen a decided claim here, only if the evaluator has changed since
   lab.py withdraw ID WHY         take a claim out of the queue for the target Mac, on the record
   lab.py lock [WHY]              for the owner: accept the current evaluator files
 
@@ -117,9 +118,10 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("init", "status", "plan", "control", "report"):
         sub.add_parser(name)
     sub.add_parser("lock").add_argument("why", nargs="?", default="")
-    w = sub.add_parser("withdraw")
-    w.add_argument("id")
-    w.add_argument("why")
+    for name in ("withdraw", "again"):
+        w = sub.add_parser(name)
+        w.add_argument("id")
+        w.add_argument("why")
     sub.add_parser("bench").add_argument("names", nargs="*")
     c = sub.add_parser("campaign")
     for name in ("hours", "tokens", "usd", "memory_mb", "disk_mb"):
@@ -165,6 +167,8 @@ def main(argv: list[str] | None = None) -> int:
             if not lab.one("select id from hypotheses where id=?", a.id) or lab.standing(a.id, "macbook-air-m4") not in director.OPEN:
                 raise ev.Refuse(f"{a.id} is not waiting for the target Mac")
             director.set_status(lab, a.id, "macbook-air-m4", "withdrawn", a.why)
+        elif a.cmd == "again":
+            director.again(lab, a.id, a.why)
         elif a.cmd == "init":
             return init(lab)
         elif a.cmd == "status":

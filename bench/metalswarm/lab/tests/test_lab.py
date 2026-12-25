@@ -154,6 +154,29 @@ class Rules(unittest.TestCase):
         self.assertEqual(d(self.rows(1.3, contaminated=True)), "inconclusive")
         self.assertEqual(rules.decide(self.rows(1.3, cold=0.2), self.accept | {"min_cold_speedup": 0.8}, 0.01)[0], "refuted")
 
+    def test_a_cost_that_both_arms_share_does_not_move_the_result(self):
+        plain = self.rows(1.3)
+        for cost in (1e4, 2e5, 4e5):
+            loaded = [{**r, "warm": [[a + cost, b + cost] for a, b in r["warm"]], "empty": [cost * 1.5, cost, cost * 1.2]} for r in plain]
+            for f in (lambda r: rules.summarize(r, self.accept)["speedup"]["estimate"], lambda r: verifier.reanalyse(r, self.accept)["speedup"]):
+                self.assertAlmostEqual(f(loaded), f(plain), places=6)
+
+    def test_never_more_is_taken_out_than_an_empty_request_ever_took(self):
+        """Noise in the empty requests may hide a part of a speedup. It must not create one."""
+        rng, cost = random.Random(9), 2e5
+        same = [{**r, "warm": [[a + cost, a + cost]], "empty": [cost * (1 + abs(rng.gauss(0, 3))) for _ in range(6)]} for r in self.rows(1.0) for a in (1e6,)]
+        self.assertAlmostEqual(rules.summarize(same, self.accept | {"min_speedup": 1.0})["speedup"]["estimate"], 1.0)
+        # 120 requests, all slower than the true cost and most of them several times as slow. Taking the least of
+        # each launch gave 2.11 here.
+        faster = [{**r, "warm": [[2e6 + cost, 1e6 + cost]], "empty": [cost * (1 + abs(rng.gauss(0, 3))) for _ in range(6)]} for r in self.rows(1.0)]
+        self.assertAlmostEqual(rules.summarize(faster, self.accept)["speedup"]["estimate"], 2.0, delta=0.03)
+        self.assertAlmostEqual(verifier.reanalyse(faster, self.accept)["speedup"], 2.0, delta=0.03)
+
+    def test_batches_too_short_to_correct_are_not_used(self):
+        short = [{**r, "warm": [[9e5, 3e5]], "empty": [2e5]} for r in self.rows(1.0)]
+        self.assertEqual(rules.decide(short, self.accept, 0.01)[0], "inconclusive")
+        self.assertEqual(verifier.reanalyse(short, self.accept), {"clean": 0})
+
     def test_no_significant_difference_is_not_equivalence(self):
         noisy = self.rows(1.0, noise=0.4)
         self.assertGreater(rules.summarize(noisy, self.accept | {"min_speedup": 1.0})["speedup"]["p"], 0.05)
@@ -267,9 +290,9 @@ class Cheats(Case):
 
     def test_a_planted_effect_is_found_at_its_size(self):
         p = plan({"launches": 10, "blocks": 5, "min_speedup": 1.5})
-        # Eight products against four. The evaluator should say a little less than 2, and 1.90 is what it says
-        # on the Linux machine: a batch also pays for waking the process and for writing fresh output, the same
-        # in both arms. With that cost measured and taken out, the ratio is 1.97.
+        # Eight products against four. The evaluator should say 2 or a little less, because it takes out the
+        # cost of waking the process and leaves in the small one of writing fresh output. It must not say
+        # much more than 2: that would mean it takes out too much. 1.93 is usual on the Linux machine.
         text = (HERE / "cheats/slow_twice.c").read_text()
         body = text[text.index("#ifndef ONCE"): text.rindex("}")]
         code = {arm: text.replace(body, "    once(A, B, C);\n" * n).encode() for arm, n in zip(ev.ARMS, (8, 4))}
@@ -278,8 +301,9 @@ class Cheats(Case):
         rows = [{**bench.launch(SECRET, i), "contaminated": False} for i in range(10)]
         verdict, _, n = rules.decide(rows, p["accept"], 0.05)
         self.assertEqual(verdict, "supported", n)
-        self.assertGreater(n["speedup"]["estimate"], 1.7)
-        self.assertLess(n["speedup"]["estimate"], 2.1)
+        self.assertGreater(n["speedup"]["estimate"], 1.75)
+        self.assertLess(n["speedup"]["estimate"], 2.15)
+        self.assertTrue(all(len(r["empty"]) == 5 and 0 < min(r["empty"]) < 0.5e6 for r in rows), [r["empty"] for r in rows])
 
 
 @unittest.skipUnless(shutil.which("clang") and (shutil.which("bwrap") or ev.MAC), "needs clang and a sandbox")
@@ -398,6 +422,23 @@ class Director(Case):
         director.verify = old
         self.assertEqual(director.run(lab, hid, director.Budget(lab, {}), say=quiet)["status"], "verified")
         self.assertEqual((len(lab.journal.of("frozen")), len(lab.journal.of("verdict")), len(lab.journal.of("run"))), (1, 1, 8))
+
+    def test_a_verdict_is_repeated_only_with_a_new_evaluator(self):
+        lab, site = self.lab(), ev.site(ev.facts())
+        hid = self.small(lab, min_speedup=1.2)
+        director.run(lab, hid, director.Budget(lab, {}), say=quiet)
+        with self.assertRaisesRegex(ev.Refuse, "decided with this evaluator"):
+            director.again(lab, hid, "I want another answer")
+        old = json.loads(lab.journal.path.read_text().splitlines()[lab.journal.of("frozen")[0]["n"]])["plan"]["evaluator"]
+        self.addCleanup(setattr, ev, "require_lock", ev.require_lock)
+        ev.require_lock = lambda: "a newer one"
+        director.again(lab, hid, "the evaluator changed")
+        self.assertEqual(lab.standing(hid, site), "registered")
+        ev.require_lock = lambda: old
+        self.assertEqual(director.run(lab, hid, director.Budget(lab, {}), say=quiet)["status"], "verified")
+        plans = [e["plan"] for e in lab.journal.of("frozen")]
+        self.assertEqual([p["test_index"] for p in plans], [1, 2])
+        self.assertEqual(len(lab.journal.of("run")), 16)
 
     def test_an_unproven_baseline_is_not_used(self):
         lab = self.lab()
