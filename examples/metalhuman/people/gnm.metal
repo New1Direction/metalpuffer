@@ -7,7 +7,7 @@ using namespace raytracing;
 struct Counts { uint identity, expression, regions, keep, people, strands, dress, turn, share, points; };  // share: one ray in this many, a different one each turn
 struct Bone { packed_float3 x, y, z, t; };  // a point p goes to x*p.x+y*p.y+z*p.z+t
 struct Light { packed_float3 at, u, v, color; };  // a rectangle: centre, half sides, brightness
-struct Scene { float4x4 view; packed_float3 eye; float time; Light lights[4]; packed_float3 sky; float exposure; float2 pixels, pad; };
+struct Scene { float4x4 view; packed_float3 eye; float time; Light lights[4]; packed_float3 sky; float exposure; float2 pixels; float near, sharp; };  // near: 1 for one person's portrait; sharp: where the lens is focused
 constant float Styles = 10;  // hair.hpp has this many; one more is shaved
 constant bool close [[function_constant(0)]];  // someone near enough for pores and freckles
 struct Look { float lips, lash, tooth, part, irisX, irisY; };
@@ -61,6 +61,11 @@ kernel void neutral(constant Counts& s [[buffer(0)]], device const uint* keep [[
         float3 h = (fract(look[v].lips*float3(17.3,41.9,73.1)+seed*float3(5.7,3.1,9.3))-0.5)*crooked*look[v].tooth, out = normalize(float3(r.x,0,r.z-0.085));
         bool lower = look[v].lash > 0.5;
         p += out*(look[v].irisY*h.x*(lower ? 0.0010 : 0.0007)+h.z*0.0005)+float3(0,(lower ? 1 : -1)*look[v].irisX*look[v].tooth*(h.y*0.0009+longer*0.0012*(lower ? 0.3 : exp(-r.x*r.x/1.3e-4))),0);  // some have longer front teeth
+    }
+    if (s.dress > 0 && (look[v].part == 5 || (look[v].part == 0 && r.y < 0.17))) {  // shoulders: narrower and more sloping for women
+        float x = smoothstep(0.095,0.21,abs(r.x)), slim = tints[id.y].lashes > 0.6 ? 1 : 0.25;
+        p.x *= 1-0.13*x*slim;
+        p.y -= (0.010+0.010*slim)*x;
     }
     if (s.dress == 1) p += normalize(r-float3(0,0.30,-0.012))*cap(r,tints[id.y].style,float(roots[crop(tints[id.y].style)*s.points+v])/255);
     out[id.y*s.keep+id.x] = p;
@@ -179,16 +184,19 @@ kernel void light(constant Counts& s [[buffer(0)]], constant Scene& scene [[buff
 // Light spreads under skin before it comes out again: red furthest, blue least.
 kernel void spread(device const uint* first [[buffer(0)]], device const uint* list [[buffer(1)]], device const packed_float3* p [[buffer(2)]],
                    device const Lit* in [[buffer(3)]], device Lit* out [[buffer(4)]], device const Look* look [[buffer(5)]],
-                   device const uint* keep [[buffer(6)]], uint id [[thread_position_in_grid]]) {
+                   device const uint* keep [[buffer(6)]], device const packed_float3* mean [[buffer(7)]], uint id [[thread_position_in_grid]]) {
     Lit me = in[id];
     if (look[keep[id]].part == 0 || look[keep[id]].part == 5) {
         float3 sum = float3(me.glow.rgb), all = 1;
         float4 seen = float4(me.seen);
-        float n = 1;
+        float n = 1, apart = 0;
+        for (uint i = first[id]; i < first[id+1]; ++i) apart += distance(float3(p[id]),float3(p[list[i]]))/1e-3;
+        apart = 0.75*apart/max(1u,first[id+1]-first[id]);  // where points are far apart, as on the neck, soften that far
+        float3 far = max(float3(2.0,1.2,0.9),mean[keep[id]].y < 0.2 ? apart : 0);
         for (uint i = first[id]; i < first[id+1]; ++i) {
             uint o = list[i];
             float d = distance(float3(p[id]),float3(p[o]))/1e-3;
-            float3 w = look[keep[id]].part == 5 ? float3(1) : exp(-d*d/(2*float3(2.0*2.0,1.2*1.2,0.9*0.9)));
+            float3 w = look[keep[id]].part == 5 ? float3(1) : exp(-d*d/(2*far*far));
             sum += w*float3(in[o].glow.rgb);
             all += w;
             seen += float4(in[o].seen);
@@ -272,7 +280,8 @@ static float3 room(float3 d) { return mix(float3(0.10,0.095,0.09),float3(0.34,0.
 // The paper behind everyone, lit from the middle. People far away fade into it.
 static float3 wall(float2 at, constant Scene& s) {
     float2 d = (at/s.pixels-float2(0.5,0.40))*float2(s.pixels.x/s.pixels.y,1);
-    return mix(float3(0.86,0.845,0.825),float3(0.40,0.39,0.38),smoothstep(0.05,1.15,length(d)));
+    float3 crowd = mix(float3(0.86,0.845,0.825),float3(0.40,0.39,0.38),smoothstep(0.05,1.15,length(d)));
+    return mix(crowd,mix(float3(0.300,0.298,0.300),float3(0.060,0.061,0.066),smoothstep(0.0,1.05,length(d+float2(-0.10,0.02)))),s.near);
 }
 static float2 onScreen(float4 at, constant Scene& s) { return (float2(at.x,-at.y)/at.w*0.5+0.5)*s.pixels; }
 
@@ -317,9 +326,9 @@ static float3 highlights(float3 P, float3 N, float3 V, constant Scene& s, float 
 
 struct Point {
     float4 at [[position]];
-    float3 p, n, rest, glow;
-    float4 seen;
-    float open, grown;
+    float3 p, n [[centroid_perspective]], rest, glow [[centroid_perspective]];
+    float4 seen [[centroid_perspective]];
+    float open [[centroid_perspective]], grown;
     float4 look;  // lips, lash line, tooth, part
     float2 iris, uv;
     uint who [[flat]];
@@ -328,7 +337,8 @@ struct Point {
 vertex Point face(uint v [[vertex_id]], uint who [[instance_id]], constant Counts& s [[buffer(0)]], constant Scene& scene [[buffer(1)]],
                   device const packed_float3* p [[buffer(2)]], device const packed_float3* n [[buffer(3)]], device const Lit* lit [[buffer(4)]],
                   device const uint* keep [[buffer(5)]], device const packed_float3* mean [[buffer(6)]], device const Look* look [[buffer(7)]], device const Tint* tints [[buffer(8)]],
-                  device const packed_float2* flat [[buffer(9)]], device const uchar* roots [[buffer(10)]]) {
+                  device const packed_float2* flat [[buffer(9)]], device const uchar* roots [[buffer(10)]], device const Bone* bones [[buffer(11)]],
+                  constant packed_float3* eyes [[buffer(12)]]) {
     Point o;
     uint i = who*s.keep+v, m = keep[v];
     o.p = p[i];
@@ -341,6 +351,13 @@ vertex Point face(uint v [[vertex_id]], uint who [[instance_id]], constant Count
     o.iris = float2(look[m].irisX,look[m].irisY);
     o.uv = flat[m];
     o.grown = float(roots[crop(tints[who].style)*s.points+m])/255;
+    if (look[m].part == 1 || look[m].part == 2) {  // an eye is a ball: n goes from its middle to here, and look is where it points
+        uint e = o.rest.x > 0 ? 0 : 1;
+        device const Bone& b = bones[who*4+2+e];
+        float3 d = o.rest-float3(eyes[e]);
+        o.n = d.x*float3(b.x)+d.y*float3(b.y)+d.z*float3(b.z);
+        o.look.xyz = float3(b.z);
+    }
     o.at = scene.view*float4(o.p+float3(tints[who].place),1);
     o.who = who;
     return o;
@@ -348,10 +365,12 @@ vertex Point face(uint v [[vertex_id]], uint who [[instance_id]], constant Count
 
 fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], device const Tint* tints [[buffer(1)]],
                      texture3d<float> pores [[texture(0)]], texture2d<float> tone [[texture(1)]], texture2d<float> relief [[texture(2)]],
-                     texture2d<float> sheen [[texture(3)]]) {
+                     texture2d<float> sheen [[texture(3)]], texture2d<float> marks [[texture(4)]]) {
     device const Tint& tint = tints[i.who];
     float3 N = normalize(i.n), V = normalize(float3(scene.eye)-float3(tint.place)-i.p), r = i.rest;
     int part = int(i.look.w+0.5);
+    constexpr sampler soft(filter::linear,mip_filter::linear,address::clamp_to_edge);
+    float3 mark = close || part != 0 ? i.look.xyz : marks.sample(soft,i.uv).rgb;  // lips, lash line, inside of the mouth
     float3 color, gleam, fold = float3(0.5,0.5,1);
     float gloss = 1, lips = 0, dim = 1;
     if (part == 1) {  // eyeball: white, iris, pupil
@@ -359,7 +378,7 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
         float veins = pow(layers(float3(i.iris*3,tint.seed)*4),4)*smoothstep(1.2,3.2,a);
         float inner = smoothstep(1.75,2.7,-sign(r.x)*i.iris.x);  // the pink corner by the nose
         float3 white = mix(float3(0.43,0.385,0.355),float3(0.46,0.22,0.19),0.8*inner)*mix(float3(1),float3(0.95,0.55,0.48),saturate(veins*2+0.25*smoothstep(1.6,3.6,a)));
-        white *= mix(0.80,0.42,smoothstep(1.0,2.5,a));  // the ball turns away
+        white *= mix(0.74,0.30,smoothstep(1.0,2.4,a));  // the ball turns away
         float threads = 0.55*noise(float3(cos(turn),sin(turn),a*0.12)*22+tint.seed)+0.45*noise(float3(cos(turn),sin(turn),a*0.3)*48+tint.seed);
         float3 iris = float3(tint.iris)*(0.35+1.5*threads)*mix(1.f,0.75f,smoothstep(0.5,0.95,a));
         iris = mix(iris,float3(tint.iris)*float3(1.35,1.0,0.6),0.45*smoothstep(0.70,0.48,a+0.12*threads));
@@ -368,7 +387,7 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
         color = mix(iris,white,smoothstep(0.88,1.16,a));
         // the cornea bends light onto the far side of the iris
         gleam = 0;
-        float3 out = color*i.glow/M_PI_F*mix(0.30f,1.0f,smoothstep(0.05,0.65,i.open))*mix(1.0f,0.42f,smoothstep(0.05,0.80,i.iris.y));  // the lid and lashes shade it
+        float3 out = color*i.glow/M_PI_F*mix(0.30f,1.0f,smoothstep(0.05,0.65,i.open))*mix(1.0f,0.26f,smoothstep(-0.05,0.85,i.iris.y));  // the lid and lashes shade it
         return float4(mix(wall(i.at.xy,scene),out*scene.exposure,tint.lit),1);
     }
     if (part == 3) {  // enamel: yellower at the neck, clearer at the edge, dark where two teeth meet
@@ -397,13 +416,33 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
         float3 slope = float3(fold_(q+float3(2e-3,0,0)),fold_(q+float3(0,2e-3,0)),fold_(q+float3(0,0,2e-3)))-fold_(q);
         N = normalize(N-(slope-N*dot(slope,N))*0.35*(1-0.8*rib));
         if (rib > 0.5) N = normalize(N+0.25*sin(atan2(r.x,r.z+0.01)*170)*normalize(cross(N,float3(0,1,0))));
-        color = float3(tint.shirt)*(0.86+0.28*knit)*(1-(tint.lit == 1 && scene.eye[2] < 2.2 ? 0.12 : 0.0)*smoothstep(0.42,0.5,rib)*smoothstep(0.62,0.52,rib));  // the seam, when near enough to see
+        float seam = 1;
+        if (close) {  // where the sleeve meets the shoulder, and along the top of the shoulder
+            float x = abs(r.x), arm = x-(0.168+0.10*(0.10-r.y)*step(r.y,0.10)-0.9*r.z*r.z*3), top = r.z+0.012+0.10*(x-0.07);
+            float d = min(abs(arm),x < 0.168 && x > 0.06 && r.y > 0.05 ? abs(top) : 1.f);
+            seam = 1-0.30*exp(-d*d/5e-7);
+            N = normalize(N+0.22*clamp((abs(arm) < abs(top) ? arm*sign(r.x) : top)/0.0016,-1.f,1.f)*exp(-d*d/5e-6)*(abs(arm) < abs(top) ? float3(1,0,0) : float3(0,0,1)));
+        }
+        if (close && scene.near > 0) {  // soft folds, pulled from under the arms and gone before the middle
+            float s1 = sign(r.x), a = 0.62;
+            auto crease = [&](float2 at) {
+                float2 u = float2(at.x*s1*cos(a)+at.y*sin(a),-at.x*s1*sin(a)+at.y*cos(a)), w = 0.012*float2(noise(float3(at*22,tint.seed)),noise(float3(at*22,tint.seed+9)));
+                float f = noise(float3((u.x+w.x)*9,(u.y+w.y)*40,tint.seed*3+s1)), g = noise(float3((u.x+w.y)*30,(u.y+w.x)*110,tint.seed*5));
+                return f*f*(3-2*f)*0.0044+g*g*(3-2*g)*0.0008;
+            };
+            float e = 1.5e-3, h = crease(r.xy), much = scene.near*(1-rib)*smoothstep(0.060,0.165,abs(r.x)+0.03*noise(float3(r.xy*20,tint.seed)))*smoothstep(0.125,0.045,r.y);
+            float2 slope2 = float2(crease(r.xy+float2(e,0))-h,crease(r.xy+float2(0,e))-h)/e*much;
+            N = normalize(N-float3(slope2,0)+N*dot(N,float3(slope2,0)));
+            seam *= 1-0.16*much*saturate(1-h/0.0026);
+        }
+        color = float3(tint.shirt)*seam*(0.86+0.28*knit)*(1-(tint.lit == 1 && scene.eye[2] < 2.2 ? 0.12 : 0.0)*smoothstep(0.42,0.5,rib)*smoothstep(0.62,0.52,rib));  // the seam, when near enough to see
     }
     else {
         // Real skin: colour variation, relief and stubble from a photographed head, laid over this person's own tone
         constexpr sampler on(filter::linear,mip_filter::linear,address::clamp_to_edge,max_anisotropy(8));
         float3 q = r+tint.seed*0.37, ratio = tone.sample(on,i.uv).rgb;
         ratio *= ratio*2.2;
+        ratio = mix(float3(dot(ratio,float3(0.3,0.5,0.2))),ratio,1-0.55*exp(-pow((abs(r.x)-0.034)/0.020,2)-pow((r.y-0.283)/0.013,2)));  // the scan is yellow under the eyes
         fold = relief.sample(on,i.uv).rgb;
         float neck = max(smoothstep(0.206,0.186,r.y+0.35*max(0.f,r.z-0.10)),0.8*smoothstep(0.057,0.070,abs(r.x))*step(r.z,0.075));  // the scan is coarse here
         fold = mix(fold,float3(0.5,0.5,1),0.85*neck);
@@ -412,8 +451,8 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
         ratio = mix(ratio,float3(mix(1.0,dot(ratio,float3(0.3,0.5,0.2)),0.5)),mouth);
         if (close) gloss = 2*sheen.sample(on,i.uv).r;
         float dark = saturate(1.15-2.4*tint.skin[1]), fine = noise(q*900)-0.5;
-        lips = smoothstep(0.12,0.60,i.look.x);
-        color = float3(tint.skin)*mix(float3(1),pow(float3(tint.skin),float3(0.10,0.33,0.22)),lips*(1-0.45*dark))*pow(ratio,float3(mix(1.0,0.72,dark)*mix(1.0,0.35,lips)));
+        lips = smoothstep(0.12,0.60,mark.x);
+        color = float3(tint.skin)*mix(float3(1),pow(float3(tint.skin),float3(0.24,0.50,0.33))*float3(0.96,0.82,0.86),lips*(1-0.45*dark)*(tint.lashes > 0.6 ? 0.72 : 0.50))*pow(ratio,float3(mix(1.0,0.72,dark)*mix(1.0,0.35,lips)));
         float x = abs(r.x);
         float cheek = exp(-(pow((x-0.040)/0.018,2)+pow((r.y-0.262)/0.016,2)))*step(0.05,r.z);
         float nose = exp(-(pow(x/0.016,2)+pow((r.y-0.266)/0.012,2)))*smoothstep(0.115,0.135,r.z);
@@ -426,50 +465,66 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
         float3 fuzz = min(float3(tint.hair),0.5*float3(tint.skin)+0.02);
         float grown = saturate(1.5*(1-fold.z)-0.3)*(r.y > 0.3 ? 0.55*tint.brows*exp(-pow((r.y-0.3215)/0.0065,4)) : 1.3*tint.stubble);
         color = mix(color,color*0.25+fuzz*0.6,saturate(grown));
-        color = mix(color,shade(tint.hair)*(0.6+0.9*strands),saturate(tint.brows*brow(r)*(close ? 0.22+0.30*strands : 0.75)));
-        if (tint.style < Styles) color = mix(color,color*float3(0.30,0.26,0.24)+float3(tint.hair)*(0.25+0.5*strands),(close ? 0.80 : 1.0)*smoothstep(0.10,0.85,cap+0.25*(strands-0.5)));
+        color = mix(color,shade(tint.hair)*(0.6+0.9*strands),saturate(tint.brows*brow(r)*(close ? 0.38+0.34*strands : 0.80)));
+        float fair = smoothstep(0.08,0.28,tint.hair[0]);
+        if (tint.style < Styles) color = mix(color,color*mix(float3(0.13,0.14,0.15),float3(0.42,0.40,0.38),fair)+mix(float3(tint.hair),float3(dot(float3(tint.hair),float3(0.3,0.5,0.2))),0.55*(1-fair))*(0.25+0.5*strands),(close ? 0.93 : 1.0)*smoothstep(0.06,0.60,cap+0.25*(strands-0.5)));
         else color *= 1-cap*(0.10+0.22*smoothstep(0.35,0.75,noise(r*1400)))*float3(1.0,0.95,0.86);  // shaved
-        color *= 1-float3(0.42,0.52,0.52)*(close ? 1.0 : 1.7)*i.look.y;  // the lash line
+        color *= 1-float3(0.42,0.52,0.52)*(close ? 1.0 : 1.7)*mark.y;  // the lash line
         float lid = (abs(r.x)-0.0321)/0.0128, high = r.y-0.3022-0.0083*pow(max(0.f,1-lid*lid),0.72);  // the crease of the upper lid
         if (abs(lid) < 1 && r.z > 0.09) color *= 1-float3(0.30,0.42,0.45)*(0.45+0.55*fract(tint.seed*7.3))*smoothstep(1.0,0.7,abs(lid))*(high > 0 ? exp(-pow(high/0.0016,2)) : exp(-pow(high/0.00045,2)));
         if (close) {
             constexpr sampler tile(filter::linear,mip_filter::linear,address::repeat,max_anisotropy(4));
             float4 g = pores.sample(tile,q/0.012), h = pores.sample(tile,q.yzx/0.029+0.3);
             float3 slope = 40*(g.xyz/0.012+0.8*h.zxy/0.029);
-            N = normalize(N-(slope-N*dot(slope,N))*1.6e-5);
+            N = normalize(N-(slope-N*dot(slope,N))*2.6e-5);
             float3 px = dfdx(i.p), py = dfdy(i.p);
             float2 ux = dfdx(i.uv), uy = dfdy(i.uv);
             float side = ux.x*uy.y-ux.y*uy.x < 0 ? -1 : 1;
             float3 T = normalize((px*uy.y-py*ux.y)*side+1e-12), B = normalize((py*ux.x-px*uy.x)*side+1e-12);
-            float2 tilt = (fold.xy-0.5)*float2(1,-1)*16*mix(0.26,0.11,lips)*(1-0.8*step(0.5,cap));
+            float grey = smoothstep(0.75,0.90,tint.hair[2]/max(tint.hair[0],1e-3f))*step(0.1,tint.hair[0]), age = max(grey,0.8*fract(tint.seed*7.3));  // lines deepen
+            float2 tilt = (fold.xy-0.5)*float2(1,-1)*16*mix(0.27*mix(0.75,1.7,age*age),0.13,lips)*(1-0.8*step(0.5,cap));
             N = normalize(N-tilt.x*T-tilt.y*B);
         }
-        if (lips > 0) N = normalize(N+lips*(1-smoothstep(0.1,0.5,i.look.z))*float3(0.34*(noise(float3(r.x*2400,r.y*260,tint.seed))+0.5*noise(float3(r.x*5200,r.y*420,tint.seed+5))-0.75),0,0));  // fine upright lines
+        if (lips > 0) N = normalize(N+lips*(1-smoothstep(0.1,0.5,mark.z))*float3(0.34*(noise(float3(r.x*2400,r.y*260,tint.seed))+0.5*noise(float3(r.x*5200,r.y*420,tint.seed+5))-0.75),0,0));  // fine upright lines
         gleam = float3(lips,cap,0);
     }
-    float inside = part == 3 || part == 4 ? 1 : part == 0 ? smoothstep(0.15,0.85,i.look.z) : 0;
+    float inside = part == 3 || part == 4 ? 1 : part == 0 ? smoothstep(0.15,0.85,mark.z) : 0;
     if (part == 0) color = mix(color,float3(0.25,0.070,0.055),inside);
     bool wet = part == 3 || part == 4;
     if (part == 5) gleam = float3(0,0,1);
     float3 glow = i.glow+inside*float3(0.20,0.075,0.055)*smoothstep(0.055,0.115,r.z);  // light that has bounced around the mouth
     if (part == 0) glow = max(glow,float3(0.16,0.055,0.040));  // the corners of a mouth are dark, not black
     float3 key = normalize(float3(scene.lights[0].at)-i.p);
-    glow *= 1+mix(float3(0.45,0.85,1.05),float3(0.62),lips)*clamp(dot(N-normalize(i.n),key),-0.35,0.35)*i.seen[0];  // the fine surface catches the main lamp; red light spreads past it
+    glow *= 1+mix(float3(0.45,0.85,1.05),part == 5 ? float3(1) : float3(0.62),part == 5 ? 1.0 : lips)*clamp(dot(N-normalize(i.n),key),-0.35,0.35)*i.seen[0];  // the fine surface catches the main lamp; red light spreads past it
     float edge = pow(1-saturate(dot(N,V)),5), F = mix(part == 3 ? 0.050 : 0.028,1.0,edge*(part == 3 ? 0.12 : wet ? 0.6 : 0.28));
     float3 s = part == 3 ? (0.80*highlights(i.p,N,V,scene,0.11,i.seen)+0.40*highlights(i.p,N,V,scene,0.34,i.seen))*F*dim*mix(0.35,1.0,smoothstep(0.35,0.65,i.look.z))
                    : wet ? (0.7*highlights(i.p,N,V,scene,0.13,i.seen)+0.5*highlights(i.p,N,V,scene,0.35,i.seen))*F
-                   : (1-0.92*smoothstep(0.3,0.7,max(gleam.y,gleam.z)))*tint.gloss*gloss*(close ? 0.42*highlights(i.p,N,V,scene,0.55,i.seen)+0.27*highlights(i.p,N,V,scene,mix(0.33,0.30,gleam.x),i.seen)
+                   : (1-0.92*smoothstep(0.3,0.7,max(gleam.y,gleam.z)))*tint.gloss*gloss*(close ? 0.50*highlights(i.p,N,V,scene,0.55,i.seen)+0.34*highlights(i.p,N,V,scene,mix(0.34,0.27,gleam.x),i.seen)
                                                                                       : 0.5*highlights(i.p,N,V,scene,0.62,i.seen,2))*F;
     float3 mirror = room(reflect(-V,N))*F*i.open*(wet ? 1.0 : 0.5)*dim;
+    s = min(s,part == 0 ? 0.9f : 8.f);  // no sparks where skin turns away
     float3 out = color*glow*dim/M_PI_F*(1-F)+s+mirror;
     return float4(mix(wall(i.at.xy,scene),out*scene.exposure,tint.lit),1);
 }
 
 // The clear front of the eye: reflections only
 fragment float4 cornea(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], device const Tint* tints [[buffer(1)]]) {
-    float3 N = normalize(i.n), V = normalize(float3(scene.eye)-float3(tints[i.who].place)-i.p);
+    // The clear part bulges: a smaller ball, further forward
+    float3 A = normalize(i.look.xyz), V = normalize(float3(scene.eye)-float3(tints[i.who].place)-i.p);
+    float3 N = normalize(mix(normalize(i.n-A*0.0056),normalize(i.n),smoothstep(0.92,1.22,length(i.iris))));
     float F = 0.03+0.97*pow(1-saturate(dot(N,V)),5);
-    float3 c = reflection(i.p,reflect(-V,N),scene,0.02,max(i.seen,float4(0.6,0.3,0,0)))*min(F*2.6,0.35);
+    float lid = smoothstep(1.05,0.62,i.iris.y);  // lashes and lid hide the top of what it mirrors
+    float3 R = reflect(-V,N), c = room(R)*mix(1.0,0.35,scene.near);
+    for (uint k = 0; k < 2; ++k) {  // round lamps
+        constant Light& l = scene.lights[k];
+        float3 n = normalize(cross(float3(l.u),float3(l.v))), d = float3(l.at)-i.p;
+        float t = dot(n,d)/dot(n,R);
+        if (t <= 0) continue;
+        float3 q = i.p+R*t-float3(l.at);
+        float r = length(float2(dot(q,float3(l.u))/length_squared(float3(l.u)),dot(q,float3(l.v))/length_squared(float3(l.v))));
+        c += float3(l.color)*(k ? 0.22 : 1.25)*smoothstep(1.12,0.92,r)*mix(1.0,0.7,saturate(r));
+    }
+    c *= min(F*2.6,0.35)*mix(0.35,1.0,lid);
     return float4(c*scene.exposure*saturate(i.open*1.4)*tints[i.who].lit,0);
 }
 
@@ -488,7 +543,7 @@ vertex Hair strand(uint v [[vertex_id]], uint id [[instance_id]], constant Count
     float3 N = normalize(w*float3(n[o+h.a])+h.u*float3(n[o+h.b])+h.v*float3(n[o+h.c]));
     bool lash = h.kind > 0.5 && h.kind < 1.5;
     float3 flat = normalize(h.lay.x*(b-a)+h.lay.y*(c-a)+h.lay.z*(lash ? normalize(cross(b-a,c-a)) : N));
-    float t = float(v/2)/3, length_ = h.length*(lash ? tints[who].lashes : 1);
+    float t = float(v/2)/3, length_ = h.length*(lash ? 0.86*tints[who].lashes : 1);
     float3 up = lash ? flat : normalize(mix(flat,N,h.lift));
     float3 at = w*a+h.u*b+h.v*c+length_*(up*t+(flat-up)*t*t*0.5);
     if (lash) at.y += h.lift*length_*t*t;  // lashes curl up
@@ -503,7 +558,7 @@ vertex Hair strand(uint v [[vertex_id]], uint id [[instance_id]], constant Count
     out.p = at;
     out.at = scene.view*float4(at+place,1);
     out.t = t;
-    out.cover = saturate(h.width/wide*(lash ? 2.0 : 2.2))*(1-0.6*t*t);
+    out.cover = saturate(h.width/wide*(lash ? (h.lift > 0 ? 3.6 : 1.5) : 2.2))*(1-0.6*t*t);
     out.n = N;
     out.kind = h.kind;
     out.glow = w*float3(lit[o+h.a].glow.rgb)+h.u*float3(lit[o+h.b].glow.rgb)+h.v*float3(lit[o+h.c].glow.rgb);
@@ -515,8 +570,8 @@ vertex Hair strand(uint v [[vertex_id]], uint id [[instance_id]], constant Count
 
 struct Thin { float4 color [[color(0),index(0)]], cover [[color(0),index(1)]]; };
 fragment Thin strands(Hair i [[stage_in]], constant Scene& scene [[buffer(0)]], device const Tint* tints [[buffer(1)]]) {
-    float3 T = normalize(i.along), V = normalize(float3(scene.eye)-float3(tints[i.who].place)-i.p), hair = shade(tints[i.who].hair)*(0.65+0.7*fract(i.luck*91));  // brows are darker than hair
-    if (i.kind > 0.5 && i.kind < 1.5) hair = min(hair*0.4,0.02);  // lashes are darker
+    float3 T = normalize(i.along), V = normalize(float3(scene.eye)-float3(tints[i.who].place)-i.p), hair = shade(tints[i.who].hair)*(0.45+0.6*fract(i.luck*91));  // brows are darker than hair
+    if (i.kind > 0.5 && i.kind < 1.5) hair = min(hair*0.3,float3(0.010,0.008,0.007));  // lashes are darker
     float3 out = hair*i.glow/M_PI_F*mix(0.45,1.15,i.t);
     for (uint k = 0; k < 4; ++k) {
         constant Light& l = scene.lights[k];
@@ -524,9 +579,9 @@ fragment Thin strands(Hair i [[stage_in]], constant Scene& scene [[buffer(0)]], 
         float r = length(d);
         d /= r;
         float power = 4*length(cross(float3(l.u),float3(l.v)))/(r*r);
-        float along = dot(T,normalize(d+V)), across = sqrt(1-along*along);
+        float along = dot(T,normalize(d+V)), across = sqrt(max(0.f,1-along*along));
         float face = smoothstep(-0.35,0.3,dot(i.n,d));
-        out += float3(l.color)*power*i.seen[k]*face*(0.0075*pow(across,110)+0.30*hair*pow(across,16)+0.0025*pow(across,30));
+        out += float3(l.color)*power*i.seen[k]*face*(i.kind > 0.5 && i.kind < 1.5 ? 0.25 : 1.0)*(0.0040*pow(across,110)+0.24*hair*pow(across,16)+0.0012*pow(across,30));
     }
     return {float4(mix(wall(i.at.xy,scene),out*scene.exposure,tints[i.who].lit),1),float4(i.cover)};
 }
@@ -624,7 +679,7 @@ vertex Lock tuft(uint v [[vertex_id]], uint id [[instance_id]], constant Scene& 
     float3 q = at(k), T = normalize(at(min(k+1,few.points-1))-at(k > 0 ? k-1 : 0)+1e-9), V = normalize(float3(scene.eye)-float3(tint.place)-q);
     float luck = hash(float3(id%few.hairs,3,7)), t = float(k)/(few.points-1);
     float4 past = float4(h[first+k].seen)/255;
-    float3 color = float3(tint.hair)*(0.7+0.6*luck), sum = color*float3(scene.sky)*past.w*2.2;
+    float3 color = float3(tint.hair)*(few.width < 0.0009 ? 0.72+0.56*luck : 0.85+0.3*luck), sum = color*float3(scene.sky)*past.w*2.2;
     for (uint i = 0; i < 3; ++i) {
         constant Light& l = scene.lights[i];
         float3 d = float3(l.at)-q;
@@ -659,8 +714,37 @@ static float3 film(float3 c) {
     c = mix(float3(dot(c,float3(0.2126,0.7152,0.0722))),c,1.38);
     return saturate(float3x3(float3(1.19687900512017,-0.0528968517574562,-0.0529716355144438),float3(-0.0980208811401368,1.15190312990417,-0.0980434501171241),float3(-0.0990297440797205,-0.0989611768448433,1.15107367264116))*c);
 }
-fragment float4 finish(Screen i [[stage_in]], texture2d<float> image [[texture(0)]], constant Scene& s [[buffer(0)]]) {
-    float3 c = min(image.read(uint2(i.at.xy)).rgb,6);
+// How far from sharp something is, in pixels: a portrait lens, wide open, focused on the eyes
+static float blur(float depth, constant Scene& s) {
+    if (depth >= 0.99989) return 0;  // the wall has nothing to blur
+    float d = 0.05005/(1.001-depth);
+    return min(max(s.near,0.07f)*abs(d-s.sharp)/d*s.pixels.y*0.052,s.pixels.y*0.0055);
+}
+fragment float4 finish(Screen i [[stage_in]], texture2d<float> image [[texture(0)]], depth2d<float> away [[texture(1)]], constant Scene& s [[buffer(0)]]) {
+    uint2 at = uint2(i.at.xy), last = uint2(s.pixels)-1;
+    float3 c = min(image.read(at).rgb,6);
+    float photo = max(s.near,0.4f);
+    {
+        float self = away.read(at), mine = blur(self,s), all = 1/(1+max(c.x,max(c.y,c.z))), turn = 6.283*hash(float3(i.at.xy,3));
+        c *= all;
+        float reach = max(mine,s.pixels.y*0.0022*max(s.near,0.5f));
+        uint taps = s.near > 0 ? 14 : 7;
+        for (uint k = 0; k < taps; ++k) {
+            float r = sqrt((k+0.5)/taps)*reach, a = k*2.39996+turn;
+            uint2 q = uint2(clamp(int2(i.at.xy+r*float2(cos(a),sin(a))),int2(0),int2(last)));
+            float far = away.read(q), other = blur(far,s);
+            bool wall = far >= 0.99989;  // an outline out of focus is soft on both sides
+            float w = saturate((wall ? (self >= 0.99989 ? r+1 : mine) : self >= 0.99989 ? other : min(other,mine+1))-r+0.5);
+            float3 there = min(image.read(q).rgb,6);
+            w /= 1+max(there.x,max(there.y,there.z));  // or one glint fills the whole lens
+            c += w*there;
+            all += w;
+        }
+        c /= all;
+    }
     c = film(c);
-    return float4(c+(hash(float3(i.at.xy,s.time))-0.5)/255*1.5,1);
+    float light = dot(c,float3(0.3,0.6,0.1));
+    c = mix(c,c*c*(3-2*c),0.30*photo);
+    float grain = hash(float3(i.at.xy,s.time))+hash(float3(i.at.yx,s.time+3))-1;
+    return float4(c+grain*mix(0.003,0.016*(1-0.6*light),photo),1);
 }

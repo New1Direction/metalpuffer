@@ -55,15 +55,18 @@ draws the skin tones, eyes and light. At rest, lips are closed, lids sit where
 they should, and necks and jaws are slimmer than a random sample's. Teeth
 start from GNM's average set, smoothed, closed up and set back a little; each
 person's differ slightly in length, angle and shade. Open smiles curve more than
-a random sample's. The sweater is cut from GNM's body model.
+a random sample's. The sweater is cut from GNM's body model and hung on it with a
+small cloth simulation. Up close, the light and the soft background copy a portrait
+lens, and pupils sit about 4 degrees outside the line of sight, as real ones do.
 `make check` turns all of that off.
 
 ## Limits
 
 - Heads and shoulders only.
 - Everyone shares the same pores and creases, in their own skin tone.
-- Everyone's teeth are variations on one set, and open smiles look a little posed.
-- People far back have simpler hair and mouths.
+- Everyone's teeth are variations on one set, and everyone wears the same sweater.
+- Ten hairstyles, so in a crowd you will see the same one twice.
+- People far back have simpler hair and faces, and are slightly out of focus.
 - Hair swings with the head but does not bump into the shoulders as it moves.
 - Copying your face misses your tongue, softens smiles, and is only roughly right about
   where you look. Start with a relaxed face: a smile at the start is taken for your
@@ -92,6 +95,6 @@ the hair made from them, are shared under
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
 `skin/shirt.npz` is cut from Google's GNM Body, under the Apache License 2.0.
-Changes: arms lowered, surface smoothed and moved outwards, a collar added.
+Changes: arms lowered, surface moved outwards and draped as cloth, a collar added.
 
 The film-like colours follow Troy Sobotka's AgX, in Benjamin Wrensch's short form.

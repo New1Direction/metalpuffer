@@ -737,7 +737,7 @@ struct Model {
         auto under = [&](uint32_t v) {
             const float* q = &mean[size_t(v)*3];
             float line = 0.137f-0.36f*std::clamp(q[2],-0.07f,0.09f);  // as the shirt was cut
-            return v < head && int(look[v].part) == Skin && q[1] < line-0.009f;
+            return v < head && int(look[v].part) == Skin && q[1] < line-0.012f;
         };
         std::vector<uint32_t> seen;
         for (size_t i = 0; i < triangles.size(); i += 3) if (!(under(triangles[i]) && under(triangles[i+1]) && under(triangles[i+2]))) seen.insert(seen.end(),&triangles[i],&triangles[i]+3);

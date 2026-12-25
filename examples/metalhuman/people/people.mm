@@ -32,7 +32,8 @@ static int only = -1;  // --style: everyone wears this one
 
 struct Person { std::vector<float> who; Tint tint; bool man; };  // who: identity, then the expression worn at rest
 
-static Scene scene(float width, float height, V3 eye, V3 to, float angle) {
+// near: 0 the crowd, 1 one person's portrait. sharp: how far away the lens is focused
+static Scene scene(float width, float height, V3 eye, V3 to, float angle, float near_ = 0, float sharp = 1) {
     Scene s = {};
     V3 z = simd_normalize(eye-to), x = simd_normalize(simd_cross(V3{0,1,0},z)), y = simd_cross(z,x);
     float f = 1/std::tan(angle/2), near = 0.05f;
@@ -42,15 +43,18 @@ static Scene scene(float width, float height, V3 eye, V3 to, float angle) {
     s.eye = pack(eye);
     s.pixels = {width,height};
     s.exposure = 1.95f;
-    s.sky = {0.25f,0.25f,0.26f};
+    s.pad = {near_,sharp};
+    s.sky = {mix(0.25f,0.13f,near_),mix(0.25f,0.13f,near_),mix(0.26f,0.14f,near_)};
     V3 face = {0,0.285f,0.06f};
     auto lamp = [&](int i, V3 at, float w, float h, V3 color) {
         V3 d = simd_normalize(face-at), u = simd_normalize(simd_cross(V3{0,1,0},d)), up = simd_cross(d,u);
         s.lights[i] = {pack(at),pack(u*w),pack(up*h),pack(color)};
     };
     // A portrait studio: a big soft lamp in front, a second to open the shadows, two behind for the edge of the hair
-    lamp(0,V3{-0.72f,0.86f,1.10f},0.46f,0.46f,V3{1,0.955f,0.90f}*8.2f);
-    lamp(1,V3{0.98f,0.36f,1.05f},0.50f,0.55f,V3{0.95f,0.975f,1}*1.15f);
+    // For one person the first is smaller and further round, so the face has a light and a dark side
+    float w = mix(0.46f,0.30f,near_);
+    lamp(0,simd_mix(V3{-0.72f,0.86f,1.10f},V3{-0.62f,0.92f,1.08f},V3{near_,near_,near_}),w,w,V3{1,0.965f,0.92f}*mix(8.2f,19.0f,near_));
+    lamp(1,V3{0.98f,0.36f,1.05f},0.50f,0.55f,V3{0.95f,0.975f,1}*mix(1.15f,0.75f,near_));
     lamp(2,V3{0.75f,0.72f,-0.62f},0.20f,0.46f,V3{0.97f,0.985f,1}*4.0f);
     lamp(3,V3{-0.80f,0.66f,-0.62f},0.20f,0.46f,V3{1,0.96f,0.90f}*3.2f);
     return s;
@@ -67,7 +71,7 @@ struct Studio {
     std::vector<Groom> grooms;  // the last is no hair at all
     id<MTLDepthStencilState> write, test;
     id<MTLBuffer> mean, identity, expression, rows, weights, look, flat, roots;
-    id<MTLTexture> color, depth, image, pores, tone, relief, sheen;
+    id<MTLTexture> color, depth, image, away, pores, tone, relief, sheen, marks;
     gnm::Model model;
     gnm::Decoder people, moods;
 
@@ -151,7 +155,9 @@ struct Studio {
         [c dispatchThreads:MTLSizeMake(128,128,128) threadsPerThreadgroup:MTLSizeMake(4,4,4)];
         [c endEncoding];
         auto b = [cmd blitCommandEncoder];
+        marks = mark();
         [b generateMipmapsForTexture:pores];
+        [b generateMipmapsForTexture:marks];
         [b endEncoding];
         [cmd commit];
         Scene lit = scene(1,1,V3{0,0.3f,1.4f},V3{0,0.3f,0},0.3f);
@@ -174,6 +180,33 @@ struct Studio {
         grooms.push_back({nil,buffer(std::vector<uint8_t>(n*4,255)),0,0,{},{}});
     }
 
+    // Lips, lash lines and the inside of the mouth as a picture: faces far away have too few points to carry them
+    id<MTLTexture> mark() {
+        constexpr int W = 1024;
+        std::vector<uint8_t> to(size_t(W*W*4),0);
+        auto uv = [&](uint32_t v) { return simd_make_float2(model.uv[size_t(v)*2],model.uv[size_t(v)*2+1])*float(W)-0.5f; };
+        for (size_t i = 0; i < model.triangles.size(); i += 3) {
+            const uint32_t* t = &model.triangles[i];
+            const gnm::Look* l[] = {&model.look[t[0]],&model.look[t[1]],&model.look[t[2]]};
+            if (int(l[0]->part) != gnm::Skin || int(l[1]->part) != gnm::Skin || int(l[2]->part) != gnm::Skin) continue;
+            if (l[0]->lips+l[1]->lips+l[2]->lips+l[0]->lash+l[1]->lash+l[2]->lash+l[0]->tooth+l[1]->tooth+l[2]->tooth == 0) continue;
+            simd_float2 a = uv(t[0]), b = uv(t[1]), c = uv(t[2]), low = simd_min(a,simd_min(b,c)), high = simd_max(a,simd_max(b,c));
+            float area = (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+            if (std::abs(area) < 1e-6f || high.x-low.x > W/4 || high.y-low.y > W/4) continue;
+            for (int y = std::max(0,int(low.y)); y <= std::min(W-1,int(high.y)+1); ++y) for (int x = std::max(0,int(low.x)); x <= std::min(W-1,int(high.x)+1); ++x) {
+                float u = ((b.x-float(x))*(c.y-float(y))-(b.y-float(y))*(c.x-float(x)))/area, v = ((c.x-float(x))*(a.y-float(y))-(c.y-float(y))*(a.x-float(x)))/area, w = 1-u-v;
+                if (std::min(u,std::min(v,w)) < -0.02f) continue;
+                float k[] = {u*l[0]->lips+v*l[1]->lips+w*l[2]->lips,u*l[0]->lash+v*l[1]->lash+w*l[2]->lash,u*l[0]->tooth+v*l[1]->tooth+w*l[2]->tooth};
+                for (size_t n = 0; n < 3; ++n) to[size_t(y*W+x)*4+n] = uint8_t(std::clamp(k[n],0.f,1.f)*255+0.5f);
+            }
+        }
+        auto d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:W height:W mipmapped:YES];
+        d.storageMode = MTLStorageModeShared;
+        id<MTLTexture> t = [device newTextureWithDescriptor:d];
+        [t replaceRegion:MTLRegionMake2D(0,0,W,W) mipmapLevel:0 withBytes:to.data() bytesPerRow:W*4];
+        return t;
+    }
+
     void resize(NSUInteger w, NSUInteger h) {
         if (image && image.width == w && image.height == h) return;
         auto make = [&](MTLPixelFormat f, bool many) {
@@ -186,6 +219,7 @@ struct Studio {
         color = make(MTLPixelFormatRGBA16Float,true);
         depth = make(MTLPixelFormatDepth32Float,true);
         image = make(MTLPixelFormatRGBA16Float,false);
+        away = make(MTLPixelFormatDepth32Float,false);
     }
 
     Person meet(std::mt19937& rng) {
@@ -207,7 +241,7 @@ struct Studio {
         float low[] = {0.20f,0.08f,0.0f,0.55f}, high[] = {0.60f,0.40f,0.26f,0.95f}, m = any(low[origin],high[origin]);
         Tint& t = p.tint;
         t = {};
-        t.skin = {mix(0.60f,0.052f,std::pow(m,0.72f)),mix(0.355f,0.024f,std::pow(m,0.66f)),mix(0.255f,0.013f,std::pow(m,0.60f))};
+        t.skin = {mix(0.60f,0.056f,std::pow(m,0.72f)),mix(0.375f,0.027f,std::pow(m,0.66f)),mix(0.285f,0.0165f,std::pow(m,0.60f))};
         t.blood = any(0.5f,1.f)*mix(1.f,0.35f,m);
         t.freckles = m < 0.25f && any(0,1) < 0.35f ? any(0.4f,1.f) : 0;
         V3 hairs[] = {{0.012f,0.009f,0.008f},{0.034f,0.019f,0.012f},{0.090f,0.050f,0.027f},{0.30f,0.19f,0.095f},{0.19f,0.062f,0.024f},{0.21f,0.205f,0.195f}};
@@ -217,16 +251,18 @@ struct Studio {
         t.hair = pack(hairs[grey < 0.07f ? 5 : origin != 2 ? int(rng()%2) : fair[rng()%9]]);
         t.iris = pack(eyes[origin != 2 ? int(rng()%2) : int(rng()%5)]);
         t.stubble = p.man && any(0,1) < 0.6f ? any(0.5f,1.f) : 0;
-        t.gloss = any(0.65f,1.05f);
+        t.gloss = any(0.65f,1.05f)*mix(0.62f,1.f,std::min(1.f,t.skin.y*6));  // the same shine looks wet on dark skin
         t.seed = any(0,9);
         // One of hair.hpp's styles, or shaved
         int man[] = {0,0,1,1,1,2,3}, woman[] = {5,6,5,6,7,8,4}, tight[] = {2,3,2,3,4,9,9,4,3};
         int pick = m > 0.62f ? tight[p.man ? rng()%4 : 4+rng()%5] : p.man ? man[rng()%7] : woman[rng()%7];
         t.style = float(p.man && any(0,1) < 0.12f ? hair::Styles : only >= 0 ? only : pick);
-        t.brows = p.man ? any(0.6f,1.f) : any(0.35f,0.7f);
+        t.brows = p.man ? any(0.75f,1.f) : any(0.6f,0.9f);
         t.lashes = p.man ? any(0.35f,0.5f) : any(0.65f,0.9f);
         V3 cloth[] = {{0.58f,0.565f,0.54f},{0.30f,0.30f,0.305f},{0.035f,0.038f,0.045f},{0.055f,0.10f,0.17f},{0.36f,0.20f,0.16f},{0.13f,0.19f,0.15f},{0.42f,0.35f,0.26f},{0.20f,0.29f,0.38f},{0.50f,0.47f,0.42f},{0.11f,0.115f,0.12f},{0.24f,0.10f,0.09f},{0.30f,0.27f,0.36f},{0.45f,0.40f,0.22f},{0.62f,0.61f,0.60f}};
-        t.shirt = pack(cloth[rng()%14]);
+        V3 dye = cloth[rng()%14];  // worn and washed: less bright than new
+        float dull = (dye.x+dye.y+dye.z)/3;
+        t.shirt = pack((dye*0.55f+V3{dull,dull,dull}*0.45f)*0.62f);
         t.lit = 1;
         return p;
     }
@@ -398,13 +434,14 @@ struct Cast {
 
     // A few strands of every style, hung on this coarser head
     void thin(int hairs) {
-        few = {uint32_t(hairs),hairs > 2000 ? 8u : hairs > 300 ? 6u : 4u,size.keep,hairs > 2000 ? 0.0010f : hairs > 300 ? 0.0024f : 0.0058f};
+        few = {uint32_t(hairs),hairs > 6000 ? 11u : hairs > 2000 ? 8u : hairs > 300 ? 6u : 4u,size.keep,hairs > 6000 ? 0.00062f : hairs > 2000 ? 0.0012f : hairs > 300 ? 0.0024f : 0.0058f};
         for (auto& w : wearing) w = s.buffer(size_t(count)*4);
         std::vector<uint32_t> ok;
         for (size_t i = 0; i < mesh.keep.size(); ++i) {
             V3 q = at(s.model.mean,mesh.keep[i]);
             if (int(s.model.look[mesh.keep[i]].part) == gnm::Skin && !(std::abs(q.x) > 0.070f && q.y > 0.225f && q.y < 0.335f && q.z < 0.045f)) ok.push_back(uint32_t(i));
         }
+        std::sort(ok.begin(),ok.end(),[&](uint32_t a, uint32_t b) { return s.model.mean[size_t(mesh.keep[a])*3+1] < s.model.mean[size_t(mesh.keep[b])*3+1]; });
         for (auto& g : s.styles) {
             std::vector<hair::Point> h(g.hairs ? size_t(few.hairs*few.points) : 0);
             std::vector<size_t> seen;  // the crowd faces the camera: leave out hair on the back of the head
@@ -416,8 +453,13 @@ struct Cast {
                 size_t k = eyes[i/few.points*eyes.size()/few.hairs]*size_t(g.each)+(i%few.points)*size_t(g.each-1)/(few.points-1);
                 hair::Point& p = to[i] = g.points[k];
                 V3 q = at(s.model.mean,p.at)+V3{float(p.x),float(p.y),float(p.z)}/16;
-                float best = 1e9f;
-                for (uint32_t v : can) if (float d = simd_length_squared(at(s.model.mean,mesh.keep[v])-q); d < best) { best = d; p.at = uint16_t(v); }
+                float best = 1e9f;  // the nearest point, looking outwards from the same height
+                auto high = [&](size_t j) { return s.model.mean[size_t(mesh.keep[can[j]])*3+1]; };
+                auto look = [&](size_t j) { if (float d = simd_length_squared(at(s.model.mean,mesh.keep[can[j]])-q); d < best) { best = d; p.at = uint16_t(can[j]); } };
+                size_t a = 0, b = can.size();
+                while (a < b) { size_t m = (a+b)/2; if (high(m) < q.y) a = m+1; else b = m; }
+                for (size_t j = a; j < can.size() && (high(j)-q.y)*(high(j)-q.y) < best; ++j) look(j);
+                for (size_t j = a; j-- > 0 && (high(j)-q.y)*(high(j)-q.y) < best;) look(j);
                 V3 o = (q-at(s.model.mean,mesh.keep[p.at]))*16;
                 p.x = __fp16(o.x); p.y = __fp16(o.y); p.z = __fp16(o.z);
             });
@@ -572,6 +614,7 @@ struct Cast {
             [e setBuffer:k%2 ? lit : spare offset:k%2 ? from*16 : 0 atIndex:4];
             [e setBuffer:s.look offset:0 atIndex:5];
             [e setBuffer:keep offset:0 atIndex:6];
+            [e setBuffer:s.mean offset:0 atIndex:7];
             [e dispatchThreads:MTLSizeMake(size.keep,1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)];
         }
         [e endEncoding];
@@ -588,8 +631,11 @@ struct Cast {
         [e setFragmentTexture:s.tone atIndex:1];
         [e setFragmentTexture:s.relief atIndex:2];
         [e setFragmentTexture:s.sheen atIndex:3];
+        [e setFragmentTexture:s.marks atIndex:4];
         [e setVertexBuffer:s.flat offset:0 atIndex:9];
         [e setVertexBuffer:s.roots offset:0 atIndex:10];
+        [e setVertexBuffer:bone[now] offset:0 atIndex:11];
+        [e setVertexBytes:&s.model.joints[6] length:24 atIndex:12];  // the middle of each eye
         for (NSUInteger i = 0; i < 6; ++i) [e setVertexBuffer:b[i] offset:0 atIndex:i+2];
         [e setVertexBuffer:tint[now] offset:0 atIndex:8];
         [e setRenderPipelineState:size.strands ? s.skin : s.far];
@@ -653,7 +699,8 @@ static void paint(Studio& s, id<MTLCommandBuffer> cmd, id<MTLTexture> to, const 
     d.depthAttachment.texture = s.depth;
     d.depthAttachment.clearDepth = 1;
     d.depthAttachment.loadAction = MTLLoadActionClear;
-    d.depthAttachment.storeAction = MTLStoreActionDontCare;
+    d.depthAttachment.resolveTexture = s.away;
+    d.depthAttachment.storeAction = MTLStoreActionMultisampleResolve;
     auto e = [cmd renderCommandEncoderWithDescriptor:d];
     [e setRenderPipelineState:s.back];
     [e setDepthStencilState:s.test];
@@ -668,6 +715,7 @@ static void paint(Studio& s, id<MTLCommandBuffer> cmd, id<MTLTexture> to, const 
     e = [cmd renderCommandEncoderWithDescriptor:d];
     [e setRenderPipelineState:s.finish];
     [e setFragmentTexture:s.image atIndex:0];
+    [e setFragmentTexture:s.away atIndex:1];
     [e setFragmentBytes:&view length:sizeof view atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];
@@ -831,10 +879,10 @@ struct World {
     std::vector<Someone> all;
     static constexpr int Kinds = 6, Quiet = 12;     // of each of the 20 expressions; and smiles with closed lips, for everyday
     std::vector<std::vector<float>> moods;          // two each: around the eyes, and the rest; last, both eyes closed
-    static constexpr int Groups = 3;
+    static constexpr int Groups = 4;
     std::unique_ptr<Cast> crowd[Groups], front[2];  // crowd: near rows, middle, far
     int first[Groups+1] = {};                       // who starts each group
-    int group(int i) const { return i < first[1] ? 0 : i < first[2] ? 1 : 2; }
+    int group(int i) const { return i < first[1] ? 0 : i < first[2] ? 1 : i < first[3] ? 2 : 3; }
     int who[2] = {-1,-1}, chosen = -1, turn = 0, next = 0, frames = 0;
     float time = 0, spot = 0, idle = 0, still = 99;
     enum Wave { None, Smile, Change } wave = None;
@@ -844,6 +892,7 @@ struct World {
     float angle = 0;
     int pick = 5;                // the label the next smile uses
     const V3 stage = {0,0.12f,1.05f};
+    static constexpr float Side = 0.40f;
 
     // Someone copying you
     struct Copy {
@@ -930,6 +979,7 @@ struct World {
             for (float& x : m) x *= 1.15f;
             s.model.seal(m.data());
             s.model.squint(m.data(),0.0004f);
+            s.model.beam(m.data(),any(0.15f,0.75f));  // at ease, not stern
             auto [tongue,count] = s.model.range["tongue"];
             std::fill_n(m.begin()+tongue,count,0.f);
             for (int part = 1; part >= 0; --part) {
@@ -960,8 +1010,8 @@ struct World {
                 all.push_back(std::move(p));
             }
         }
-        constexpr int ends[] = {34,260,1<<30}, hairs[] = {5200,900,120};
-        constexpr size_t faces[] = {14000,3400,1200};
+        constexpr int ends[] = {15,46,260,1<<30}, hairs[] = {9600,3600,900,120};
+        constexpr size_t faces[] = {14000,12000,3400,1200};
         for (int k = 0; k < Groups; ++k) {
             first[k+1] = std::min(people,ends[k]);
             crowd[k] = std::make_unique<Cast>(s,s.model.coarse(faces[k]),std::max(1,first[k+1]-first[k]),1,hairs[k]);
@@ -997,8 +1047,9 @@ struct World {
     }
 
     void look(float dt) {  // move the camera
-        V3 e = {0.02f,stage.y+0.300f,stage.z+1.62f}, t = {0,stage.y+0.262f,stage.z+0.03f};
-        float a = 0.262f, k = spot*spot*(3-2*spot);
+        // From a little to the side: nobody stands square to a portrait camera
+        V3 e = {stage.x+1.62f*std::sin(Side),stage.y+0.300f,stage.z+1.62f*std::cos(Side)}, t = {0,stage.y+0.246f,stage.z+0.03f};
+        float a = 0.292f, k = spot*spot*(3-2*spot);
         V3 wideEye = {0,0.70f,3.0f}, wideTo = {0,0.475f,-0.5f};
         eye = simd_mix(wideEye,e,V3{k,k,k});
         to = simd_mix(wideTo,t,V3{k,k,k});
@@ -1084,12 +1135,17 @@ struct World {
             p.eyeYaw += (std::clamp(yaw-p.yaw,-0.6f,0.6f)+p.jump.x-p.eyeYaw)*q;
             p.eyePitch += (std::clamp(pitch-p.pitch,-0.4f,0.4f)+p.jump.y-p.eyePitch)*q;
             float breath = 0.006f*std::sin(time*1.3f+float(i)*1.7f), tilt = 0.05f*std::sin(time*0.37f+float(i)*3.3f);
-            float meet = std::min(0.12f,0.031f/simd_length(aim-p.place-V3{0,0.30f,0.09f}));  // both eyes look at the same point
+            float meet = std::min(0.12f,0.031f/simd_length(aim-p.place-V3{0,0.30f,0.09f}))-0.068f;  // both eyes look at the same point, but a pupil sits about 4 degrees outside the line of sight: without that, people look cross-eyed
             V3 turns[] = {{p.pitch*0.20f+breath,p.yaw*0.25f,tilt*0.3f},{p.pitch*0.80f,p.yaw*0.75f,tilt},{p.eyePitch,p.eyeYaw-meet,0},{p.eyePitch,p.eyeYaw+meet,0}};
+            auto own = [&](float k) { float x = float(i)*k+0.37f; return x-std::floor(x)-0.5f; };  // nobody holds their head quite straight
+            V3 held = {0.10f*own(0.7549f),0.26f*own(0.5698f),0.17f*own(0.6180f)};
+            turns[0] += held*0.3f;
+            turns[1] += held*0.7f;
+            for (int k : {2,3}) turns[k] -= V3{held.x,held.y,0};  // but the eyes stay where they were
             float yours = int(i) == chosen ? copy.much*copy.much*(3-2*copy.much) : 0;
             V3 lean = {0,0,0};
             if (yours > 0) {
-                V3 t = copy.turn, k = {yours,yours,yours}, g = {copy.gaze.y,copy.gaze.x,0};
+                V3 t = copy.turn+V3{0,Side*0.85f,0}, k = {yours,yours,yours}, g = {copy.gaze.y,copy.gaze.x+Side*0.15f,0};  // straight ahead for you is into the lens for them
                 turns[0] = simd_mix(turns[0],t*0.25f+V3{breath,0,0},k);
                 turns[1] = simd_mix(turns[1],t*0.75f,k);
                 turns[2] = simd_mix(turns[2],g-V3{0,meet,0},k);
@@ -1161,8 +1217,10 @@ struct World {
     bool splitting = false;
 
     id<MTLCommandBuffer> draw(id<MTLCommandBuffer> cmd, id<MTLTexture> t, int lights) {
-        view = scene(float(t.width),float(t.height),eye,to,angle);
+        float near = spot*spot*(3-2*spot);
+        view = scene(float(t.width),float(t.height),eye,to,angle,near,mix(simd_length(eye-V3{0,0.35f,-0.2f}),simd_length(eye-stage-V3{0.03f,0.30f,0.09f}),near));
         view.time = time;
+        Scene plain = scene(float(t.width),float(t.height),eye,to,angle);  // the crowd keeps its own light
         // Up close, everyone else has faded into the wall
         for (int k = 0; k < Groups; ++k) {
             int i = first[k];
@@ -1172,7 +1230,7 @@ struct World {
         for (int k = 0; k < Groups; ++k) crowd[k]->form(cmd,frames ? changed[k][0] : 0,frames ? changed[k][1] : crowd[k]->count);
         mark(cmd,0);
         for (int i = 0; i < std::min(lights,int(all.size())); ++i) {
-            if (next-first[group(next)] < crowd[group(next)]->show) crowd[group(next)]->shine(cmd,view,next-first[group(next)],false);
+            if (next-first[group(next)] < crowd[group(next)]->show) crowd[group(next)]->shine(cmd,plain,next-first[group(next)],false);
             next = (next+1)%int(all.size());
         }
         std::vector<Cast*> casts = {crowd[0].get(),crowd[1].get(),crowd[2].get()};
