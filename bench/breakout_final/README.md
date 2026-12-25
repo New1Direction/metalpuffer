@@ -5,9 +5,11 @@ median of **282 ms**, against 848 ms for our earlier GPU recipe on the same
 seeds. It passed the three rules we set before opening the final seeds. It
 failed an older, stricter rule, shown below.
 
-**You can't rerun this yet.** The new trainer isn't in this repository, so the
-result fails the "one command" rule in our [benchmark rules](../../BENCHMARK_RULES.md).
-That is why it is here and not on the front page.
+**Rerun the new recipe** with `make reproduce-cpu`. The code is in
+[bench/cpu_breakout](../cpu_breakout/README.md). Our [benchmark rules](../../BENCHMARK_RULES.md)
+ask for a fresh rerun on the published code before a number goes on the front
+page. We [planned it](../cpu_breakout/PLAN.md) and have not run it yet, so the
+result stays here for now.
 
 ## Result
 

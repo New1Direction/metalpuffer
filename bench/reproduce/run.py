@@ -2,6 +2,7 @@
 """Rebuild and rerun a README number on this Mac, then check that the policies learned.
 
     make reproduce              PufferLib Breakout, 30 seeds, about two minutes
+    make reproduce-cpu          The same game trained on the CPU alone, 30 seeds, about a minute
     make reproduce-fourrooms    2,048 FourRooms policies, 10 launches, about 12 minutes
 
 Needs an Apple silicon Mac with the Xcode Command Line Tools. Nothing is
@@ -26,6 +27,24 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BREAKOUT_TARGET = 700
 BREAKOUT_GAMES = 1024
+GPU_RECIPE = dict(
+    name="PufferLib Breakout",
+    launch=["bench/learning/run_one.py", "--preset", "gpu-short"],
+    hidden=32,
+    notes=[],
+    build=[
+        ("the trainer", ["make", "-j4", "metalpuffer"]),
+        ("the CPU scorer", ["bash", "bench/head_to_head/build_eval.sh"]),
+        ("the scoring queue", ["bash", "bench/learning/build_queue.sh"]),
+    ],
+)
+CPU_RECIPE = dict(
+    name="PufferLib Breakout, trained on the CPU alone,",
+    launch=["bench/cpu_breakout/run_one.py"],
+    hidden=24,
+    notes=["The policy reads 8 of the 118 observations. It never sees the bricks."],
+    build=[("the CPU-only trainer and the scorers", ["bash", "bench/cpu_breakout/build.sh"])],
+)
 FOURROOMS_TASK = 4
 FOURROOMS_POLICIES = 2048
 FOURROOMS_TARGET = 0.99
@@ -72,8 +91,9 @@ def build(steps):
         print(f"  done in {time.monotonic() - begin:.0f} s", flush=True)
 
 
-def breakout_launch(seed, folder):
-    command = [sys.executable, "bench/learning/run_one.py", str(seed), str(folder), "--preset", "gpu-short"]
+def breakout_launch(seed, folder, recipe):
+    script, *flags = recipe["launch"]
+    command = [sys.executable, script, str(seed), str(folder), *flags]
     try:
         done = subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, timeout=900)
@@ -100,11 +120,11 @@ def show_breakout(row, note=""):
         print(f"  seed {row['seed']}  FAILED  {row['error']}{note}", flush=True)
 
 
-def crosscheck(folder, seed):
+def crosscheck(folder, seed, hidden):
     """Replay one policy in the original scorer, which shares no scheduling code."""
     out = folder / str(seed) / "original.csv.gz"
     done = subprocess.run([sys.executable, "bench/head_to_head/evaluate.py", "--policy",
-                    f"mpw:{folder / str(seed) / 'net.mpw'}", "--hidden", "32", "--layers", "1",
+                    f"mpw:{folder / str(seed) / 'net.mpw'}", "--hidden", str(hidden), "--layers", "1",
                     "--episodes", str(BREAKOUT_GAMES), "--seed", str(7_000_000 + seed),
                     "--crosscheck", "--out", str(out)],
                    cwd=ROOT, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -114,24 +134,20 @@ def crosscheck(folder, seed):
     return out.read_bytes() == (folder / str(seed) / "episodes.csv.gz").read_bytes()
 
 
-def run_breakout(folder, options):
-    build([
-        ("the trainer", ["make", "-j4", "metalpuffer"]),
-        ("the CPU scorer", ["bash", "bench/head_to_head/build_eval.sh"]),
-        ("the scoring queue", ["bash", "bench/learning/build_queue.sh"]),
-    ])
+def run_breakout(folder, options, recipe=GPU_RECIPE):
+    build(recipe["build"])
     before = machine()
-    print(f"PufferLib Breakout on {before['chip']}. {options.runs} seeds, one at a time.")
-    first = breakout_launch(options.seed, folder / str(options.seed))
+    print(f"{recipe['name']} on {before['chip']}. {options.runs} seeds, one at a time.")
+    first = breakout_launch(options.seed, folder / str(options.seed), recipe)
     show_breakout(first, "  (first launch, reported alone)")
     seeds = range(options.seed + 1, options.seed + 1 + options.runs)
     rows = []
     for seed in seeds:
-        rows.append(breakout_launch(seed, folder / str(seed)))
+        rows.append(breakout_launch(seed, folder / str(seed), recipe))
         show_breakout(rows[-1])
     result = summary.breakout(rows, BREAKOUT_TARGET)
     checked = [r["seed"] for r in rows if r["ok"]][:options.crosscheck]
-    same = [crosscheck(folder, seed) for seed in checked]
+    same = [crosscheck(folder, seed, recipe["hidden"]) for seed in checked]
     result = dict(result, first_launch=first, original_scorer=dict(policies=len(same), identical=sum(same)))
     print(f"\n{result['reached_target']} of {result['runs']} policies averaged at least "
           f"{BREAKOUT_TARGET} of 864 points.")
@@ -141,8 +157,13 @@ def run_breakout(folder, options):
         print(f"Launch to trained policy {a['median']:.3f} s median, {a['worst']:.3f} s worst.")
         print(f"Launch to scored policy  {b['median']:.3f} s median, {b['worst']:.3f} s worst.")
     print(f"The original scorer gave the same games for {sum(same)} of {len(same)} policies checked.")
-    print("Every game starts the same way, apart from which side each new ball goes.")
+    for note in ["Every game starts the same way, apart from which side each new ball goes.", *recipe["notes"]]:
+        print(note)
     return before, rows, result
+
+
+def run_cpu_breakout(folder, options):
+    return run_breakout(folder, options, CPU_RECIPE)
 
 
 def fourrooms_launch(seed, save):
@@ -216,7 +237,11 @@ def save(folder, name, before, rows, result):
         writer.writerows(rows)
 
 
-BENCHMARKS = dict(breakout=(run_breakout, 280000, 30), fourrooms=(run_fourrooms, 30000001, 10))
+BENCHMARKS = {
+    "breakout": (run_breakout, 280000, 30),
+    "cpu-breakout": (run_cpu_breakout, 290000, 30),
+    "fourrooms": (run_fourrooms, 30000001, 10),
+}
 
 
 def main():

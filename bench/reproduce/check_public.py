@@ -15,7 +15,8 @@ PUBLIC = ["README.md", "RELEASE.md", *sorted(str(p.relative_to(ROOT)) for p in (
 LINKED = PUBLIC + ["AGENTS.md", "BENCHMARK_RULES.md", "bench/NEXT.md", "bench/THROUGHPUT.md", "bench/DEMOS.md",
                    "bench/ENGINE_CHECKS.md", "bench/RESULTS.md", "bench/BREAKOUT_UNDER_1S.md",
                    "bench/reproduce/README.md", "bench/reproduce/PLAN.md", "bench/transfer/README.md",
-                   "bench/breakout_final/README.md"]
+                   "bench/breakout_final/README.md",
+                   "bench/cpu_breakout/README.md", "bench/cpu_breakout/PLAN.md"]
 HYPE = re.compile(r"\b(fastest|record-breaking|world record|beats?|blazing|ultra-high|unmatched|state-of-the-art)\b", re.I)
 SPEED = re.compile(r"\d[\d.,]*\s?[MKB]?\s?(?:SPS|steps/s|steps per second)", re.I)
 README_WORDS = 800

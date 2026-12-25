@@ -3,6 +3,7 @@
 | Command | What it runs | Time on a base M4 |
 |---|---|---|
 | `make reproduce` | PufferLib's Breakout, 30 seeds | About two minutes with building |
+| `make reproduce-cpu` | The same game with the [CPU-only trainer](../cpu_breakout/README.md), 30 seeds | About a minute with building |
 | `make reproduce-fourrooms` | 2,048 FourRooms policies, 10 launches | About 12 minutes |
 
 You need an Apple silicon Mac with the Xcode Command Line Tools. The commands
