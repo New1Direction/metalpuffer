@@ -108,6 +108,7 @@ struct Model {
     std::vector<int32_t> rows;  // points x (regions x 3): where a point's expression shapes start, the first of them, how many
     std::vector<uint32_t> triangles;
     std::vector<Look> look;
+    std::vector<float> uv;    // two for each point; the seam runs over the back of the head
     std::vector<float> fine;  // how much a point matters in a coarse mesh; 0 leaves it out
     std::map<std::string,std::pair<int,int>> range;  // expression region -> first, count
 
@@ -165,6 +166,12 @@ struct Model {
         }
         Array t = z.read("triangles");
         triangles.assign(t.as<uint32_t>(),t.as<uint32_t>()+t.bytes.size()/4);
+        Array flat = z.read("triangle_uvs");  // where each point sits on the unfolded skin
+        uv.assign(size_t(points)*2,-1);
+        for (size_t i = 0; i < triangles.size(); ++i) if (float* to = &uv[triangles[i]*2]; to[0] < 0) {
+            to[0] = flat.as<float>()[i*2];
+            to[1] = 1-flat.as<float>()[i*2+1];
+        }
         Array fix = z.read("pose_correctives_regressor");
         for (size_t i = 0; i < fix.bytes.size()/4; ++i)
             if (fix.as<float>()[i] != 0) throw std::runtime_error("this GNM version adds pose correctives, which are not supported");

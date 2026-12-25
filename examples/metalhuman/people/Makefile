@@ -11,7 +11,7 @@ DATA := data/gnm_head.npz data/identity_decoder_model.npz data/expression_decode
 run: build/people $(DATA)
 	./build/people $(FLAGS)
 
-build/people: people.mm gnm.hpp | build
+build/people: people.mm gnm.hpp hair.hpp | build
 	$(CXX) $(CXXFLAGS) $< $(LDLIBS) -o $@
 
 build data:
