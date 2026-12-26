@@ -1,0 +1,158 @@
+{
+ "before": {
+  "event": "machine",
+  "time": 1798226325.127198,
+  "commit": "1d7d265c888e16caa57ab7ce437a7d4e8809949d",
+  "system": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80",
+  "cpu": "Apple M4",
+  "ram": "17179869184",
+  "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+  "power": "Now drawing from 'AC Power'",
+  "swap": "vm.swapusage: total = 1024.00M  used = 566.81M  free = 457.19M  (encrypted)",
+  "compiler": "Apple clang version 21.0.0 (clang-2100.1.1.101)\nTarget: arm64-apple-darwin25.5.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin",
+  "binary": "a03c338d6f2370cf83b5f602bda1982f20cc936bce5d924306f176ad5b756b81",
+  "sources": "b928387aebeaf1e64c784c4c94db61b36bd7a3fd85d3afd7f48187308d232b7b"
+ },
+ "after": {
+  "event": "machine",
+  "time": 1798227394.142571,
+  "commit": "1d7d265c888e16caa57ab7ce437a7d4e8809949d",
+  "system": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80",
+  "cpu": "Apple M4",
+  "ram": "17179869184",
+  "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+  "power": "Now drawing from 'AC Power'",
+  "swap": "vm.swapusage: total = 1024.00M  used = 534.81M  free = 489.19M  (encrypted)",
+  "compiler": "Apple clang version 21.0.0 (clang-2100.1.1.101)\nTarget: arm64-apple-darwin25.5.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin",
+  "binary": "a03c338d6f2370cf83b5f602bda1982f20cc936bce5d924306f176ad5b756b81",
+  "sources": "b928387aebeaf1e64c784c4c94db61b36bd7a3fd85d3afd7f48187308d232b7b"
+ },
+ "result": {
+  "task": "fourrooms",
+  "official": true,
+  "quiet": false,
+  "learners": 10000,
+  "decisions_per_policy": 1000000,
+  "launches": [
+   {
+    "launch": 1,
+    "first_seed": 3300000001,
+    "ok": true,
+    "idle_before": 95.29,
+    "idle_after": 96.2,
+    "memory": {
+     "samples": 2842,
+     "footprint_peak": 5055005776,
+     "pressure_before": "normal",
+     "pressure_worst": "normal",
+     "pressure_after": "normal",
+     "swap_before": 594343362,
+     "swap_peak": 594343362,
+     "swap_after": 585954754
+    },
+    "policies": 10000,
+    "distinct": {
+     "weights": 10000,
+     "optimizer_states": 10000,
+     "level_streams": 160000
+    },
+    "at_published_gate": 10000,
+    "at_strict_gate": 9995,
+    "lowest_wins": 92,
+    "won": 0.999321,
+    "untrained_won": 0.032715,
+    "untrained_at_published_gate": 0,
+    "launch_to_verified_s": 315.72571,
+    "train_s": 309.57207845698576,
+    "launch_to_exit_s": 317.99514600000003,
+    "training_decisions": 10000000000,
+    "peak_footprint": 5055054928,
+    "peak_metal": 5007900672
+   },
+   {
+    "launch": 2,
+    "first_seed": 3300010001,
+    "ok": true,
+    "idle_before": 94.88,
+    "idle_after": 95.5,
+    "memory": {
+     "samples": 2793,
+     "footprint_peak": 5055022160,
+     "pressure_before": "normal",
+     "pressure_worst": "normal",
+     "pressure_after": "normal",
+     "swap_before": 585954754,
+     "swap_peak": 585954754,
+     "swap_after": 577566146
+    },
+    "policies": 10000,
+    "distinct": {
+     "weights": 10000,
+     "optimizer_states": 10000,
+     "level_streams": 160000
+    },
+    "at_published_gate": 10000,
+    "at_strict_gate": 9997,
+    "lowest_wins": 69,
+    "won": 0.9992749999999999,
+    "untrained_won": 0.033305,
+    "untrained_at_published_gate": 0,
+    "launch_to_verified_s": 320.152532,
+    "train_s": 313.69676870795956,
+    "launch_to_exit_s": 322.449142,
+    "training_decisions": 10000000000,
+    "peak_footprint": 5055104080,
+    "peak_metal": 5007900672
+   },
+   {
+    "launch": 3,
+    "first_seed": 3300020001,
+    "ok": true,
+    "idle_before": 93.48,
+    "idle_after": 87.88,
+    "memory": {
+     "samples": 2725,
+     "footprint_peak": 5055054928,
+     "pressure_before": "normal",
+     "pressure_worst": "normal",
+     "pressure_after": "normal",
+     "swap_before": 577566146,
+     "swap_peak": 577566146,
+     "swap_after": 569177538
+    },
+    "policies": 10000,
+    "distinct": {
+     "weights": 10000,
+     "optimizer_states": 10000,
+     "level_streams": 160000
+    },
+    "at_published_gate": 10000,
+    "at_strict_gate": 9995,
+    "lowest_wins": 92,
+    "won": 0.99938,
+    "untrained_won": 0.032485,
+    "untrained_at_published_gate": 0,
+    "launch_to_verified_s": 316.04789200000005,
+    "train_s": 309.6600976260088,
+    "launch_to_exit_s": 318.397977,
+    "training_decisions": 10000000000,
+    "peak_footprint": 5055104080,
+    "peak_metal": 5007900672
+   }
+  ],
+  "farama": {
+   "policies": 10000,
+   "confirmed": 10000,
+   "games": 1000000,
+   "decisions": 20264119,
+   "problems": [],
+   "seconds": 82
+  },
+  "problems": [],
+  "launch_to_verified_s": {
+   "median": 316.04789200000005,
+   "worst": 320.152532
+  },
+  "under_target": false
+ }
+}

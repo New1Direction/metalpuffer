@@ -100,14 +100,14 @@ def path(folder, seed):
     return folder/f"seed-{seed}.ckpt"
 
 
-def distinct(folder, seeds):
+def distinct(folder, seeds, decisions):
     """Count what the learners own. Any sharing makes a set smaller than the population."""
     weights, optimizers, increments, states = set(), set(), set(), set()
     for seed in seeds:
         c = Checkpoint(path(folder, seed))
         weights.add(sha(c.weights()))
         optimizers.add(sha(c.optimizer()))
-        assert sum(c.draws()) == CUT, "every decision used one draw of this learner's own stream"
+        assert sum(c.draws()) == decisions, "every decision used one draw of this learner's own stream"
         for state in c.level_streams():
             states.add(state)
             increments.add(state[2:])
@@ -176,7 +176,7 @@ def main():
         assert len(initial) == len(seeds), "every learner starts from its own weights"
         population = results(rows, len(seeds))
         report = dict(task=TASKS[options.task], learners=len(seeds), individual_results=len(population),
-                      distinct=distinct(folder, seeds),
+                      distinct=distinct(folder, seeds, CUT),
                       same_bytes=compare(options.task, folder, seeds, population, work),
                       isolation=spill(options.task, folder, seeds, work), passed=True)
     print(json.dumps(report, sort_keys=True))
