@@ -3,6 +3,7 @@
 #include "test_util.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace mp {
@@ -13,13 +14,13 @@ constexpr uint32_t kThreads = 65536u, kCasesPerThread = 256u;
 constexpr uint32_t kMinPicksPerBrick = 10000u, kMinOverlaps = 100000u;
 
 struct BrickTally {
-    uint32_t mismatches, hits, overlaps;
+    uint32_t tested, mismatches, hits, overlaps;
     uint32_t picks[BREAKOUT_BRICKS];
 };
 
 // old_hit_brick is the original loop, copied unchanged from env_breakout_step.
 constexpr const char* kTestSource = R"MSL(
-struct BrickTally { atomic_uint mismatches, hits, overlaps; atomic_uint picks[BREAKOUT_BRICKS]; };
+struct BrickTally { atomic_uint tested, mismatches, hits, overlaps; atomic_uint picks[BREAKOUT_BRICKS]; };
 
 static inline void old_hit_brick(thread BreakoutState& s, thread float& rew) {
     const float ball_r = 0.015f;
@@ -114,6 +115,7 @@ kernel void test_brick_hits(device BrickTally& tally [[buffer(0)]], constant uin
         hits += a.bricks_left != s.bricks_left ? 1u : 0u;
         overlaps += live_bricks_touched(s) > 1u ? 1u : 0u;
     }
+    atomic_fetch_add_explicit(&tally.tested, cases, memory_order_relaxed);
     atomic_fetch_add_explicit(&tally.mismatches, mismatches, memory_order_relaxed);
     atomic_fetch_add_explicit(&tally.hits, hits, memory_order_relaxed);
     atomic_fetch_add_explicit(&tally.overlaps, overlaps, memory_order_relaxed);
@@ -126,10 +128,7 @@ id<MTLComputePipelineState> build_test_kernel(const MetalCtx& ctx) {
     const std::string src = MetalCtx::read_text_file(dir + "/common.h") + "\n" +
                             MetalCtx::strip_common_include(MetalCtx::read_text_file(dir + "/envs.metal"), dir) + kTestSource;
     MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
-    if (@available(macOS 15.0, *)) {
-        opts.mathMode = MTLMathModeSafe;
-        opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
-    }
+    use_precise_math(opts);
     NSError* err = nil;
     id<MTLLibrary> lib = [ctx.device newLibraryWithSource:[NSString stringWithUTF8String:src.c_str()] options:opts error:&err];
     id<MTLFunction> fn = lib ? [lib newFunctionWithName:@"test_brick_hits"] : nil;
@@ -146,22 +145,33 @@ int run_brick_tests(const MetalCtx& ctx) {
     if (!pso) return report("brick_hits", false, "no kernel") ? 0 : 1;
 
     id<MTLBuffer> buf = [ctx.device newBufferWithLength:sizeof(BrickTally) options:MTLResourceStorageModeShared];
-    run_kernels(ctx, ^(id<MTLComputeCommandEncoder> enc) {
-        [enc setBuffer:buf offset:0 atIndex:0];
-        [enc setBytes:&kCasesPerThread length:sizeof(kCasesPerThread) atIndex:1];
-        dispatch_1d(enc, pso, kThreads);
-    });
+    if (!buf) return report("brick_hits", false, "could not allocate tally") ? 0 : 1;
+    std::memset(buf.contents, 0, sizeof(BrickTally));
+    id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+    id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+    [enc setBuffer:buf offset:0 atIndex:0];
+    [enc setBytes:&kCasesPerThread length:sizeof(kCasesPerThread) atIndex:1];
+    dispatch_1d(enc, pso, kThreads);
+    [enc endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if (cmd.status != MTLCommandBufferStatusCompleted) {
+        report("brick_hits", false, cmd.error ? cmd.error.localizedDescription.UTF8String : "GPU command failed");
+        return 1;
+    }
 
     const BrickTally& t = *static_cast<const BrickTally*>(buf.contents);
     uint32_t fewest = t.picks[0];
     for (uint32_t n : t.picks) fewest = n < fewest ? n : fewest;
     char detail[200];
+    std::snprintf(detail, sizeof(detail), "%u of %u cases completed", t.tested, kThreads * kCasesPerThread);
+    const bool complete = report("completed_cases", t.tested == kThreads * kCasesPerThread, detail);
     std::snprintf(detail, sizeof(detail), "%u of %u cases differ; %u hits, %u with several bricks touched", t.mismatches,
-                  kThreads * kCasesPerThread, t.hits, t.overlaps);
+                  t.tested, t.hits, t.overlaps);
     const bool same = report("same_brick_and_state", t.mismatches == 0u, detail);
     std::snprintf(detail, sizeof(detail), "every brick picked at least %u times", fewest);
     const bool covered = report("cases_cover_the_wall", fewest >= kMinPicksPerBrick && t.overlaps >= kMinOverlaps, detail);
-    return same && covered ? 0 : 1;
+    return complete && same && covered ? 0 : 1;
 }
 
 } // namespace mp
