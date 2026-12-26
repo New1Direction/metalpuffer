@@ -497,9 +497,10 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
     float3 key = normalize(float3(scene.lights[0].at)-i.p);
     glow *= 1+mix(float3(0.45,0.85,1.05),part == 5 ? float3(1) : float3(0.62),part == 5 ? 1.0 : lips)*clamp(dot(N-normalize(i.n),key),-0.35,0.35)*i.seen[0];  // the fine surface catches the main lamp; red light spreads past it
     float edge = pow(1-saturate(dot(N,V)),5), F = mix(part == 3 ? 0.050 : 0.028,1.0,edge*(part == 3 ? 0.12 : wet ? 0.6 : 0.28));
+    float damp = part == 0 ? 1-smoothstep(0.05,0.32,tint.skin[1]) : 0;  // little light comes back out of dark skin, so the same shine looks wet: softer and wider there
     float3 s = part == 3 ? (0.80*highlights(i.p,N,V,scene,0.11,i.seen)+0.40*highlights(i.p,N,V,scene,0.34,i.seen))*F*dim*mix(0.35,1.0,smoothstep(0.35,0.65,i.look.z))
                    : wet ? (0.7*highlights(i.p,N,V,scene,0.13,i.seen)+0.5*highlights(i.p,N,V,scene,0.35,i.seen))*F
-                   : (1-0.92*smoothstep(0.3,0.7,max(gleam.y,gleam.z)))*tint.gloss*gloss*(close ? 0.50*highlights(i.p,N,V,scene,0.55,i.seen)+0.34*highlights(i.p,N,V,scene,mix(0.34,0.27,gleam.x),i.seen)
+                   : (1-0.92*smoothstep(0.3,0.7,max(gleam.y,gleam.z)))*tint.gloss*gloss*(close ? mix(0.50,0.44,damp)*highlights(i.p,N,V,scene,mix(0.55,0.62,damp),i.seen)+mix(0.34,0.15,damp)*highlights(i.p,N,V,scene,mix(mix(0.34,0.44,damp),0.27,gleam.x),i.seen)
                                                                                       : 0.5*highlights(i.p,N,V,scene,0.62,i.seen,2))*F;
     float3 mirror = room(reflect(-V,N))*F*i.open*(wet ? 1.0 : 0.5)*dim;
     s = min(s,part == 0 ? 0.9f : 8.f);  // no sparks where skin turns away
