@@ -31,12 +31,9 @@ verification runner. Expect the checks to finish with
 current checkout, live campaign and saved lab database alone.
 
 The verification runner requires Git commit
-`e23aba0475e284b55c7e6a28d782a3a525357268`. If the clone does not contain
-it, fetch the verification history before continuing.
-
-```sh
-git fetch origin review/metalswarm-verification
-```
+`e23aba0475e284b55c7e6a28d782a3a525357268`. A full clone of this
+integration includes that history. If you have a shallow clone, run
+`git fetch --unshallow origin` first.
 
 ## Run the tests
 
@@ -60,11 +57,11 @@ sandboxing. Install `jsonschema` for the optional schema comparison. The
 SME test needs Clang 20, an arm64 cross toolchain and QEMU. A skipped test
 does not verify that platform.
 
-On macOS, Apple Clang 21 can emit a local compiler label in the
-`(__LD,__compact_unwind)` section even for a stateless kernel. The archived
-evaluator rejects that label as writable data. Affected native lab tests
-must pass before using this evaluator for a Mac campaign. See the
-[research rules](lab/RESEARCH_CONSTITUTION.md) for changes to the lock.
+On macOS, Apple Clang can emit local labels in the
+`(__LD,__compact_unwind)` section even for a stateless kernel. The
+evaluator recognizes those compiler labels and still rejects writable
+data. The [lab guide](lab/README.md) explains which evaluator produced
+the archived results.
 
 ## Running experiments
 
