@@ -12,9 +12,25 @@ MetalPuffer is a standalone reinforcement learning engine for Apple Silicon, wri
 
 Train a policy, evaluate a checkpoint or add your own simulation in C11 or Metal. The trainer uses only macOS system frameworks.
 
-[Build](#build) · [Training examples](#training-examples) · [CLI reference](#cli-flag-reference) · [Benchmark results](bench/RESULTS.md) · [Self-play study](bench/logs/h2h-b48/README.md)
+[Build](#build) · [Training examples](#training-examples) · [CLI reference](#cli-flag-reference) · [Benchmark results](bench/RESULTS.md) · [Self-play study](bench/logs/h2h-b48/README.md) · [MetalHuman](examples/metalhuman/README.md)
 
-## Try the demo
+## Meet 1,000 people who don't exist
+
+![A crowd of synthetic people in plain sweaters, and one of them up close](examples/metalhuman/people/people.jpg)
+
+```bash
+git clone --depth 1 https://github.com/New1Direction/metalpuffer.git && make -C metalpuffer people
+```
+
+Google's [GNM Head](https://github.com/google/GNM) model running live on Metal.
+Every face is a random sample from it. Move the cursor and they look at it,
+click a face to bring that person forward, press **Space** and they smile.
+
+The first run downloads 57 MB from Google. It needs an Apple silicon Mac whose
+GPU supports ray tracing in Metal, and has been tested on one, an M3 MacBook Air.
+[How it works, its limits and credits](examples/metalhuman/people/README.md)
+
+## Try the MiniGrid demo
 
 On an Apple silicon Mac with Xcode Command Line Tools, run this in the
 checkout to build the trainer locally and watch 512 policies learn
@@ -180,6 +196,7 @@ metalpuffer/
 │   ├── common.h                # Shared structs, ActionSpec/Conv/Entity/FlashPPO/RND/TD3 params, PCG32 RNG
 │   ├── physics2d.h             # Dual Metal + C11 2D rigid-body & fluid physics (circles, AABBs, springs, currents, raycasts)
 │   ├── xpbd.h                  # Dual Metal + C11 articulated XPBD (capsules, hinges, joint limits, torques, frictional ground)
+│   ├── xpbd3.h                 # MetalHuman floating 3D capsule trees, motors, joint limits and ground friction
 │   ├── puffernet.metal         # SRAM rollout, Zero-MPS SGM fwd/bwd/Split-K, Entity Self-Attn + Cross-Attn, Conv2D, MinGRU
 │   ├── ppo.metal               # FlashPPO SRAM mega-kernel, GAE, PPO/KL/BC, GPU RND curiosity, FastTD3 kernels, AdamW
 │   └── envs.metal              # Pure GPU-resident built-ins: squared, snake, breakout + custom telemetry helper
@@ -195,6 +212,7 @@ metalpuffer/
 │   ├── ocean_coop_gather.c     # ABI v3 2-agent Co-op: CTDE(22) + Auto-Curriculum + Masking + RGBA render + rescue_rate
 │   ├── shm_bridge.c            # ABI v3 zero-copy POSIX shm + FIFO doorbell bridge (`examples/shm_bridge.dylib`)
 │   ├── gpu_walker2d.metal      # Pure-GPU MuJoCo-style Bipedal Walker (`#include "xpbd.h"`, 7 bodies, 6 motors, continuous_tanh(6))
+│   ├── metalhuman/             # 3D solver and independent MuJoCo checks
 │   ├── gpu_coop_raft.metal     # Pure-GPU 2-agent Cooperative Rigid-Body Rafting (`#include "physics2d.h"` + Entity Self-Attn!)
 │   ├── gpu_sandbox_coop.metal  # Pure-GPU Multi-Object Shuffled Cargo Rescue (entity_obs=8,8,8 + Curriculum + RGBA render)
 │   ├── gpu_quadrotor.metal     # Pure-GPU 2D Planar Quadrotor Hover & Waypoint Racing (continuous_tanh(2) + Wind + RGBA render)

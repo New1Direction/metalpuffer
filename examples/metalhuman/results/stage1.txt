@@ -1,0 +1,12 @@
+python check_physics.py
+physics_cases on Apple M4
+cpu tree PASS acceleration_max=6.2587631e-06
+cpu drop PASS both_contact=1 flight_z_max_m=1.522e-06 flight_vz_max_m_s=9.78e-06 impact_time_error_s=0 z_max_m=1.9252e-06 z_final_m=1.0577664e-07
+cpu swing PASS angle_max_rad=2.443486e-07 omega_max_rad_s=1.6381249e-06 test_crossings=3 mujoco_crossings=3
+cpu slide PASS both_contact=1 xy_max_m=2.9397444e-06 speed_error_at_200ms_m_s=8.1156624e-06 test_distance_m=0.36869131 test_end_speed_m_s=1.6559204e-06 mujoco_distance_m=0.36869094 mujoco_end_speed_m_s=5.6449763e-09
+cpu motor PASS angle_final_max_rad=1.840952e-05 test_closest_x_rad=6e-09 test_overshoot_rad=0 test_y_motion_rad=0.17922042 test_z_motion_rad=0.14999545 mujoco_closest_x_rad=1.8403288e-05 mujoco_overshoot_rad=0.0040172607 mujoco_y_motion_rad=0.17920125 mujoco_z_motion_rad=0.14999545
+metal drop PASS both_contact=1 flight_z_max_m=4.61e-07 flight_vz_max_m_s=4.06e-06 impact_time_error_s=0 z_max_m=2.5322894e-06 z_final_m=1.0577664e-07
+metal swing PASS angle_max_rad=4.4050739e-07 omega_max_rad_s=1.9922849e-06 test_crossings=3 mujoco_crossings=3
+metal slide PASS both_contact=1 xy_max_m=2.9174593e-06 speed_error_at_200ms_m_s=7.7932623e-06 test_distance_m=0.36869126 test_end_speed_m_s=1.8328216e-06 mujoco_distance_m=0.36869094 mujoco_end_speed_m_s=5.6449763e-09
+metal motor PASS angle_final_max_rad=1.840952e-05 test_closest_x_rad=6e-09 test_overshoot_rad=0 test_y_motion_rad=0.17922042 test_z_motion_rad=0.14999545 mujoco_closest_x_rad=1.8403288e-05 mujoco_overshoot_rad=0.0040172607 mujoco_y_motion_rad=0.17920125 mujoco_z_motion_rad=0.14999545
+STAGE 1 PASS
