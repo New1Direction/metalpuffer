@@ -16,7 +16,7 @@ struct Bone { F3 x, y, z, t; };
 struct Light { F3 at, u, v, color; };
 struct Scene { simd_float4x4 view; F3 eye; float time; Light lights[4]; F3 sky; float exposure; simd_float2 pixels, pad; };
 struct Counts { uint32_t identity, expression, regions, keep, people, strands, dress, turn, share, points; };
-struct Tint { F3 skin; float blood; F3 iris; float freckles; F3 hair; float stubble, gloss, seed, style, brows; F3 shirt; float lit; F3 place; float lashes; };
+struct Tint { F3 skin; float blood; F3 iris; float freckles; F3 hair; float stubble, gloss, seed, style, brows; F3 shirt; float lit; F3 place; float lashes, smile; };
 struct Strand { uint32_t a, b, c; float u, v; F3 lay; float length, width, lift, kind; };
 
 static F3 pack(V3 v) { return {v.x,v.y,v.z}; }
@@ -52,11 +52,11 @@ static Scene scene(float width, float height, V3 eye, V3 to, float angle, float 
     };
     // A portrait studio: a big soft lamp in front, a second to open the shadows, two behind for the edge of the hair
     // For one person the first is smaller and further round, so the face has a light and a dark side
-    float w = mix(0.46f,0.30f,near_);
-    lamp(0,simd_mix(V3{-0.72f,0.86f,1.10f},V3{-0.62f,0.92f,1.08f},V3{near_,near_,near_}),w,w,V3{1,0.965f,0.92f}*mix(8.2f,19.0f,near_));
+    float w = mix(0.46f,0.38f,near_);
+    lamp(0,simd_mix(V3{-0.72f,0.86f,1.10f},V3{-0.62f,0.92f,1.08f},V3{near_,near_,near_}),w,w,V3{1,0.965f,0.92f}*mix(8.2f,12.8f,near_));
     lamp(1,V3{0.98f,0.36f,1.05f},0.50f,0.55f,V3{0.95f,0.975f,1}*mix(1.15f,0.75f,near_));
-    lamp(2,V3{0.75f,0.72f,-0.62f},0.20f,0.46f,V3{0.97f,0.985f,1}*4.0f);
-    lamp(3,V3{-0.80f,0.66f,-0.62f},0.20f,0.46f,V3{1,0.96f,0.90f}*3.2f);
+    lamp(2,V3{0.75f,0.72f,-0.62f},0.20f,0.46f,V3{0.97f,0.985f,1}*mix(4.0f,5.2f,near_));
+    lamp(3,V3{-0.80f,0.66f,-0.62f},0.20f,0.46f,V3{1,0.96f,0.90f}*mix(3.2f,4.2f,near_));
     return s;
 }
 
@@ -856,15 +856,23 @@ struct Mirror {
 
 // ---- the crowd ----
 
+// Muscles pull gently, then fast, then settle: an exact critically damped spring, steady at any frame rate
+static void settle(float& x, float& v, float to, float quick, float dt) {
+    float d = x-to, e = std::exp(-quick*dt), k = (v+quick*d)*dt;
+    x = to+(d+k)*e;
+    v = (v-quick*k)*e;
+}
+struct Mood { uint32_t which; float much = 0, going = 0, eyes = 0, eyesGoing = 0; };  // the eyes join in a moment after the mouth
+
 struct Someone {
     Person is, next;
     float change = 1;            // from `is` to `next`, 0 to 1
     V3 home, place;
     float out = 0, lit = 0;      // out: 0 at home, 1 on stage
-    std::vector<Part> mood;      // expressions on this face now, fading in and out
+    std::vector<Mood> mood;      // expressions on this face now, fading in and out
     uint32_t feel = 0;           // the one it is moving to
     float much = 0.4f, calm = 0;  // how strongly, and until when
-    float blink = 1, nextBlink = 0, quick;
+    float blink = 1, nextBlink = 0, quick, lid = 0;
     float yaw = 0, pitch = 0, eyeYaw = 0, eyePitch = 0;
     float wave = -1;             // when the wave going round reaches them
     float yawing = 0, pitching = 0, nextJump = 0;
@@ -1004,7 +1012,7 @@ struct World {
                 Someone p;
                 p.is = p.next = s.meet(rng);
                 p.home = p.place = V3{(float(i-n/2)+(row%2 ? 0.5f : 0.f)+(row%4 > 1 ? 0.2f : 0.f))*0.46f+any(-0.03f,0.03f),0.135f*float(row)+any(-0.045f,0.045f),z+any(-0.05f,0.05f)};
-                p.nextBlink = any(0,5);
+                p.nextBlink = any(0.3f,5);
                 p.quick = any(2.5f,6);
                 relax(p);
                 all.push_back(std::move(p));
@@ -1098,16 +1106,21 @@ struct World {
                 if (wave == Change) { p.is = now(p); p.next = s.meet(rng); p.change = 0; }
             }
             if (time > p.calm) relax(p);
-            float ease = 1-std::exp(-dt*(p.wave == -1 && p.calm > time+2 ? 6.f : 3.2f)), much = p.much;
+            float quick = p.wave == -1 && p.calm > time+2 ? 13.f : 7.5f, x = float(i);
+            float much = p.much*(1+0.05f*std::sin(time*0.9f+x*2.1f)+0.035f*std::sin(time*2.3f+x*4.7f));  // no face holds perfectly still
             bool known = false;
-            for (auto& m : p.mood) { bool it = m.which == p.feel; known |= it; m.much += ((it ? much : 0)-m.much)*ease; }
+            for (auto& m : p.mood) known |= m.which == p.feel;
             if (!known) {
                 if (p.mood.size() == 4) p.mood.erase(std::min_element(p.mood.begin(),p.mood.end(),[](auto& a, auto& b) { return a.much < b.much; }));
-                p.mood.push_back({p.feel,much*ease});
+                p.mood.push_back({p.feel});
             }
-            if (time > p.nextBlink) { p.blink = 0; p.nextBlink = time+any(1.5f,6); }
+            for (auto& m : p.mood) {
+                settle(m.much,m.going,m.which == p.feel ? much : 0,quick,dt);
+                settle(m.eyes,m.eyesGoing,m.much,quick*1.15f,dt);
+            }
+            if (time > p.nextBlink) { p.blink = 0; p.nextBlink = time+(any(0,1) < 0.12f ? 0.45f : any(1.8f,6.5f)); }  // now and then two in a row
             p.blink = std::min(1.f,p.blink+dt/0.30f);  // lids drop quickly and lift slowly
-            float lid = step(0,0.24f,p.blink)*(1-step(0.36f,1,p.blink));
+            float lid = p.lid = step(0,0.24f,p.blink)*(1-step(0.36f,1,p.blink));
             // step out to the stage and back, over the heads of the others
             float goal = int(i) == chosen ? 1 : 0;
             p.out += std::clamp(goal-p.out,-dt/1.3f,dt/1.3f);
@@ -1121,6 +1134,7 @@ struct World {
                 p.care = here ? 1 : 0;
                 p.around = simd_normalize(V3{any(-0.75f,0.75f),any(-0.18f,0.12f),1});
                 p.nextLook = time+any(1.5f,6.f);
+                if (any(0,1) < 0.5f) p.nextBlink = std::min(p.nextBlink,time+0.05f);  // people blink as they look elsewhere
             }
             if (int(i) == chosen) p.care = 1;
             V3 d = simd_normalize(simd_mix(p.around,simd_normalize(aim-p.place-V3{0,0.30f,0.09f}),V3{p.care,p.care,p.care}));
@@ -1141,6 +1155,12 @@ struct World {
             V3 held = {0.10f*own(0.7549f),0.26f*own(0.5698f),0.17f*own(0.6180f)};
             turns[0] += held*0.3f;
             turns[1] += held*0.7f;
+            float joy = 0;
+            for (auto& m : p.mood) if (m.which/Kinds == 5 || m.which/Kinds == 10 || m.which >= 20*Kinds) joy += m.much*(m.which/Kinds == 10 ? 1 : 0.35f);
+            joy = std::clamp(joy,0.f,1.f);
+            V3 sway = {0.007f*std::sin(time*0.71f+x*1.3f)+0.004f*std::sin(time*1.67f+x*5.1f)-0.030f*joy,0.011f*std::sin(time*0.53f+x*2.9f)+0.006f*std::sin(time*1.19f+x*0.7f),0.05f*own(0.7321f)*joy};  // a neck balances, and a smile lifts the chin
+            turns[1] += sway;
+            held += sway;
             for (int k : {2,3}) turns[k] -= V3{held.x,held.y,0};  // but the eyes stay where they were
             float yours = int(i) == chosen ? copy.much*copy.much*(3-2*copy.much) : 0;
             V3 lean = {0,0,0};
@@ -1152,6 +1172,7 @@ struct World {
                 turns[3] = simd_mix(turns[3],g+V3{0,meet,0},k);
                 lean = copy.lean*yours;
             }
+            float droop = lid+(1-lid)*std::clamp(p.eyePitch*0.9f,0.f,0.35f)*(1-yours);  // the lids go down with the eyes
             bool fresh = p.change < 1;
             if (fresh) { p.change = std::min(1.f,p.change+dt/0.9f); }
             Person me = fresh ? now(p) : p.next;
@@ -1161,14 +1182,24 @@ struct World {
                 std::copy_n(me.who.data(),I+E,c.who()+size_t(slot)*(I+E));
                 Part parts[9] = {};
                 int n = 0;
-                for (auto& m : p.mood) { parts[n++] = {m.which*2,m.much*(1-lid)*0.45f}; parts[n++] = {m.which*2+1,m.much}; }
-                parts[8] = {uint32_t(moods.size()-1),lid*1.12f};
+                for (auto& m : p.mood) { parts[n++] = {m.which*2,m.eyes*(1-droop)*0.45f}; parts[n++] = {m.which*2+1,m.much}; }
+                parts[8] = {uint32_t(moods.size()-1),droop*1.12f};
+                me.tint.smile = joy;
                 if (c.library) std::copy_n(parts,9,static_cast<Part*>(c.part[c.now].contents)+slot*9);
                 else {
                     float* m = c.mood()+size_t(slot)*E;
                     std::fill_n(m,E,0.f);
                     for (auto& q : parts) for (size_t k = 0; k < E; ++k) m[k] += q.much*moods[q.which][k];
+                    float uneven = own(0.4142f);  // one corner of the mouth goes higher
+                    auto& pull = moods[size_t(uneven > 0 ? 15 : 16)*Kinds*2+1];
+                    for (size_t k = 0; k < E; ++k) m[k] += pull[k]*std::abs(uneven)*0.45f*joy;
                     if (yours > 0) for (size_t k = 0; k < E; ++k) m[k] = mix(m[k],copy.mood[k]+moods.back()[k]*copy.shut[k < right ? 1 : 0],yours);
+                    if (yours > 0) {  // how much of a wide smile you are wearing
+                        auto& wide = moods[size_t(10*Kinds*2+1)];
+                        float a = 0, b = 1e-6f;
+                        for (size_t k = 0; k < E; ++k) { a += m[k]*wide[k]; b += wide[k]*wide[k]; }
+                        me.tint.smile = mix(joy,std::clamp(a/b,0.f,1.f),yours);
+                    }
                 }
                 c.tints()[slot] = me.tint;
                 c.stand(slot,me.who.data(),turns,lean);
@@ -1193,6 +1224,7 @@ struct World {
     }
     struct Swing { V3 x = {0,0,0}, v = {0,0,0}; } swing[2];
     int lit[2] = {-1,-1};   // who the light on each close-up belongs to
+    std::vector<int> late;  // in the crowd, whose light is due when they stop blinking
     int changed[Groups][2] = {};  // in each crowd, the people who look different now
 
     static Person now(const Someone& p) {
@@ -1230,8 +1262,20 @@ struct World {
         for (int k = 0; k < Groups; ++k) crowd[k]->form(cmd,frames ? changed[k][0] : 0,frames ? changed[k][1] : crowd[k]->count);
         mark(cmd,0);
         for (int i = 0; i < std::min(lights,int(all.size())); ++i) {
-            if (next-first[group(next)] < crowd[group(next)]->show) crowd[group(next)]->shine(cmd,plain,next-first[group(next)],false);
-            next = (next+1)%int(all.size());
+            // An eye lit while shut would stay black until its next turn: whoever is blinking goes first once their eyes are open
+            auto open = [&](int k) { return all[size_t(k)].lid < 0.1f; };
+            int k = -1;
+            auto wait = std::find_if(late.begin(),late.end(),open);
+            if (wait != late.end()) { k = *wait; late.erase(wait); }
+            else {
+                k = next;
+                next = (next+1)%int(all.size());
+                if (!open(k)) {
+                    if (std::find(late.begin(),late.end(),k) == late.end()) late.push_back(k);
+                    continue;
+                }
+            }
+            if (k-first[group(k)] < crowd[group(k)]->show) crowd[group(k)]->shine(cmd,plain,k-first[group(k)],false);
         }
         std::vector<Cast*> casts = {crowd[0].get(),crowd[1].get(),crowd[2].get()};
         for (int f = 0; f < 2; ++f) if (who[f] >= 0) {

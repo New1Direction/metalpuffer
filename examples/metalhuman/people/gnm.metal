@@ -11,7 +11,7 @@ struct Scene { float4x4 view; packed_float3 eye; float time; Light lights[4]; pa
 constant float Styles = 10;  // hair.hpp has this many; one more is shaved
 constant bool close [[function_constant(0)]];  // someone near enough for pores and freckles
 struct Look { float lips, lash, tooth, part, irisX, irisY; };
-struct Tint { packed_float3 skin; float blood; packed_float3 iris; float freckles; packed_float3 hair; float stubble; float gloss, seed, style, brows; packed_float3 shirt; float lit; packed_float3 place; float lashes; };
+struct Tint { packed_float3 skin; float blood; packed_float3 iris; float freckles; packed_float3 hair; float stubble; float gloss, seed, style, brows; packed_float3 shirt; float lit; packed_float3 place; float lashes, smile; };
 
 // ---- where things are on the average head ----
 
@@ -231,6 +231,15 @@ static float noise(float3 x) {
                mix(mix(hash(i+float3(0,0,1)),hash(i+float3(1,0,1)),f.x),mix(hash(i+float3(0,1,1)),hash(i+float3(1,1,1)),f.x),f.y),f.z);
 }
 static float layers(float3 x) { return 0.5*noise(x)+0.3*noise(x*2.03+7)+0.2*noise(x*4.1+3); }
+// A few moles, different on everyone: how deep into one we are
+static float mole(float3 q, float seed) {
+    float3 x = q*34, i = floor(x);
+    float who = hash(i+seed*3.7);
+    if (who < 0.955) return 0;
+    float3 c = 0.25+0.5*float3(hash(i+11),hash(i+23),hash(i+47));
+    float size = mix(0.018,0.048,fract(who*917));
+    return smoothstep(size,size*0.45,length(x-i-c))*mix(0.45,1.0,fract(who*3301));
+}
 // Distance to the nearest of a jittered grid of dots: pores and freckles
 static float dots(float3 x) {
     float3 i = floor(x), f = fract(x);
@@ -441,6 +450,10 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
         // Real skin: colour variation, relief and stubble from a photographed head, laid over this person's own tone
         constexpr sampler on(filter::linear,mip_filter::linear,address::clamp_to_edge,max_anisotropy(8));
         float3 q = r+tint.seed*0.37, ratio = tone.sample(on,i.uv).rgb;
+        // Everyone wears the same scan: keep its fine grain, but not its large stains, or all have the same ones
+        float3 stain = tone.sample(on,i.uv,level(log2(float(tone.get_width()))-5.6)).rgb;
+        float slow = dot(stain,float3(0.3,0.5,0.2));
+        ratio *= mix(float3(1),slow/max(stain,0.02),0.85)*mix(1.0,0.67/max(slow,0.05),0.45);
         ratio *= ratio*2.2;
         ratio = mix(float3(dot(ratio,float3(0.3,0.5,0.2))),ratio,1-0.55*exp(-pow((abs(r.x)-0.034)/0.020,2)-pow((r.y-0.283)/0.013,2)));  // the scan is yellow under the eyes
         fold = relief.sample(on,i.uv).rgb;
@@ -460,6 +473,12 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
         color *= mix(float3(1),float3(1.10,0.76,0.74),saturate(0.30*cheek+0.22*nose+0.35*ear)*tint.blood);
         float spots = !close || tint.freckles == 0 ? 0 : smoothstep(0.42,0.18,dots(q*330))*smoothstep(0.45,0.62,layers(q*140))*tint.freckles*step(0.05,r.z)*exp(-pow((r.y-0.272)/0.03,2));
         color *= 1-0.7*float3(0.35,0.5,0.6)*spots;
+        if (close) {
+            color *= 1-0.62*float3(0.55,0.80,0.90)*mole(r,tint.seed)*(1-lips)*step(0.03,r.z);
+            float tired = fract(tint.seed*3.1), under = exp(-pow((x-0.031)/0.013,2)-pow((r.y-0.2905+0.0022*cos((x-0.031)*110))/0.0042,2))*step(0.07,r.z);
+            color *= 1-float3(0.13,0.21,0.17)*under*(0.35+0.65*tired);  // thin skin under the eyes
+            color *= 1+(0.6*layers(q*110+tint.seed)+0.4*layers(q*420+tint.seed)-0.5)*float3(0.05,0.11,0.10)*(1-0.5*dark);  // blood is never even
+        }
         float strands = 0.5+0.5*noise(float3(r.x*1500,r.y*320,r.z*320)+tint.seed);
         float cap = i.grown;
         float3 fuzz = min(float3(tint.hair),0.5*float3(tint.skin)+0.02);
@@ -484,6 +503,12 @@ fragment float4 skin(Point i [[stage_in]], constant Scene& scene [[buffer(0)]], 
             float grey = smoothstep(0.75,0.90,tint.hair[2]/max(tint.hair[0],1e-3f))*step(0.1,tint.hair[0]), age = max(grey,0.8*fract(tint.seed*7.3));  // lines deepen
             float2 tilt = (fold.xy-0.5)*float2(1,-1)*16*mix(0.27*mix(0.75,1.7,age*age),0.13,lips)*(1-0.8*step(0.5,cap));
             N = normalize(N-tilt.x*T-tilt.y*B);
+            // lines at the outer corners of the eyes, deeper with a smile and with the years
+            float2 fan = float2(abs(r.x)-0.0425,r.y-0.3012);
+            float reach = length(fan), turn = atan2(fan.y,fan.x), wave = turn*10.5+tint.seed*5+0.9*noise(q*500);
+            float feet = smoothstep(0.0035,0.0075,reach)*smoothstep(0.0215,0.0100,reach)*smoothstep(1.05,0.55,abs(turn+0.12))*step(0.05,r.z)*(0.10+0.55*age+tint.smile*(0.40+0.60*age));
+            N = normalize(N-0.26*feet*cos(wave)*float3(-sin(turn)*sign(r.x),cos(turn),0));
+            color *= 1-0.16*feet*float3(0.8,1.0,1.0)*smoothstep(0.2,1.0,sin(wave));
         }
         if (lips > 0) N = normalize(N+lips*(1-smoothstep(0.1,0.5,mark.z))*float3(0.34*(noise(float3(r.x*2400,r.y*260,tint.seed))+0.5*noise(float3(r.x*5200,r.y*420,tint.seed+5))-0.75),0,0));  // fine upright lines
         gleam = float3(lips,cap,0);
@@ -712,7 +737,7 @@ static float3 film(float3 c) {
     float3 x = saturate((log2(max(c,1e-10))+12.47393)/(12.47393+4.026069)), y = x*x, z = y*y;
     c = 15.5*z*y-40.14*z*x+31.96*z-6.868*y*x+0.4298*y+0.1191*x-0.00232;
     c = pow(max(c,0),float3(1.46));
-    c = mix(float3(dot(c,float3(0.2126,0.7152,0.0722))),c,1.38);
+    c = mix(float3(dot(c,float3(0.2126,0.7152,0.0722))),c,1.20);
     return saturate(float3x3(float3(1.19687900512017,-0.0528968517574562,-0.0529716355144438),float3(-0.0980208811401368,1.15190312990417,-0.0980434501171241),float3(-0.0990297440797205,-0.0989611768448433,1.15107367264116))*c);
 }
 // How far from sharp something is, in pixels: a portrait lens, wide open, focused on the eyes
