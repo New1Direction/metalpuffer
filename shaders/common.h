@@ -556,6 +556,7 @@ typedef struct {
     uint32_t has_f16;
     float    muon_lr;
     float    momentum;
+    uint32_t adam_groups;   // threadgroups that share the parameters Muon leaves to AdamW
 } MuonFusedParams;
 
 typedef struct {
@@ -739,6 +740,9 @@ typedef struct {
     float    weight_decay;
     float    max_grad_norm;
 } MuonParams;
+
+// Weights that one threadgroup of muon_split_end updates.
+#define MUON_SPLIT_PIECE 8192u
 
 typedef struct {
     uint32_t N;

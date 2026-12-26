@@ -697,7 +697,8 @@ struct MetalCtx {
                 nn_combined    = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/puffernet.metal")) +
                                  "\n" + strip_common_include(read_text_file(shader_dir + "/ppo.metal"));
                 env_combined   = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/envs.metal"));
-                opt_combined   = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/opt.metal"));
+                opt_combined   = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/opt.metal")) +
+                                 "\n" + strip_common_include(read_text_file(shader_dir + "/muon_split.metal"));
                 fused_combined = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/fused.metal"));
                 const std::string bf16_raw = read_text_file(shader_dir + "/bf16.metal");
                 if (!bf16_raw.empty()) bf16_combined = common_src + "\n" + strip_common_include(bf16_raw);
@@ -855,7 +856,8 @@ struct MetalCtx {
             }
         }
 
-        const char* opt_kernels[] = {"muon_step", "adamw_masked_clip_step", "muon_and_adamw_step"};
+        const char* opt_kernels[] = {"muon_step", "adamw_masked_clip_step", "muon_and_adamw_step", "muon_split_begin",
+                                     "muon_split_gram", "muon_split_poly", "muon_split_apply", "muon_split_end"};
         const char* fused_kernels[] = {"mingru_fused_rollout_h32_f16", "mingru_fused_rollout_sample_h32_f16",
                                        "mingru_fused_train_fwd_h32_f16", "mingru_fused_train_bwd_h32_f16",
                                        "mingru_fast_train_fwd_h32_f16", "mingru_flash_fwd_heads_h32_f16",
