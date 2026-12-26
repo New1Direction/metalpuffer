@@ -21,6 +21,8 @@ def test(task, width, layers, precision, epochs, batches, envs, horizon, root):
             flags += ["--eval-at",boundary]
         rows = invoke(flags)
         assert rows[0]["project_poses"] == expect
+        if "--rollout-groups" in extra:
+            assert rows[0]["groups"] == extra[extra.index("--rollout-groups")+1]
         assert rows[-1]["gradient_samples"] == rows[-1]["training_decisions"]*epochs
         summary = rows[-1]
         prior = next(r["prior_updates"] for r in rows if r["type"] == "ready")
@@ -34,6 +36,8 @@ def test(task, width, layers, precision, epochs, batches, envs, horizon, root):
     expected = sample("direct",["--no-pose-cache"],False)
     assert sample("features",["--no-projection"],False) == expected
     assert sample("projection",[]) == expected
+    # One SIMD group must still write the predictions for both halves of each pose table tile.
+    assert sample("single-group",["--rollout-groups",1]) == expected
     assert sample("sequential",["--sequential"]) == expected
     assert sample("reverse",[],seeds=SEEDS[::-1]) == expected
     sample("first",["--stop-at",boundary],marks=False)

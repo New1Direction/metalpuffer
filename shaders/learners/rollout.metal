@@ -632,8 +632,9 @@ kernel void project_poses(constant Args& p [[buffer(Arguments)]],
         else mlpLayer<false>(x+base*D,dest,w+off,fp+biasBase(layer),prev,next,true,sg,lane);
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    if (sg < 2) {
-        threadgroup real* h = hiddenTiles+((N-1)&1)*16*H+sg*8*H;
+    // A single SIMD group must produce both eight-row tiles, just as in forwardChunk.
+    for (int part = int(sg); part < 2; part += Rsg) {
+        threadgroup real* h = hiddenTiles+((N-1)&1)*16*H+part*8*H;
         auto head = make_filled_simdgroup_matrix<float,8,8>(0.f);
         for (int k = 0; k < H; k += 8) {
             Fragment a, b;
@@ -641,7 +642,7 @@ kernel void project_poses(constant Args& p [[buffer(Arguments)]],
             simdgroup_load(b,w+HeadParam+k,H,ulong2(0),true);
             simdgroup_multiply_accumulate(head,a,b,head);
         }
-        int j = base+int(sg)*8+fragRow(lane), c = fragCol(lane);
+        int j = base+part*8+fragRow(lane), c = fragCol(lane);
         *(device float2*)(pred+(l*length+j)*8+c) = pairOf(head)+bias2(fp,biasBase(N)+c);
     }
 }
