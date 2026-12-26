@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import gzip
 import json
+import math
 import re
 import statistics
 import sys
@@ -73,7 +74,23 @@ def read_machine(path: Path) -> list[dict[str, str]]:
         rows = list(csv.DictReader(f, delimiter="\t"))
     if not rows or rows[-1]["seed"] != "end":
         raise ValueError(f"{path}: no end row, so the study was interrupted")
+    seeds = [int(r["seed"]) for r in rows[:-1]]
+    if not seeds or len(set(seeds)) != len(seeds):
+        raise ValueError(f"{path}: expected one row per distinct seed before the end row")
     return rows
+
+
+def read_scores(path: Path, seeds: list[int]) -> dict[str, float]:
+    expected = {f"{arm}_s{seed}" for seed in seeds for arm in ARMS}
+    scores = {}
+    with path.open() as f:
+        for name, value in csv.reader(f, delimiter="\t"):
+            if name in scores or name not in expected or not math.isfinite(float(value)):
+                raise ValueError(f"{path}: repeated, unexpected or invalid score for {name}")
+            scores[name] = float(value)
+    if expected.difference(scores):
+        raise ValueError(f"{path}: missing scores")
+    return scores
 
 
 def completeness(seeds: int) -> str:
@@ -156,9 +173,9 @@ def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     out = Path(sys.argv[1])
-    scores = {name: float(value) for name, value in csv.reader((out / "scores.tsv").open(), delimiter="\t")}
     machine = read_machine(out / "machine.tsv")
     seeds = [int(r["seed"]) for r in machine if r["seed"] != "end"]
+    scores = read_scores(out / "scores.tsv", seeds)
     runs = [read_run(out, arm, seed, scores) for seed in seeds for arm in ARMS]
     launches: dict[str, list[float]] = {}
     for arm, seconds in csv.reader((out / "launch.tsv").open(), delimiter="\t"):

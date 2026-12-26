@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from analyze import PLANNED_SEEDS, Run, completeness, machine_label, read_machine, read_run, verdicts  # noqa: E402
+from analyze import PLANNED_SEEDS, Run, completeness, machine_label, read_machine, read_run, read_scores, verdicts  # noqa: E402
 
 
 def runs(speedup: float = 1.05, score_change: float = 0.0, control: float = 1.0) -> list[Run]:
@@ -79,6 +79,25 @@ class BadRuns(unittest.TestCase):
             out, scores = self.write(**change)
             with self.assertRaises(ValueError, msg=str(change)):
                 read_run(out, "new", 1, scores)
+
+    def test_repeated_seeds_raise(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "machine.tsv"
+            path.write_text("seed\tcpu_idle\n1\t95\n1\t97\nend\t97\n")
+            with self.assertRaises(ValueError):
+                read_machine(path)
+
+    def test_each_build_must_have_one_finite_score_per_seed(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "scores.tsv"
+            complete = "base_s1\t20\nnew_s1\t21\ncontrol_s1\t20\n"
+            path.write_text(complete)
+            self.assertEqual(read_scores(path, [1])["new_s1"], 21.0)
+            for bad in (complete + "new_s1\t0\n", complete.replace("21", "nan"),
+                        complete.replace("21", "inf"), complete.replace("new_s1", "new_s2"), ""):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    path.write_text(bad)
+                    read_scores(path, [1])
 
     def test_interrupted_study_raises(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
