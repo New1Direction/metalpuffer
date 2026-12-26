@@ -1,0 +1,193 @@
+{
+  "archive": "784fe10a50bc70e620d34e918b407d9ad8355149dd52a972578be6f7699dbc5c",
+  "eligible": false,
+  "engine": "e1fa68175ddf6dc5962f7d3e06dee51f6b19017b",
+  "kind": "archive CPU only",
+  "order": [
+    {
+      "first": "queue",
+      "games": "958c2762bba478d0969d625edb5612df321696249797b2fa263885377d0b89b9",
+      "policy": "755798c2c606d92fd3a479d246c8ce8db0ae86584189640665fa0e2c6db307a6",
+      "seed": 263227
+    },
+    {
+      "first": "packed",
+      "games": "0bb85655a4c171a3699b6a6582d9ab681506be8d3e1ada1deb3e964160b20662",
+      "policy": "318e4b9d71cf29ffaab9695023f6d074e27db4fcd8380ff3cf3223ab4a7681c4",
+      "seed": 263208
+    },
+    {
+      "first": "packed",
+      "games": "3dc0e8f1d7857ae00e04b263239106f83fc3da46772aa8f726ed1b7e08c945ec",
+      "policy": "0fbf4c401ce227927e6ed60d28b31f5c7bdadb0b37747c9269d21fd4db561263",
+      "seed": 263205
+    },
+    {
+      "first": "packed",
+      "games": "07a2bd161d08785ff09a22f1dfa45747849e8362c1a57357403d86dfe281a18b",
+      "policy": "12d572f03ce21187b89c3ed2802e3f2bc756eb15dfcf6d1b971966e538c12c8d",
+      "seed": 263223
+    },
+    {
+      "first": "packed",
+      "games": "03aedd1890640d06a4bc031760a431b73f5a8fe1248df4c0c777bb6b5778a382",
+      "policy": "6810c05d60226742a73cceb68bd371d16c07e9b02c3610968654a4e1cf0dbdde",
+      "seed": 263207
+    },
+    {
+      "first": "packed",
+      "games": "6610c6e463b62e00e493b88a2c1faaac8c477163607569f43a22359c13cd247e",
+      "policy": "23e9e0185b4a8ea6fa4273e155c16301bf309bf8fb7c2f3c8ec4753a707371c5",
+      "seed": 263222
+    },
+    {
+      "first": "packed",
+      "games": "91f7e6d14c6fc39a45ee08b198f38983794bda5630bfeca29754e447b3d2981a",
+      "policy": "83f74c22dc512e7da59d158751784140bcaf9cfaa4ec674cbb144bfa49ec9a4b",
+      "seed": 263202
+    },
+    {
+      "first": "queue",
+      "games": "efbbffcc86f18e9559742f77fe2264016a9167b81988e69eac5d9b6242c68514",
+      "policy": "0e31cf5767bb5f0b81d229578a890fadc4343df40a82db2acd4a14b5da4c0926",
+      "seed": 263230
+    },
+    {
+      "first": "queue",
+      "games": "8bf55abe9d9aec565ef6b9a1b6ee33f018b671b140c00171f0f558ce5794aa12",
+      "policy": "e417f8142203dd88f21bb2f8089fab596030560b83c6a3022be2206241398eed",
+      "seed": 263212
+    },
+    {
+      "first": "packed",
+      "games": "ebf658fc87b7ae8b5114e43899c13876ef0a9f9fa3db274aac69a9ea1119bb36",
+      "policy": "ef2c615bc719db61e8fd3919f3078df2376d5b8f52d6dc86ad4fc0a641a67762",
+      "seed": 263213
+    },
+    {
+      "first": "packed",
+      "games": "a98321064694128faf0f6a71b9a07cf79284e11e9d2163afb57ad65ba918cfde",
+      "policy": "c2767a0e34a3481170eab9e87fbea25f5a3a4f086f9322c471dbb53b4462c690",
+      "seed": 263226
+    },
+    {
+      "first": "queue",
+      "games": "6e2a73c99492e35f6e2cdb4c723a917a13b700b14b9d1c36bd82ca4bafb1c36f",
+      "policy": "bdb95ce35e767360edcc132e0423b98ffaa9881e5e579bfadf15381d738b86f3",
+      "seed": 263229
+    },
+    {
+      "first": "queue",
+      "games": "67fc64f89c80bd394ea80204d3614f585997b2aff7e6eb3e2feb097263781e7e",
+      "policy": "faac657fa10eefe6c1bc01e1cb92a8d37c9446a35ef9675024d406988ea072cd",
+      "seed": 263215
+    },
+    {
+      "first": "queue",
+      "games": "0c3d588deb391bad4df579a1b37d080841564489d6fe3101a6937417e1ddd11c",
+      "policy": "7f284abdbc9213dd600733dab22cebd3d042d88742a6975821037a0847976419",
+      "seed": 263218
+    },
+    {
+      "first": "queue",
+      "games": "c9ef0918bc9cb324dc21871395899a23864dd6735819dce5c1b4050b20486246",
+      "policy": "bde382aa8a01c7432f9f04d4440addbd5151fe0d89bc72a7d8874bed991c0378",
+      "seed": 263201
+    },
+    {
+      "first": "queue",
+      "games": "5a9427739b20cd2dedd70407a849e64536c459f2790d201460543cd3b3decc21",
+      "policy": "24a618fa3e72a6507bba93c9381d535f42fe889cd729624c8e959c41cdb9b512",
+      "seed": 263206
+    },
+    {
+      "first": "queue",
+      "games": "7e38fb692cc6c44ab2e89f3e08109d1ee97071d1b7eb8e9197ad989d212bc40e",
+      "policy": "24dae89c35cf5f7d68bf0f9a3ac7d3530b327bb386f0cff663a35a8dd7527fb7",
+      "seed": 263217
+    },
+    {
+      "first": "queue",
+      "games": "fd41ae52564487df37c2c3d045bd6ae52644c707f1c5e16f2231f008c7c0ab4d",
+      "policy": "8f342259be96780093dd1867bba80df08c03591b44fe64d91e1c310664b7b661",
+      "seed": 263209
+    },
+    {
+      "first": "packed",
+      "games": "719b8e5d6284675ef778063b01fc32c09d6bb7b4b6562fa099e610a171ad9fc9",
+      "policy": "d4903f35d69ac3f2978296e0dbb6ccb7a8147fd023161f8b2ffaa7bb27a56030",
+      "seed": 263228
+    },
+    {
+      "first": "queue",
+      "games": "847719dbc207a55ba4523a4938b01a21ae62fac3663bdcf483983c82f21323ce",
+      "policy": "d3388b64a36e7e5fcdfdbf40c4b6128d65e6bbc3b2d644f29ed3065a177e1bcf",
+      "seed": 263219
+    },
+    {
+      "first": "packed",
+      "games": "b1a1e285564ecb0e5c8df471ea7fe1fce9704a62508b39b6b3e83d0c693051c0",
+      "policy": "05bd62723af3d5b25aeee8a75e93a6fa4a578629852653a7f2806e31da8677f8",
+      "seed": 263210
+    },
+    {
+      "first": "packed",
+      "games": "6790ee214a6df3a67b4cbe5a1e647cae7291593e8b488b5b3f45ed486081ca11",
+      "policy": "a57938b7ae0013b03e00d01e58deb76f50d82ced44ec3997fe15f86c0ca88c59",
+      "seed": 263203
+    },
+    {
+      "first": "queue",
+      "games": "0ca23d11862eae507ad3e9b9127f2f5ba72f0d2842f580fa9852e736937cdf31",
+      "policy": "cb443a22bc7f39c72b14059a610b778ca9a887b940549f5855760307e5851939",
+      "seed": 263211
+    },
+    {
+      "first": "packed",
+      "games": "93c0ba901728aaf8267f80d50d892bbd9b7b41e6de08f191062c8ddbcb5fe6fa",
+      "policy": "556a3d4053260192279ea7c7b019eddfe5c0e61f986dd9830fae8ba78748cee6",
+      "seed": 263221
+    },
+    {
+      "first": "packed",
+      "games": "e17dae4bb3a5084bfccead8014f11e422d82da4676cdeccbada129f30cb87873",
+      "policy": "2e1ede239901730095b609ad0e0cbab4e0a546186ebb6c6b46afe0a468461907",
+      "seed": 263216
+    },
+    {
+      "first": "packed",
+      "games": "cfacb7ffb462c0157023e8c29b3c9064ade058786f4d1e2505fdd5671992c82b",
+      "policy": "eb7e3c2b2388891c94604b657411f0f4a3689419512fa4298293d8fd96cb5e3d",
+      "seed": 263204
+    },
+    {
+      "first": "packed",
+      "games": "3e03a04f795d195db07953996c7461d69bb304095c87c776c8482771499cae40",
+      "policy": "ed2aa6159a168f64865b5466e72d612ff34f0e0bec4a890f473a2ea53716c5d9",
+      "seed": 263214
+    },
+    {
+      "first": "queue",
+      "games": "8fb76ec9a14a35001061991226c4e896cb86ccef2d3a2e628bbec87e1bd9b4ca",
+      "policy": "c83869e4c142ef9a7f1bd36eea94e3a4e3c4b690263a7bbf03c2a44219da3869",
+      "seed": 263225
+    },
+    {
+      "first": "queue",
+      "games": "28a3a141287c4690f8b59cbaa26fde63d1ca939b24b514a1846b3923ce969ea8",
+      "policy": "adfae8a687f4a6c74ed995f314c504ad0a288c079b5571e4de350f943aec4866",
+      "seed": 263220
+    },
+    {
+      "first": "queue",
+      "games": "e3064c8ad990da09a3e0d7cef6823ddafa860c3eb2e9406dd16f7f06a8def510",
+      "policy": "2579d79e2943777c66303054d30f719921574c3017b03cc8af131922a7c6429f",
+      "seed": 263224
+    }
+  ],
+  "probe": "0b279e55c7eacf376978589282e758e4f899a2d941e07ccc6f9b601dd24d1080",
+  "profile": false,
+  "reference": "4e04ac9a06e7c783144fd1c38e695fa6720474db01b1657fb39d64198ba25fba",
+  "scorer": "ebb714b64ce3c0464ecc07834d37c2785174f7ceeb1d0d1309fc95de07ffd0ca",
+  "timeout_s": 28800
+}

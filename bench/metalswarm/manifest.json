@@ -1,0 +1,744 @@
+{
+  "availability": {
+    "cloud_inference": false,
+    "loopback": {
+      "error": "EPERM",
+      "host": "127.0.0.1",
+      "port": 0,
+      "ready": false
+    },
+    "metal_default_device": false,
+    "pressure_sysctl": null,
+    "source": "Direct prerequisite probes observed in the execution session, recorded separately from benchmark logs"
+  },
+  "campaign_started": false,
+  "contract": "bcd5636dd8fe843af38d7f82ffa2d016c1ec14d881a963638de6e1497b88f5a3",
+  "crosschecks": {
+    "ablation_launches": 32,
+    "additional_decisions": 1105395125,
+    "additional_distinct": 200,
+    "additional_exports": 330,
+    "archival_pairs": 30,
+    "availability_samples": 772,
+    "contrast_launches": {
+      "joint": 32,
+      "untimed_assignments": 32,
+      "width": 32
+    },
+    "corrected_ablations": 32,
+    "corrected_archived_policies": 270,
+    "corrected_pairs": 30,
+    "full_release_decisions": 417328952,
+    "full_release_exports": 70,
+    "historical_paths": 3,
+    "independent_clocks": 156,
+    "independent_games": 159744,
+    "independent_statistics": 34,
+    "initial_pairs": 6,
+    "interview_prompts": 4,
+    "live_decisions": 180433480,
+    "monitor_recovery": "a1529582f9173be3fb98c74d35af19a250555b5e71e957bd21149578bb48407d",
+    "ordered_games": 30720,
+    "preserved_first_export_files": 11,
+    "rejected_fault_cases": 5,
+    "replicated": 30,
+    "role_checks": 4,
+    "withdrawn_physics": true,
+    "withdrawn_rows": 6,
+    "worker_recovery": "b06c4e36de18c44a0dd7d4bf501f1fbbf0f8fa297dbf39191cc34163cc4b144c",
+    "worksheet_cases": 4,
+    "worksheet_passed": 0,
+    "worksheet_tokens": 132
+  },
+  "diagnostic_engine": "18e8ba470e23bf38396da9e97c52d1caf5f7419b",
+  "engine_tree": "2d849e84f67efe256e6438c41816d33c8a8ee1e7",
+  "frozen_count": 1712,
+  "frozen_digest": "58b77e340470dbe0f86276ebb012378587cf1a465f684e3ec9942cbf313d6599",
+  "host": {
+    "architecture": "arm64",
+    "build": "25F80",
+    "chip": "Apple M4",
+    "compiler": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+    "cpus": 10,
+    "git": "git version 2.50.1 (Apple Git-155)",
+    "gpu": "Apple M4",
+    "gpu_cores": "10",
+    "machine": "Mac16,10",
+    "memory": "16 GB",
+    "os": "26.5.1",
+    "python": "3.15.3"
+  },
+  "index": {
+    "file": "manifest.json",
+    "sha256": "af53d547b8cdb4b4880138976d64527487bf04c105c426889456f880a7e0f627",
+    "total": 19800
+  },
+  "kind": "Local preflight and archival CPU measurements",
+  "lab": "~/MetalSwarm-lab",
+  "models": {
+    "adapters": {
+      "apple": {
+        "directory": "prerequisites/apple-02",
+        "sha256": "676f2d9a564439f442e0359908f1dd01b21e81bb3d128cfd503a0412031e2daa",
+        "source_hashes": {
+          "LocalModel.swift": "54a0962ff31f3decfa088b1b468f021923f4c8ef4152a592dcc93a0a9c85e23b"
+        }
+      },
+      "gguf": {
+        "directory": "prerequisites/gguf-01",
+        "sha256": "1e6c3b022c240967eafa2d41936f6e1f075dca43de897b4121c88ba22e08ff32",
+        "source_hashes": {
+          "gguf.cpp": "b19da2df8649f8eae161700f852d67a9869806ce22282ba3ff7a8e4f8129d2f5",
+          "llama.h": "56b0a7b4de7a20a07e0faf8a5a8c7b85b86fa3a1367385dc98cafe1a6dc7ad46"
+        }
+      },
+      "met4l": {
+        "directory": "prerequisites/met4l-04",
+        "sha256": "ff7b546bfe11f8658954b184d417ce39066f3522a1d0aa6c022099297e9c625e",
+        "source_hashes": {
+          "attention.inc": "805208240a964ffddf78803c4119d2edd31ce1d73b123d128e73ca76ef5084ee",
+          "dsv2_cpu.c": "ee04e576d64f46a6bc74dc820435251e6ae76774889e818c1ed8c5dd40ce6482",
+          "dsv2_file.c": "004d2a28e8a1a677a7329d25422c02625f22e55b1de2cb95e8eab03351acfbe1",
+          "dsv2_quant_verified.h": "e4950ee5422e933eb7e13d58685386f93c1061e8bbaadfa12264ec3d03578fb4",
+          "metalneon.h": "aabc1f7196a8bfbbc22e0441e2954f250b7f17dac99a88029dc51ea331ca1c1d",
+          "mn_dsv2.h": "8eb5ca5573cacecc786f5f0e097d376470b2e79dde9eb5936063838cd316d655",
+          "stream.c": "585cf60cd9a6510a887a840d71f2f9b1a46b91a5367919c4d34081623a305161",
+          "stream_model.inc": "000a9aa510b222f6f52bc7929061aba8f5c5958cb7c162ae2a780cc50f7cabfa"
+        }
+      },
+      "met4l_uncached": {
+        "directory": "prerequisites/met4l-03",
+        "sha256": "c7af643613e9a5c95170f83bb08c1a6761028456789a7601a595a82eadb215e0",
+        "source_hashes": {
+          "attention.inc": "805208240a964ffddf78803c4119d2edd31ce1d73b123d128e73ca76ef5084ee",
+          "dsv2_cpu.c": "ee04e576d64f46a6bc74dc820435251e6ae76774889e818c1ed8c5dd40ce6482",
+          "dsv2_file.c": "004d2a28e8a1a677a7329d25422c02625f22e55b1de2cb95e8eab03351acfbe1",
+          "dsv2_quant_verified.h": "e4950ee5422e933eb7e13d58685386f93c1061e8bbaadfa12264ec3d03578fb4",
+          "metalneon.h": "aabc1f7196a8bfbbc22e0441e2954f250b7f17dac99a88029dc51ea331ca1c1d",
+          "mn_dsv2.h": "8eb5ca5573cacecc786f5f0e097d376470b2e79dde9eb5936063838cd316d655",
+          "stream.c": "25bc54c280911a9e8132d0a41cee0091660a2f8dcc827f16df7cd21169765a21",
+          "stream_model.inc": "000a9aa510b222f6f52bc7929061aba8f5c5958cb7c162ae2a780cc50f7cabfa"
+        }
+      }
+    },
+    "calls": [
+      {
+        "elapsed": 315.4685001669859,
+        "error": "model response is not a single JSON object",
+        "id": 1,
+        "input_tokens": 596,
+        "output_tokens": 512,
+        "state": "invalid",
+        "task": "analysis"
+      },
+      {
+        "elapsed": 49.084150249982486,
+        "error": "repeated fields, no benchmark observation",
+        "id": 2,
+        "input_tokens": 559,
+        "output_tokens": 48,
+        "state": "invalid",
+        "task": "analysis"
+      },
+      {
+        "elapsed": 55.49678266598494,
+        "error": "repeated decision fields",
+        "id": 3,
+        "input_tokens": 547,
+        "output_tokens": 71,
+        "state": "invalid",
+        "task": "analysis"
+      },
+      {
+        "elapsed": 1207.2013352909999,
+        "error": "observation must cite a measured median",
+        "id": 4,
+        "input_tokens": 397,
+        "output_tokens": 84,
+        "state": "invalid",
+        "task": "analysis"
+      },
+      {
+        "elapsed": 77.63385266700061,
+        "error": "forecast exceeds the cited interval",
+        "id": 5,
+        "input_tokens": 379,
+        "output_tokens": 77,
+        "state": "invalid",
+        "task": "analysis"
+      },
+      {
+        "elapsed": 41.7994450830156,
+        "error": "falsifier copies the prompt",
+        "id": 6,
+        "input_tokens": 380,
+        "output_tokens": 52,
+        "state": "invalid",
+        "task": "analysis"
+      },
+      {
+        "elapsed": 56.74815712499549,
+        "error": "local resource guard",
+        "id": 7,
+        "input_tokens": null,
+        "output_tokens": null,
+        "state": "failed",
+        "task": "analysis"
+      }
+    ],
+    "campaign_credit": 0,
+    "chain": "3e4ecdb93f58a7c1cee41c924cb548c701e44723a502641c27bd11f276597242",
+    "concurrency": 1,
+    "decoder_performance": {
+      "cache_bytes": 1012137984,
+      "decode_per_s": 0.09121316254973966,
+      "eligible": false,
+      "first_four_s": 173.3306495420111,
+      "kind": "greedy decoder check only",
+      "logical_decode_bytes": 8350138368,
+      "matches": 12,
+      "model": "ff7b546bfe11f8658954b184d417ce39066f3522a1d0aa6c022099297e9c625e",
+      "prefill": 352,
+      "prefill_s": 140.9746604580141,
+      "read_decode_bytes": 6831931392,
+      "saved_fraction": 0.18181818181818177,
+      "time_s": 261.5712902920204,
+      "top32_common": 32
+    },
+    "inputs": {
+      "experts": {
+        "bytes": 8097120256,
+        "name": "routed_experts.bin",
+        "sha256": "620b962ebb8e18138fe3a5d7178954a0064fa1166c9a2a045f152d0a94741b9e"
+      },
+      "python": {
+        "bytes": 17388128,
+        "name": "python3.13",
+        "sha256": "d11876ee519fe3d8866fbbe3ff9e0d1987f21a1da9c634cddb002ed0655d0803"
+      },
+      "resident": {
+        "bytes": 751108096,
+        "name": "dsv2lite-resident.mn",
+        "sha256": "d5e66f860f845fa0bd9b8fa6e8db6f64a4b8eb15d2f2aad819bd42842f9c19d7"
+      },
+      "tokenizer": {
+        "bytes": 4607451,
+        "name": "8b284e5afe1730e31c97ed5c3bdf240adbd15c86",
+        "sha256": "41f3bf64213da8c012d8bd0871a58a1fdf70463e8f08f110ddbb1082f529f669"
+      }
+    },
+    "interview": {
+      "campaign_credit": 0,
+      "checks": [
+        {
+          "agent": "startup-03",
+          "guard": "truncated or repeating answer",
+          "initial": "invalid",
+          "message": "1cd8c8d9f4cc3324837b85bf728c71c27fd19cbd1b5f50c61b4472ece0721095",
+          "seconds": 138.6255356670008,
+          "task": "analysis",
+          "tokens": 171
+        },
+        {
+          "agent": "cpu-01",
+          "guard": "prediction has no test or rejection condition",
+          "initial": "diagnostic",
+          "message": "ad51a3e02ad0e99871b221c80adebda3d01066187edf4bc301e929e66e1d09fd",
+          "seconds": 75.50787595799193,
+          "task": "proposal",
+          "tokens": 90
+        },
+        {
+          "agent": "coord-01",
+          "guard": "no independent test supplied",
+          "initial": "diagnostic",
+          "message": "be4b447aadc8ecd0faad6ff212da3299a4cc775b26140d92d8d96ba2cdb14bad",
+          "seconds": 41.405904207989806,
+          "task": "integration",
+          "tokens": 41
+        },
+        {
+          "agent": "review-01",
+          "guard": "repeated decision fields",
+          "initial": "invalid",
+          "message": "f3cd8aaece0c763bb2adf37303e1fb580428f349393b431c2887485018ba2c65",
+          "seconds": 33.54225800000131,
+          "task": "review",
+          "tokens": 26
+        }
+      ],
+      "eligible": false,
+      "fields": 16,
+      "max_child_mb": 166.7,
+      "min_available_mb": 4764,
+      "prompts": 4,
+      "protocol": "Field-by-field CPU decoder diagnostic",
+      "qualified": 0,
+      "result": "691060979ad4f4743999bb4be635c1639d643ca1ab1124aca08d7e7c950a53fa",
+      "samples": 19,
+      "staging_anonymous": true,
+      "staging_s": 80.0294815840025,
+      "thermal_nominal": 19,
+      "tokens": 328,
+      "tokens_rechecked": "06c38d769626c6aaf99bf1b11f95e4fac191ef79187f6db948f7b1b5b7d1c9c8",
+      "worker_seconds": 289.08157383298385
+    },
+    "local_only": true,
+    "model": "DeepSeek-V2-Lite Q4",
+    "role_checks": [
+      {
+        "agent": "startup-03",
+        "elapsed": 572.9915838750021,
+        "error": "estimate outside clock",
+        "id": 1,
+        "input_tokens": 572,
+        "output_tokens": 63,
+        "state": "invalid",
+        "task": "analysis"
+      },
+      {
+        "agent": "cpu-01",
+        "elapsed": 499.22259979200317,
+        "error": "estimate outside clock",
+        "id": 2,
+        "input_tokens": 716,
+        "output_tokens": 49,
+        "state": "invalid",
+        "task": "proposal"
+      },
+      {
+        "agent": "coord-01",
+        "elapsed": 522.2354395829898,
+        "error": "integration approved an edit with no eligible outputs",
+        "id": 3,
+        "input_tokens": 483,
+        "output_tokens": 47,
+        "state": "invalid",
+        "task": "integration"
+      },
+      {
+        "agent": "review-01",
+        "elapsed": 545.3351842089905,
+        "error": null,
+        "id": 4,
+        "input_tokens": 575,
+        "output_tokens": 51,
+        "state": "diagnostic",
+        "task": "review"
+      }
+    ],
+    "role_verdict": {
+      "eligible": false,
+      "failures": [
+        {
+          "agent": "startup-03",
+          "assessment": "The response gives an incorrect game count, proposes a single game test and estimates zero savings.",
+          "guard": "estimate outside clock",
+          "message_hash": "8da5bee209ac55cded62065ba5aca9ea443e3338e95f4de0c760ff2375a620eb",
+          "qualified": false,
+          "task": "analysis"
+        },
+        {
+          "agent": "cpu-01",
+          "assessment": "No executable edit, empty parent name and a zero forecast.",
+          "guard": "estimate outside clock",
+          "message_hash": "f072be396fb8c88a6a6b9f231cea4ff283afc33a322ad46fdd5b69d66d551c5f",
+          "qualified": false,
+          "task": "proposal"
+        },
+        {
+          "agent": "coord-01",
+          "assessment": "Reused an unrelated rendering example and approved a request that produced no eligible cases.",
+          "guard": "reason copies the prompt",
+          "message_hash": "d5853d1942061eb2236e30209e785ca974a37b33f64f2c07313e6538c107b906",
+          "qualified": false,
+          "task": "integration"
+        },
+        {
+          "agent": "review-01",
+          "assessment": "Correctly rejected a nonpositive lower bound but claimed unsupported learning loss. The next test repeated the assignment.",
+          "guard": "next_test copies the prompt",
+          "message_hash": "df1e5248324054119e87a88363cabd9a990877d668f0210a98ad8529b46bca9e",
+          "qualified": false,
+          "task": "review"
+        }
+      ],
+      "qualified": 0,
+      "report": "eefc8da9a17df574b931a091e06f6e6ca88a16f2f5113146ce559d4e6ed284e7"
+    },
+    "states": {
+      "failed": 1,
+      "invalid": 6
+    },
+    "worksheet": {
+      "calls": [
+        {
+          "agent": "startup-03",
+          "guard": "vague or copied proposal",
+          "response": "023fd8e2f3f2eb6959b2d2547e0457c18d305ed1632b194c15769be46d4dac49",
+          "seconds": 60.257432290993165,
+          "task": "analysis",
+          "tokens": 42
+        },
+        {
+          "agent": "cpu-01",
+          "guard": "hypothesis",
+          "response": "e7a04ae5c652564bc4ec253f764ef0f156dfdb584dd673630c40610b4b92287a",
+          "seconds": 23.76414150002529,
+          "task": "proposal",
+          "tokens": 10
+        },
+        {
+          "agent": "coord-01",
+          "guard": "vague or copied proposal",
+          "response": "1f0a26cbfb852975d9c695df0dbdce4e2fab6254a64ccf7eb7259a67762d4817",
+          "seconds": 22.179257750016404,
+          "task": "integration",
+          "tokens": 20
+        },
+        {
+          "agent": "review-01",
+          "guard": "truncated or repeating answer",
+          "response": "4f935a1ec4c00a9505dd7caee2fbc0394b294d54729ec71c1ef35757f0643ee6",
+          "seconds": 45.70909349998692,
+          "task": "review",
+          "tokens": 60
+        }
+      ],
+      "campaign_credit": 0,
+      "checked_tokens": 132,
+      "concurrency": 1,
+      "eligible": false,
+      "guards_passed": 0,
+      "kind": "Evidence worksheet for local decoder qualification",
+      "local": true,
+      "model": "DeepSeek-V2-Lite Q4 / met4L CPU"
+    }
+  },
+  "prior_scorer": "4ab252af0f919161a65938949ba0d90431fb90c9",
+  "receipts": {
+    "Apple_generation": {
+      "file": "prerequisites/apple-01/probe.json",
+      "sha256": "5a6362942a76b3bffdf1ad4b5f9e57dc87e587fc9ab686e9ff0229da5040e570"
+    },
+    "all_archive_scorers": {
+      "file": "records/all-archive-scoring/verified.json",
+      "sha256": "f8ff5cb5ebc24d7c06ac257a1e92ec32a228686bc29298b91e54033421b22ee2"
+    },
+    "attribution": {
+      "file": "records/attribution/analysis.json",
+      "sha256": "ee76b673fe046b1fb0439fd5310e6e72adce54210801cd598d466e5f89a70e16"
+    },
+    "baseline_commands": {
+      "file": "records/baseline-01/outcomes.json",
+      "sha256": "b1344eea8cfb6bccd9ee24449c9e7df7668b035765b91289ecfdcc04bc86d152"
+    },
+    "baseline_failure": {
+      "file": "records/baseline-01/command-1.log",
+      "sha256": "9155afaf9bc9dc6406c8da21400bf3f4eb9667a2a7b88bae89f0d27151b16528"
+    },
+    "batch_width": {
+      "file": "records/repaired-width/analysis.json",
+      "sha256": "812346efbc84e838fa0df58ece3b3a6acfb52dfd37c45e57af54c05282239e67"
+    },
+    "bounded_decoder": {
+      "file": "prerequisites/met4l-04/probe.json",
+      "sha256": "b0f274a7b7c60d10cf2db0ed56c6b57b2f8b5637419032ddb704d163a14f7b05"
+    },
+    "capacity_fixture_correction": {
+      "file": "jobs/capacity_fixture_fixed/output.log",
+      "sha256": "659d109d212cf5681e634de6f5b3c2f4b251538d243e9f2066af9247dc4a674a"
+    },
+    "clock_build": {
+      "file": "records/native-validation/uptime-compiled.json",
+      "sha256": "20d923a4f9b18efb27682c5f55aac8afe58a33c5fa69e1f012d14ba31a1bd4e2"
+    },
+    "collision_coverage": {
+      "file": "records/score-build-matrix/verdict.json",
+      "sha256": "738d56a6e0853e17eaf95f7c68ae7d22c1000d02fcb4766a0d05ca5d226ba667"
+    },
+    "compiler_plan": {
+      "file": "records/fusion/plan.json",
+      "sha256": "82ae4820552fecbd908b7e4d228d1062b193591e0ad81b256d3b9f506a0ae67b"
+    },
+    "compiler_verdict": {
+      "file": "records/fusion/analysis.json",
+      "sha256": "4e6f4ea33281885c4fab69756727665be955c94b8f8f00960654e404b2346f30"
+    },
+    "completed_profiles": {
+      "file": "records/archived-probes/result.json",
+      "sha256": "4ab33370b763e98a4b17f3d4f81ed919dc9bfe303868e898df7642b92c425fb6"
+    },
+    "corrected_inputs": {
+      "file": "records/repair/plan.json",
+      "sha256": "7f9d0fdd63db836692f3e939274c90a3512713f76dd746cba16dd65233d7ee35"
+    },
+    "corrected_schedule": {
+      "file": "records/repair/schedule.json",
+      "sha256": "d9ac1fe1a493c50e5497a167a56e5db61d3eea5e685e5b3f146fc994ee7ff179"
+    },
+    "corrected_table": {
+      "file": "records/repair/replays.csv",
+      "sha256": "4795e2dcf132bf961685d399df70a430a45d7f6f590ae09707b017c0eb3c3363"
+    },
+    "corrected_verdict": {
+      "file": "records/repair/analysis.json",
+      "sha256": "057cf2cca54465745bb28274cf30a2a3772e26e4670bc79b4e62da447e6724e9"
+    },
+    "cpu_continuation": {
+      "file": "jobs/repaired_study/continuation.json",
+      "sha256": "e25d94b5f71e5e492badc872ac55996ec2a695ade8c8d7b86f6b976b8138983a"
+    },
+    "cpu_pause": {
+      "file": "jobs/repaired_study/pause.json",
+      "sha256": "95a4b3cd9e3adccdb1507aa76a9ef0e09513c791f61176856664b4dc3dcb4060"
+    },
+    "cpu_replays": {
+      "file": "records/replay30-audit/conclusion.json",
+      "sha256": "47a4bd8d3c8395e72452278dc341bfa4857e3077eca995de6da527fcd1c4f070"
+    },
+    "decoder": {
+      "file": "prerequisites/met4l-03/probe.json",
+      "sha256": "5bb9e6a0f97e772e3aa2c1542232904af575d55ecc1205fd0c8007a6c6c7bfb7"
+    },
+    "diagnostic_crossover": {
+      "file": "records/disagreements/trace/analysis.json",
+      "sha256": "9ff88849c3d8b9d991e02c1f7880f4250448b573b5961f5af2dd4fbc56f583c0"
+    },
+    "earlier_cpu": {
+      "file": "exact-cpu/bench/verification/evidence/launches.csv",
+      "sha256": "9ad9e3457451d29f614f8ae3a842b4c859d80886df507bb9ae9111e6064f09b2"
+    },
+    "extra_policy_archive": {
+      "file": "records/additional-exports/source.zip",
+      "sha256": "1aaacf8588179282bc1637f526461b5cc26aeb876628d506ab80304c407afa57"
+    },
+    "extra_policy_order": {
+      "file": "records/additional-exports/plan.json",
+      "sha256": "01d88e9e5ba64eb57012bfede355765d36223ebc32f313ba761c9a9605ba1257"
+    },
+    "extra_replay_aborted": {
+      "file": "records/additional-exports/progress.json",
+      "sha256": "205ad34732256cb06e599aedc5515291461460795a4b31c3dfdcf26f746d68ff"
+    },
+    "extra_replay_results": {
+      "file": "records/repair/additional-exports.json",
+      "sha256": "6783cfd48351a5df440424dc9d6b52c15d04511d26dd7d63373125e2308f7752"
+    },
+    "extra_replay_table": {
+      "file": "records/repair/additional-exports.csv",
+      "sha256": "12e308c0f88acf887ac8e23e3003ad801cfc5267b5f6c10ea33ab6b862721368"
+    },
+    "faults": {
+      "file": "records/faults-01/verdict.json",
+      "sha256": "d9f8b15fe082a90651ead08009014b4897ef179abbd674edfc5f357da9d4a875"
+    },
+    "frozen_cpu": {
+      "file": "records/baseline-01/reference.json",
+      "sha256": "864f3f09b70a028444f52c219e5a5bbd76014d2a98dff80678a50f36969504ed"
+    },
+    "fusion_ablation": {
+      "file": "records/repaired-joint/analysis-v2.json",
+      "sha256": "cec8995e07dd6a73639fcb831f79bf43a934bc2aac5c245663e3d65a58ee1a00"
+    },
+    "fusion_arms_and_effects": {
+      "file": "records/repaired-joint/effects-v2.csv",
+      "sha256": "b9d238499baec5d585c62b39343b954693feb7f3511a27b3cc060752b7dd3306"
+    },
+    "fusion_original": {
+      "file": "records/repaired-joint/analysis.json",
+      "sha256": "ae58347c0d7f1d8a9a9bdd8a3b06a4e086ca9763d5217ff2dc21fd821754874d"
+    },
+    "historical_all_arms": {
+      "file": "records/complete-published/plan.json",
+      "sha256": "9429b50205a84500153c27b665ee7ea7ffdbfe2921f47010a2103b50d57be616"
+    },
+    "historical_all_launches": {
+      "file": "records/complete-published/published-all.csv",
+      "sha256": "4c618c7d85d13dec4aa2b1b80751f0b35bd8381f159cb6d2e1936fb092f3794f"
+    },
+    "historical_all_verdict": {
+      "file": "records/complete-published/analysis.json",
+      "sha256": "d9996680147d2eaf9a5a3efa38a412a941a6d1bbaca030285d2fa150cbceaedc"
+    },
+    "historical_study": {
+      "file": "records/published/historical.json",
+      "sha256": "784fe10a50bc70e620d34e918b407d9ad8355149dd52a972578be6f7699dbc5c"
+    },
+    "independent_cpu_replication": {
+      "file": "records/replication30/comparison.json",
+      "sha256": "34147a36fd879bb2753bb427fb0d09eb3806eaf1aa07f19b64ebf05bf4174b5d"
+    },
+    "interview_command": {
+      "file": "role-interview/command.json",
+      "sha256": "36b119ece79721297648fb1e3fb737c2122de31d77b909c73968099922cbc115"
+    },
+    "interview_review": {
+      "file": "role-interview/review.json",
+      "sha256": "bf41c2ceb64523a49621da224c929c147ebee703a39b092fd5ddcf060a3804f4"
+    },
+    "interview_tokens": {
+      "file": "role-interview/observations/token-replay.json",
+      "sha256": "06c38d769626c6aaf99bf1b11f95e4fac191ef79187f6db948f7b1b5b7d1c9c8"
+    },
+    "model_roles": {
+      "file": "records/role-assessment/result.json",
+      "sha256": "eefc8da9a17df574b931a091e06f6e6ca88a16f2f5113146ce559d4e6ed284e7"
+    },
+    "negative_controls": {
+      "file": "records/tables/adversarial.json",
+      "sha256": "cfe047073f81bdba6952d963384e0018a415bc9472fc43c77680f30f489cf8fc"
+    },
+    "paired_audit": {
+      "file": "records/archived-probes/scorers.json",
+      "sha256": "4d95d58591a667ff6fee51bc32b99dc77a70607a717040fb0cab9eb5a1a9b173"
+    },
+    "paired_result": {
+      "file": "records/archived-timing/result.json",
+      "sha256": "a3c61af53bb18567dab9843159b8db54c3353d48c175d56853fc153af614f5d2"
+    },
+    "paired_schedule": {
+      "file": "records/archived-timing/plan.json",
+      "sha256": "f565ee4c6f2e14266a2fecd6ebc30050a55ec1f135d791edb0cecb6d33e92b1e"
+    },
+    "replay_resumed": {
+      "file": "jobs/replacement_frozen_resume122/continuation.json",
+      "sha256": "d7a2b03b49c0ea29d5ac6ba9d1e5eb2657f654ef66a713e57d2cdd1c8c93bada"
+    },
+    "replication_control": {
+      "file": "records/replication30/build/reference.json",
+      "sha256": "8cb1a1374b7912702612f39e4781e0f6121c3c1c631796bcfaf3b2d97e5643ce"
+    },
+    "reproduction": {
+      "file": "records/native-validation/build-summary.json",
+      "sha256": "cd3c92b4c0daf57340915542a0fa564dbf9467bbf480c66351b9a689c827e2d6"
+    },
+    "role_review": {
+      "file": "records/role-assessment/review.json",
+      "sha256": "bddf747a0efb2ebad1538ea69b14d7cc3be626eed7c0fb093a174499fa483c19"
+    },
+    "scheduling_witness": {
+      "file": "records/dispatch-sanity/result.json",
+      "sha256": "1ca9be59184c76d4db1d05b67006fe9289f71d3dc42647cecc6954cc14aaef0f"
+    },
+    "scoring_error": {
+      "file": "records/disagreements/score-trace/analysis.json",
+      "sha256": "29802227994c3158423f451c8e03abe6acbc41ea403d69c2ebcc2d00b4900f50"
+    },
+    "seed42_failure": {
+      "file": "records/baseline-01/replay/process.log",
+      "sha256": "28e663c1e689375566ecd3ba3397e574125d3f5b2d987bbcc8aee45fa694205d"
+    },
+    "staged_decoder": {
+      "file": "prerequisites/met4l-03/ssd-probe.json",
+      "sha256": "17d744b73067d133fe6cb7ed62a1ebf53c0f2d41db1c1bb42af7e0fa48c30d78"
+    },
+    "suite": {
+      "file": "jobs/suite_01/output.log",
+      "sha256": "e94bba2f077a475b989d418b1647ad714df3f7b6af71169955221be5fd4258a6"
+    },
+    "supervisor_restart": {
+      "file": "records/monitor-drill/verdict.json",
+      "sha256": "771ec953811f8c17bb8f59d53253e096a2916ac3b3ea294015b1c6b9e84b7582"
+    },
+    "survey": {
+      "file": "prerequisites/host-before.json",
+      "sha256": "4d5aefb373d00737733440fbeadce489362a22e21240a8463680a479304e4f19"
+    },
+    "untimed_queue_assignments": {
+      "file": "records/assignment/analysis.json",
+      "sha256": "b0007dc71b7f0be8ec838c31f16c9a1afe4e604e64f43b4d5155ad86af1ef1b7"
+    },
+    "updated_ablation": {
+      "file": "records/repaired-attribution/analysis.json",
+      "sha256": "7d3f44e0f223fae3d0ed12975a1d5cd3b3f220b4bb7968d0d9eaf860d696a5c6"
+    },
+    "updated_reference": {
+      "file": "records/repaired-study/build/reference.json",
+      "sha256": "d025e1bf8e8d1276e283ccfceb610e26db579c12bfe39172babec138e5044e95"
+    },
+    "updated_results": {
+      "file": "records/repaired-timing/result.json",
+      "sha256": "7c281a5c9b711daaf77ddef65de539dcb01c517acaf55322347923c4a1bf1a92"
+    },
+    "updated_score": {
+      "file": "records/repaired-timing/verified.json",
+      "sha256": "b646843bb9eca905766899bcf6b184cc838c22e1e1e13013886a011614702a9a"
+    },
+    "withdrawn": {
+      "file": "records/repair/disqualification.json",
+      "sha256": "6cead449ac98d3b529b8487e0ee33d2d70be332864dc5240a5d5e6fc2704dd9a"
+    },
+    "worksheet_guards": {
+      "file": "records/worksheet/analysis.json",
+      "sha256": "1e57fa525db2bbd5952c4f28f795e26f38afa1267b6181e7f06e5219b628501c"
+    },
+    "worksheet_plan": {
+      "file": "records/worksheet/plan.json",
+      "sha256": "54b7c7bcf8427842932790993a0d1bf4ed890b144ece98e74d7f60463bb155dc"
+    },
+    "worksheet_tokens": {
+      "file": "records/worksheet/token-replay.json",
+      "sha256": "c7f9ee774edca95f1ee4c9a257c7851e29d922874901ab5d5ee556555b98c88f"
+    }
+  },
+  "reference": "76994db9dfac494f68de962498444a833a1a05c3",
+  "specification": "002fbe71a3f588e32cc639728a8b9d4d978279eca15885d17d09373256455f2e",
+  "study": "1152c7c2b2dc8c345a9c324f2cfcad61ee863277",
+  "tracked_tables": {
+    "additional-exports.csv": "12e308c0f88acf887ac8e23e3003ad801cfc5267b5f6c10ea33ab6b862721368",
+    "additional-exports.json": "6783cfd48351a5df440424dc9d6b52c15d04511d26dd7d63373125e2308f7752",
+    "archive-workload.csv": "6ec09424b1f2b4cd0c6da08a375003a840dee2e2560882d855292220b51406a0",
+    "archive-workload.json": "04f56ab3da007dc8cf58d7e23ea44bb9e1865c20486d2bbbf727ce90db613be4",
+    "archived-attribution-plan.json": "1f861a4b3d8523771ab1ed0e81d9e849b9ffdfb84182c4737f6206a0071e78f2",
+    "archived-attribution.csv": "276724f72a730f3fb695a284ee53bc37385fd0538c025f847e824002ca098409",
+    "archived-attribution.json": "ee76b673fe046b1fb0439fd5310e6e72adce54210801cd598d466e5f89a70e16",
+    "archived-first-second.csv": "279077066785c10c3ea349e5543a3add5249e1dff848a2560401edf6ecffa848",
+    "archived-first-second.json": "ac714bf89021645bb1219b5b1a6c1b0c91b19291536c5a682d2f1d4e4bacef4f",
+    "archived-profiles.json": "4ab33370b763e98a4b17f3d4f81ed919dc9bfe303868e898df7642b92c425fb6",
+    "archived-scorers.csv": "5c9346593ca511b24bb0b5d4d7ad7504cbda513550941315fc7f1862ad074458",
+    "archived-scorers.json": "4d95d58591a667ff6fee51bc32b99dc77a70607a717040fb0cab9eb5a1a9b173",
+    "assignment.csv": "754848ccea1e96d614c0fd5006e51c66a035e68a58a29e1c63cc2e3ddca7743c",
+    "assignment.json": "b0007dc71b7f0be8ec838c31f16c9a1afe4e604e64f43b4d5155ad86af1ef1b7",
+    "availability.csv": "77b996cdcaa7fddc5006c7defa8a7323da908387a7234859fd87811fa9a44636",
+    "availability.json": "c5d7e9beaac4eb91aedf1a591641250fa3c712f3aedce482459ff7d259590d2d",
+    "cpu-clocks.csv": "856fd08890670a1133071ff8904a80d78d8a50ae415f09e5623edfc209b83c00",
+    "cpu-clocks.json": "a1f394806d41f34cdfe5bb4d88f3eccb3fc61058c5acd547075a6e7b18d5fb8e",
+    "dispatch-sanity.json": "dabbf68c2df57fab348bb1f97f76dd4fe503e2c4a20dff6982d883f6c026b855",
+    "disqualification.json": "6cead449ac98d3b529b8487e0ee33d2d70be332864dc5240a5d5e6fc2704dd9a",
+    "full-archive-plan.json": "9c35e6ba0629a20b3dbdbd63b8b40341e0aea27a76b2f9ed7a1081afe8392ee7",
+    "full-archive-scorers.csv": "c7565106b5de5c8666fbbee8c29ea14847d85bdbcc0c04c84cdc34bfa7937935",
+    "full-archive-scorers.json": "f8ff5cb5ebc24d7c06ac257a1e92ec32a228686bc29298b91e54033421b22ee2",
+    "fusion.csv": "becb297a34577865f5da71eb4eeedac0b711f6f7e48ccc41cc087cacdcc65579",
+    "fusion.json": "4e6f4ea33281885c4fab69756727665be955c94b8f8f00960654e404b2346f30",
+    "historical-gates.json": "86bc730545c827d285cc5d3e527e96a9827118bf676dc1edd4c3f4cb331fbb81",
+    "historical-metrics.json": "875caed97feb83afb0cb8458e8e3b97175e3858c58649747d09017bf73545264",
+    "interview.json": "bf41c2ceb64523a49621da224c929c147ebee703a39b092fd5ddcf060a3804f4",
+    "operating-conditions.json": "47be13955ee14b58b4f51f5faaec7d10d287e83a8a5620c2bbb45fe72a9935ac",
+    "prior-study.json": "7416a419074c0eb894fa6c93b1b043b973841e6796621b9d4016f46b395372f0",
+    "prior-trials.csv": "2be36f3eee019feaa5f04fe29fe0571b99fd301a2857e7230af16436fb00f13d",
+    "published-all.csv": "4c618c7d85d13dec4aa2b1b80751f0b35bd8381f159cb6d2e1936fb092f3794f",
+    "published-all.json": "d9996680147d2eaf9a5a3efa38a412a941a6d1bbaca030285d2fa150cbceaedc",
+    "published.csv": "8df6cbb5e36095c4c8d14079f5d0b7dac846074b0ff176dc776f61e38676e4ed",
+    "repair.csv": "4795e2dcf132bf961685d399df70a430a45d7f6f590ae09707b017c0eb3c3363",
+    "repair.json": "057cf2cca54465745bb28274cf30a2a3772e26e4670bc79b4e62da447e6724e9",
+    "repaired-attribution-plan.json": "1a4baebfc1f2f99cab78ea604b31ee72f637805d29842076d65e58ab02e5a5f7",
+    "repaired-attribution.csv": "cf09a80f2ab4c640068c165fbb252f66d5fe2dfd2c4a14ca616717c78b9429a6",
+    "repaired-attribution.json": "7d3f44e0f223fae3d0ed12975a1d5cd3b3f220b4bb7968d0d9eaf860d696a5c6",
+    "repaired-conditions.json": "e6c9ae0fd0646de6a6a3d1f33c2c5758b095134fd790f0ea88903dc2368fbfeb",
+    "repaired-joint-plan.json": "4f170643f0c04eb6bb6d4ea1dd1c6670d821905ee8c988d51072438f31abf820",
+    "repaired-joint.csv": "b9d238499baec5d585c62b39343b954693feb7f3511a27b3cc060752b7dd3306",
+    "repaired-joint.json": "cec8995e07dd6a73639fcb831f79bf43a934bc2aac5c245663e3d65a58ee1a00",
+    "repaired-plan.json": "b174ce28cb8b2a2dd3040fa8d01d5f54ddc3f85e8ad907c57a0cd23307a4ad8e",
+    "repaired-scorers.csv": "08fc97be3562995863f97ff2dafd580fc02aa039a63a8565c89f241578c4a4ea",
+    "repaired-scorers.json": "b646843bb9eca905766899bcf6b184cc838c22e1e1e13013886a011614702a9a",
+    "repaired-width-plan.json": "089442575cac6762bab03f7470bb7e989d51a53aee6400014a3db2ab1df91aa9",
+    "repaired-width.csv": "c8b95a8fad30ffaebb9d87f28cb1a236eb3ad9819b5cecc2efd9fd8161aebcb3",
+    "repaired-width.json": "812346efbc84e838fa0df58ece3b3a6acfb52dfd37c45e57af54c05282239e67",
+    "replays.csv": "e56fc813e9ec4b25a3534076871b1d8f9834a2e1d19476550dc1ed4004038233",
+    "replication.json": "34147a36fd879bb2753bb427fb0d09eb3806eaf1aa07f19b64ebf05bf4174b5d",
+    "wall-rounding.json": "a86260d8735d7e846d4fa7cc434826a87fa14182ea8142a50a1166ddad2563d1",
+    "worksheet.json": "1e57fa525db2bbd5952c4f28f795e26f38afa1267b6181e7f06e5219b628501c"
+  },
+  "tree": "0582f584342bf54aaf8e202389a5173210f25e51"
+}

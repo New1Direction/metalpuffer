@@ -1,0 +1,132 @@
+{
+  "combined": {
+    "blocked": 270,
+    "blocked_both": 63,
+    "blocked_cpu_only": 174,
+    "blocked_gpu_only": 33,
+    "blocked_other": 0,
+    "clocks": 156,
+    "first_two_clear": 99,
+    "longest_preflight_span_s": 467.218786,
+    "max_blocked_before_one_launch": 84,
+    "min_available_mb": 4393,
+    "min_disk_gb": 6.02,
+    "missing_occupancy": 6,
+    "missing_pressure": 772,
+    "missing_swap_delta": 0,
+    "observed_swapouts": 0,
+    "post_missing_cpu": 15,
+    "post_warning": 36,
+    "preflight_count": 616,
+    "samples": 772,
+    "thermal": {
+      "nominal": 772
+    }
+  },
+  "eligible": false,
+  "groups": {
+    "attribution": {
+      "blocked": 6,
+      "blocked_both": 0,
+      "blocked_cpu_only": 4,
+      "blocked_gpu_only": 2,
+      "blocked_other": 0,
+      "clocks": 32,
+      "first_two_clear": 27,
+      "longest_preflight_span_s": 12.238732,
+      "max_blocked_before_one_launch": 2,
+      "min_available_mb": 5403,
+      "min_disk_gb": 9.33,
+      "missing_occupancy": 2,
+      "missing_pressure": 106,
+      "missing_swap_delta": 0,
+      "observed_swapouts": 0,
+      "post_missing_cpu": 3,
+      "post_warning": 4,
+      "preflight_count": 74,
+      "samples": 106,
+      "signals_sha256": "41ed8cce8682f9f5b05baf89119bf8a7ca0001cc2ebd383fb01471f421ddd68a",
+      "thermal": {
+        "nominal": 106
+      }
+    },
+    "joint": {
+      "blocked": 105,
+      "blocked_both": 22,
+      "blocked_cpu_only": 66,
+      "blocked_gpu_only": 17,
+      "blocked_other": 0,
+      "clocks": 32,
+      "first_two_clear": 13,
+      "longest_preflight_span_s": 150.156081,
+      "max_blocked_before_one_launch": 27,
+      "min_available_mb": 4703,
+      "min_disk_gb": 6.02,
+      "missing_occupancy": 0,
+      "missing_pressure": 213,
+      "missing_swap_delta": 0,
+      "observed_swapouts": 0,
+      "post_missing_cpu": 4,
+      "post_warning": 12,
+      "preflight_count": 181,
+      "samples": 213,
+      "signals_sha256": "c6c07f744857d619106dcba09b82fe96453dceacb4a86e69509dd23bf0dee948",
+      "thermal": {
+        "nominal": 213
+      }
+    },
+    "scorers": {
+      "blocked": 60,
+      "blocked_both": 15,
+      "blocked_cpu_only": 37,
+      "blocked_gpu_only": 8,
+      "blocked_other": 0,
+      "clocks": 60,
+      "first_two_clear": 37,
+      "longest_preflight_span_s": 74.433927,
+      "max_blocked_before_one_launch": 13,
+      "min_available_mb": 5227,
+      "min_disk_gb": 9.81,
+      "missing_occupancy": 2,
+      "missing_pressure": 252,
+      "missing_swap_delta": 0,
+      "observed_swapouts": 0,
+      "post_missing_cpu": 5,
+      "post_warning": 14,
+      "preflight_count": 192,
+      "samples": 252,
+      "signals_sha256": "b6f9d8f21acf203ee1f64da5302f7a167dd25d801e6d3c75b7181ca3c3587477",
+      "thermal": {
+        "nominal": 252
+      }
+    },
+    "width": {
+      "blocked": 99,
+      "blocked_both": 26,
+      "blocked_cpu_only": 67,
+      "blocked_gpu_only": 6,
+      "blocked_other": 0,
+      "clocks": 32,
+      "first_two_clear": 22,
+      "longest_preflight_span_s": 467.218786,
+      "max_blocked_before_one_launch": 84,
+      "min_available_mb": 4393,
+      "min_disk_gb": 7.98,
+      "missing_occupancy": 2,
+      "missing_pressure": 201,
+      "missing_swap_delta": 0,
+      "observed_swapouts": 0,
+      "post_missing_cpu": 3,
+      "post_warning": 6,
+      "preflight_count": 169,
+      "samples": 201,
+      "signals_sha256": "886857db9d4a22ba7c8b8b638de752b35defa56a27cbfa511a38b8124972b688",
+      "thermal": {
+        "nominal": 201
+      }
+    }
+  },
+  "kind": "Recorded machine conditions around CPU scoring. No timing exclusions.",
+  "scope": "Preflight spans run from first to last sample for a launch. No attribution to other processes or unobserved intervals.",
+  "training_launches": 0
+}

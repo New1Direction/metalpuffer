@@ -1,0 +1,44 @@
+{
+  "calls": [
+    {
+      "agent": "startup-03",
+      "guard": "vague or copied proposal",
+      "response": "023fd8e2f3f2eb6959b2d2547e0457c18d305ed1632b194c15769be46d4dac49",
+      "seconds": 60.257432290993165,
+      "task": "analysis",
+      "tokens": 42
+    },
+    {
+      "agent": "cpu-01",
+      "guard": "hypothesis",
+      "response": "e7a04ae5c652564bc4ec253f764ef0f156dfdb584dd673630c40610b4b92287a",
+      "seconds": 23.76414150002529,
+      "task": "proposal",
+      "tokens": 10
+    },
+    {
+      "agent": "coord-01",
+      "guard": "vague or copied proposal",
+      "response": "1f0a26cbfb852975d9c695df0dbdce4e2fab6254a64ccf7eb7259a67762d4817",
+      "seconds": 22.179257750016404,
+      "task": "integration",
+      "tokens": 20
+    },
+    {
+      "agent": "review-01",
+      "guard": "truncated or repeating answer",
+      "response": "4f935a1ec4c00a9505dd7caee2fbc0394b294d54729ec71c1ef35757f0643ee6",
+      "seconds": 45.70909349998692,
+      "task": "review",
+      "tokens": 60
+    }
+  ],
+  "campaign_credit": 0,
+  "checked_tokens": 132,
+  "concurrency": 1,
+  "eligible": false,
+  "guards_passed": 0,
+  "kind": "Evidence worksheet for local decoder qualification",
+  "local": true,
+  "model": "DeepSeek-V2-Lite Q4 / met4L CPU"
+}

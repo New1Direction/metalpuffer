@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "name": "fixed-budget launch-to-verified-700",
+  "baseline": "76994db9dfac494f68de962498444a833a1a05c3",
+  "tree": "0582f584342bf54aaf8e202389a5173210f25e51",
+  "pufferlib": "64e45702080a4fd60873ba0fbd0de6f08a16520b",
+  "task": "examples/puffer_breakout.metal",
+  "preset": "gpu-short",
+  "baseline_recipe": {"envs":512, "horizon":32, "rollouts":172, "minibatches":4, "updates":688, "epochs":1, "hidden":32, "layers":1, "precision":"FP16", "observation":118},
+  "trial": {
+    "initialization":"fresh random", "cache":false,
+    "clock":"time.monotonic_ns", "start":"immediately before spawning one new trainer",
+    "included":["setup","synchronized training","checkpoint","MPW export","exit","CPU evaluation","gzip output","episode hash"],
+    "end":"immediately after evaluate.score returns", "crosscheck":"outside the timed interval, frozen split and unsplit on every export",
+    "policy":"final only", "first_crossing":"not inferred", "evaluation_offset":7000000,
+    "episodes":1024, "per_lane":1, "state":"zero", "max_decisions":36000,
+    "truncation":"actual raw score", "sampler":"frozen stochastic", "pass_mean":700,
+    "columns":["env","episode","score","frames","steps","truncated"]
+  },
+  "schedule": {
+    "pilot_agents":4, "agents":32, "protected_explorers":4, "duration_s":86400,
+    "phase_boundaries_h":[2,16,20,24], "model_concurrency":1,
+    "model_tokens_per_decision":512, "model_completion_budget":1200000,
+    "development_seed_range":[100000000,999999999], "final_seed_range":[1100000000,2099999999],
+    "pairs":100, "order":"random, 5 baseline-first in each block of 10",
+    "missing":"retain failed and missing outcomes, never retry or substitute",
+    "freeze":["revision","patch","configuration","binaries","runtime","contract","scorer","schedule commitment"],
+    "first_second_rebuilds":10
+  },
+  "statistics": {
+    "bootstrap_unit":"paired training seed","bootstrap_draws":20000,"bootstrap_rng":"Python Random(7274609).randrange(n)",
+    "quantile":"linear interpolation at (n-1)*p","latency":"median and one-sided upper 0.95 strictly below target",
+    "quality":"all 100 at least 700 and all controls complete, plus exact MPW and decompressed records or one-sided lower 0.05 of mean paired raw difference >=0 and no p10 or success rate loss",
+    "targets_ms":[500,400,300],"joint":"fraction at least 700 and strictly below target"
+  },
+  "pilot_requirements":["clean reference reproduction","fresh controls","four independent decisions","crossed trainers and scorers","independent review","clean rebuild","fault drill","resource telemetry","model throughput"],
+  "acceptance_gates":["integrated three-path parity","release","numerical","export","shared trainer","reference","probes","fresh launches","independent review","first and second launches"]
+}

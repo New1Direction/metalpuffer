@@ -1,0 +1,297 @@
+{
+  "archive": "784fe10a50bc70e620d34e918b407d9ad8355149dd52a972578be6f7699dbc5c",
+  "arms": {
+    "both": {
+      "bwd512": false,
+      "clip_coef": 0.81228894,
+      "encoder": "dense",
+      "ent_coef": 0.00489364704,
+      "gae_lambda": 0.982877254,
+      "gains": [
+        16,
+        1,
+        16,
+        4,
+        192,
+        96,
+        1,
+        1,
+        1,
+        1,
+        0.25
+      ],
+      "gamma": 0.96761483,
+      "geometry": 512,
+      "lanes": 4,
+      "loop": [],
+      "lr": 0.1,
+      "max_grad_norm": 1.10759413,
+      "minibatches": 4,
+      "momentum": 0.869982362,
+      "muon_lr": 0.0627130643,
+      "optimization": 2,
+      "projection": "runtime",
+      "rewrite": [],
+      "roll_generic": false,
+      "roll_pin": false,
+      "rollout_path": "mega",
+      "rollouts": 172,
+      "scorer": "packed",
+      "skip_unused_jit": false,
+      "vf_clip_coef": 4.97819614,
+      "vf_coef": 0.5,
+      "workers": 10
+    },
+    "dense": {
+      "bwd512": false,
+      "clip_coef": 0.81228894,
+      "encoder": "dense",
+      "ent_coef": 0.00489364704,
+      "gae_lambda": 0.982877254,
+      "gains": [
+        16,
+        1,
+        16,
+        4,
+        192,
+        96,
+        1,
+        1,
+        1,
+        1,
+        0.25
+      ],
+      "gamma": 0.96761483,
+      "geometry": 512,
+      "lanes": 4,
+      "loop": [],
+      "lr": 0.1,
+      "max_grad_norm": 1.10759413,
+      "minibatches": 4,
+      "momentum": 0.869982362,
+      "muon_lr": 0.0627130643,
+      "optimization": 2,
+      "projection": "ordered",
+      "rewrite": [],
+      "roll_generic": false,
+      "roll_pin": false,
+      "rollout_path": "mega",
+      "rollouts": 172,
+      "scorer": "packed",
+      "skip_unused_jit": false,
+      "vf_clip_coef": 4.97819614,
+      "vf_coef": 0.5,
+      "workers": 10
+    },
+    "generic": {
+      "bwd512": false,
+      "clip_coef": 0.81228894,
+      "encoder": "sparse",
+      "ent_coef": 0.00489364704,
+      "gae_lambda": 0.982877254,
+      "gains": [
+        16,
+        1,
+        16,
+        4,
+        192,
+        96,
+        1,
+        1,
+        1,
+        1,
+        0.25
+      ],
+      "gamma": 0.96761483,
+      "geometry": 512,
+      "lanes": 4,
+      "loop": [],
+      "lr": 0.1,
+      "max_grad_norm": 1.10759413,
+      "minibatches": 4,
+      "momentum": 0.869982362,
+      "muon_lr": 0.0627130643,
+      "optimization": 2,
+      "projection": "runtime",
+      "rewrite": [],
+      "roll_generic": false,
+      "roll_pin": false,
+      "rollout_path": "mega",
+      "rollouts": 172,
+      "scorer": "packed",
+      "skip_unused_jit": false,
+      "vf_clip_coef": 4.97819614,
+      "vf_coef": 0.5,
+      "workers": 10
+    },
+    "packed": {
+      "bwd512": false,
+      "clip_coef": 0.81228894,
+      "encoder": "sparse",
+      "ent_coef": 0.00489364704,
+      "gae_lambda": 0.982877254,
+      "gains": [
+        16,
+        1,
+        16,
+        4,
+        192,
+        96,
+        1,
+        1,
+        1,
+        1,
+        0.25
+      ],
+      "gamma": 0.96761483,
+      "geometry": 512,
+      "lanes": 4,
+      "loop": [],
+      "lr": 0.1,
+      "max_grad_norm": 1.10759413,
+      "minibatches": 4,
+      "momentum": 0.869982362,
+      "muon_lr": 0.0627130643,
+      "optimization": 2,
+      "projection": "ordered",
+      "rewrite": [],
+      "roll_generic": false,
+      "roll_pin": false,
+      "rollout_path": "mega",
+      "rollouts": 172,
+      "scorer": "packed",
+      "skip_unused_jit": false,
+      "vf_clip_coef": 4.97819614,
+      "vf_coef": 0.5,
+      "workers": 10
+    }
+  },
+  "builds": {
+    "both": {
+      "branch": "metalswarm/diagnostics/4192647005/both",
+      "check": "d4964d719296031fdaa2f4246cf1586319c8683c4b8bd17b808bfe693cb38b4a",
+      "patch": "472644e3ce8e5120e6f5b5d056523785027ddd5e25d5658689c9bf70118ebdba",
+      "release": "a045bc88644a3c9c012bc943e332d41753a5e9aee12877ca891faa0d89a401cc",
+      "revision": "bf1b8c99c25c97ef03fce3ecd9d57878fd6a5030"
+    },
+    "dense": {
+      "branch": "metalswarm/diagnostics/4192647005/dense",
+      "check": "25bda2bd039ef61d60c0f7a625a1668b69f82af568d38860b75f2b67701e8c45",
+      "patch": "8f8693e9b2b701318bd881bb4320009446ba2df1c5ae5aa4249b649c5da95b62",
+      "release": "893d9beef371fd5b59d5a00fb88cd4419561c6a4fe2ace5a38a3ead891938901",
+      "revision": "492325fbce898faa43ee5bc6778a39888f541ab9"
+    },
+    "generic": {
+      "branch": "metalswarm/diagnostics/4192647005/generic",
+      "check": "d2b66593f31ab372a4e2433ee84ff6c9b0fc256485c8ed0833730577da4e31d1",
+      "patch": "3d65d742f9fcd34808354b00e3ff522663f89017a1471d8e2eebfb2ee2978155",
+      "release": "996399e9c35c57af73cc63fe12ed9f388771cf5819ea5563497b5bb8f7032f22",
+      "revision": "1af32d17f0b2c93f93a430d80da1abc9139c90b2"
+    },
+    "packed": {
+      "branch": "metalswarm/diagnostics/4192647005/packed",
+      "check": "005727f82995e2a6c5c188e89f5ae61da51d593d691772aa39919535f39d66d5",
+      "patch": "c95a8809ec6314a2aee384ff99bc722d090d108ab00e67e1696b675e3214a707",
+      "release": "68f8b4f3f9edad9c7c10226b0ab25bea1f378745a89f9a717393a3cda9ebb1f7",
+      "revision": "2bddb32af7415cea6a1dddae3870839dd698a13d"
+    }
+  },
+  "eligible": false,
+  "engine": "fd3457a657c09372853a5de5502893f9b9c6c026",
+  "falsifier": "Reject on any probe or episode mismatch. Report weak effects when the paired interval includes zero.",
+  "hypothesis": "Removing sparse encoding and ordered projection specialization increases CPU evaluation cost.",
+  "kind": "CPU attribution on unchanged archived Breakout policies",
+  "reference": "58b77e340470dbe0f86276ebb012378587cf1a465f684e3ec9942cbf313d6599",
+  "risk": "Different reduction order or recurrent state could change gameplay.",
+  "schedule": [
+    {
+      "arms": [
+        "packed",
+        "dense",
+        "generic",
+        "both"
+      ],
+      "games": "958c2762bba478d0969d625edb5612df321696249797b2fa263885377d0b89b9",
+      "policy": "755798c2c606d92fd3a479d246c8ce8db0ae86584189640665fa0e2c6db307a6",
+      "seed": 263227
+    },
+    {
+      "arms": [
+        "dense",
+        "both",
+        "packed",
+        "generic"
+      ],
+      "games": "0bb85655a4c171a3699b6a6582d9ab681506be8d3e1ada1deb3e964160b20662",
+      "policy": "318e4b9d71cf29ffaab9695023f6d074e27db4fcd8380ff3cf3223ab4a7681c4",
+      "seed": 263208
+    },
+    {
+      "arms": [
+        "both",
+        "generic",
+        "dense",
+        "packed"
+      ],
+      "games": "3dc0e8f1d7857ae00e04b263239106f83fc3da46772aa8f726ed1b7e08c945ec",
+      "policy": "0fbf4c401ce227927e6ed60d28b31f5c7bdadb0b37747c9269d21fd4db561263",
+      "seed": 263205
+    },
+    {
+      "arms": [
+        "generic",
+        "packed",
+        "both",
+        "dense"
+      ],
+      "games": "07a2bd161d08785ff09a22f1dfa45747849e8362c1a57357403d86dfe281a18b",
+      "policy": "12d572f03ce21187b89c3ed2802e3f2bc756eb15dfcf6d1b971966e538c12c8d",
+      "seed": 263223
+    },
+    {
+      "arms": [
+        "packed",
+        "generic",
+        "both",
+        "dense"
+      ],
+      "games": "03aedd1890640d06a4bc031760a431b73f5a8fe1248df4c0c777bb6b5778a382",
+      "policy": "6810c05d60226742a73cceb68bd371d16c07e9b02c3610968654a4e1cf0dbdde",
+      "seed": 263207
+    },
+    {
+      "arms": [
+        "generic",
+        "dense",
+        "packed",
+        "both"
+      ],
+      "games": "6610c6e463b62e00e493b88a2c1faaac8c477163607569f43a22359c13cd247e",
+      "policy": "23e9e0185b4a8ea6fa4273e155c16301bf309bf8fb7c2f3c8ec4753a707371c5",
+      "seed": 263222
+    },
+    {
+      "arms": [
+        "dense",
+        "both",
+        "generic",
+        "packed"
+      ],
+      "games": "91f7e6d14c6fc39a45ee08b198f38983794bda5630bfeca29754e447b3d2981a",
+      "policy": "83f74c22dc512e7da59d158751784140bcaf9cfaa4ec674cbb144bfa49ec9a4b",
+      "seed": 263202
+    },
+    {
+      "arms": [
+        "both",
+        "packed",
+        "dense",
+        "generic"
+      ],
+      "games": "efbbffcc86f18e9559742f77fe2264016a9167b81988e69eac5d9b6242c68514",
+      "policy": "0e31cf5767bb5f0b81d229578a890fadc4343df40a82db2acd4a14b5da4c0926",
+      "seed": 263230
+    }
+  ],
+  "timeout": 7200
+}
