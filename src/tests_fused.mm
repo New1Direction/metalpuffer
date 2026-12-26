@@ -4172,15 +4172,16 @@ bool test_vtrace_and_rmsnorm(const MetalCtx& ctx) {
     // ------------------------------------------------------------------------
     // Check 2: Register RMSNorm Rollout vs JIT Megakernel vs Fast-Train Forward
     // ------------------------------------------------------------------------
-    size_t rms_jit_act_diff = 0;
-    double rms_jit_val_err = 0.0, rms_train_val_err = 0.0, rms_effect_diff = 0.0;
-    {
-        constexpr uint32_t B = 64u, T = 8u, H = 32u, L = 4u, O = BREAKOUT_ACTIONS;
-        constexpr uint32_t obs_dim = BREAKOUT_OBS_DIM, K = 24u;  // 21 padded to 24 (multiple of 8 for can_fuse_rollout)
+    size_t rms_jit_act_diff = 0, rms_obs_bad_rows = 0;
+    double rms_jit_val_err = 0.0, rms_train_val_err = 0.0;
+    // Cover both intra-SIMD steps and state transfers across 2, 4 and 8 chunks.
+    for (uint32_t T : {8u, 16u, 32u, 64u}) {
+        constexpr uint32_t B = 64u, H = 32u, L = 4u, O = BREAKOUT_ACTIONS;
+        constexpr uint32_t obs_dim = BREAKOUT_OBS_DIM, K = (obs_dim + 7u) & ~7u;  // multiple of 8 for can_fuse_rollout
         PufferNet net;
         net.init(ctx, K, H, L, ActionSpec::discrete(O), B, T, B, 202693ULL, true, false, ConvSpec{}, false, 0u,
                  ARCH_MINGRU, false);
-        net.obs_dim       = obs_dim;  // Breakout writes 21 obs into stride-24 rows
+        net.obs_dim       = obs_dim;  // Breakout writes obs_dim cells into stride-K rows
         net.rms_norm      = true;
         net.fused_rollout = true;
         net.fused_scan    = true;
@@ -4303,13 +4304,35 @@ bool test_vtrace_and_rmsnorm(const MetalCtx& ctx) {
                 ep_step, B, T, false, true, false, false);
         });
 
+        double rms_effect_diff = 0.0;
         for (uint32_t i = 0; i < T * B; ++i) {
+            if (!std::isfinite(ref.val.host_ptr[i]) || !std::isfinite(jit.val.host_ptr[i]) || !std::isfinite(plain.val.host_ptr[i]))
+                return report("vtrace_and_rmsnorm", false, "non-finite rollout value");
             rms_effect_diff = std::max(rms_effect_diff, static_cast<double>(std::fabs(ref.val.host_ptr[i] - plain.val.host_ptr[i])));
             if (ref.actions.ptr<int32_t>()[i] != jit.actions.ptr<int32_t>()[i]) ++rms_jit_act_diff;
             rms_jit_val_err = std::max(rms_jit_val_err, static_cast<double>(std::fabs(ref.val.host_ptr[i] - jit.val.host_ptr[i])));
         }
+        if (!(rms_effect_diff > 0.1)) return report("vtrace_and_rmsnorm", false, "RMSNorm had no measurable effect");
         for (uint32_t b = 0; b < B; ++b) {
+            if (!std::isfinite(ref.boot.host_ptr[b]) || !std::isfinite(jit.boot.host_ptr[b]))
+                return report("vtrace_and_rmsnorm", false, "non-finite bootstrap value");
             rms_jit_val_err = std::max(rms_jit_val_err, static_cast<double>(std::fabs(ref.boot.host_ptr[b] - jit.boot.host_ptr[b])));
+        }
+
+        // Every environment's last observation row must still describe its own final state. A row stride shorter than
+        // the observation lets one environment write into the next one's row, and which write lands last is a race.
+        constexpr double OBS_TOL = 1e-3;  // half-float rounding of values in [-1, 1]
+        for (const Side* s : {&ref, &jit, &plain}) {
+            for (uint32_t b = 0; b < B; ++b) {
+                const BreakoutState& st = reinterpret_cast<const BreakoutState*>(s->states.raw_ptr)[b];
+                const half_t* row       = reinterpret_cast<const half_t*>(s->obs.raw_ptr) + (static_cast<size_t>(T) * B + b) * K;
+                const float want[5]     = {st.paddle_x, st.ball_x, st.ball_y, st.ball_vx * 40.0f, st.ball_vy * 40.0f};
+                bool row_ok = true;
+                for (uint32_t k = 0; k < 5u; ++k) row_ok = row_ok && std::fabs(static_cast<double>(row[k]) - want[k]) < OBS_TOL;
+                for (uint32_t i = 0; i < BREAKOUT_BRICKS; ++i)
+                    row_ok = row_ok && (row[5u + i] != static_cast<half_t>(0.0f)) == (st.bricks[i] != 0u);
+                if (!row_ok) ++rms_obs_bad_rows;
+            }
         }
 
         // Fast-Train Forward parity vs Rollout values with rms_norm=true
@@ -4330,6 +4353,8 @@ bool test_vtrace_and_rmsnorm(const MetalCtx& ctx) {
         }
         for (uint32_t i = 0; i < T * B; ++i) {
             const double denom = std::max(1.0, std::fabs(static_cast<double>(ref.val.host_ptr[i])));
+            if (!std::isfinite(net.t_values.host_ptr[i]))
+                return report("vtrace_and_rmsnorm", false, "non-finite training value");
             rms_train_val_err = std::max(rms_train_val_err,
                                          std::fabs(static_cast<double>(net.t_values.host_ptr[i]) - ref.val.host_ptr[i]) / denom);
         }
@@ -4621,11 +4646,11 @@ bool test_vtrace_and_rmsnorm(const MetalCtx& ctx) {
 
     char detail[240];
     std::snprintf(detail, sizeof(detail),
-                  "vt: on=%.1e shift=%.2f ref=%.1e ppo=%.0f | rms: jit=%zu/%.1e fwd=%.1e cpu=%.1e fd64=%.1e",
+                  "vt: on=%.1e shift=%.2f ref=%.1e ppo=%.0f | rms: obs=%zu jit=%zu/%.1e fwd=%.1e cpu=%.1e fd64=%.1e",
                   vt_onpol_diff, vt_offpol_shift, vt_ref64_rel, cpu_ppo_vt_rel,
-                  rms_jit_act_diff, rms_jit_val_err, rms_train_val_err, rms_cpu_grad_rel, rms_fd64_rel);
+                  rms_obs_bad_rows, rms_jit_act_diff, rms_jit_val_err, rms_train_val_err, rms_cpu_grad_rel, rms_fd64_rel);
     const bool ok = vt_onpol_diff < 1e-5 && vt_offpol_shift > 1e-2 && vt_ref64_rel < 1e-4 && cpu_ppo_vt_rel == 0.0 &&
-                    rms_effect_diff > 0.1 && rms_jit_act_diff == 0u && rms_jit_val_err < 2e-3 &&
+                    rms_obs_bad_rows == 0u && rms_jit_act_diff == 0u && rms_jit_val_err < 2e-3 &&
                     rms_train_val_err < 3e-3 && rms_cpu_grad_rel < 5e-3 && rms_cpu_met_err < 1e-3 &&
                     rms_fd64_rel < 2e-2;
     return report("vtrace_and_rmsnorm", ok, detail);
@@ -4638,8 +4663,9 @@ bool test_round4_flash_zero_gather(const MetalCtx& ctx) {
     double max_grad_rel = 0.0, max_met_err = 0.0, cpu_norm_grad_rel = 0.0, cpu_norm_met_err = 0.0;
     {
         constexpr uint32_t T = 32u, B = 32u, MB = 16u, N_mb = T * MB, obs_dim = 118u, K = 120u, H = 32u, L = 4u, O = 3u;
-        for (int mode = 0; mode < 2; ++mode) {
-            const bool do_gae = (mode == 0);
+        // Compare the flash and ordinary training paths with GAE, without it, and with GAE plus RMSNorm.
+        for (int mode = 0; mode < 3; ++mode) {
+            const bool do_gae = (mode != 1);
             PufferNet net_ref, net_zg;
             net_ref.init(ctx, obs_dim, H, L, ActionSpec::discrete(O), 0u, T, MB, 202701ULL, true, false, ConvSpec{},
                          false, 0u, ARCH_MINGRU, false);
@@ -4648,6 +4674,7 @@ bool test_round4_flash_zero_gather(const MetalCtx& ctx) {
             for (PufferNet* n : {&net_ref, &net_zg}) {
                 n->fused_scan  = true;
                 n->fused_heads = true;
+                n->rms_norm    = (mode == 2);
             }
 
             Pcg32 rng;
