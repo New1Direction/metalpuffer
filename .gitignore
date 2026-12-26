@@ -22,3 +22,8 @@ bench/v2/runs/
 bench/looped_m4/runs/
 bench/looped_m4/logs/
 bench/looped_m4/probe/
+
+# Drive runs and test helpers
+runs/drive/
+bench/drive/oracle
+bench/drive/reference_test
