@@ -144,7 +144,7 @@ public:
     // Results are indexed by logical ID. Paths are indexed by dispatch slot, horizon + 1 apart.
     template <typename T> const T* results() const { return valid_ ? static_cast<const T*>(results_.contents) : nullptr; }
     template <typename T> const T* path(uint32_t slot) const {
-        return valid_ && params_.trace ? static_cast<const T*>(traces_.contents) + size_t(slot) * (params_.horizon + 1) : nullptr;
+        return valid_ && params_.trace && slot < params_.count ? static_cast<const T*>(traces_.contents) + size_t(slot) * (params_.horizon + 1) : nullptr;
     }
     size_t trace_bytes() const { return size_t(params_.trace ? params_.count : 0) * (params_.horizon + 1) * layout_.trace; }
     size_t allocated() const { return bytes_; }

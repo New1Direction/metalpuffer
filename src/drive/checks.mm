@@ -2,6 +2,7 @@
 // failure names the first branch that disagrees.
 #include "drive.hpp"
 #include <cstdarg>
+#include <cstdlib>
 #include <dispatch/dispatch.h>
 #include <map>
 #include <numeric>
@@ -41,8 +42,10 @@ struct Bench {  // one library under test, with the engines and timeline built f
                s.fixture(&fix, &err, lib) && line.init(s.ctx.device, s.ctx.queue, lib ? lib : s.plugin.lib, &err);
     }
     DriveWorld root(uint32_t scene, uint32_t seed, uint32_t driver = host::DRIVE_COAST, uint32_t tick = kRootTick) {
-        line.begin(scene, seed, driver);
-        line.advance(tick);
+        if (!line.begin(scene, seed, driver) || !line.advance(tick)) {
+            std::fprintf(stderr, "FAIL  could not prepare the parent timeline\n");
+            std::exit(EXIT_FAILURE);
+        }
         return line.capture();
     }
     bool go(futures::Engine& e, const DriveWorld& w, const std::vector<DriveAction>& a, DriveConfig c, uint32_t horizon, bool trace = false,
@@ -305,6 +308,8 @@ void fanout(Bench& b, Report& ok) {
     const auto a = lattice();
     const DriveConfig c = { kHold, host::DRIVE_SCRIPTED };
     if (!ok(b.go(b.big, w, a, c, kHorizon, true), "10,000 traced futures ran in one dispatch of %u threads", b.big.dispatched)) return;
+    ok(b.big.path<DriveTrace>(kLanes - 1) && !b.big.path<DriveTrace>(kLanes),
+       "traces end at the last requested slot");
     const std::vector<DriveResult> full(b.big.results<DriveResult>(), b.big.results<DriveResult>() + kLanes);
     const uint64_t paths = futures::digest(b.big.path<DriveTrace>(0), b.big.trace_bytes());
     const FuturesGroup win = b.big.winner;
@@ -324,6 +329,7 @@ void fanout(Bench& b, Report& ok) {
     for (uint32_t id : { 0u, win.candidate, 4999u, 9999u }) {
         const std::vector<uint32_t> single{ id };
         each &= b.go(b.small, w, a, c, kHorizon, true, &single) && !std::memcmp(&b.small.results<DriveResult>()[id], &full[id], sizeof(DriveResult));
+        each &= b.small.path<DriveTrace>(0) && !b.small.path<DriveTrace>(1);
         const DriveTrace last = each ? b.small.path<DriveTrace>(0)[full[id].steps] : DriveTrace{};
         each &= last.x == full[id].x && last.y == full[id].y && last.yaw == full[id].yaw;
     }
@@ -392,9 +398,8 @@ bool parent(Bench& b, Report& ok) {
     for (uint32_t driver : { host::DRIVE_COAST, host::DRIVE_WANDER }) {
         const uint32_t scene = host::DRIVE_STOPPED_LEAD_TRAFFIC, seed = 31, ticks = 160;
         std::vector<DriveWorld> clean, busy;
-        b.line.begin(scene, seed, driver);
-        b.line.advance(ticks, &clean, true);
-        b.line.begin(scene, seed, driver);
+        if (!b.line.begin(scene, seed, driver) || !b.line.advance(ticks, &clean, true) ||
+            !b.line.begin(scene, seed, driver)) return ok(false, "could not prepare the comparison timelines");
         uint32_t searches = 0;
         bool still = true;
         for (uint32_t t = 0; t < ticks; ++t) {
@@ -407,10 +412,10 @@ bool parent(Bench& b, Report& ok) {
             }
             if (t % 40 == 20) {  // wander off along the timeline, then come back
                 const DriveWorld mark = b.line.capture();
-                b.line.advance(17, nullptr, true);
+                if (!b.line.advance(17, nullptr, true)) return ok(false, "could not advance before rewinding");
                 b.line.restore(mark);
             }
-            b.line.advance(1, &busy, true);
+            if (!b.line.advance(1, &busy, true)) return ok(false, "could not advance the interrupted timeline");
         }
         uint32_t resets = 0, crash = 0;
         for (const auto& w : clean) resets = std::max(resets, w.episode);
@@ -440,8 +445,9 @@ void refusals(Bench& b, Report& ok, const std::string& out) {
     const std::string path = out + "/root.bin";
     DriveWorld back;
     std::string err;
-    ok(save_root(path, w) && load_root(path, &back, &err) && !std::memcmp(&w, &back, sizeof w), "a saved root loads back byte for byte");
+    if (!ok(save_root(path, w) && load_root(path, &back, &err) && !std::memcmp(&w, &back, sizeof w), "a saved root loads back byte for byte")) return;
     NSMutableData* d = [NSMutableData dataWithContentsOfFile:@(path.c_str())];
+    if (!ok(d.length >= 300, "the saved root is readable for damage checks")) return;
     static_cast<uint8_t*>(d.mutableBytes)[200] ^= 1;
     const std::string broken = out + "/root-damaged.bin";
     [d writeToFile:@(broken.c_str()) atomically:YES];
@@ -465,6 +471,7 @@ void leaks(Bench& b, Report& ok) {
     const DriveWorld w = b.root(host::DRIVE_STOPPED_LEAD_TRAFFIC, 31);
     const auto a = lattice();
     bool good = b.go(b.small, w, a, { kHold, host::DRIVE_SCRIPTED }, kHorizon);
+    if (!good) { ok(false, "could not run the initial restore check"); return; }
     const uint64_t first = futures::digest(b.small.results<DriveResult>(), kLanes * sizeof(DriveResult));
     const size_t gpu = b.s.ctx.device.currentAllocatedSize;
     const double before = memory().footprint_mb;

@@ -22,7 +22,13 @@ int bench(const std::string& out) {
     list.push_back({ kLanes, kHorizon, false, true, {}, {}, {}, 0 });
     list.push_back({ kLanes, kHorizon, true, false, {}, {}, {}, 0 });
     std::vector<DriveWorld> roots;
-    for (uint32_t i = 0; i < 20; ++i) { line.begin(host::DRIVE_STOPPED_LEAD_TRAFFIC, 31 + i, host::DRIVE_COAST); line.advance(kRootTick); roots.push_back(line.capture()); }
+    for (uint32_t i = 0; i < 20; ++i) {
+        if (!line.begin(host::DRIVE_STOPPED_LEAD_TRAFFIC, 31 + i, host::DRIVE_COAST) || !line.advance(kRootTick)) {
+            std::fprintf(stderr, "could not prepare benchmark root %u\n", i);
+            return 1;
+        }
+        roots.push_back(line.capture());
+    }
     const std::vector<DriveAction> a = lattice();
     const DriveConfig cfg = { kHold, host::DRIVE_SCRIPTED };
     FILE* raw = std::fopen((out + "/bench.jsonl").c_str(), "w");
@@ -37,7 +43,7 @@ int bench(const std::string& out) {
         for (uint32_t i = 0; i < k.lanes; ++i) some[i] = a[size_t(i) * kLanes / k.lanes];
         futures::Request q;
         q.root = &w; q.config = &cfg; q.actions = some.data(); q.candidates = k.lanes; q.horizon = k.horizon; q.trace = k.trace;
-        if (!use.explore(q, &err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        if (!use.explore(q, &err)) { std::fclose(raw); std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         if (round < 0) continue;
         uint64_t ticks = 0;
         for (uint32_t i = 0; i < k.lanes; ++i) ticks += use.results<DriveResult>()[i].steps;

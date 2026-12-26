@@ -46,8 +46,10 @@ int inspect(int argc, char** argv, const std::string& out) {
         if (!load_root(from, &root, &err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         parent.restore(root);
     } else {
-        parent.begin(scene, seed, host::DRIVE_COAST);
-        parent.advance(kRootTick);
+        if (!parent.begin(scene, seed, host::DRIVE_COAST) || !parent.advance(kRootTick)) {
+            std::fprintf(stderr, "could not prepare the parent timeline\n");
+            return 1;
+        }
         root = parent.capture();
     }
     const uint64_t before = futures::digest(&root, sizeof root);
