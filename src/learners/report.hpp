@@ -36,7 +36,7 @@ static void shapeLog(Log& log, const Config& c, const Shape& s, const Arena& a) 
                @"epoch_schedule":schedule,
                @"minibatches":@(c.batches),@"episodes":@(c.episodes),@"random_policy":@(c.random),
                @"sequential":@(c.sequential),@"profile":@(c.profile),@"groups":@(c.rollGroups()),
-               @"dense_inputs":@(std::min(s.x,c.denseInputs(s.d))),@"stored_inputs":@(s.x),@"folded_groups":@(c.foldedGroups()),
+               @"dense_inputs":@(std::min(s.x,c.denseInputs(s.d))),@"stored_inputs":@(s.x),@"one_pass":@(c.passLevel()),@"folded_groups":@(c.foldedGroups()),
                @"head_block":@(c.headBlock()),@"padded_input_tile":@(c.paddedColumns()),
                @"observation_lanes":@(c.observationLanes()),
                @"replay_span":@(c.splitReplay() ? ReplaySpan : 0),

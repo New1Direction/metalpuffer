@@ -124,7 +124,10 @@ struct Config {
         return concurrent() < 32 ? 2 : 1;
     }
     int rollGroups() const {
-        if (!pinnedGroups && mode == Train && task == mg::DynamicObstacles &&
+        // Use a single SIMD group per sixteen games only for these tasks at large batch sizes.
+        bool single = task == mg::DynamicObstacles || task == mg::MultiRoom || task == mg::LavaGap || task == mg::Unlock ||
+                      task == mg::Fetch || task == mg::PutNear || task == mg::SimpleCrossing;
+        if (!pinnedGroups && mode == Train && single &&
             obs == Full && encoding == Relative && !recurrent && layers == 1 &&
             width == 32 && half && concurrent() >= 256) return 1;
         return groups;
@@ -135,6 +138,20 @@ struct Config {
         // wider inputs, it also reduces pressure on the resident weights.
         return concurrent() <= 32 || rollGroups() == 1 ||
                (items && (concurrent() <= 64 || concurrent() >= 256));
+    }
+    // How much of a learning pass runs in one dispatch. 0: nothing. 1: second and later passes. 2: every pass.
+    // 3: every pass with its Adam step. Weights and results have the same bits at every level.
+    int onePass = 3;
+    bool plainAdam() const {
+        for (const auto& h : hyper) if (h.optimizer == Muon || h.weightDecay != 0.f) return false;
+        return true;
+    }
+    int passLevel() const {
+        if (headBlock() != 32 || !half || batches != 1 || refresh || items || !dump.empty()) return 0;
+        // The compact encoder can scale with the whole image. Its gradients
+        // need not fit in the single threadgroup used for a fused pass.
+        if (encoding == Compact) return 0;
+        return plainAdam() ? onePass : std::min(onePass,2);
     }
     int headBlock() const {
         if (mode != Train || concurrent() < 128 || projectPoses() || recurrent || layers != 1 || width != 32 ||
@@ -381,7 +398,7 @@ inline void usage() {
         "  --seed N | --seeds N,... | --hyper-file CSV\n"
         "  --eval-episodes N --eval-at S,... --jsonl FILE --save-dir DIR --resume-dir DIR\n"
         "  --mode train|eval|env|inference --sequential --profile --dry-run --no-pose-cache --no-projection\n"
-        "  --no-warm-levels --no-compact-inputs\n"
+        "  --no-warm-levels --no-compact-inputs --one-pass 0|1|2|3\n"
         "  --no-temporal-fusion --refresh-gae --trace-eval (eval only, with --jsonl)\n"
         "  --dashboard [--dashboard-hold] [--dashboard-learner N] [--dashboard-snapshot FILE.png]\n"
         "  --parallel-sweep --strategy independent|halving|evolution|pbt\n"
@@ -491,6 +508,10 @@ inline Config parse(int argc, char** argv) {
         else if (k == "--no-projection") c.projections = false;
         else if (k == "--no-temporal-fusion") c.fuseTemporal = false;
         else if (k == "--no-pose-cache") c.lookupPoses = false;
+        else if (k == "--one-pass") {
+            c.onePass = integer(take());
+            if (c.onePass > 3) fail("--one-pass must be 0, 1, 2 or 3");
+        }
         else if (k == "--no-warm-levels") c.warmLevels = false;
         else if (k == "--no-compact-inputs") c.compact = false;
         else if (k == "--profile") c.profile = true;

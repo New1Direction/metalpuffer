@@ -77,20 +77,30 @@ inline void lossBody(Args p, Hyper h, int l,
     }
 }
 
+inline void advantageMoments(Args p, int l, device Stats* stats, device const Record* records,
+                             uint tid, threadgroup float* sums) {
+    device const Record* r = records+l*Slots;
+    int end = p.ticks*Rows;
+    float sum = 0;
+    for (int j = int(tid); j < end; j += 128)
+        if (validRow(j,p.valid)) sum += r[j].advantage;
+    float mean = reduceSum(sum,tid,128,sums)/float(p.valid);
+    float sq = 0;
+    for (int j = int(tid); j < end; j += 128) if (validRow(j,p.valid)) {
+        float u = r[j].advantage-mean;
+        sq += u*u;
+    }
+    float stdev = sqrt(reduceSum(sq,tid,128,sums)/float(p.valid));
+    if (tid == 0) {
+        stats[l].mean = mean;
+        stats[l].stdev = stdev;
+    }
+}
+
 // Time-major, contiguous rollout rows within each learner. Timeouts
 // are finite-horizon boundaries. No reward or state crosses a reset.
-kernel void advantages(constant Args& p [[buffer(Arguments)]],
-                       device const Hyper* hp [[buffer(Hyperparameters)]],
-                       device Stats* stats [[buffer(State)]],
-                       device Record* records [[buffer(Records)]],
-                       device const float* heads [[buffer(Heads)]],
-                       device const ushort* ids [[buffer(PoseIDs)]],
-                       device real* derivatives [[buffer(Derivatives)]],
-                       uint group [[threadgroup_position_in_grid]],
-                       uint tid [[thread_index_in_threadgroup]]) {
-    threadgroup float sums[8];
-    int l = int(group)+p.base;
-    Hyper h = hp[l];
+inline void advantageBody(Args p, Hyper h, int l, device Stats* stats, device Record* records,
+                          uint tid, threadgroup float* sums) {
     device Record* r = records+l*Slots;
     int episodes = 0, successes = 0, failures = 0, truncations = 0, invalid = 0;
     float score = 0;
@@ -134,6 +144,21 @@ kernel void advantages(constant Args& p [[buffer(Arguments)]],
         s.truncations += cap;
         s.faults += faults;
     }
+}
+
+kernel void advantages(constant Args& p [[buffer(Arguments)]],
+                       device const Hyper* hp [[buffer(Hyperparameters)]],
+                       device Stats* stats [[buffer(State)]],
+                       device Record* records [[buffer(Records)]],
+                       device const float* heads [[buffer(Heads)]],
+                       device const ushort* ids [[buffer(PoseIDs)]],
+                       device real* derivatives [[buffer(Derivatives)]],
+                       uint group [[threadgroup_position_in_grid]],
+                       uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float sums[8];
+    int l = int(group)+p.base;
+    Hyper h = hp[l];
+    advantageBody(p,h,l,stats,records,tid,sums);
 #if LP_FUSE
     // All advantages and the first loss belong to the same group
     // when the rollout forms a single minibatch.
@@ -144,7 +169,11 @@ kernel void advantages(constant Args& p [[buffer(Arguments)]],
     one.chunks = 1;
     one.sequence = one.epoch = 0;
     one.samples = p.valid;
+#if LP_ONE_PASS > 1
+    advantageMoments(one,l,stats,records,tid,sums);    // first_update computes the loss
+#else
     lossBody(one,h,l,stats,records,heads,derivatives,tid,sums,ids);
+#endif
 #endif
 }
 

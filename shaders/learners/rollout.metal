@@ -223,7 +223,7 @@ inline void mlpLayer(device const real* input, device real* output,
         #pragma unroll
         for (int u = 0; u < 2; ++u) {
             int idx = (fragRow(lane)+u*8)*H+c;
-            real2 pair = real2(tanh(pairOf(acc[u][j])+offset));
+            real2 pair = storedTanh(pairOf(acc[u][j])+offset,real(0));
             *(threadgroup real2*)(next+idx) = pair;
             if (store) *(device real2*)(output+idx) = pair;
         }
@@ -558,7 +558,7 @@ kernel void rescore(LP_FORWARD_BUFFERS) {
         #pragma unroll
         for (int k = 0; k < C; ++k) {
             int offset = k*8+col;
-            real2 y = real2(tanh(pairOf(a[k])+bias2(fp,biasBase(0)+offset)));
+            real2 y = storedTanh(pairOf(a[k])+bias2(fp,biasBase(0)+offset),real(0));
             *(device real2*)(x+inputBase(1)+j*H+offset) = y;
             encoded[k].thread_elements()[0] = y.x;
             encoded[k].thread_elements()[1] = y.y;

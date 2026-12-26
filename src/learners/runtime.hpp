@@ -49,11 +49,11 @@ struct Memory {
 };
 
 enum Stage { Init, Roll, Replay, Gae, Loss, Weight, Activation, Temporal, Adam, Orthogonal,
-             Eval, StepOnly, Fixed, Pose, Project, Indexed, Warm, StageCount };
+             Eval, StepOnly, Fixed, Pose, Project, Indexed, Warm, OneReplay, OneFirst, StageCount };
 inline constexpr const char* stageNames[StageCount] = {
     "initialize","rollout","rescore","advantages","ppo_loss","weight_backward",
     "activation_backward","temporal_backward","adamw","muon","evaluate","step_only","fixed_observations",
-    "pose_features","project_poses","indexed_rollout","warm_levels"
+    "pose_features","project_poses","indexed_rollout","warm_levels","replay_update","first_update"
 };
 
 struct Device {
@@ -93,6 +93,7 @@ struct Device {
             [src appendFormat:@"#define LP_LIVE_D %d\n",std::min(s.x,c.denseInputs(s.d))];
             [src appendFormat:@"#define LP_FUSE %d\n",int(c.batches == 1)];
             [src appendFormat:@"#define LP_REFRESH %d\n",int(c.refresh)];
+            [src appendFormat:@"#define LP_ONE_PASS %d\n",c.passLevel()];
             [src appendFormat:@"#define LP_ITEMS %d\n",int(c.items)];
             [src appendFormat:@"#define LP_TRACE %d\n",int(c.traceEval)];
             [src appendFormat:@"#define LP_HISTORY %d\n",int(c.history)];
@@ -100,12 +101,12 @@ struct Device {
             [src appendFormat:@"#define LP_TAB %d\n",int(c.projectPoses())];
             [src appendFormat:@"#define LP_FOLD %d\n#define LP_DUMP %d\n#define LP_SPLIT %d\n",
                               c.foldedGroups(),int(!c.dump.empty()),int(c.splitReplay())];
-            if (c.task == mg::DynamicObstacles || c.foldedGroups() || c.prepareLevels()) {
+            if (c.mode == Train || c.task == mg::DynamicObstacles) {    // one run trains on one game
                 auto g = c.game();
                 [src appendFormat:@"#define LP_FIXED_GAME {%d,%d,%d,%d,%d,%d}\n",
                                   g.task,g.w,g.h,g.limit,g.actions,g.transparent];
             }
-            for (NSString* f in @[@"layout",@"observe",@"rollout",@"ppo",@"update"]) {
+            for (NSString* f in @[@"tanh",@"layout",@"observe",@"rollout",@"ppo",@"update",@"one_pass"]) {
                 auto file = [NSString stringWithFormat:@"shaders/learners/%@.metal",f];
                 if (!appendFile(src,root,file)) fail("Missing Metal training source");
             }
@@ -117,6 +118,7 @@ struct Device {
                 if (i == Orthogonal && !c.hasMuon()) continue;
                 if ((i == Loss || i == Replay) && !c.usesReplay()) continue;
                 if (i == Eval && !c.episodes) continue;
+                if ((i == OneReplay && !c.passLevel()) || (i == OneFirst && c.passLevel() < 2)) continue;
                 if (i == Loss && c.refresh) continue;
                 if (i == Pose && !c.cachePoses()) continue;
                 if (i == Warm && !c.prepareLevels()) continue;
@@ -301,7 +303,7 @@ struct Arena {
             if (bytes[b]) std::memset(buf[b].contents,0,bytes[b]);
         // Only unreachable feature columns are skipped in the folded
         // derivative. No other kernel writes to this gradient buffer.
-        if (c.foldedGroups() || c.compactInputs()) std::memset(buf[Gradient].contents,0,bytes[Gradient]);
+        if (c.passLevel() > 1 || c.foldedGroups() || c.compactInputs()) std::memset(buf[Gradient].contents,0,bytes[Gradient]);
         if (s.rows != c.envs) {
             // A padded matrix row must be safe to gather even though its
             // loss is zero. Only the indexed path reads padded IDs.
@@ -346,6 +348,7 @@ struct Accounting {
     double gpu[StageCount]{};
     uint64_t dispatches[StageCount]{};
     uint64_t commands = 0, gradientSamples = 0;
+    uint64_t optimizerSteps = 0;    // per policy. A learning pass can contain its own Adam step
     // Seconds with at least one command on the GPU. The gap to wall time is dispatch overhead.
     double busy = 0, lastEnd = 0;
 };
@@ -460,7 +463,7 @@ struct Scheduler {
         } else launch(Roll,p.blocks,p.learners,32*c.rollGroups());
         if (p.mode == Inference) return;
         if (c.refresh) p.epoch = 0;
-        launch(Gae,p.learners,1,128);
+        if (c.passLevel() < 3) launch(Gae,p.learners,1,128);    // else the first pass does it
         int length = c.horizon/c.batches;
         p.chunks = (p.ticks+length-1)/length;
         int epochs = c.epochsAt(progress);
@@ -470,6 +473,13 @@ struct Scheduler {
                 p.first = p.sequence*length;
                 p.count = std::min(length,p.ticks-p.first);
                 p.samples = std::min(valid-p.first*c.envs,p.count*c.envs);
+                ++account.optimizerSteps;
+                if (c.passLevel() > int(p.epoch == 0)) {
+                    launch(p.epoch ? OneReplay : OneFirst,p.learners,1,128);
+                    if (c.passLevel() < 3) launch(Adam,p.learners,1,256);
+                    if (muon) launch(Orthogonal,p.learners,1,256);
+                    continue;
+                }
                 // The projection is per learner and per weight version.
                 // Refresh it after *every* optimizer step before rescoring.
                 if (p.sequence || p.epoch) {
