@@ -46,6 +46,16 @@ for bad in "--out $out/physics/fixture-plan.txt/x" "--root" "--root $out/fan-out
     fi
 done
 echo "PASS  inspect fails when it cannot save, or is given a root it cannot use"
+for bad in "inspect --out" "inspect --out --seed 5" "bench --out" "bench --scene open" "check --only"; do
+    rc=0
+    # shellcheck disable=SC2086
+    ./metalpuffer drive $bad > /dev/null 2>&1 || rc=$?
+    if [ "$rc" != 2 ]; then
+        echo "FAIL  expected a usage error for drive $bad"
+        exit 1
+    fi
+done
+echo "PASS  missing option values and unknown benchmark options are refused"
 
 "$cc" -std=c11 -O2 -Wall -Wextra -pedantic bench/drive/drive_futures_oracle.c -o bench/drive/oracle
 for mode in inspect plan; do

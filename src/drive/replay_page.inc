@@ -26,7 +26,7 @@ const D=/*DATA*/;
 const un=(s,T)=>{const b=Uint8Array.from(atob(s),c=>c.charCodeAt(0));return new T(b.buffer)};
 const P=un(D.paths,Int16Array),M=un(D.meta,Uint8Array),N=D.lanes,H=D.ticks,W=H+1;
 D.runs.forEach(r=>r.c=un(r.cars,Int16Array));
-const KIND=[["Still driving safely","#35c2ae","\u25CF"],["Crashed","#f0a030","\u2715"],["Left the road","#c58af0","\u25B2"],["Got past the stopped car","#a5e65a","\u25B6"]];
+const KIND=[["Still driving safely","#35c2ae","\u25CF"],["Crashed","#f0a030","\u2715"],["Left the road","#c58af0","\u25B2"],["Reached the goal","#a5e65a","\u25B6"]];
 const $=i=>document.getElementById(i),road=$("road"),g=road.getContext("2d"),lay=document.createElement("canvas"),L=lay.getContext("2d");
 const X0=-9,X1=39,Y0=-3,Y1=D.roadLanes*3.5+.6,CSS=1200,Z=CSS/(X1-X0),R=2,HH=Math.round((Y1-Y0)*Z);
 for(const c of[road,lay]){c.width=CSS*R;c.height=HH*R}g.scale(R,R);L.scale(R,R);
@@ -55,7 +55,7 @@ if(sel>=0&&sel!=r.id){const e=M[sel*2];$("pick").innerHTML="<b>Future #"+sel+"</
 else $("pick").innerHTML="<b>"+r.label+"</b>: "+r.note}
 function choose(i){sel=i;const k=D.runs.findIndex(r=>r.id==i);if(k>=0)run=k;tell();draw()}
 function play(on){clearInterval(timer);timer=0;$("play").textContent=on?"Pause":"Play";if(on){if(t>=H)t=0;timer=setInterval(()=>{if(t>=H)return play(false);t++;draw()},80)}}
-$("t").textContent=N.toLocaleString("en")+" futures from one paused moment";$("s").textContent="Scene "+D.title+". Three seconds from the same instant, "+D.driver+". Every line is a recorded GPU path.";
+$("t").textContent=N.toLocaleString("en")+" futures from one paused moment";$("s").textContent="Scene "+D.title+". "+(H*.05).toFixed(2)+" seconds from the same instant, "+D.driver+". Every line is a recorded GPU path.";
 const count=[0,0,0,0];for(let i=0;i<N;i++)count[M[i*2]]++;
 $("tally").innerHTML=KIND.map((k,i)=>'<tr><td><span class="key" style="color:'+k[1]+'">'+k[2]+"</span> "+k[0]+'</td><td class="n">'+count[i].toLocaleString("en")+"</td></tr>").join("");
 D.runs.forEach((r,i)=>{const b=document.createElement("button");b.textContent=r.label;b.onclick=()=>{run=i;sel=r.id;tell();draw()};$("runs").append(b)});

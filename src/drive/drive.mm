@@ -189,9 +189,18 @@ double percentile(std::vector<double> v, double p) {
 int run(int argc, char** argv) {
     const std::string verb = argc > 2 ? argv[2] : "";
     std::string out = "runs/drive/" + verb, only;
-    for (int i = 3; i + 1 < argc; ++i) {
-        if (!std::strcmp(argv[i], "--out")) out = argv[i + 1];
-        if (!std::strcmp(argv[i], "--only")) only = argv[i + 1];
+    for (int i = 3; i < argc; i += 2) {
+        const std::string key = argv[i];
+        if (i + 1 == argc || !argv[i + 1][0] || !std::strncmp(argv[i + 1], "--", 2)) {
+            std::fprintf(stderr, "%s needs a value\n", key.c_str());
+            return 2;
+        }
+        if (key == "--out") out = argv[i + 1];
+        else if (verb == "check" && key == "--only") only = argv[i + 1];
+        else if (verb != "inspect") {
+            std::fprintf(stderr, "unknown option %s for drive %s\n", key.c_str(), verb.c_str());
+            return 2;
+        }
     }
     NSError* e = nil;
     if ((verb == "check" || verb == "inspect" || verb == "bench") &&
