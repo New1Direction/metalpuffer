@@ -3724,7 +3724,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     iter_train_ms = (cmdTrain.GPUEndTime - cmdTrain.GPUStartTime) * 1000.0;
                     iter_sync_ms += std::max(0.0, (now_sec() - sw0) * 1000.0 - (iter_gae_ms + iter_train_ms));
                     // Games on the CPU: the rollout is not split into kernels, only the update is.
-                    if (prof_on) kprof.collect(it, iter_gae_ms + iter_train_ms);
+                    if (prof_on) kprof.collect(it, iter_gae_ms + iter_train_ms, cmdTrain, iter_train_ms);
                 } else {
                     const uint32_t train_slot = it & 1u;
                     const uint32_t roll_slot  = (it + 1u) & 1u;
