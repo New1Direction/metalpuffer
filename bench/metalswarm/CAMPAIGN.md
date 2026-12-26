@@ -1,16 +1,14 @@
-# MetalSwarm
+# MetalSwarm campaign
 
 MetalSwarm searches for faster ways to train Breakout to a verified score of
 700 on a base Apple M4. Six research agents propose hypotheses with checked
 evidence. A ledger ranks them. A campaign runner tests them on your Mac, one
 launch at a time, and rejects anything slower, worse at the game, or unproven.
 
-**Nothing here has been measured on a MacBook Air yet.** The system was built
-in a Linux container with no Apple GPU. The campaign runner has been tested
-against a fake machine, and its launch and scoring path was run on Linux with a
-stand-in trainer. Its first real run will be yours. Results so far come from
-the [learning twin](#the-learning-twin), which counts decisions and says
-nothing about milliseconds. The built page is [dashboard.html](dashboard.html).
+The original campaign used a simulated machine and a stand-in trainer on Linux.
+The [learning twin](#the-learning-twin) counts decisions. Its results and the
+[dashboard](dashboard.html) do not give real launch timings. See the
+[integration guide](README.md) for the scope of the checks on the newer trainer.
 
 This campaign tests Breakout time-to-700. The [laboratory](lab/README.md) built on
 top of it tests any hardware claim, keeps a permanent record and can run this
@@ -18,19 +16,11 @@ campaign as one of its experiments.
 
 ## Run the campaign
 
-You need an M4 Mac, the Xcode command line tools and Python 3.10 or later. Plug
+You need an M4 Mac, the Xcode command line tools and Python 3.11 or later. Plug
 in the charger, turn off Low Power Mode, close the browser, and leave the Mac
 on a hard surface. The runner keeps it awake and stops when less than 5 GB of
-disk is free. Use a full clone, because the parity gate compares against an
-old commit.
-
-```bash
-git clone -b claude/metalswarm-lab https://github.com/New1Direction/metalpuffer.git
-```
-
-```bash
-cd metalpuffer
-```
+disk is free. Use a dedicated full clone at the revision you want to test.
+The parity gate needs the earlier Git history. Start from the repository root.
 
 Check the machine without starting anything:
 
@@ -178,10 +168,12 @@ buffers, arguments, dispatches, and the data the CPU wrote.
 python3 bench/metalswarm/emulate/startup.py CHECKOUT PATCHED_CHECKOUT
 ```
 
-`patches/lazy-pruned-shader-startup.patch` sends the same work in 13 configurations,
-from the published recipe to self-play and TD3, with 19 pipelines made instead of 190.
-Eight mistakes planted in it were all found. This tool needs an Objective-C runtime
-with ARC. Name its build folder in `LIBOBJC2`:
+The original `patches/lazy-pruned-shader-startup.patch` comparison covered 13
+configurations, from the published recipe to self-play and TD3. It detected
+eight deliberately planted errors. The integrated patch also covers the newer
+matrix, optimizer and entity kernels. Rerun the comparison on the revision you
+will use. This tool needs an Objective-C runtime with ARC. Set `LIBOBJC2` to
+the build directory after compiling the runtime.
 
 ```bash
 git clone --depth 1 --recurse-submodules https://github.com/gnustep/libobjc2 && cmake -S libobjc2 -B libobjc2/build -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DTESTS=OFF -DOLDABI_COMPAT=OFF -DEMBEDDED_BLOCKS_RUNTIME=ON && make -C libobjc2/build
@@ -235,12 +227,10 @@ skills in [google-gemini/demolab](https://github.com/google-gemini/demolab)
 
 ## Limits
 
-- The Mac paths have never run on a Mac. Expect to fix something on the first
-  try. No patch has been compiled by Apple's compiler. For `lr-total-steps`, the
-  flag parser and schedule were compiled and tested alone. For
-  `simd-local-rollout-groups`, the kernel ran in the emulator and the C++ was
-  type-checked against stand-ins for Apple's headers. For
-  `lazy-pruned-shader-startup`, the patched trainer ran on a stand-in for Metal.
+- The historical campaign did not measure the Mac paths. The integrated startup
+  patch has a native Metal correctness test. The Linux emulators can also check
+  generated kernel buffers and the recorded commands. A timing claim still
+  requires fresh, paired runs with the frozen scorer.
 - The campaign's gates run `--test-grad` and `--test-env`, not `--test-algo`, which
   holds most tests of other recipes. Run it before merging a patch.
 - Seven of the 36 hypotheses can be launched today. Five of them change the policies,

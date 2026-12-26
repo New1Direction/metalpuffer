@@ -3,7 +3,7 @@
 Every research agent and every experiment follows this file. `ledger.py`
 enforces what can be checked by a program. Adapted from the deep-research and
 research-visuals skills in [google-gemini/demolab](https://github.com/google-gemini/demolab)
-(Apache-2.0). [README](README.md#what-came-from-demolab) lists what was kept
+(Apache-2.0). [Campaign guide](CAMPAIGN.md#what-came-from-demolab) lists what was kept
 and what was changed.
 
 ## What is being optimized

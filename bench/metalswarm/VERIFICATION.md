@@ -1,13 +1,38 @@
-# MetalSwarm on the base M4
+# MetalSwarm verification on the base M4
 
 MetalSwarm coordinates local Breakout research outside the native trainer. The [execution report](REPORT.md) distinguishes the evidence already collected from the work that still needs an accessible M4 GPU. The [contract](../../tools/metalswarm/contract.json) specifies the trial, timing endpoints and statistical gates.
 
-## Launch from this worktree
+## Choose the pinned checkout
+
+The original verifier requires its release trainer and the exact engine tree
+recorded in [manifest.json](manifest.json). The integrated checkout uses a
+newer trainer. Start with the offline check from the repository root.
+
+```bash
+python3 -B bench/metalswarm/check.py --test-verifier
+```
+
+For all commands below, use a separate checkout of the verification revision.
+If you already have one, first check its commit and working state. To create
+a new one from a full clone with the [verification history](README.md#check-the-integration),
+choose an unused directory.
+
+```bash
+git worktree add --detach ../metalpuffer-verification e23aba0475e284b55c7e6a28d782a3a525357268
+cd ../metalpuffer-verification
+./bench/metalswarm/Launch\ MetalSwarm.command --validate-only
+```
+
+Confirm the output includes `"launched": false`. Validation checks the command
+and pin. It does not start training or establish a performance result.
+Historical audit commands also need their original inputs. Private evidence
+and model weights are not included with the repository.
+
+## Start a live campaign
 
 Use a macOS login session with a base M4, Metal access, Python 3.11 or later, Apple command line tools and a local model. The dashboard binds only to loopback. The launcher uses the existing Git object database and performs no downloads, pushes, merges or changes to OS protections. The working tree must contain the committed engine and unmodified reference sources.
 
 ```bash
-cd ~/metalpuffer-metalswarm
 ./bench/metalswarm/Launch\ MetalSwarm.command
 ```
 
