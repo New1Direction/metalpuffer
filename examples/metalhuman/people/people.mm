@@ -9,6 +9,7 @@
 #include "gnm.hpp"
 #include "hair.hpp"
 #include "face.hpp"
+#include "photo.hpp"
 
 using V3 = simd_float3;
 struct F3 { float x, y, z; };
@@ -65,13 +66,13 @@ struct Studio {
     id<MTLCommandQueue> queue = [device newCommandQueue];
     id<MTLLibrary> code;
     id<MTLComputePipelineState> neutral, pose, pose_crowd, normals, light, spread, bake, hang, gild;
-    id<MTLRenderPipelineState> back, skin, far, cornea, hair, locks, tufts, finish;
+    id<MTLRenderPipelineState> back, skin, far, cornea, hair, locks, tufts, finish, retouch;
     struct Groom { id<MTLBuffer> points, shade; int hairs = 0; uint32_t each = 0; std::vector<V3> middle; std::vector<uint8_t> under; };  // middle: of each piece, to sort them; under: how deeply it is buried
     std::vector<hair::Groom> styles;  // until the crowd has taken its share
     std::vector<Groom> grooms;  // the last is no hair at all
     id<MTLDepthStencilState> write, test;
     id<MTLBuffer> mean, identity, expression, rows, weights, look, flat, roots;
-    id<MTLTexture> color, depth, image, away, pores, tone, relief, sheen, marks;
+    id<MTLTexture> color, depth, image, away, plain, pores, tone, relief, sheen, marks;
     gnm::Model model;
     gnm::Decoder people, moods;
 
@@ -125,6 +126,7 @@ struct Studio {
         tufts = draw(@"tuft",@"locks",4,MTLPixelFormatRGBA16Float,2);
         locks = draw(@"lock",@"locks",4,MTLPixelFormatRGBA16Float,2);
         finish = draw(@"screen",@"finish",1,MTLPixelFormatBGRA8Unorm,0);
+        retouch = draw(@"screen",@"photo",1,MTLPixelFormatBGRA8Unorm,0);
         auto d = [MTLDepthStencilDescriptor new];
         d.depthCompareFunction = MTLCompareFunctionLess;
         test = [device newDepthStencilStateWithDescriptor:d];
@@ -220,6 +222,7 @@ struct Studio {
         depth = make(MTLPixelFormatDepth32Float,true);
         image = make(MTLPixelFormatRGBA16Float,false);
         away = make(MTLPixelFormatDepth32Float,false);
+        plain = make(MTLPixelFormatBGRA8Unorm,false);
     }
 
     Person meet(std::mt19937& rng) {
@@ -689,7 +692,7 @@ struct Cast {
     }
 };
 
-static void paint(Studio& s, id<MTLCommandBuffer> cmd, id<MTLTexture> to, const Scene& view, const std::vector<Cast*>& casts) {
+static void paint(Studio& s, id<MTLCommandBuffer> __strong& cmd, id<MTLTexture> to, const Scene& view, const std::vector<Cast*>& casts, Photo* photo, float much) {
     s.resize(to.width,to.height);
     auto d = [MTLRenderPassDescriptor renderPassDescriptor];
     d.colorAttachments[0].texture = s.color;
@@ -709,7 +712,8 @@ static void paint(Studio& s, id<MTLCommandBuffer> cmd, id<MTLTexture> to, const 
     for (Cast* c : casts) c->draw(e,view);
     [e endEncoding];
     d = [MTLRenderPassDescriptor renderPassDescriptor];
-    d.colorAttachments[0].texture = to;
+    bool again = photo && much > 0;
+    d.colorAttachments[0].texture = again ? s.plain : to;
     d.colorAttachments[0].loadAction = MTLLoadActionDontCare;
     d.colorAttachments[0].storeAction = MTLStoreActionStore;
     e = [cmd renderCommandEncoderWithDescriptor:d];
@@ -717,6 +721,18 @@ static void paint(Studio& s, id<MTLCommandBuffer> cmd, id<MTLTexture> to, const 
     [e setFragmentTexture:s.image atIndex:0];
     [e setFragmentTexture:s.away atIndex:1];
     [e setFragmentBytes:&view length:sizeof view atIndex:0];
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [e endEncoding];
+    if (!again) return;
+    auto at = photo->place(float(to.width),float(to.height),much);
+    photo->look(cmd,s.plain,at);
+    d.colorAttachments[0].texture = to;
+    e = [cmd renderCommandEncoderWithDescriptor:d];
+    [e setRenderPipelineState:s.retouch];
+    [e setFragmentTexture:s.plain atIndex:0];
+    [e setFragmentTexture:photo->change atIndex:1];
+    [e setFragmentTexture:s.away atIndex:2];
+    [e setFragmentBytes:&at length:sizeof at atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];
 }
@@ -1091,6 +1107,7 @@ struct World {
         idle += dt;
         bool on = chosen >= 0;
         spot += std::clamp((on ? 1.f : 0.f)-spot,-dt/1.5f,dt/1.5f);
+        photographed += std::clamp((retouch ? 1.f : 0.f)-photographed,-dt/0.4f,dt/0.4f);
         look(dt);
         ease(dt);
         for (auto& c : crowd) c->now = 1-c->now;
@@ -1238,6 +1255,10 @@ struct World {
         return m;
     }
 
+    std::unique_ptr<Photo> photo;  // makes whoever is up close look photographed
+    bool retouch = true;           // P turns it off and on
+    float photographed = 1;        // how much of it shows
+
     double spent[3] = {};
     void mark(id<MTLCommandBuffer> __strong& cmd, int stage) {  // for --split: run what is queued and time it
         if (!splitting) return;
@@ -1287,7 +1308,7 @@ struct World {
             casts.push_back(front[f].get());
         }
         mark(cmd,1);
-        paint(s,cmd,t,view,casts);
+        paint(s,cmd,t,view,casts,photo.get(),photographed*step(0.80f,1,spot));
         ++frames;
         return cmd;
     }
@@ -1401,11 +1422,12 @@ struct World {
     if (!to) { dispatch_semaphore_signal(slots); return; }
     [self watch:now];
     w.update(dt,float(to.texture.width)/float(to.texture.height));
-    auto cmd = w.draw([w.s.queue commandBuffer],to.texture,w.frames ? 1 : int(w.all.size()));
+    auto start = [w.s.queue commandBuffer];
+    auto cmd = w.draw(start,to.texture,w.frames ? 1 : int(w.all.size()));
     [cmd presentDrawable:to];
     dispatch_semaphore_t done = slots;
     auto spent = &gpu;
-    [cmd addCompletedHandler:^(id<MTLCommandBuffer> c) { *spent = *spent+(c.GPUEndTime-c.GPUStartTime); dispatch_semaphore_signal(done); }];
+    [cmd addCompletedHandler:^(id<MTLCommandBuffer> c) { *spent = *spent+(c.GPUEndTime-start.GPUStartTime); dispatch_semaphore_signal(done); }];
     [cmd commit];
     if (++drawn == 20) { began = w.idle < -100 ? now : began; gpu = 0; }
     if (_limit > 0 && now-began > _limit) {
@@ -1437,6 +1459,7 @@ struct World {
     else if (k == ' ') { w.pick = 5; w.begin(World::Smile); }
     else if (k == 'r') w.begin(World::Change);
     else if (k == 'c') { if (w.copy.on) [self stopCopying]; else [self copyMe]; }
+    else if (k == 'p' && w.photo) { w.retouch = !w.retouch; [self say:w.retouch ? @"Photo look on." : @"Photo look off." for:2]; }
     else if (k == 'n' && w.copy.on) { mirror->restart = true; w.copy.unseen = 99; [self say:@"Relax your face and look here." for:0]; }
     else if (k >= '1' && k <= '9') {
         int labels[] = {10,0,4,12,19,18,15,2,13};
@@ -1455,6 +1478,7 @@ int main(int argc, char** argv) {
             Studio s(o["dir"],o["data"],o.count("check"));
             if (o.count("check")) { evaluate(s,o["check"],o["out"]); return 0; }
             World world(s,uint32_t(std::stoi(o["seed"])),std::clamp(std::stoi(o["people"]),1,2000));
+            if (!o.count("plain")) world.photo = std::make_unique<Photo>(s.device,s.code,o["dir"]+"/photo/look.bin");
             int w = 0, h = 0;
             std::sscanf(o["size"].c_str(),"%dx%d",&w,&h);
             if (!o.count("shot")) {
@@ -1501,12 +1525,13 @@ int main(int argc, char** argv) {
                     auto t0 = CACurrentMediaTime();
                     world.update(1.f/30,float(w)/float(h));
                     world.splitting = o.count("split") && i > n/2;
-                    auto cmd = world.draw([s.queue commandBuffer],t,i ? (o.count("lights") ? std::stoi(o["lights"]) : 3) : int(world.all.size()));
+                    auto start = [s.queue commandBuffer];
+                    auto cmd = world.draw(start,t,i ? (o.count("lights") ? std::stoi(o["lights"]) : 3) : int(world.all.size()));
                     [cmd commit];
                     auto t1 = CACurrentMediaTime();
                     [cmd waitUntilCompleted];
                     if (cmd.error) Studio::fail(cmd.error,"the GPU");
-                    if (i > n/2) { gpu += cmd.GPUEndTime-cmd.GPUStartTime; cpu += t1-t0; }
+                    if (i > n/2) { gpu += cmd.GPUEndTime-(world.splitting ? cmd : start).GPUStartTime; cpu += t1-t0; }
                 }
                 std::printf("%zu people, %u, %u or %u triangles each: GPU %.1f ms, CPU %.1f ms a frame\n",world.all.size(),world.crowd[0]->mesh.solid/3,world.crowd[1]->mesh.solid/3,world.crowd[2]->mesh.solid/3,gpu*1e3/(n-n/2-1),cpu*1e3/(n-n/2-1));
                 if (o.count("split")) std::printf("shape %.1f, light %.1f, draw %.1f ms\n",world.spent[0]*1e3/(n-n/2-1),world.spent[1]*1e3/(n-n/2-1),gpu*1e3/(n-n/2-1));

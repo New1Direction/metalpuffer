@@ -746,12 +746,16 @@ static float blur(float depth, constant Scene& s) {
     float d = 0.05005/(1.001-depth);
     return min(max(s.near,0.07f)*abs(d-s.sharp)/d*s.pixels.y*0.052,s.pixels.y*0.0055);
 }
+// Not a number, or endless. Asked of the bits: fast maths takes it for granted that there are none.
+static bool broken(float3 c) { return any((as_type<uint3>(c)&0x7f800000) == 0x7f800000); }
 fragment float4 finish(Screen i [[stage_in]], texture2d<float> image [[texture(0)]], depth2d<float> away [[texture(1)]], constant Scene& s [[buffer(0)]]) {
     uint2 at = uint2(i.at.xy), last = uint2(s.pixels)-1;
-    float3 c = min(image.read(at).rgb,6);
+    float3 c = image.read(at).rgb;
+    bool lost = broken(c);  // then its neighbours fill it in, instead of it spoiling them
+    c = lost ? 0 : clamp(c,0,6);
     float photo = max(s.near,0.4f);
     {
-        float self = away.read(at), mine = blur(self,s), all = 1/(1+max(c.x,max(c.y,c.z))), turn = 6.283*hash(float3(i.at.xy,3));
+        float self = away.read(at), mine = blur(self,s), all = lost ? 0 : 1/(1+max(c.x,max(c.y,c.z))), turn = 6.283*hash(float3(i.at.xy,3));
         c *= all;
         float reach = max(mine,s.pixels.y*0.0022*max(s.near,0.5f));
         uint taps = s.near > 0 ? 14 : 7;
@@ -761,16 +765,56 @@ fragment float4 finish(Screen i [[stage_in]], texture2d<float> image [[texture(0
             float far = away.read(q), other = blur(far,s);
             bool wall = far >= 0.99989;  // an outline out of focus is soft on both sides
             float w = saturate((wall ? (self >= 0.99989 ? r+1 : mine) : self >= 0.99989 ? other : min(other,mine+1))-r+0.5);
-            float3 there = min(image.read(q).rgb,6);
+            float3 there = image.read(q).rgb;
+            if (broken(there)) continue;
+            there = clamp(there,0,6);
+            if (lost) w = 1;
             w /= 1+max(there.x,max(there.y,there.z));  // or one glint fills the whole lens
             c += w*there;
             all += w;
         }
-        c /= all;
+        c /= max(all,1e-6);
     }
     c = film(c);
     float light = dot(c,float3(0.3,0.6,0.1));
     c = mix(c,c*c*(3-2*c),0.30*photo);
     float grain = hash(float3(i.at.xy,s.time))+hash(float3(i.at.yx,s.time+3))-1;
     return float4(c+grain*mix(0.003,0.016*(1-0.6*light),photo),1);
+}
+
+// ---- the photo look (photo.hpp) ----
+
+struct Place { float2 corner, size; float much; };
+constant int Fold = 4;
+static uint folded(uint2 p, uint c, uint width) { return ((p.y/Fold)*(width/Fold)+p.x/Fold)*Fold*Fold*3+c*Fold*Fold+(p.y%Fold)*Fold+p.x%Fold; }
+kernel void photo_ask(texture2d<float> picture [[texture(0)]], device half* to [[buffer(0)]], constant Place& at [[buffer(1)]], constant uint2& size [[buffer(2)]], uint2 p [[thread_position_in_grid]]) {
+    constexpr sampler s(filter::linear,address::clamp_to_edge,coord::pixel);
+    float3 c = picture.sample(s,at.corner+(float2(p)+0.5)*at.size/float2(size)).rgb;
+    for (uint k = 0; k < 3; ++k) to[folded(p,k,size.x)] = half(c[k]);
+}
+// It works in blocks of 4 pixels and leaves a faint weave that repeats with them: averaging pixels 2 apart cancels exactly that
+kernel void photo_answer(texture2d<float,access::write> change [[texture(0)]], device const half* from [[buffer(0)]], constant uint2& size [[buffer(1)]], uint2 p [[thread_position_in_grid]]) {
+    float3 c = 0;
+    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+        uint2 q = uint2(clamp(int2(p)+2*int2(x,y),int2(0),int2(size)-1));
+        float w = (x ? 0.25 : 0.5)*(y ? 0.25 : 0.5);
+        for (uint k = 0; k < 3; ++k) c[k] += w*float(from[folded(q,k,size.x)]);
+    }
+    change.write(float4(c,1),p);
+}
+fragment float4 photo(Screen i [[stage_in]], texture2d<float> picture [[texture(0)]], texture2d<float> change [[texture(1)]], depth2d<float> away [[texture(2)]], constant Place& at [[buffer(0)]]) {
+    constexpr sampler s(filter::linear,address::clamp_to_edge);
+    float2 p = i.at.xy, q = (p-at.corner)/at.size;
+    float3 c = picture.read(uint2(p)).rgb;
+    float2 edge = min(q,1-q);
+    float w = at.much*smoothstep(0,0.09,edge.x)*smoothstep(0,0.03,q.y)*smoothstep(0,0.12,1-q.y);
+    if (w <= 0) return float4(c,1);
+    // Only the person: the wall keeps its own colour, and the outline fades from one to the other
+    float in = 0;
+    int2 last = int2(away.get_width(),away.get_height())-1;
+    for (uint k = 0; k < 12; ++k) {
+        float a = k*2.39996, r = sqrt((k+0.5)/12)*0.018*at.size.y;
+        in += away.read(uint2(clamp(int2(p+r*float2(cos(a),sin(a))),int2(0),last))) < 0.99989;
+    }
+    return float4(saturate(c+w*smoothstep(0.35,0.95,in/12)*change.sample(s,q).rgb),1);
 }
