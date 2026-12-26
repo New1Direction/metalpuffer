@@ -1846,10 +1846,12 @@ static inline void mp_jit_mingru_step_trunk(
             const float2 ph = float2(half2(reinterpret_cast<thread float2&>(acc[4u + j].thread_elements())));
             const float2 pg = float2(half2(reinterpret_cast<thread float2&>(acc[8u + j].thread_elements())));
             const float2 z       = mp_jit_sigmoid2(pz + float2(b_blk[c], b_blk[c + 1u]));
-            const float2 h_tilde = mp_jit_tanh2(ph + float2(b_blk[32u + c], b_blk[33u + c]));
+            // The environment needs precise math, but the policy must match the fused rollout's bounded fast tanh.
+            const float2 uh      = ph + float2(b_blk[32u + c], b_blk[33u + c]);
+            const float2 h_tilde = fast::tanh(mp_gru_tanh_input(uh));
             const float2 g_q     = float2(half2(mp_jit_sigmoid2(pg + float2(b_blk[64u + c], b_blk[65u + c]))));
             const float2 h_in    = (!is_done) ? float2(h_carry[l][j]) : float2(0.0f);
-            const half2  h_q     = half2((1.0f - z) * h_in + z * h_tilde);
+            const half2  h_q     = half2(fma(1.0f - z, h_in, z * h_tilde));
             h_carry[l][j]        = h_q;
             const float2 x_old   = float2(*(threadgroup half2*)(sX + row * 36u + c));
             u_rms[j]             = g_q * float2(h_q) + (1.0f - g_q) * x_old;

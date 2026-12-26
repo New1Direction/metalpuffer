@@ -11,6 +11,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -592,12 +593,12 @@ struct MetalCtx {
     }
 
     static std::string strip_common_include(const std::string& src, const std::string& sdir = "") {
-        static const char* kLibHeaders[] = {"physics2d.h", "xpbd.h"};
+        static const char* kLibHeaders[] = {"physics2d.h", "xpbd.h", "xpbd3.h", "metalhuman.h"};
         std::string out;
         out.reserve(src.size() + 1024);
         std::istringstream iss(src);
         std::string line;
-        bool inlined[2] = {false, false};
+        bool inlined[std::size(kLibHeaders)] = {};
         while (std::getline(iss, line)) {
             if (line.find("#include \"common.h\"") != std::string::npos ||
                 line.find("#include \"../shaders/common.h\"") != std::string::npos) {
@@ -606,7 +607,7 @@ struct MetalCtx {
             }
             bool handled = false;
             if (!sdir.empty() && line.find("#include") != std::string::npos) {
-                for (int k = 0; k < 2; ++k) {
+                for (size_t k = 0; k < std::size(kLibHeaders); ++k) {
                     const std::string hn = kLibHeaders[k];
                     if (line.find("\"" + hn + "\"") != std::string::npos ||
                         line.find("\"shaders/" + hn + "\"") != std::string::npos ||
@@ -615,6 +616,9 @@ struct MetalCtx {
                         if (!inlined[k]) {
                             std::string body = read_text_file(sdir + "/" + hn);
                             if (!body.empty()) {
+                                // MetalHuman -> xpbd3 -> the shared xpbd primitives.
+                                if (hn == "xpbd3.h" || hn == "metalhuman.h")
+                                    body = strip_common_include(body, sdir);
                                 out += "// [inlined " + hn + "]\n" + body + "\n";
                                 inlined[k] = true;
                             } else {

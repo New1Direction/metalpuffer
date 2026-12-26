@@ -9,8 +9,13 @@ using namespace metal;
 // on M4). Beyond 16 the true value already rounds to +/-1 in binary32.
 // Keep NaN inputs visible to the trainer's nonfinite check.
 template <typename T>
+static inline T mp_gru_tanh_input(T x) {
+    return select(x, copysign(T(16.0f), x), abs(x) > T(16.0f));
+}
+
+template <typename T>
 static inline T mp_gru_tanh(T x) {
-    return tanh(select(x, copysign(T(16.0f), x), abs(x) > T(16.0f)));
+    return tanh(mp_gru_tanh_input(x));
 }
 
 #define MP_THREAD thread

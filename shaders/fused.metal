@@ -385,7 +385,7 @@ static inline void mingru_fused_rollout_trunk_h32_f16(
                 const float2 g_q     = float2(half2(fz_sigmoid2(pg + float2(b_blk[64u + c], b_blk[65u + c]))));
                 float2 h_in = float2(0.0f);
                 if (b < B && !is_done) h_in = float2(*(device const half2*)(h_prev + h_base + c));
-                const half2  h_q   = half2((1.0f - z) * h_in + z * h_tilde);
+                const half2  h_q   = half2(fma(1.0f - z, h_in, z * h_tilde));
                 const float2 x_old = float2(*(threadgroup half2*)(sX + row * 36u + c));
                 u_rms[j] = g_q * float2(h_q) + (1.0f - g_q) * x_old;
                 if (b < B) *(device half2*)(h_new + h_base + c) = h_q;
@@ -1041,12 +1041,48 @@ kernel void mingru_fused_train_bwd_h32_f16(
     }
 }
 
+// Rollout stores h as half after each step. Rounding breaks the affine scan's
+// associativity, so RMSNorm has to pass the rounded value to the next row.
+// Each SIMD group owns eight steps. Only its final state crosses groups.
+static inline void fz_rmsnorm_scan(thread const float2 (&A)[4], thread float2 (&B)[4],
+                                   threadgroup half2* carry, uint sgid, uint chunk, uint cps,
+                                   uint fr_r, uint col_p, ushort prev1) {
+    for (uint part = 0u; part < cps; ++part) {
+        if (part == chunk) {
+            half2 h[4];
+            #pragma unroll
+            for (uint j = 0u; j < 4u; ++j) {
+                // B already includes h0 at t=0. A is zero on episode resets.
+                float2 v = B[j];
+                if (chunk != 0u && fr_r == 0u)
+                    v = fma(A[j], float2(carry[(sgid - 1u) * 16u + j * 4u + col_p]), v);
+                h[j] = half2(v);
+            }
+            #pragma unroll
+            for (uint r = 1u; r < 8u; ++r) {
+                #pragma unroll
+                for (uint j = 0u; j < 4u; ++j) {
+                    const half2 prev = simd_shuffle(h[j], prev1);
+                    if (fr_r == r) h[j] = half2(fma(A[j], float2(prev), B[j]));
+                }
+            }
+            #pragma unroll
+            for (uint j = 0u; j < 4u; ++j) {
+                B[j] = float2(h[j]);
+                if (fr_r == 7u && part + 1u < cps)
+                    carry[sgid * 16u + j * 4u + col_p] = h[j];
+            }
+        }
+        if (part + 1u < cps) threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
 // ============================================================================
 // M4-Optimized Parallel-Affine MinGRU Training Forward (--fused-scan):
 //   - Cuts threadgroup SRAM from 28,160 B -> 13,568 B (unlocking 2 threadgroups/core on Apple M4)
 //   - Evaluates all 64 rows' gates (z, h_tilde, g) across ALL 256 threads (8/8 simdgroups) in parallel instead of
 //     stalling 7 of 8 simdgroups on a 32-step serial loop
-//   - Runs a 3-round 4x-ILP parallel associative affine scan over time via simd_shuffle
+//   - Uses a 3-round affine scan unless RMSNorm requires the same per-step rounding as rollout
 //   - Stores post-activation (z, h_tilde, g) in proj_off[l] so backward eliminates 100% of sigmoid/tanh transcendentals
 // ============================================================================
 kernel void mingru_fast_train_fwd_h32_f16(
@@ -1215,15 +1251,18 @@ kernel void mingru_fast_train_fwd_h32_f16(
                 const float2 h_init = (live && !is_done) ? float2(*(device const half2*)(h0_l + (size_t)b * 32u + c))
                                                          : float2(0.0f);
                 A[j] = float2(0.0f);
-                B[j] = (1.0f - z) * h_init + z * h_tilde;
+                B[j] = fp.rms_norm != 0u ? fma(1.0f - z, h_init, z * h_tilde)
+                                         : (1.0f - z) * h_init + z * h_tilde;
             } else {
                 A[j] = is_done ? float2(0.0f) : (1.0f - z);
                 B[j] = z * h_tilde;
             }
         }
 
-        // 4x-ILP Hillis-Steele forward composition across the 8 steps of this simdgroup's chunk.
-        {
+        if (fp.rms_norm != 0u) {
+            fz_rmsnorm_scan(A, B, (threadgroup half2*)sMap, sgid, chunk, cps, fr_r, col_p, prev1);
+        } else {
+            // Hillis-Steele composition across the eight steps of this SIMD group.
             float2 ap[4], bp[4];
             #pragma unroll
             for (uint j = 0u; j < 4u; ++j) { ap[j] = simd_shuffle(A[j], prev1); bp[j] = simd_shuffle(B[j], prev1); }
@@ -1243,14 +1282,13 @@ kernel void mingru_fast_train_fwd_h32_f16(
                 #pragma unroll
                 for (uint j = 0u; j < 4u; ++j) { B[j] = A[j] * bp[j] + B[j]; A[j] = A[j] * ap[j]; }
             }
-        }
-
-        if (cps > 1u) {
-            if (fr_r == 7u) {
-                #pragma unroll
-                for (uint j = 0u; j < 4u; ++j) sMap[sgid * 16u + j * 4u + col_p] = float4(A[j], B[j]);
+            if (cps > 1u) {
+                if (fr_r == 7u) {
+                    #pragma unroll
+                    for (uint j = 0u; j < 4u; ++j) sMap[sgid * 16u + j * 4u + col_p] = float4(A[j], B[j]);
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
             }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
         }
 
         device half* mg    = act + fp.mg_off[l];
@@ -1263,16 +1301,7 @@ kernel void mingru_fast_train_fwd_h32_f16(
             #pragma unroll
             for (uint j = 0u; j < 4u; ++j) {
                 const uint c = j * 8u + fr_c;
-                float2 h = B[j];
-                if (chunk > 0u) {
-                    float2 h_carry = sMap[(seq * cps + 0u) * 16u + j * 4u + col_p].zw;
-                    for (uint pc = 1u; pc < chunk; ++pc) {
-                        const float4 m = sMap[(seq * cps + pc) * 16u + j * 4u + col_p];
-                        h_carry = m.xy * h_carry + m.zw;
-                    }
-                    h = A[j] * h_carry + B[j];
-                }
-                const half2  h_q   = half2(h);
+                const half2  h_q   = half2(B[j]);
                 const float2 g_q   = float2(half2(g[j]));
                 const float2 x_old = float2(*(threadgroup half2*)(sX + row * 36u + c));
                 u_rms[j] = g_q * float2(h_q) + (1.0f - g_q) * x_old;
@@ -1586,14 +1615,17 @@ kernel void mingru_flash_fwd_heads_h32_f16(
                     const float2 h_init = (live && !is_done) ? float2(*(device const half2*)(h0_l + h0_b * 32u + c))
                                                              : float2(0.0f);
                     A[j] = float2(0.0f);
-                    B[j] = (1.0f - z) * h_init + z * h_tilde;
+                    B[j] = fp.rms_norm != 0u ? fma(1.0f - z, h_init, z * h_tilde)
+                                             : (1.0f - z) * h_init + z * h_tilde;
                 } else {
                     A[j] = is_done ? float2(0.0f) : (1.0f - z);
                     B[j] = z * h_tilde;
                 }
             }
 
-            {
+            if (fp.rms_norm != 0u) {
+                fz_rmsnorm_scan(A, B, (threadgroup half2*)sMap, sgid, chunk, cps, fr_r, col_p, prev1);
+            } else {
                 float2 ap[4], bp[4];
                 #pragma unroll
                 for (uint j = 0u; j < 4u; ++j) { ap[j] = simd_shuffle(A[j], prev1); bp[j] = simd_shuffle(B[j], prev1); }
@@ -1613,14 +1645,13 @@ kernel void mingru_flash_fwd_heads_h32_f16(
                     #pragma unroll
                     for (uint j = 0u; j < 4u; ++j) { B[j] = A[j] * bp[j] + B[j]; A[j] = A[j] * ap[j]; }
                 }
-            }
-
-            if (cps > 1u) {
-                if (fr_r == 7u) {
-                    #pragma unroll
-                    for (uint j = 0u; j < 4u; ++j) sMap[sgid * 16u + j * 4u + col_p] = float4(A[j], B[j]);
+                if (cps > 1u) {
+                    if (fr_r == 7u) {
+                        #pragma unroll
+                        for (uint j = 0u; j < 4u; ++j) sMap[sgid * 16u + j * 4u + col_p] = float4(A[j], B[j]);
+                    }
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
                 }
-                threadgroup_barrier(mem_flags::mem_threadgroup);
             }
 
             device half* mg    = act + fp.mg_off[l];
@@ -1631,16 +1662,7 @@ kernel void mingru_flash_fwd_heads_h32_f16(
                 #pragma unroll
                 for (uint j = 0u; j < 4u; ++j) {
                     const uint c = j * 8u + fr_c;
-                    float2 h = B[j];
-                    if (chunk > 0u) {
-                        float2 h_carry = sMap[(seq * cps + 0u) * 16u + j * 4u + col_p].zw;
-                        for (uint pc = 1u; pc < chunk; ++pc) {
-                            const float4 m = sMap[(seq * cps + pc) * 16u + j * 4u + col_p];
-                            h_carry = m.xy * h_carry + m.zw;
-                        }
-                        h = A[j] * h_carry + B[j];
-                    }
-                    const half2  h_q   = half2(h);
+                    const half2  h_q   = half2(B[j]);
                     const float2 g_q   = float2(half2(g[j]));
                     const float2 x_old = float2(*(threadgroup half2*)(sX + row * 36u + c));
                     u_rms[j] = g_q * float2(h_q) + (1.0f - g_q) * x_old;

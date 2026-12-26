@@ -11,13 +11,21 @@ OBJS     := $(SRCS:.mm=.o)
 XC_METAL    := $(shell xcrun -sdk macosx -f metal 2>/dev/null)
 XC_METALLIB := $(shell xcrun -sdk macosx -f metallib 2>/dev/null)
 
-.PHONY: all clean shaders examples demo reproduce reproduce-cpu reproduce-fourrooms
+.PHONY: all clean shaders examples demo demo-walk people reproduce reproduce-cpu reproduce-fourrooms
 
 all: metalpuffer shaders
 
 # Keep the demo self-contained. MiniGrid compiles its Metal sources at runtime.
 demo:
 	@bash scripts/demo.sh
+
+# Watch a simulated human learn to walk, in about a minute.
+demo-walk:
+	@$(MAKE) -C examples/metalhuman demo
+
+# Meet 1,000 people who don't exist (downloads Google's GNM Head once, 57 MB).
+people:
+	@$(MAKE) -C examples/metalhuman/people
 
 # Rerun the README numbers with a separate scorer. See bench/reproduce/README.md.
 reproduce:

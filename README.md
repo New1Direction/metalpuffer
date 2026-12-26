@@ -13,6 +13,22 @@ It is inspired by Joseph Suarez's [PufferLib](https://github.com/PufferAI/Puffer
 and its C plugin format is modelled on PufferLib's Ocean games. It is a separate
 project, not a fork or a replacement.
 
+## 1,000 people who don't exist
+
+![A crowd of synthetic people in plain sweaters, and one of them up close](examples/metalhuman/people/people.jpg)
+
+```bash
+git clone --depth 1 https://github.com/New1Direction/metalpuffer.git && make -C metalpuffer people
+```
+
+Google's [GNM Head](https://github.com/google/GNM) model running live on Metal.
+Every face is a random sample from it. Move the cursor and they look at it,
+click a face to bring that person forward, press **Space** and they smile.
+
+The first run downloads 57 MB from Google. It needs an Apple silicon Mac whose
+GPU supports ray tracing in Metal, and has been tested on one, an M3 MacBook Air.
+[How it works, its limits and credits](examples/metalhuman/people/README.md)
+
 ## PufferLib's Breakout on a base M4
 
 A Mac mini with the base M4 chip trains a Breakout policy from scratch in about
@@ -99,6 +115,7 @@ make
 ## Learn more
 
 - [Features](docs/features.md), [training guides](docs/guides.md) and [command-line options](docs/cli.md)
+- [MetalHuman](examples/metalhuman/README.md), a simulated body that learns to walk
 - [How the engine works](docs/architecture.md) and [how to check it](bench/ENGINE_CHECKS.md)
 - [Benchmark rules](BENCHMARK_RULES.md), [what we plan to test next](bench/NEXT.md) and [release notes](RELEASE.md)
 - PufferLib on an NVIDIA RTX 5090 trained faster and scored higher in [our last comparison](bench/cross-platform/RESULTS.md)

@@ -1,0 +1,27 @@
+EXCLUDED by isolation guard (exit 78). No policy or numerical test changes.
+./build/plugins
+PASS MetalPuffer CPU and Metal plugins, 4 resets and first control intervals
+python check_walk.py
+Frozen actor SHA-256 707494eae632f29032b895f410e91fe2f1c2ac459ca5e6c7eea42f3eb5042fdf
+rollout on Apple M4
+metal 104729       up  20/20  walk  20/20  median 20.00 s  14.96 m  41.0 steps  100.0% support  {'walk': 20}
+metal 130363       up  20/20  walk  20/20  median 20.00 s  14.96 m  41.0 steps  100.0% support  {'walk': 20}
+metal 155921       up  20/20  walk  20/20  median 20.00 s  14.95 m  40.0 steps  100.0% support  {'walk': 20}
+metal 181081       up  20/20  walk  20/20  median 20.00 s  14.95 m  41.0 steps  100.0% support  {'walk': 20}
+metal 206369       up  20/20  walk  20/20  median 20.00 s  14.96 m  41.0 steps  100.0% support  {'walk': 20}
+metal              up 100/100  walk 100/100  median 20.00 s  14.96 m  41.0 steps  100.0% support  {'walk': 100}
+mujoco 104729      up  20/20  walk  20/20  median 20.00 s  15.25 m  41.0 steps  100.0% support  {'walk': 20}
+mujoco 130363      up  20/20  walk  20/20  median 20.00 s  15.26 m  41.0 steps  100.0% support  {'walk': 20}
+mujoco 155921      up  20/20  walk  20/20  median 20.00 s  15.25 m  40.0 steps  100.0% support  {'walk': 20}
+mujoco 181081      up  20/20  walk  20/20  median 20.00 s  15.24 m  41.0 steps  100.0% support  {'walk': 20}
+mujoco 206369      up  20/20  walk  20/20  median 20.00 s  15.25 m  41.0 steps  100.0% support  {'walk': 20}
+mujoco             up 100/100  walk 100/100  median 20.00 s  15.25 m  41.0 steps  100.0% support  {'walk': 100}
+STAGE 2 PASS
+2026-12-22T10:57:15+00:00 other GPU jobs detected during test [('65585', 'python-experiment'), ('65595', 'power'), ('65596', 'metalpuffer')] exit 0
+
+SHA-256 from the excluded run
+657153413e56f015aa0411ae9fe5c035c24ebb2c1a9243584f5270ac8345fec4  stride-metal.csv
+bb623d4411f6774b9cf178ef095c3da54aa560feaffa11834c98493e80e690b4  stride-mujoco.csv
+2519571fef50843245f8aeb0325348750ccf57c93de57a230d79f9109f5e7ed3  walk-metal.csv
+fef499acef5c9c4e2e390dbdd4ded2012d74e4ac8fe7a391e5bc8d4eb39030b3  walk-mujoco.csv
+c7284f79ddacca96deb46d74c3c2157f03e56989c8184bbd119404785ad19d94  walk.json

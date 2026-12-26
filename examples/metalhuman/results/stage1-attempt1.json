@@ -1,0 +1,375 @@
+{
+  "mujoco": "4.2.0",
+  "numpy": "2.5.5",
+  "dt": 0.002,
+  "steps": {
+    "drop": 500,
+    "swing": 1000,
+    "slide": 300,
+    "motor": 750
+  },
+  "tree": {
+    "cpu": [
+      -1.63510633,
+      -2.78054976,
+      -10.4400625,
+      -20.3269024,
+      10.2323828,
+      6.49882793,
+      37.898243,
+      -32.7145233,
+      31.7535419,
+      62.9900703,
+      -31.4787331
+    ],
+    "mujoco": [
+      -1.635106079693814,
+      -2.780548573466444,
+      -10.440061731867281,
+      -20.326906171116743,
+      10.2323875839716,
+      6.498827367619626,
+      37.898246867240196,
+      -32.71452604007498,
+      31.753544122837244,
+      62.990076558763064,
+      -31.478729174733168
+    ],
+    "error": 6.258763065147832e-06,
+    "maximum": 0.0005,
+    "passed": true
+  },
+  "cpu": {
+    "drop": {
+      "both_contact": {
+        "value": 1.0,
+        "minimum": 1,
+        "maximum": null,
+        "passed": true
+      },
+      "flight_z_max_m": {
+        "value": 1.522000001585866e-06,
+        "minimum": 0,
+        "maximum": 0.001,
+        "passed": true
+      },
+      "flight_vz_max_m_s": {
+        "value": 9.780000011616607e-06,
+        "minimum": 0,
+        "maximum": 0.01,
+        "passed": true
+      },
+      "impact_time_error_s": {
+        "value": 0.002,
+        "minimum": 0,
+        "maximum": 0.004,
+        "passed": true
+      },
+      "z_max_m": {
+        "value": 0.007497626500001936,
+        "minimum": 0,
+        "maximum": 0.015,
+        "passed": true
+      },
+      "z_final_m": {
+        "value": 3.127823363563431e-06,
+        "minimum": 0,
+        "maximum": 0.002,
+        "passed": true
+      }
+    },
+    "swing": {
+      "angle_max_rad": {
+        "value": 2.443485981329374e-07,
+        "minimum": 0,
+        "maximum": 0.01,
+        "passed": true
+      },
+      "omega_max_rad_s": {
+        "value": 1.6381248522101544e-06,
+        "minimum": 0,
+        "maximum": 0.05,
+        "passed": true
+      },
+      "test_crossings": {
+        "value": 3.0,
+        "minimum": 2,
+        "maximum": null,
+        "passed": true
+      },
+      "mujoco_crossings": {
+        "value": 3.0,
+        "minimum": 2,
+        "maximum": null,
+        "passed": true
+      }
+    },
+    "slide": {
+      "both_contact": {
+        "value": 1.0,
+        "minimum": 1,
+        "maximum": null,
+        "passed": true
+      },
+      "xy_max_m": {
+        "value": 0.014726259953197584,
+        "minimum": 0,
+        "maximum": 0.025,
+        "passed": true
+      },
+      "speed_error_at_200ms_m_s": {
+        "value": 0.12938263693752305,
+        "minimum": 0,
+        "maximum": 0.08,
+        "passed": false
+      },
+      "test_distance_m": {
+        "value": 0.3686894478010853,
+        "minimum": 0.3,
+        "maximum": null,
+        "passed": true
+      },
+      "test_end_speed_m_s": {
+        "value": 9.601445991144081e-06,
+        "minimum": 0,
+        "maximum": 0.02,
+        "passed": true
+      },
+      "mujoco_distance_m": {
+        "value": 0.36869094092082616,
+        "minimum": 0.3,
+        "maximum": null,
+        "passed": true
+      },
+      "mujoco_end_speed_m_s": {
+        "value": 5.644976256135669e-09,
+        "minimum": 0,
+        "maximum": 0.02,
+        "passed": true
+      }
+    },
+    "motor": {
+      "angle_final_max_rad": {
+        "value": 1.8409520212259167e-05,
+        "minimum": 0,
+        "maximum": 0.015,
+        "passed": true
+      },
+      "test_closest_x_rad": {
+        "value": 5.999999996841865e-09,
+        "minimum": 0,
+        "maximum": 0.01,
+        "passed": true
+      },
+      "test_overshoot_rad": {
+        "value": 0.0,
+        "minimum": 0,
+        "maximum": 0.015,
+        "passed": true
+      },
+      "test_y_motion_rad": {
+        "value": 0.179220423,
+        "minimum": 0.08,
+        "maximum": null,
+        "passed": true
+      },
+      "test_z_motion_rad": {
+        "value": 0.149995446,
+        "minimum": 0.08,
+        "maximum": null,
+        "passed": true
+      },
+      "mujoco_closest_x_rad": {
+        "value": 1.8403287801727064e-05,
+        "minimum": 0,
+        "maximum": 0.01,
+        "passed": true
+      },
+      "mujoco_overshoot_rad": {
+        "value": 0.004017260705759529,
+        "minimum": 0,
+        "maximum": 0.015,
+        "passed": true
+      },
+      "mujoco_y_motion_rad": {
+        "value": 0.1792012453995206,
+        "minimum": 0.08,
+        "maximum": null,
+        "passed": true
+      },
+      "mujoco_z_motion_rad": {
+        "value": 0.1499954459862388,
+        "minimum": 0.08,
+        "maximum": null,
+        "passed": true
+      }
+    }
+  },
+  "metal": {
+    "drop": {
+      "both_contact": {
+        "value": 1.0,
+        "minimum": 1,
+        "maximum": null,
+        "passed": true
+      },
+      "flight_z_max_m": {
+        "value": 4.610000003957282e-07,
+        "minimum": 0,
+        "maximum": 0.001,
+        "passed": true
+      },
+      "flight_vz_max_m_s": {
+        "value": 4.060000011740783e-06,
+        "minimum": 0,
+        "maximum": 0.01,
+        "passed": true
+      },
+      "impact_time_error_s": {
+        "value": 0.002,
+        "minimum": 0,
+        "maximum": 0.004,
+        "passed": true
+      },
+      "z_max_m": {
+        "value": 0.007497626500001936,
+        "minimum": 0,
+        "maximum": 0.015,
+        "passed": true
+      },
+      "z_final_m": {
+        "value": 3.127823363563431e-06,
+        "minimum": 0,
+        "maximum": 0.002,
+        "passed": true
+      }
+    },
+    "swing": {
+      "angle_max_rad": {
+        "value": 4.4050738762235753e-07,
+        "minimum": 0,
+        "maximum": 0.01,
+        "passed": true
+      },
+      "omega_max_rad_s": {
+        "value": 1.9922849432418843e-06,
+        "minimum": 0,
+        "maximum": 0.05,
+        "passed": true
+      },
+      "test_crossings": {
+        "value": 3.0,
+        "minimum": 2,
+        "maximum": null,
+        "passed": true
+      },
+      "mujoco_crossings": {
+        "value": 3.0,
+        "minimum": 2,
+        "maximum": null,
+        "passed": true
+      }
+    },
+    "slide": {
+      "both_contact": {
+        "value": 1.0,
+        "minimum": 1,
+        "maximum": null,
+        "passed": true
+      },
+      "xy_max_m": {
+        "value": 0.014726259953197584,
+        "minimum": 0,
+        "maximum": 0.025,
+        "passed": true
+      },
+      "speed_error_at_200ms_m_s": {
+        "value": 0.12938263693752305,
+        "minimum": 0,
+        "maximum": 0.08,
+        "passed": false
+      },
+      "test_distance_m": {
+        "value": 0.36868951080089113,
+        "minimum": 0.3,
+        "maximum": null,
+        "passed": true
+      },
+      "test_end_speed_m_s": {
+        "value": 9.600372136074895e-06,
+        "minimum": 0,
+        "maximum": 0.02,
+        "passed": true
+      },
+      "mujoco_distance_m": {
+        "value": 0.36869094092082616,
+        "minimum": 0.3,
+        "maximum": null,
+        "passed": true
+      },
+      "mujoco_end_speed_m_s": {
+        "value": 5.644976256135669e-09,
+        "minimum": 0,
+        "maximum": 0.02,
+        "passed": true
+      }
+    },
+    "motor": {
+      "angle_final_max_rad": {
+        "value": 1.8409520212259167e-05,
+        "minimum": 0,
+        "maximum": 0.015,
+        "passed": true
+      },
+      "test_closest_x_rad": {
+        "value": 5.999999996841865e-09,
+        "minimum": 0,
+        "maximum": 0.01,
+        "passed": true
+      },
+      "test_overshoot_rad": {
+        "value": 0.0,
+        "minimum": 0,
+        "maximum": 0.015,
+        "passed": true
+      },
+      "test_y_motion_rad": {
+        "value": 0.179220423,
+        "minimum": 0.08,
+        "maximum": null,
+        "passed": true
+      },
+      "test_z_motion_rad": {
+        "value": 0.149995446,
+        "minimum": 0.08,
+        "maximum": null,
+        "passed": true
+      },
+      "mujoco_closest_x_rad": {
+        "value": 1.8403287801727064e-05,
+        "minimum": 0,
+        "maximum": 0.01,
+        "passed": true
+      },
+      "mujoco_overshoot_rad": {
+        "value": 0.004017260705759529,
+        "minimum": 0,
+        "maximum": 0.015,
+        "passed": true
+      },
+      "mujoco_y_motion_rad": {
+        "value": 0.1792012453995206,
+        "minimum": 0.08,
+        "maximum": null,
+        "passed": true
+      },
+      "mujoco_z_motion_rad": {
+        "value": 0.1499954459862388,
+        "minimum": 0.08,
+        "maximum": null,
+        "passed": true
+      }
+    }
+  },
+  "passed": false
+}
