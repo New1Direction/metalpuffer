@@ -77,20 +77,30 @@ inline void lossBody(Args p, Hyper h, int l,
     }
 }
 
+inline void advantageMoments(Args p, int l, device Stats* stats, device const Record* records,
+                             uint tid, threadgroup float* sums) {
+    device const Record* r = records+l*Slots;
+    int end = p.ticks*Rows;
+    float sum = 0;
+    for (int j = int(tid); j < end; j += 128)
+        if (validRow(j,p.valid)) sum += r[j].advantage;
+    float mean = reduceSum(sum,tid,128,sums)/float(p.valid);
+    float sq = 0;
+    for (int j = int(tid); j < end; j += 128) if (validRow(j,p.valid)) {
+        float u = r[j].advantage-mean;
+        sq += u*u;
+    }
+    float stdev = sqrt(reduceSum(sq,tid,128,sums)/float(p.valid));
+    if (tid == 0) {
+        stats[l].mean = mean;
+        stats[l].stdev = stdev;
+    }
+}
+
 // Time-major, contiguous rollout rows within each learner. Timeouts
 // are finite-horizon boundaries. No reward or state crosses a reset.
-kernel void advantages(constant Args& p [[buffer(Arguments)]],
-                       device const Hyper* hp [[buffer(Hyperparameters)]],
-                       device Stats* stats [[buffer(State)]],
-                       device Record* records [[buffer(Records)]],
-                       device const float* heads [[buffer(Heads)]],
-                       device const ushort* ids [[buffer(PoseIDs)]],
-                       device real* derivatives [[buffer(Derivatives)]],
-                       uint group [[threadgroup_position_in_grid]],
-                       uint tid [[thread_index_in_threadgroup]]) {
-    threadgroup float sums[8];
-    int l = int(group)+p.base;
-    Hyper h = hp[l];
+inline void advantageBody(Args p, Hyper h, int l, device Stats* stats, device Record* records,
+                          uint tid, threadgroup float* sums) {
     device Record* r = records+l*Slots;
     int episodes = 0, successes = 0, failures = 0, truncations = 0, invalid = 0;
     float score = 0;
@@ -134,6 +144,21 @@ kernel void advantages(constant Args& p [[buffer(Arguments)]],
         s.truncations += cap;
         s.faults += faults;
     }
+}
+
+kernel void advantages(constant Args& p [[buffer(Arguments)]],
+                       device const Hyper* hp [[buffer(Hyperparameters)]],
+                       device Stats* stats [[buffer(State)]],
+                       device Record* records [[buffer(Records)]],
+                       device const float* heads [[buffer(Heads)]],
+                       device const ushort* ids [[buffer(PoseIDs)]],
+                       device real* derivatives [[buffer(Derivatives)]],
+                       uint group [[threadgroup_position_in_grid]],
+                       uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float sums[8];
+    int l = int(group)+p.base;
+    Hyper h = hp[l];
+    advantageBody(p,h,l,stats,records,tid,sums);
 #if LP_FUSE
     // All advantages and the first loss belong to the same group
     // when the rollout forms a single minibatch.
@@ -144,7 +169,11 @@ kernel void advantages(constant Args& p [[buffer(Arguments)]],
     one.chunks = 1;
     one.sequence = one.epoch = 0;
     one.samples = p.valid;
+#if LP_ONE_PASS > 1
+    advantageMoments(one,l,stats,records,tid,sums);    // first_update computes the loss
+#else
     lossBody(one,h,l,stats,records,heads,derivatives,tid,sums,ids);
+#endif
 #endif
 }
 
@@ -249,6 +278,52 @@ inline void weightTile(Args p, int start, int l, int group, uint lane,
         if (c == 0) grad[l*Params+biasBase(i)+r] = gb[u].thread_elements()[0]/float(p.samples);
     }
 }
+
+#if LP_COMPACT
+// The first-layer gradient over the stored inputs. Columns that are
+// always zero keep the gradient written when the buffer was created.
+inline void liveTile(Args p, int start, int l, int group, uint lane,
+                     device const real* x, device const real* dy, device float* grad) {
+    constexpr int U = LiveTileRows/8, V = LiveTileColumns/8;
+    constexpr int Count = (LiveInputs+LiveTileColumns-1)/LiveTileColumns;
+    int row = group/Count*U*8, col = group%Count*V*8;
+    x += actBase(l)+start*X+col;
+    dy += gradBase(l)+start*H+row;
+    simdgroup_float8x8 acc[U][V], gb[U];
+    auto ones = make_filled_simdgroup_matrix<real,8,8>(real(1));
+    #pragma unroll
+    for (int u = 0; u < U; ++u) {
+        gb[u] = make_filled_simdgroup_matrix<float,8,8>(0.f);
+        #pragma unroll
+        for (int v = 0; v < V; ++v) acc[u][v] = make_filled_simdgroup_matrix<float,8,8>(0.f);
+    }
+    for (int t = 0; t < p.count*Rows; t += 8) {
+        Fragment a[V];
+        #pragma unroll
+        for (int v = 0; v < V; ++v) if (Count == 1 || col+v*8 < X) simdgroup_load(a[v],x+t*X+v*8,X);
+        #pragma unroll
+        for (int u = 0; u < U; ++u) {
+            Fragment da;
+            simdgroup_load(da,dy+t*H+u*8,H,ulong2(0),true);
+            #pragma unroll
+            for (int v = 0; v < V; ++v) if (Count == 1 || col+v*8 < X) simdgroup_multiply_accumulate(acc[u][v],da,a[v],acc[u][v]);
+            if (col == 0) simdgroup_multiply_accumulate(gb[u],da,ones,gb[u]);
+        }
+    }
+    int c = fragCol(lane);
+    #pragma unroll
+    for (int u = 0; u < U; ++u) {
+        int r = row+fragRow(lane)+u*8;
+        #pragma unroll
+        for (int v = 0; v < V; ++v) if (Count == 1 || col+v*8 < X) {
+            float2 pair = pairOf(acc[u][v])/float(p.samples);
+            grad[l*Params+r*D+liveColumn(col+v*8+c)] = pair.x;
+            grad[l*Params+r*D+liveColumn(col+v*8+c+1)] = pair.y;
+        }
+        if (col == 0 && c == 0) grad[l*Params+biasBase(0)+r] = gb[u].thread_elements()[0]/float(p.samples);
+    }
+}
+#endif
 
 #if LP_FOLD
 // The first 40 channels include direction, coordinates, the local patch
@@ -451,7 +526,11 @@ kernel void weight_backward(constant Args& p [[buffer(Arguments)]],
         return;
     }
 #endif
+#if LP_COMPACT
+    if (p.layer == 0) liveTile(p,start,l,int(group.x),lane,x,dy,grad);
+#else
     if (p.layer == 0) weightTile<H,D>(p,start,l,int(group.x),lane,x,dy,grad,table,act,ids);
+#endif
     else if (p.layer == N) weightTile<8,H>(p,start,l,int(group.x),lane,x,dy,grad,table,act,ids);
     else weightTile<Q,H>(p,start,l,int(group.x),lane,x,dy,grad,table,act,ids);
 }

@@ -76,9 +76,9 @@ struct Cohort {
         int chunk = c.chunk ? c.chunk : std::clamp(1048576/(active*c.envs*c.horizon),1,32);
         for (int i = 0; i < chunk && progress < target; ++i) {
             int valid = std::min(target-progress,c.envs*c.horizon);
-            auto before = schedule.account.dispatches[Adam];
+            auto before = schedule.account.optimizerSteps;
             schedule.update(valid,progress);
-            optimizerUpdates += (schedule.account.dispatches[Adam]-before)*active;
+            optimizerUpdates += (schedule.account.optimizerSteps-before)*active;
             progress += valid;
         }
         schedule.commit();
@@ -317,7 +317,7 @@ inline int runSweep(const Config& c, double begin) {
     for (auto& group : groups) {
         peak = std::max(peak,group->device.memory.peakFootprint);
         total.updates += group->optimizerUpdates;
-        dispatches += group->schedule.account.dispatches[Adam];
+        dispatches += group->schedule.account.optimizerSteps;
         gradients += group->schedule.account.gradientSamples;
     }
     log.emit(@{@"type":@"summary",@"strategy":name,@"training_decisions":@(total.decisions),

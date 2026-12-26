@@ -8,6 +8,22 @@ inline bool trunkWeight(int j) {
     return j < HeadParam && (j-H*(D+1))%(Q*(H+1)) < Q*H;
 }
 
+// A first-layer weight whose input is always zero in this game.
+inline bool unusedWeight(int j) {
+    return LP_COMPACT && j < H*D && liveSlot(j%D) < 0;
+}
+// The working copy drops the same columns as the stored inputs.
+inline void writeActor(device real* actor, int j, float w) {
+#if LP_COMPACT
+    if (j < H*D) {
+        int slot = liveSlot(j%D);
+        if (slot >= 0) actor[j/D*X+slot] = real(w);
+        return;
+    }
+#endif
+    actor[j] = real(w);
+}
+
 kernel void adamw(constant Args& p [[buffer(Arguments)]],
                   device const Hyper* hp [[buffer(Hyperparameters)]],
                   device Stats* stats [[buffer(State)]],
@@ -27,6 +43,7 @@ kernel void adamw(constant Args& p [[buffer(Arguments)]],
     float b2 = s.beta2Product*h.beta2;
     float sq = 0;
     for (int j = int(tid); j < Params; j += 256) {
+        if (unusedWeight(j)) continue;
         float d = grad[l*Params+j];
         sq += d*d;
     }
@@ -35,6 +52,8 @@ kernel void adamw(constant Args& p [[buffer(Arguments)]],
     int invalid = 0;
     for (int j = int(tid); j < Params; j += 256) {
         if (h.optimizer == Muon && trunkWeight(j)) continue;
+        // No gradient and no momentum. Only decay could change it.
+        if (unusedWeight(j) && h.weightDecay == 0.f) continue;
         int k = l*Params+j;
         float g = grad[k]*scale;
         float m = h.beta1*momentum[k]+(1.f-h.beta1)*g;
@@ -43,7 +62,7 @@ kernel void adamw(constant Args& p [[buffer(Arguments)]],
         variance[k] = v;
         float w = master[k]*(1.f-rate*h.weightDecay)-rate*(m/(1.f-b1))/(sqrt(v/(1.f-b2))+h.eps);
         master[k] = w;
-        actors[k] = real(w);
+        writeActor(actors+l*Params,j,w);
         invalid |= !isfinite(w) || !isfinite(float(real(w))) || !isfinite(v);
     }
     float errors = reduceSum(float(invalid),tid,256,sums);

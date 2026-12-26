@@ -13,14 +13,14 @@ struct ObservationRow {
 };
 
 inline int element(int row,int col) {
-    return (row/Strip)*Strip*D+(row%Strip)+col*Strip;
+    return (row/Strip)*Strip*X+(row%Strip)+col*Strip;
 }
 inline ObservationRow observationRow(device real* buffer,int row) {
     return {buffer+element(row,0)};
 }
 
 inline void loadObservation(thread Fragment& f,device const real* input,int row,int col) {
-    if (Strip == 1) simdgroup_load(f,input+row*D+col,D);
+    if (Strip == 1) simdgroup_load(f,input+row*X+col,X);
     else simdgroup_load(f,input+element(row,col),Strip,ulong2(0),true);
 }
 
@@ -239,6 +239,61 @@ inline void indexedFeatures(mg::Spec s, device const mg::World& g, Out out,
         relativeObject(out,best,f,r,obj,g.target,g.other);
     }
 }
+
+#if LP_COMPACT
+// The same values as indexedFeatures, in the order of liveColumn. The
+// board holds only empty cells, walls and one goal. Two lanes share each
+// game and run the same instructions: the first writes columns 0..19,
+// the second 20..39.
+inline void liveFeatures(mg::Spec s, device const mg::World& g, device real* out, int goal, bool second) {
+    constexpr int Cells = 14;
+    int a = mg::dx(g.dir), b = mg::dy(g.dir);
+    real cell[Cells];
+    #pragma unroll
+    for (int i = 0; i < Cells; ++i) {
+        int k = i+(second ? Cells : 0);
+        int f = 3-k/5, r = k%5-2;
+        int u = g.x+a*f-b*r, v = g.y+b*f+a*r;
+        real value = real(0);
+        if (k < 25 && uint(u) < uint(s.w) && uint(v) < uint(s.h)) {
+            int kind = mg::kind(g.cells[mg::idx(s,u,v)]);
+            value = kind == mg::Wall ? real(-.75f) : real(kind == mg::Goal);
+        }
+        cell[i] = value;
+    }
+    real x[20];
+    if (!second) {
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) x[i] = real(i == g.dir);
+        x[4] = real(2.f*g.x/float(s.w-1)-1);
+        x[5] = real(2.f*g.y/float(s.h-1)-1);
+        #pragma unroll
+        for (int i = 0; i < Cells; ++i) x[6+i] = cell[i];
+    } else {
+        #pragma unroll
+        for (int i = 0; i < 11; ++i) x[i] = cell[i];
+        x[3] = real(.875f+g.dir/64.f);      // the agent covers its own cell
+        int ahead = mg::kind(g.cells[mg::front(s,g)]);
+        x[11] = real(ahead == mg::Empty);
+        x[12] = real(ahead == mg::Wall);
+        x[13] = real(ahead == mg::Goal);
+        int across = goal%s.w-g.x, down = goal/s.w-g.y;
+        int f = a*across+b*down, r = a*down-b*across;
+        float near = float(mg::mag(f)+mg::mag(r)+1);
+        bool visible = f != 0 || r != 0;
+        x[14] = real(float(f)/near);
+        x[15] = real(float(r)/near);
+        x[16] = real((f>0)-(f<0));
+        x[17] = real((r>0)-(r<0));
+        x[18] = visible ? real(1.f/near) : real(0);
+        x[19] = real(visible);
+    }
+    out += second ? 20 : 0;
+    #pragma unroll
+    for (int i = 0; i < 20; i += 4)
+        *(device vec<real,4>*)(out+i) = vec<real,4>(x[i],x[i+1],x[i+2],x[i+3]);
+}
+#endif
 
 #if LP_HISTORY
 // Fixed episodic memory of the policy's own observations. This code

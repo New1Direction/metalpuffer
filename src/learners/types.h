@@ -28,7 +28,7 @@ enum Buffers {
     Arguments, Hyperparameters, State, Worlds, Streams, Hidden,
     Actors, Master, Momentum, Variance, Gradient,
     Activations, Derivatives, Recurrent, Heads, Records, Rewards,
-    Evaluation, Atlas, MatrixTemp, MatrixGram, Residual, Poses, PoseWorlds, PoseAct, PoseIDs, Contexts, Items, EvalActions, BufferCount
+    Evaluation, Atlas, MatrixTemp, MatrixGram, Residual, Poses, PoseWorlds, PoseAct, PoseIDs, Contexts, Items, EvalActions, Levels, BufferCount
 };
 
 struct Hyper {
