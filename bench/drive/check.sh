@@ -23,15 +23,19 @@ fi
 "${MAKE:-make}" metalpuffer
 # The parts do not depend on each other, so they run side by side and report in order.
 parts="physics parity fan-out trainer mutants"
+workers=()
 for part in $parts; do
     mkdir -p "$out/$part"
-    (./metalpuffer drive check --only "$part" --out "$out/$part" > "$out/$part.log" 2>&1; echo $? > "$out/$part.exit") &
+    ./metalpuffer drive check --only "$part" --out "$out/$part" > "$out/$part.log" 2>&1 &
+    workers+=("$!")
 done
-wait
 failed=0
+# Exit files from an earlier run can survive a worker crash. Wait for these workers instead.
+for worker in "${workers[@]}"; do
+    wait "$worker" || failed=1
+done
 for part in $parts; do
     cat "$out/$part.log"
-    [ "$(cat "$out/$part.exit")" = 0 ] || failed=1
 done
 if [ $failed != 0 ]; then echo "FAIL  a GPU check failed"; exit 1; fi
 for bad in "--out $out/physics/fixture-plan.txt/x" "--root" "--root $out/fan-out/root.bin --seed 5"; do
