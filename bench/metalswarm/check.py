@@ -70,13 +70,22 @@ def check_verifier(folder: Path, tests: bool) -> None:
                         "-s", "tools/metalswarm/tests", "-v"], cwd=clone, check=True)
 
 
+def journal_bytes() -> bytes:
+    """Preserve Lab.check's history check when replaying outside the repository."""
+    file = HERE / "lab/state/journal.jsonl"
+    journal = file.read_bytes()
+    require(journal.endswith(b"\n"), "Incomplete lab journal")
+    committed = subprocess.check_output(["git", "show", f"HEAD:{file.relative_to(ROOT)}"], cwd=ROOT)
+    require(journal.startswith(committed), "Lab journal lost or changed committed events")
+    return journal
+
+
 def check_lab(folder: Path) -> None:
     # Lab() can repair the journal and rebuild its database. Give it a copy
     # of the committed inputs, never the checkout's working database.
     state = folder / "state"
     state.mkdir()
-    journal = (HERE / "lab/state/journal.jsonl").read_bytes()
-    require(journal.endswith(b"\n"), "Incomplete lab journal")
+    journal = journal_bytes()
     (state / "journal.jsonl").write_bytes(journal)
     shutil.copytree(HERE / "lab/state/store", state / "store")
     lab = [sys.executable, "-B", str(HERE / "lab/lab.py")]

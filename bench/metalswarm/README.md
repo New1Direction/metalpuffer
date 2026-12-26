@@ -23,9 +23,10 @@ python3 -B bench/metalswarm/check.py
 ```
 
 This checks the submitted hypotheses against the ledger, applies each
-patch in check mode, verifies the evaluator lock and replays a temporary
-copy of the journal. It also checks the result bundles, the recorded tables
-and the frozen verification runner. Expect the checks to finish with
+patch in check mode, verifies the evaluator lock and confirms the journal
+retains every committed event. It replays a temporary copy of the journal
+and checks the result bundles, the recorded tables and the frozen
+verification runner. Expect the checks to finish with
 `"launched": false`. The check uses temporary disk space and leaves the
 current checkout, live campaign and saved lab database alone.
 
@@ -48,13 +49,22 @@ python3 -B bench/metalswarm/check.py --test-verifier
 The last command runs the original verification suite in a temporary local
 clone of the pinned commit. It checks that the verification code here is
 identical to that revision before running it. Running that suite directly
-against the current trainer triggers its baseline guard.
+against the current trainer triggers its baseline guard. Two historical
+reader tests also need the original research commit
+`1152c7c2b2dc8c345a9c324f2cfcad61ee863277`. A public clone may lack
+that object. In that case the suite reports a skip for `ReleaseReaders`.
 
 The [emulator tests](CAMPAIGN.md#checking-an-engine-change-without-a-mac)
 need Linux toolchains. The [lab tests](lab/README.md#tests) use platform
 sandboxing. Install `jsonschema` for the optional schema comparison. The
 SME test needs Clang 20, an arm64 cross toolchain and QEMU. A skipped test
 does not verify that platform.
+
+On macOS, Apple Clang 21 can emit a local compiler label in the
+`(__LD,__compact_unwind)` section even for a stateless kernel. The archived
+evaluator rejects that label as writable data. Affected native lab tests
+must pass before using this evaluator for a Mac campaign. See the
+[research rules](lab/RESEARCH_CONSTITUTION.md) for changes to the lock.
 
 ## Running experiments
 
