@@ -86,6 +86,33 @@ class LaunchResults(unittest.TestCase):
 
 
 class FourRooms(unittest.TestCase):
+    @patch("run.FOURROOMS_POLICIES", 2)
+    @patch("run.subprocess.run")
+    def test_invalid_groups_are_counted_and_later_groups_still_run(self, execute):
+        def response(*rows):
+            return run.subprocess.CompletedProcess([], 0, "\n".join(map(json.dumps, rows)), "")
+
+        baseline = response(dict(type="summary", success=0.1, faults=0))
+        policy = dict(type="policy", steps=1_000_000, seed=10, learner=0, eval_success=0.98,
+                      eval_digest="a", eval_episodes=100, faults=0)
+        other = dict(policy, seed=11, learner=1, eval_success=1.0, eval_digest="b")
+        report = dict(type="summary", training_decisions=2_000_000, success=0.99,
+                      sps=30e6, train_s=1, faults=0)
+        for attempts in ([response()], [run.subprocess.TimeoutExpired([], 1800)],
+                         [baseline, response(None)], [baseline, response(policy, policy, report)],
+                         [baseline, response(policy, other, dict(report, success=1.0))],
+                         [baseline, response(policy, dict(other, seed=12), report)],
+                         [baseline, response(policy, dict(other, eval_episodes=10), report)]):
+            with self.subTest(attempts=attempts):
+                execute.side_effect = attempts
+                failed = run.fourrooms_launch(10, None)
+                self.assertFalse(failed["ok"])
+                self.assertEqual(failed["seed"], 10)
+        execute.side_effect = [baseline, response(other, policy, report)]
+        row = run.fourrooms_launch(10, None)
+        self.assertEqual(row["wins"], [0.98, 1.0])
+        self.assertEqual(row["digests"], ["a", "b"])
+
     def test_counts_policies_across_launches(self):
         rows = [population(1, wins=[1.0, 0.95]), population(3, wins=[0.94, 1.0], sps=30e6)]
         got = fourrooms(rows, target=0.99, policy_target=0.95)

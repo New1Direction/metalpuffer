@@ -178,37 +178,57 @@ def run_cpu_breakout(folder, options):
 
 
 def fourrooms_launch(seed, save):
-    sys.path.insert(0, str(ROOT / "bench/learners"))
+    # Keep a bad launch in the block and continue with the next group of seeds.
+    try:
+        return _fourrooms_launch(seed, save)
+    except subprocess.TimeoutExpired:
+        return dict(seed=seed, ok=False, error="timeout")
+    except (OSError, KeyError, IndexError, TypeError, ValueError) as exc:
+        return dict(seed=seed, ok=False, error=f"invalid result ({type(exc).__name__})")
+
+
+def _fourrooms_launch(seed, save):
+    learners = str(ROOT / "bench/learners")
+    if learners not in sys.path:
+        sys.path.insert(0, learners)
     import quality
     flags = quality.flags(json.loads(quality.FILE.read_text()), FOURROOMS_TASK, seed, FOURROOMS_POLICIES)
     # The same policies before any training, played over the same games.
     before = subprocess.run(["./metalpuffer", *map(str, flags), "--mode", "eval", "--jsonl", "-"],
-                            cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                            cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1800)
     if before.returncode:
         return dict(seed=seed, ok=False, error="scoring the untrained policies failed")
-    untrained = json.loads(before.stdout.splitlines()[-1])["success"]
+    baseline = json.loads(before.stdout.splitlines()[-1])
+    untrained = baseline["success"]
+    if baseline["type"] != "summary" or baseline["faults"] or not 0 <= untrained <= 1:
+        return dict(seed=seed, ok=False, error="invalid untrained score")
     command = ["./metalpuffer", *map(str, flags + quality.MARKS), "--jsonl", "-"]
     if save:
         command += ["--save-dir", str(save)]
     begin = time.monotonic()
-    try:
-        done = subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, timeout=1800)
-    except subprocess.TimeoutExpired:
-        return dict(seed=seed, ok=False, error="timeout")
+    done = subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, timeout=1800)
     seconds = time.monotonic() - begin
     if done.returncode:
         return dict(seed=seed, ok=False, error=(done.stderr.strip().splitlines() or ["no message"])[-1])
     records = [json.loads(line) for line in done.stdout.splitlines()]
     last = records[-1]
     final = [r for r in records if r["type"] == "policy" and r["steps"] == 1_000_000]
-    if last["type"] != "summary" or last["faults"] or len(final) != FOURROOMS_POLICIES:
+    if (last["type"] != "summary" or last["faults"] or len(final) != FOURROOMS_POLICIES
+            or last["training_decisions"] != FOURROOMS_POLICIES * 1_000_000):
         return dict(seed=seed, ok=False, error="incomplete or faulty run")
+    final.sort(key=lambda r: r["learner"])
+    for i, row in enumerate(final):
+        if (row["learner"] != i or row["seed"] != seed + i or row["faults"]
+                or row["eval_episodes"] != quality.GAMES or not 0 <= row["eval_success"] <= 1):
+            return dict(seed=seed, ok=False, error=f"invalid final policy {i}")
+    wins = [r["eval_success"] for r in final]
+    if not math.isclose(last["success"], sum(wins) / len(wins), abs_tol=1e-9):
+        return dict(seed=seed, ok=False, error="summary disagrees with final policies")
     return dict(
         seed=seed, ok=True, untrained=untrained, sps=last["sps"], train_s=last["train_s"], success=last["success"],
         launch_to_exit_s=seconds, faults=last["faults"], decisions=last["training_decisions"],
-        wins=[r["eval_success"] for r in sorted(final, key=lambda r: r["learner"])],
-        digests=[r["eval_digest"] for r in sorted(final, key=lambda r: r["learner"])],
+        wins=wins, digests=[r["eval_digest"] for r in final],
     )
 
 
