@@ -1,0 +1,1116 @@
+diff --git a/src/live_view.mm b/src/live_view.mm
+index b782c29..efe560a 100644
+--- a/src/live_view.mm
++++ b/src/live_view.mm
+@@ -76,7 +76,7 @@ void LiveView::current_grid(uint32_t& cols, uint32_t& rows) const {
+ 
+ bool LiveView::open(const MetalCtx& ctx, const EnvSpec& espec, uint32_t num_envs) {
+     close();
+-    if (!ctx.lib_render) {
++    if (!ctx.library(MetalCtx::RENDER)) {
+         std::fprintf(stderr, "[metalpuffer] WARNING: shaders/render.metal unavailable; --render disabled.\n");
+         return false;
+     }
+diff --git a/src/main.mm b/src/main.mm
+index 2c59173..23f1ef0 100644
+--- a/src/main.mm
++++ b/src/main.mm
+@@ -713,7 +713,10 @@ int main(int argc, char** argv) {
+     }
+ 
+     mp::MetalCtx ctx;
+-    if (!ctx.init(compile_only)) {
++    // A run makes only what it uses. Tests, --compile-shaders and the profiler make every pipeline first, and so does a
++    // run that keeps the pipeline archive.
++    const bool lazy = !(compile_only || test_grad || test_env || test_algo || run_prof) && std::getenv("MP_NO_PSO_CACHE") != nullptr;
++    if (!ctx.init(compile_only, lazy)) {
+         return 1;
+     }
+ 
+diff --git a/src/metal_ctx.hpp b/src/metal_ctx.hpp
+index aa57eae..2f55ea7 100644
+--- a/src/metal_ctx.hpp
++++ b/src/metal_ctx.hpp
+@@ -11,6 +11,9 @@
+ #include <cstring>
+ #include <dlfcn.h>
+ #include <fstream>
++#include <future>
++#include <pthread.h>
++#include <pthread/qos.h>
+ #include <sstream>
+ #include <string>
+ #include <unordered_map>
+@@ -556,15 +559,13 @@ inline void use_precise_math(MTLCompileOptions* opts) {
+ // ============================================================================
+ // Metal Context: Device, Command Queue, Metallib / Dual Fast+Precise Shader Build
+ // ============================================================================
++struct Kernel;
+ struct MetalCtx {
+     id<MTLDevice>       device  = nil;
+     id<MTLCommandQueue> queue   = nil;
+-    id<MTLLibrary>      lib_nn  = nil;
+-    id<MTLLibrary>      lib_env = nil;
+-    id<MTLLibrary>      lib_opt   = nil;  // shaders/opt.metal: its own library, so it cannot change lib_nn's kernels
+-    id<MTLLibrary>      lib_fused  = nil;  // shaders/fused.metal: its own library for the same reason, fast math
+-    id<MTLLibrary>      lib_bf16   = nil;  // shaders/bf16.metal: Metal 3.1+ native Apple9 bfloat + simdgroup_bfloat8x8
+-    id<MTLLibrary>      lib_render = nil;  // shaders/render.metal: zero-copy 120 Hz GPU grid viewport compute kernels
++    // shaders/opt.metal and shaders/fused.metal are their own libraries, so they cannot change NN's kernels. BF16 needs
++    // Metal 3.1 and Apple9, and is the only one a run can do without. RENDER draws the live view.
++    enum Lib : uint32_t { NN, ENV, OPT, FUSED, BF16, RENDER, LIBS };
+     id<MTLBinaryArchive> bin_archive = nil;
+     std::string         device_name;
+     std::string         shader_dir;
+@@ -572,7 +573,16 @@ struct MetalCtx {
+     uint64_t            unified_mem_bytes = 0;
+     bool                loaded_from_metallib = false;
+     bool                pso_cache_hit = false;
+-    std::unordered_map<std::string, id<MTLComputePipelineState>> pipelines;
++    std::string         common_src;
++
++    // init(verbose, lazy) decides when libraries and pipelines are made. Lazily, a library is compiled when a kernel
++    // of it is first needed, or before that on a background thread, and a pipeline when it is first used. Both ways use
++    // the same sources, options and kernels. Only the main thread may ask for them.
++    struct Pipeline { Lib lib; id<MTLComputePipelineState> pso; };
++    mutable std::unordered_map<std::string, Pipeline> pipelines;
++    mutable id<MTLLibrary>    libs[LIBS] = {nil, nil, nil, nil, nil, nil};
++    mutable bool              started[LIBS] = {false, false, false, false, false, false};
++    mutable std::future<void> building[LIBS];  // the last members, so that a running compile ends before what it uses
+ 
+     static std::string read_text_file(const std::string& path) {
+         std::ifstream f(path);
+@@ -647,210 +657,49 @@ struct MetalCtx {
+         return "";
+     }
+ 
+-    bool init(bool verbose = false) {
+-        device = MTLCreateSystemDefaultDevice();
+-        if (!device) {
+-            std::fprintf(stderr, "[metalpuffer] FATAL: No Metal device found.\n");
+-            return false;
+-        }
+-        device_name = [device.name UTF8String];
+-        unified_mem_bytes = static_cast<uint64_t>([NSProcessInfo processInfo].physicalMemory);
+-        queue = [device newCommandQueue];
+-        if (!queue) {
+-            std::fprintf(stderr, "[metalpuffer] FATAL: Failed to create MTLCommandQueue.\n");
+-            return false;
+-        }
+-
+-        shader_dir = locate_shader_dir();
+-
+-        std::string edir = exe_dir();
+-        const std::vector<std::string> lib_candidates = {
+-            "default.metallib",
+-            edir + "/default.metallib"
+-        };
+-        NSError* err = nil;
+-        for (const auto& cand : lib_candidates) {
+-            NSString* path = [NSString stringWithUTF8String:cand.c_str()];
+-            if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
+-                NSURL* url = [NSURL fileURLWithPath:path];
+-                lib_nn = [device newLibraryWithURL:url error:&err];
+-                if (lib_nn) {
+-                    lib_env   = lib_nn;
+-                    lib_opt   = lib_nn;
+-                    lib_fused  = lib_nn;
+-                    lib_bf16   = lib_nn;
+-                    lib_render = lib_nn;
+-                    loaded_from_metallib = true;
+-                    break;
+-                }
+-            }
+-        }
+-
+-        std::string common_src, nn_combined, env_combined, opt_combined, fused_combined, bf16_combined, render_combined;
+-        if (!shader_dir.empty()) {
+-            common_src = read_text_file(shader_dir + "/common.h");
+-            if (!common_src.empty()) {
+-                nn_combined    = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/puffernet.metal")) +
+-                                 "\n" + strip_common_include(read_text_file(shader_dir + "/ppo.metal"));
+-                env_combined   = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/envs.metal"));
+-                opt_combined   = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/opt.metal"));
+-                fused_combined = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/fused.metal"));
+-                const std::string bf16_raw = read_text_file(shader_dir + "/bf16.metal");
+-                if (!bf16_raw.empty()) bf16_combined = common_src + "\n" + strip_common_include(bf16_raw);
+-                const std::string render_raw = read_text_file(shader_dir + "/render.metal");
+-                if (!render_raw.empty()) render_combined = common_src + "\n" + strip_common_include(render_raw);
+-            }
+-        }
+-
+-        if (!lib_nn) {
+-            if (common_src.empty()) {
+-                std::fprintf(stderr, "[metalpuffer] FATAL: Could not locate default.metallib or shaders/common.h\n");
+-                return false;
+-            }
+-
+-            MTLCompileOptions* opts_nn = [[MTLCompileOptions alloc] init];
+-            if (@available(macOS 15.0, *)) {
+-                opts_nn.mathMode = MTLMathModeFast;
+-                opts_nn.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
+-            }
+-            err = nil;
+-            lib_nn = [device newLibraryWithSource:[NSString stringWithUTF8String:nn_combined.c_str()]
+-                                          options:opts_nn
+-                                            error:&err];
+-            if (!lib_nn) {
+-                std::fprintf(stderr, "[metalpuffer] FATAL: NN Metal shader compile failed:\n%s\n",
+-                             err ? [[err localizedDescription] UTF8String] : "(unknown error)");
+-                return false;
+-            }
+-            if (verbose && err) {
+-                std::fprintf(stderr, "[metalpuffer] NN shader warnings:\n%s\n",
+-                             [[err localizedDescription] UTF8String]);
+-            }
+-
+-            MTLCompileOptions* opts_env = [[MTLCompileOptions alloc] init];
+-            use_precise_math(opts_env);
+-            err = nil;
+-            lib_env = [device newLibraryWithSource:[NSString stringWithUTF8String:env_combined.c_str()]
+-                                           options:opts_env
+-                                             error:&err];
+-            if (!lib_env) {
+-                std::fprintf(stderr, "[metalpuffer] FATAL: Env Metal shader compile failed:\n%s\n",
+-                             err ? [[err localizedDescription] UTF8String] : "(unknown error)");
+-                return false;
+-            }
+-            if (verbose && err) {
+-                std::fprintf(stderr, "[metalpuffer] Env shader warnings:\n%s\n",
+-                             [[err localizedDescription] UTF8String]);
+-            }
+-        }
+-
+-        if (!lib_opt) {
+-            MTLCompileOptions* opts_opt = [[MTLCompileOptions alloc] init];
+-            if (@available(macOS 14.0, *)) opts_opt.languageVersion = MTLLanguageVersion3_1;
+-            use_precise_math(opts_opt);
+-            err = nil;
+-            lib_opt = [device newLibraryWithSource:[NSString stringWithUTF8String:opt_combined.c_str()]
+-                                           options:opts_opt
+-                                             error:&err];
+-            if (!lib_opt) {
+-                std::fprintf(stderr, "[metalpuffer] FATAL: optimizer Metal shader compile failed:\n%s\n",
+-                             err ? [[err localizedDescription] UTF8String] : "(unknown error)");
+-                return false;
+-            }
+-        }
+-
+-        if (!lib_fused) {
+-            MTLCompileOptions* opts_fused = [[MTLCompileOptions alloc] init];
+-            if (@available(macOS 15.0, *)) {  // the same math mode as lib_nn: its kernels repeat lib_nn's arithmetic
+-                opts_fused.mathMode = MTLMathModeFast;
+-                opts_fused.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
+-            }
+-            err = nil;
+-            lib_fused = [device newLibraryWithSource:[NSString stringWithUTF8String:fused_combined.c_str()]
+-                                             options:opts_fused
+-                                               error:&err];
+-            if (!lib_fused) {
+-                std::fprintf(stderr, "[metalpuffer] FATAL: fused Metal shader compile failed:\n%s\n",
+-                             err ? [[err localizedDescription] UTF8String] : "(unknown error)");
+-                return false;
+-            }
++    // The text of one library: common.h, then its own files. Empty if an optional one is missing.
++    std::string library_source(Lib which) const {
++        static const char* const kFiles[LIBS][2] = {{"puffernet.metal", "ppo.metal"}, {"envs.metal", nullptr}, {"opt.metal", nullptr},
++                                                    {"fused.metal", nullptr}, {"bf16.metal", nullptr}, {"render.metal", nullptr}};
++        std::string src = common_src;
++        for (const char* file : kFiles[which]) {
++            if (!file) continue;
++            const std::string raw = read_text_file(shader_dir + "/" + file);
++            if (raw.empty() && (which == BF16 || which == RENDER)) return "";
++            src += "\n" + strip_common_include(raw);
+         }
++        return src;
++    }
+ 
+-        if (!lib_bf16 && !bf16_combined.empty()) {
+-            MTLCompileOptions* opts_bf16 = [[MTLCompileOptions alloc] init];
+-            if (@available(macOS 14.0, *)) opts_bf16.languageVersion = MTLLanguageVersion3_1;
+-            if (@available(macOS 15.0, *)) {
+-                opts_bf16.mathMode = MTLMathModeFast;
+-                opts_bf16.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
+-            }
+-            err = nil;
+-            lib_bf16 = [device newLibraryWithSource:[NSString stringWithUTF8String:bf16_combined.c_str()]
+-                                            options:opts_bf16
+-                                              error:&err];
+-            if (!lib_bf16 && verbose) {
+-                std::fprintf(stderr, "[metalpuffer] NOTE: bfloat16 library unavailable on this OS/GPU: %s\n",
+-                             err ? [[err localizedDescription] UTF8String] : "(unknown error)");
+-            }
++    // One library from its text. FUSED has NN's math mode, because its kernels repeat NN's arithmetic.
++    id<MTLLibrary> compile_library(Lib which, const std::string& src, bool verbose) const {
++        static const char* const kNames[LIBS] = {"NN", "Env", "optimizer", "fused", "bfloat16", "render"};
++        if (src.empty()) return nil;
++        MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
++        if (which == OPT || which == BF16) {
++            if (@available(macOS 14.0, *)) opts.languageVersion = MTLLanguageVersion3_1;
+         }
+-
+-        if (!lib_render && !render_combined.empty()) {
+-            MTLCompileOptions* opts_render = [[MTLCompileOptions alloc] init];
+-            if (@available(macOS 15.0, *)) {
+-                opts_render.mathMode = MTLMathModeFast;
+-                opts_render.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
+-            }
+-            err = nil;
+-            lib_render = [device newLibraryWithSource:[NSString stringWithUTF8String:render_combined.c_str()]
+-                                              options:opts_render
+-                                                error:&err];
+-            if (!lib_render) {
+-                std::fprintf(stderr, "[metalpuffer] FATAL: render Metal shader compile failed:\n%s\n",
+-                             err ? [[err localizedDescription] UTF8String] : "(unknown error)");
+-                return false;
+-            }
++        if (which == ENV || which == OPT) {
++            use_precise_math(opts);
++        } else if (@available(macOS 15.0, *)) {
++            opts.mathMode = MTLMathModeFast;
++            opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
+         }
+-
+-        // Persistent MTLBinaryArchive PSO Disk Cache (SHA-256 over GPU + OS + all shader sources).
+-        const bool use_pso_cache = (std::getenv("MP_NO_PSO_CACHE") == nullptr) && !common_src.empty();
+-        if (use_pso_cache) {
+-            CC_SHA256_CTX sha;
+-            CC_SHA256_Init(&sha);
+-            auto feed = [&](const std::string& s) {
+-                const uint64_t len = s.size();
+-                CC_SHA256_Update(&sha, &len, sizeof(len));
+-                if (!s.empty()) CC_SHA256_Update(&sha, s.data(), static_cast<CC_LONG>(s.size()));
+-            };
+-            const std::string os_ver = [[NSProcessInfo processInfo].operatingSystemVersionString UTF8String];
+-            feed(device_name);
+-            feed(os_ver);
+-            feed(nn_combined);
+-            feed(env_combined);
+-            feed(opt_combined);
+-            feed(fused_combined);
+-            feed(bf16_combined);
+-            feed(render_combined);
+-            unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+-            CC_SHA256_Final(digest, &sha);
+-            char hex[25];
+-            for (int i = 0; i < 12; ++i) std::snprintf(hex + i * 2, 3, "%02x", digest[i]);
+-            hex[24] = '\0';
+-            pso_cache_path = std::string("/tmp/metalpuffer_pso_") + hex + ".binarchive";
+-            NSString* ns_path = [NSString stringWithUTF8String:pso_cache_path.c_str()];
+-            MTLBinaryArchiveDescriptor* ad = [[MTLBinaryArchiveDescriptor alloc] init];
+-            if ([[NSFileManager defaultManager] fileExistsAtPath:ns_path]) {
+-                ad.url = [NSURL fileURLWithPath:ns_path];
+-                NSError* aerr = nil;
+-                bin_archive = [device newBinaryArchiveWithDescriptor:ad error:&aerr];
+-                pso_cache_hit = (bin_archive != nil);
+-            }
+-            if (!bin_archive) {
+-                ad.url = nil;
+-                NSError* aerr = nil;
+-                bin_archive = [device newBinaryArchiveWithDescriptor:ad error:&aerr];
+-                pso_cache_hit = false;
+-            }
++        NSError* err = nil;
++        id<MTLLibrary> lib = [device newLibraryWithSource:[NSString stringWithUTF8String:src.c_str()] options:opts error:&err];
++        const char* why = err ? [[err localizedDescription] UTF8String] : "(unknown error)";
++        if (!lib && which != BF16) {
++            std::fprintf(stderr, "[metalpuffer] FATAL: %s Metal shader compile failed:\n%s\n", kNames[which], why);
++        } else if (!lib && verbose) {
++            std::fprintf(stderr, "[metalpuffer] NOTE: bfloat16 library unavailable on this OS/GPU: %s\n", why);
++        } else if (lib && verbose && err) {
++            std::fprintf(stderr, "[metalpuffer] %s shader warnings:\n%s\n", kNames[which], why);
+         }
++        return lib;
++    }
+ 
++    // Every kernel with its library, in the order init() creates them.
++    static std::vector<std::pair<const char*, Lib>> kernel_names() {
+         const char* opt_kernels[] = {"muon_step", "adamw_masked_clip_step", "muon_and_adamw_step"};
+         const char* fused_kernels[] = {"mingru_fused_rollout_h32_f16", "mingru_fused_rollout_sample_h32_f16",
+                                        "mingru_fused_train_fwd_h32_f16", "mingru_fused_train_bwd_h32_f16",
+@@ -948,60 +797,176 @@ struct MetalCtx {
+             "grad_norm_sq_p1", "adamw_fused_clip_step", "adamw_fused_clip_step_f16", "adamw_fused_clip_step_f16_trans",
+         };
+ 
+-        auto compile_list = [&](id<MTLLibrary> lib, const char** names, size_t count) -> bool {
+-            for (size_t i = 0; i < count; ++i) {
+-                const char* kname = names[i];
+-                id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:kname]];
+-                if (!fn) {
+-                    std::fprintf(stderr, "[metalpuffer] FATAL: Missing Metal kernel '%s'\n", kname);
+-                    return false;
+-                }
+-                NSError* perr = nil;
+-                if (fn.functionConstantsDictionary.count > 0) {
+-                    // The generic pipeline of a kernel with optional function constants: none set.
+-                    fn = [lib newFunctionWithName:[NSString stringWithUTF8String:kname]
+-                                   constantValues:[[MTLFunctionConstantValues alloc] init]
+-                                            error:&perr];
+-                    if (!fn) {
+-                        std::fprintf(stderr, "[metalpuffer] FATAL: Kernel '%s' without function constants: %s\n",
+-                                     kname, perr ? [[perr localizedDescription] UTF8String] : "");
+-                        return false;
+-                    }
+-                }
+-                MTLComputePipelineDescriptor* pd = [[MTLComputePipelineDescriptor alloc] init];
+-                pd.computeFunction = fn;
+-                if (bin_archive != nil && pso_cache_hit) pd.binaryArchives = @[bin_archive];
+-                id<MTLComputePipelineState> pso = [device newComputePipelineStateWithDescriptor:pd
+-                                                                                        options:MTLPipelineOptionNone
+-                                                                                     reflection:nil
+-                                                                                          error:&perr];
+-                if (!pso && bin_archive != nil && pso_cache_hit) {
+-                    pd.binaryArchives = nil;
+-                    perr = nil;
+-                    pso = [device newComputePipelineStateWithDescriptor:pd
+-                                                                options:MTLPipelineOptionNone
+-                                                             reflection:nil
+-                                                                  error:&perr];
+-                }
+-                if (!pso) {
+-                    std::fprintf(stderr, "[metalpuffer] FATAL: Pipeline failed for '%s': %s\n",
+-                                 kname, perr ? [[perr localizedDescription] UTF8String] : "");
+-                    return false;
+-                }
+-                if (bin_archive != nil && !pso_cache_hit) {
+-                    [bin_archive addComputePipelineFunctionsWithDescriptor:pd error:nil];
++        std::vector<std::pair<const char*, Lib>> all;
++        for (const char* k : env_kernels)    all.push_back({k, ENV});
++        for (const char* k : nn_kernels)     all.push_back({k, NN});
++        for (const char* k : opt_kernels)    all.push_back({k, OPT});
++        for (const char* k : fused_kernels)  all.push_back({k, FUSED});
++        for (const char* k : bf16_kernels)   all.push_back({k, BF16});
++        for (const char* k : render_kernels) all.push_back({k, RENDER});
++        return all;
++    }
++
++    // The generic pipeline of one kernel. Returns nil after printing why.
++    id<MTLComputePipelineState> make_pipeline(id<MTLLibrary> lib, const char* kname) const {
++        id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:kname]];
++        if (!fn) {
++            std::fprintf(stderr, "[metalpuffer] FATAL: Missing Metal kernel '%s'\n", kname);
++            return nil;
++        }
++        NSError* perr = nil;
++        if (fn.functionConstantsDictionary.count > 0) {
++            // The generic pipeline of a kernel with optional function constants: none set.
++            fn = [lib newFunctionWithName:[NSString stringWithUTF8String:kname]
++                           constantValues:[[MTLFunctionConstantValues alloc] init]
++                                    error:&perr];
++            if (!fn) {
++                std::fprintf(stderr, "[metalpuffer] FATAL: Kernel '%s' without function constants: %s\n",
++                             kname, perr ? [[perr localizedDescription] UTF8String] : "");
++                return nil;
++            }
++        }
++        MTLComputePipelineDescriptor* pd = [[MTLComputePipelineDescriptor alloc] init];
++        pd.computeFunction = fn;
++        if (bin_archive != nil && pso_cache_hit) pd.binaryArchives = @[bin_archive];
++        id<MTLComputePipelineState> pso = [device newComputePipelineStateWithDescriptor:pd
++                                                                                options:MTLPipelineOptionNone
++                                                                             reflection:nil
++                                                                                  error:&perr];
++        if (!pso && bin_archive != nil && pso_cache_hit) {
++            pd.binaryArchives = nil;
++            perr = nil;
++            pso = [device newComputePipelineStateWithDescriptor:pd
++                                                        options:MTLPipelineOptionNone
++                                                     reflection:nil
++                                                          error:&perr];
++        }
++        if (!pso) {
++            std::fprintf(stderr, "[metalpuffer] FATAL: Pipeline failed for '%s': %s\n",
++                         kname, perr ? [[perr localizedDescription] UTF8String] : "");
++            return nil;
++        }
++        if (bin_archive != nil && !pso_cache_hit) {
++            [bin_archive addComputePipelineFunctionsWithDescriptor:pd error:nil];
++        }
++        return pso;
++    }
++
++    // A library, compiled if need be. nil if it is missing or does not compile.
++    id<MTLLibrary> library(Lib which) const {
++        if (building[which].valid()) building[which].get();
++        if (!started[which]) {
++            started[which] = true;
++            libs[which]    = compile_library(which, library_source(which), false);
++        }
++        return libs[which];
++    }
++
++    bool init(bool verbose = false, bool lazy = false) {
++        device = MTLCreateSystemDefaultDevice();
++        if (!device) {
++            std::fprintf(stderr, "[metalpuffer] FATAL: No Metal device found.\n");
++            return false;
++        }
++        device_name = [device.name UTF8String];
++        unified_mem_bytes = static_cast<uint64_t>([NSProcessInfo processInfo].physicalMemory);
++        queue = [device newCommandQueue];
++        if (!queue) {
++            std::fprintf(stderr, "[metalpuffer] FATAL: Failed to create MTLCommandQueue.\n");
++            return false;
++        }
++
++        shader_dir = locate_shader_dir();
++
++        std::string edir = exe_dir();
++        const std::vector<std::string> lib_candidates = {
++            "default.metallib",
++            edir + "/default.metallib"
++        };
++        NSError* err = nil;
++        for (const auto& cand : lib_candidates) {
++            NSString* path = [NSString stringWithUTF8String:cand.c_str()];
++            if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
++                NSURL* url = [NSURL fileURLWithPath:path];
++                id<MTLLibrary> lib = [device newLibraryWithURL:url error:&err];
++                if (lib) {
++                    for (uint32_t l = 0; l < LIBS; ++l) libs[l] = lib, started[l] = true;
++                    loaded_from_metallib = true;
++                    break;
+                 }
+-                pipelines[kname] = pso;
++            }
++        }
++
++        if (!shader_dir.empty()) common_src = read_text_file(shader_dir + "/common.h");
++        if (!loaded_from_metallib && common_src.empty()) {
++            std::fprintf(stderr, "[metalpuffer] FATAL: Could not locate default.metallib or shaders/common.h\n");
++            return false;
++        }
++
++        if (lazy) {
++            for (const auto& [name, lib] : kernel_names()) pipelines[name] = {lib, nil};
++            for (Lib l : {NN, FUSED, OPT}) {  // what training needs, while the caller sets up its environment and network
++                if (started[l]) continue;
++                started[l]  = true;
++                building[l] = std::async(std::launch::async, [this, l, verbose] {
++                    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++                    @autoreleasepool { libs[l] = compile_library(l, library_source(l), verbose); }
++                });
+             }
+             return true;
+-        };
++        }
+ 
+-        if (!compile_list(lib_env, env_kernels, sizeof(env_kernels) / sizeof(env_kernels[0]))) return false;
+-        if (!compile_list(lib_nn,  nn_kernels,  sizeof(nn_kernels)  / sizeof(nn_kernels[0])))  return false;
+-        if (!compile_list(lib_opt, opt_kernels, sizeof(opt_kernels) / sizeof(opt_kernels[0]))) return false;
+-        if (!compile_list(lib_fused, fused_kernels, sizeof(fused_kernels) / sizeof(fused_kernels[0]))) return false;
+-        if (lib_bf16 && !compile_list(lib_bf16, bf16_kernels, sizeof(bf16_kernels) / sizeof(bf16_kernels[0]))) return false;
+-        if (lib_render && !compile_list(lib_render, render_kernels, sizeof(render_kernels) / sizeof(render_kernels[0]))) return false;
++        std::string sources[LIBS];
++        for (uint32_t l = 0; l < LIBS; ++l) {
++            if (!common_src.empty()) sources[l] = library_source(static_cast<Lib>(l));
++            if (started[l] || sources[l].empty()) continue;
++            started[l] = true;
++            libs[l]    = compile_library(static_cast<Lib>(l), sources[l], verbose);
++            if (!libs[l] && l != BF16) return false;
++        }
++
++        // Persistent MTLBinaryArchive PSO Disk Cache (SHA-256 over GPU + OS + all shader sources).
++        const bool use_pso_cache = (std::getenv("MP_NO_PSO_CACHE") == nullptr) && !common_src.empty();
++        if (use_pso_cache) {
++            CC_SHA256_CTX sha;
++            CC_SHA256_Init(&sha);
++            auto feed = [&](const std::string& s) {
++                const uint64_t len = s.size();
++                CC_SHA256_Update(&sha, &len, sizeof(len));
++                if (!s.empty()) CC_SHA256_Update(&sha, s.data(), static_cast<CC_LONG>(s.size()));
++            };
++            const std::string os_ver = [[NSProcessInfo processInfo].operatingSystemVersionString UTF8String];
++            feed(device_name);
++            feed(os_ver);
++            for (const std::string& s : sources) feed(s);
++            unsigned char digest[CC_SHA256_DIGEST_LENGTH];
++            CC_SHA256_Final(digest, &sha);
++            char hex[25];
++            for (int i = 0; i < 12; ++i) std::snprintf(hex + i * 2, 3, "%02x", digest[i]);
++            hex[24] = '\0';
++            pso_cache_path = std::string("/tmp/metalpuffer_pso_") + hex + ".binarchive";
++            NSString* ns_path = [NSString stringWithUTF8String:pso_cache_path.c_str()];
++            MTLBinaryArchiveDescriptor* ad = [[MTLBinaryArchiveDescriptor alloc] init];
++            if ([[NSFileManager defaultManager] fileExistsAtPath:ns_path]) {
++                ad.url = [NSURL fileURLWithPath:ns_path];
++                NSError* aerr = nil;
++                bin_archive = [device newBinaryArchiveWithDescriptor:ad error:&aerr];
++                pso_cache_hit = (bin_archive != nil);
++            }
++            if (!bin_archive) {
++                ad.url = nil;
++                NSError* aerr = nil;
++                bin_archive = [device newBinaryArchiveWithDescriptor:ad error:&aerr];
++                pso_cache_hit = false;
++            }
++        }
++
++        for (const auto& [name, lib] : kernel_names()) {
++            if (!libs[lib]) continue;
++            id<MTLComputePipelineState> pso = make_pipeline(libs[lib], name);
++            if (!pso) return false;
++            pipelines[name] = {lib, pso};
++        }
+ 
+         if (use_pso_cache && bin_archive != nil && !pso_cache_hit && !pso_cache_path.empty()) {
+             const std::string tmp_path = pso_cache_path + ".tmp." + std::to_string(static_cast<long>(::getpid()));
+@@ -1022,21 +987,33 @@ struct MetalCtx {
+             std::fprintf(stderr, "[metalpuffer] FATAL: Unknown pipeline '%s'\n", name);
+             std::exit(1);
+         }
+-        return it->second;
++        if (!it->second.pso) {
++            id<MTLLibrary> lib = library(it->second.lib);
++            it->second.pso = lib ? make_pipeline(lib, name) : nil;
++            if (!it->second.pso) {
++                std::fprintf(stderr, "[metalpuffer] FATAL: No pipeline for '%s'\n", name);
++                std::exit(1);
++            }
++        }
++        return it->second.pso;
+     }
+ 
++    // The same pipeline by a handle that asks for it when it is first used.
++    inline Kernel kernel(const char* name) const;
++
+     // Pipeline for a network kernel with uint function constants set ({index, value} pairs), compiled on demand.
+     // Returns nil, after printing why, if the kernel or its specialization is unavailable.
+     id<MTLComputePipelineState> pso_with_uint_constants(
+             const char* name, const std::vector<std::pair<uint32_t, uint32_t>>& constants) const {
+-        if (!lib_nn) return nil;
++        id<MTLLibrary> lib = library(NN);
++        if (!lib) return nil;
+         MTLFunctionConstantValues* cv = [[MTLFunctionConstantValues alloc] init];
+         for (const auto& c : constants) {
+             const uint32_t v = c.second;
+             [cv setConstantValue:&v type:MTLDataTypeUInt atIndex:c.first];
+         }
+         NSError* err = nil;
+-        id<MTLFunction> fn = [lib_nn newFunctionWithName:[NSString stringWithUTF8String:name] constantValues:cv error:&err];
++        id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:name] constantValues:cv error:&err];
+         id<MTLComputePipelineState> ps = fn ? [device newComputePipelineStateWithFunction:fn error:&err] : nil;
+         if (!ps) {
+             std::fprintf(stderr, "[metalpuffer] NOTE: specialized '%s' unavailable (%s); using the generic pipeline\n",
+@@ -1046,6 +1023,31 @@ struct MetalCtx {
+     }
+ };
+ 
++// A kernel of the shader libraries by name. It turns into its pipeline when something uses it, so a run creates only
++// the pipelines it dispatches. It is not nil unless it was never set.
++struct Kernel {
++    const MetalCtx* ctx  = nullptr;
++    const char*     name = nullptr;
++    mutable id<MTLComputePipelineState> made = nil;
++
++    Kernel() = default;
++    Kernel(std::nullptr_t) {}
++    Kernel(const MetalCtx* c, const char* n) : ctx(c), name(n) {}
++    operator id<MTLComputePipelineState>() const {
++        if (!made && ctx) made = ctx->pso(name);
++        return made;
++    }
++    bool operator==(std::nullptr_t) const { return ctx == nullptr; }
++};
++
++inline Kernel MetalCtx::kernel(const char* name) const {
++    if (pipelines.find(name) == pipelines.end()) {
++        std::fprintf(stderr, "[metalpuffer] FATAL: Unknown pipeline '%s'\n", name);
++        std::exit(1);
++    }
++    return Kernel(this, name);
++}
++
+ // ============================================================================
+ // Drop-in Environment Plugins: C11 Zero-Copy .dylib (ABI v2) & Runtime .metal
+ // ============================================================================
+@@ -1768,84 +1770,84 @@ struct PufferNet {
+     MPSMatrix* m_t_d_obs      = nil;
+ 
+     // Cached PSOs
+-    id<MTLComputePipelineState> pso_cast_f32_to_f16       = nil;
+-    id<MTLComputePipelineState> pso_cast_f32_to_f16_trans = nil;
+-    id<MTLComputePipelineState> pso_cast_obs           = nil;
+-    id<MTLComputePipelineState> pso_norm_obs_f16       = nil;
+-    id<MTLComputePipelineState> pso_norm_obs_f32       = nil;
+-    id<MTLComputePipelineState> pso_obs_rms_f16        = nil;
+-    id<MTLComputePipelineState> pso_obs_rms_f32        = nil;
+-    id<MTLComputePipelineState> pso_conv_fwd           = nil;
+-    id<MTLComputePipelineState> pso_conv_fwd_tiled     = nil;
+-    id<MTLComputePipelineState> pso_conv_fwd_sgm       = nil;
+-    id<MTLComputePipelineState> pso_silu_bwd_inplace   = nil;
+-    id<MTLComputePipelineState> pso_conv_bwd_dx        = nil;
+-    id<MTLComputePipelineState> pso_conv_bwd_dx_tiled  = nil;
+-    id<MTLComputePipelineState> pso_conv_bwd_dx_sgm    = nil;
+-    id<MTLComputePipelineState> pso_conv_bwd_dw        = nil;
+-    id<MTLComputePipelineState> pso_conv_bwd_dw_part   = nil;
+-    id<MTLComputePipelineState> pso_conv_bwd_dw_sgm    = nil;
+-    id<MTLComputePipelineState> pso_conv_reduce_part   = nil;
+-    id<MTLComputePipelineState> pso_conv_bwd_db        = nil;
+-    id<MTLComputePipelineState> pso_pack_conv_flat     = nil;
+-    id<MTLComputePipelineState> pso_unpack_conv_bwd    = nil;
+-    id<MTLComputePipelineState> pso_im2col_nchw        = nil;
+-    id<MTLComputePipelineState> pso_im2col_nhwc        = nil;
+-    id<MTLComputePipelineState> pso_col2im_nhwc        = nil;
+-    id<MTLComputePipelineState> pso_col2im_nchw        = nil;
+-    id<MTLComputePipelineState> pso_pack_conv_nhwc     = nil;
+-    id<MTLComputePipelineState> pso_unpack_conv_nhwc   = nil;
+-    id<MTLComputePipelineState> pso_bias_silu_fwd      = nil;
+-    id<MTLComputePipelineState> pso_bias_silu_bwd      = nil;
+-    id<MTLComputePipelineState> pso_loop_res_fwd       = nil;
+-    id<MTLComputePipelineState> pso_loop_res_bwd       = nil;
+-    id<MTLComputePipelineState> pso_sgm_bias_silu      = nil;
+-    id<MTLComputePipelineState> pso_sgm_linear         = nil;
+-    id<MTLComputePipelineState> pso_sgm_lin_res_mask   = nil;
+-    id<MTLComputePipelineState> pso_sgm_linear_f32     = nil;
+-    id<MTLComputePipelineState> pso_sgm_dx             = nil;
+-    id<MTLComputePipelineState> pso_sgm_dw_db          = nil;
+-    id<MTLComputePipelineState> pso_sgm_dw_db64        = nil;
+-    id<MTLComputePipelineState> pso_sgm_dw_red         = nil;
+-    id<MTLComputePipelineState> pso_heads_train_fwd    = nil;
+-    id<MTLComputePipelineState> pso_heads_train_dx     = nil;
+-    id<MTLComputePipelineState> pso_ent_unpack         = nil;
+-    id<MTLComputePipelineState> pso_ent_sa_fwd         = nil;
+-    id<MTLComputePipelineState> pso_ent_sa_res         = nil;
+-    id<MTLComputePipelineState> pso_ent_sa_bwd         = nil;
+-    id<MTLComputePipelineState> pso_ent_mha_fwd        = nil;
+-    id<MTLComputePipelineState> pso_ent_mha_bwd        = nil;
+-    id<MTLComputePipelineState> pso_ent_repack_dobs    = nil;
+-    id<MTLComputePipelineState> pso_bias_add           = nil;
+-    id<MTLComputePipelineState> pso_reduce_bias_p1     = nil;
+-    id<MTLComputePipelineState> pso_reduce_bias_p1_f32 = nil;
+-    id<MTLComputePipelineState> pso_reduce_bias_p2     = nil;
+-    id<MTLComputePipelineState> pso_blk_step_fwd       = nil;
+-    id<MTLComputePipelineState> pso_blk_scan_fwd       = nil;
+-    id<MTLComputePipelineState> pso_blk_scan_bwd       = nil;
+-    id<MTLComputePipelineState> pso_heads_sample       = nil;
+-    id<MTLComputePipelineState> pso_critic_boot        = nil;
+-    id<MTLComputePipelineState> pso_mlp_fused_h64      = nil;
++    Kernel pso_cast_f32_to_f16;
++    Kernel pso_cast_f32_to_f16_trans;
++    Kernel pso_cast_obs;
++    Kernel pso_norm_obs_f16;
++    Kernel pso_norm_obs_f32;
++    Kernel pso_obs_rms_f16;
++    Kernel pso_obs_rms_f32;
++    Kernel pso_conv_fwd;
++    Kernel pso_conv_fwd_tiled;
++    Kernel pso_conv_fwd_sgm;
++    Kernel pso_silu_bwd_inplace;
++    Kernel pso_conv_bwd_dx;
++    Kernel pso_conv_bwd_dx_tiled;
++    Kernel pso_conv_bwd_dx_sgm;
++    Kernel pso_conv_bwd_dw;
++    Kernel pso_conv_bwd_dw_part;
++    Kernel pso_conv_bwd_dw_sgm;
++    Kernel pso_conv_reduce_part;
++    Kernel pso_conv_bwd_db;
++    Kernel pso_pack_conv_flat;
++    Kernel pso_unpack_conv_bwd;
++    Kernel pso_im2col_nchw;
++    Kernel pso_im2col_nhwc;
++    Kernel pso_col2im_nhwc;
++    Kernel pso_col2im_nchw;
++    Kernel pso_pack_conv_nhwc;
++    Kernel pso_unpack_conv_nhwc;
++    Kernel pso_bias_silu_fwd;
++    Kernel pso_bias_silu_bwd;
++    Kernel pso_loop_res_fwd;
++    Kernel pso_loop_res_bwd;
++    Kernel pso_sgm_bias_silu;
++    Kernel pso_sgm_linear;
++    Kernel pso_sgm_lin_res_mask;
++    Kernel pso_sgm_linear_f32;
++    Kernel pso_sgm_dx;
++    Kernel pso_sgm_dw_db;
++    Kernel pso_sgm_dw_db64;
++    Kernel pso_sgm_dw_red;
++    Kernel pso_heads_train_fwd;
++    Kernel pso_heads_train_dx;
++    Kernel pso_ent_unpack;
++    Kernel pso_ent_sa_fwd;
++    Kernel pso_ent_sa_res;
++    Kernel pso_ent_sa_bwd;
++    Kernel pso_ent_mha_fwd;
++    Kernel pso_ent_mha_bwd;
++    Kernel pso_ent_repack_dobs;
++    Kernel pso_bias_add;
++    Kernel pso_reduce_bias_p1;
++    Kernel pso_reduce_bias_p1_f32;
++    Kernel pso_reduce_bias_p2;
++    Kernel pso_blk_step_fwd;
++    Kernel pso_blk_scan_fwd;
++    Kernel pso_blk_scan_bwd;
++    Kernel pso_heads_sample;
++    Kernel pso_critic_boot;
++    Kernel pso_mlp_fused_h64;
+     id<MTLComputePipelineState> pso_mlp_fused_h64_spec = nil;
+     id<MTLComputePipelineState> pso_mlp_fused_h64_boot = nil;
+-    id<MTLComputePipelineState> pso_mlp_dual_h64       = nil;
++    Kernel pso_mlp_dual_h64;
+     id<MTLComputePipelineState> pso_mlp_dual_h64_spec  = nil;
+-    id<MTLComputePipelineState> pso_mlp_fused_h128     = nil;
+-    id<MTLComputePipelineState> pso_mingru_fused_h32    = nil;
+-    id<MTLComputePipelineState> pso_mingru_fused_sample = nil;
+-    id<MTLComputePipelineState> pso_mingru_fused_fwd    = nil;
+-    id<MTLComputePipelineState> pso_mingru_fused_bwd    = nil;
+-    id<MTLComputePipelineState> pso_mingru_fast_fwd          = nil;
+-    id<MTLComputePipelineState> pso_mingru_flash_fwd_heads   = nil;
+-    id<MTLComputePipelineState> pso_mingru_fast_bwd_all      = nil;
+-    id<MTLComputePipelineState> pso_mingru_fast_bwd_all_512  = nil;
+-    id<MTLComputePipelineState> pso_mingru_bwd_red_all       = nil;
+-    id<MTLComputePipelineState> pso_mingru_heads_loss_bwd    = nil;
+-    id<MTLComputePipelineState> pso_mingru_heads_finalize    = nil;
+-    id<MTLComputePipelineState> pso_mingru_heads_loss_bwd_hl = nil;
+-    id<MTLComputePipelineState> pso_mingru_heads_finalize_hl = nil;
+-    id<MTLComputePipelineState> pso_sgm_dw_db_32x128         = nil;
+-    id<MTLComputePipelineState> pso_sgm_dw_db_32x128_gather  = nil;
++    Kernel pso_mlp_fused_h128;
++    Kernel pso_mingru_fused_h32;
++    Kernel pso_mingru_fused_sample;
++    Kernel pso_mingru_fused_fwd;
++    Kernel pso_mingru_fused_bwd;
++    Kernel pso_mingru_fast_fwd;
++    Kernel pso_mingru_flash_fwd_heads;
++    Kernel pso_mingru_fast_bwd_all;
++    Kernel pso_mingru_fast_bwd_all_512;
++    Kernel pso_mingru_bwd_red_all;
++    Kernel pso_mingru_heads_loss_bwd;
++    Kernel pso_mingru_heads_finalize;
++    Kernel pso_mingru_heads_loss_bwd_hl;
++    Kernel pso_mingru_heads_finalize_hl;
++    Kernel pso_sgm_dw_db_32x128;
++    Kernel pso_sgm_dw_db_32x128_gather;
+ 
+     void init(
+         const MetalCtx& ctx,
+@@ -2232,6 +2234,7 @@ EvalResult  run_ppo_eval(const MetalCtx& ctx, const EngineConfig& cfg);
+ int         run_protein_sweep(const MetalCtx& ctx, const EngineConfig& base_cfg, uint32_t num_trials);
+ int         run_grad_tests(const MetalCtx& ctx);
+ int         run_env_tests(const MetalCtx& ctx);
++bool        test_lazy_startup(const MetalCtx& ctx);
+ int         run_algo_tests(const MetalCtx& ctx);
+ int         run_profile_bench(const MetalCtx& ctx);
+ 
+diff --git a/src/network.mm b/src/network.mm
+index 0e162d4..00d4c07 100644
+--- a/src/network.mm
++++ b/src/network.mm
+@@ -752,81 +752,81 @@ void PufferNet::init(
+     }
+ 
+     // 3. Cache PSOs
+-    pso_cast_f32_to_f16       = ctx.pso("cast_f32_to_f16");
+-    pso_cast_f32_to_f16_trans = ctx.pso("cast_f32_to_f16_trans");
+-    pso_cast_obs           = ctx.pso("cast_obs_f32_to_f16_pad");
+-    pso_norm_obs_f16       = ctx.pso("norm_obs_f16_to_f16");
+-    pso_norm_obs_f32       = ctx.pso("norm_obs_f32_to_f32");
+-    pso_obs_rms_f16        = ctx.pso("obs_rms_update_f16");
+-    pso_obs_rms_f32        = ctx.pso("obs_rms_update_f32");
+-    pso_conv_fwd           = ctx.pso(use_fp16 ? "conv2d_3x3_silu_fwd_f16"       : "conv2d_3x3_silu_fwd");
+-    pso_conv_fwd_tiled     = ctx.pso(use_fp16 ? "conv2d_3x3_silu_fwd_tiled_f16" : "conv2d_3x3_silu_fwd_tiled");
+-    pso_conv_fwd_sgm       = ctx.pso("conv2d_3x3_silu_sgm_f16");
+-    pso_silu_bwd_inplace   = ctx.pso(use_fp16 ? "silu_bwd_inplace_f16"          : "silu_bwd_inplace");
+-    pso_conv_bwd_dx        = ctx.pso(use_fp16 ? "conv2d_3x3_bwd_dx_f16"         : "conv2d_3x3_bwd_dx");
+-    pso_conv_bwd_dx_tiled  = ctx.pso(use_fp16 ? "conv2d_3x3_bwd_dx_tiled_f16"   : "conv2d_3x3_bwd_dx_tiled");
+-    pso_conv_bwd_dx_sgm    = ctx.pso("conv2d_3x3_bwd_dx_sgm_f16");
+-    pso_conv_bwd_dw        = ctx.pso(use_fp16 ? "conv2d_3x3_bwd_dw_f16"         : "conv2d_3x3_bwd_dw");
+-    pso_conv_bwd_dw_part   = ctx.pso(use_fp16 ? "conv2d_3x3_bwd_dw_part_f16"    : "conv2d_3x3_bwd_dw_part");
+-    pso_conv_bwd_dw_sgm    = ctx.pso("conv2d_3x3_bwd_dw_db_sgm_f16");
+-    pso_conv_reduce_part   = ctx.pso("conv2d_reduce_partials");
+-    pso_conv_bwd_db        = ctx.pso(use_fp16 ? "conv2d_3x3_bwd_db_f16"         : "conv2d_3x3_bwd_db");
+-    pso_pack_conv_flat     = ctx.pso(use_fp16 ? "pack_conv_flat_f16"            : "pack_conv_flat");
+-    pso_unpack_conv_bwd    = ctx.pso(use_fp16 ? "unpack_conv_flat_bwd_f16"      : "unpack_conv_flat_bwd");
+-    pso_im2col_nchw        = ctx.pso(use_fp16 ? "im2col_nchw_to_rows_f16"       : "im2col_nchw_to_rows");
+-    pso_im2col_nhwc        = ctx.pso(use_fp16 ? "im2col_nhwc_to_rows_f16"       : "im2col_nhwc_to_rows");
+-    pso_col2im_nhwc        = ctx.pso(use_fp16 ? "col2im_nhwc_bwd_f16"           : "col2im_nhwc_bwd");
+-    pso_col2im_nchw        = ctx.pso(use_fp16 ? "col2im_nchw_bwd_f16"           : "col2im_nchw_bwd");
+-    pso_pack_conv_nhwc     = ctx.pso(use_fp16 ? "pack_conv_nhwc_flat_f16"       : "pack_conv_nhwc_flat");
+-    pso_unpack_conv_nhwc   = ctx.pso(use_fp16 ? "unpack_conv_nhwc_bwd_f16"      : "unpack_conv_nhwc_bwd");
+-    pso_bias_silu_fwd      = ctx.pso(use_fp16 ? "bias_silu_fwd_f16"           : "bias_silu_fwd");
+-    pso_bias_silu_bwd      = ctx.pso(use_fp16 ? "bias_silu_bwd_f16"           : "bias_silu_bwd");
+-    pso_loop_res_fwd       = ctx.pso(use_fp16 ? "loop_res_silu_fwd_f16"       : "loop_res_silu_fwd");
+-    pso_loop_res_bwd       = ctx.pso(use_fp16 ? "loop_res_silu_bwd_f16"       : "loop_res_silu_bwd");
+-    pso_sgm_bias_silu      = ctx.pso("sgm_64x64_bias_silu_f16");
+-    pso_sgm_linear         = ctx.pso("sgm_64x64_linear_f16");
+-    pso_sgm_lin_res_mask   = ctx.pso("sgm_64x64_linear_res_mask_f16");
+-    pso_sgm_linear_f32     = ctx.pso("sgm_64x64_linear_f32out_f16");
+-    pso_sgm_dx             = ctx.pso("sgm_64x64_dx_f16");
+-    pso_sgm_dw_db          = ctx.pso("sgm_splitk_dw_db_f16");
+-    pso_sgm_dw_db64        = ctx.pso("sgm_64x64_dw_db_f16");
+-    pso_sgm_dw_red         = ctx.pso("sgm_splitk_dw_reduce");
+-    pso_heads_train_fwd    = ctx.pso("heads_train_fwd_f16");
+-    pso_heads_train_dx     = ctx.pso("heads_train_dx_f16");
+-    pso_ent_unpack         = ctx.pso(use_fp16 ? "entity_unpack_obs_f16"       : "entity_unpack_obs");
+-    pso_ent_sa_fwd         = ctx.pso(use_fp16 ? "entity_self_attn_fwd_f16"    : "entity_self_attn_fwd");
+-    pso_ent_sa_res         = ctx.pso(use_fp16 ? "entity_sa_res_add_f16"       : "entity_sa_res_add");
+-    pso_ent_sa_bwd         = ctx.pso(use_fp16 ? "entity_self_attn_bwd_f16"    : "entity_self_attn_bwd");
+-    pso_ent_mha_fwd        = ctx.pso(use_fp16 ? "entity_mha_fwd_f16"          : "entity_mha_fwd");
+-    pso_ent_mha_bwd        = ctx.pso(use_fp16 ? "entity_mha_bwd_f16"          : "entity_mha_bwd");
+-    pso_ent_repack_dobs    = ctx.pso(use_fp16 ? "entity_repack_dobs_f16"      : "entity_repack_dobs");
+-    pso_bias_add           = ctx.pso("bias_add_inplace");
+-    pso_reduce_bias_p1     = ctx.pso(use_fp16 ? "reduce_bias_p1_f16"          : "reduce_bias_p1");
+-    pso_reduce_bias_p1_f32 = ctx.pso("reduce_bias_p1");
+-    pso_reduce_bias_p2     = ctx.pso("reduce_bias_p2");
+-    pso_blk_step_fwd       = ctx.pso(use_fp16 ? "mingru_highway_step_fwd_f16" : "mingru_highway_step_fwd");
+-    pso_blk_scan_fwd       = ctx.pso(use_fp16 ? "mingru_highway_scan_fwd_f16" : "mingru_highway_scan_fwd");
+-    pso_blk_scan_bwd       = ctx.pso(use_fp16 ? "mingru_highway_scan_bwd_f16" : "mingru_highway_scan_bwd");
+-    pso_heads_sample       = ctx.pso(use_fp16 ? "heads_sample_rollout_f16"    : "heads_sample_rollout_f32");
+-    pso_critic_boot        = ctx.pso(use_fp16 ? "critic_boot_rollout_f16"     : "critic_boot_rollout_f32");
+-    pso_mlp_fused_h64      = ctx.pso("sgm_mlp_fused_rollout_h64_f16");
+-    pso_mlp_dual_h64       = ctx.pso("sgm_mlp_dual_rollout_h64_f16");
+-    pso_mlp_fused_h128     = ctx.pso("sgm_mlp_fused_rollout_h128_f16");
+-    pso_mingru_fused_h32    = ctx.pso("mingru_fused_rollout_h32_f16");
+-    pso_mingru_fused_sample = ctx.pso("mingru_fused_rollout_sample_h32_f16");
+-    pso_mingru_fused_fwd    = ctx.pso("mingru_fused_train_fwd_h32_f16");
+-    pso_mingru_fused_bwd    = ctx.pso("mingru_fused_train_bwd_h32_f16");
+-    pso_mingru_fast_fwd          = ctx.pso("mingru_fast_train_fwd_h32_f16");
+-    pso_mingru_flash_fwd_heads   = ctx.pso("mingru_flash_fwd_heads_h32_f16");
+-    pso_mingru_fast_bwd_all      = ctx.pso("mingru_flash_bwd_all_h32_f16");
+-    pso_mingru_fast_bwd_all_512  = ctx.pso("mingru_flash_bwd_all_512_h32_f16");
+-    pso_mingru_bwd_red_all       = ctx.pso("mingru_bwd_reduce_all");
+-    pso_mingru_heads_loss_bwd    = ctx.pso("mingru_heads_ppo_loss_bwd_h32_f16");
+-    pso_mingru_heads_finalize    = ctx.pso("mingru_heads_ppo_finalize");
+-    pso_mingru_heads_loss_bwd_hl = ctx.pso("mingru_heads_ppo_loss_bwd_hl_h32_f16");
+-    pso_mingru_heads_finalize_hl = ctx.pso("mingru_heads_ppo_finalize_hl");
+-    pso_sgm_dw_db_32x128         = ctx.pso("sgm_32x128_dw_db_f16");
+-    pso_sgm_dw_db_32x128_gather  = ctx.pso("sgm_32x128_dw_db_gather_f16");
++    pso_cast_f32_to_f16       = ctx.kernel("cast_f32_to_f16");
++    pso_cast_f32_to_f16_trans = ctx.kernel("cast_f32_to_f16_trans");
++    pso_cast_obs           = ctx.kernel("cast_obs_f32_to_f16_pad");
++    pso_norm_obs_f16       = ctx.kernel("norm_obs_f16_to_f16");
++    pso_norm_obs_f32       = ctx.kernel("norm_obs_f32_to_f32");
++    pso_obs_rms_f16        = ctx.kernel("obs_rms_update_f16");
++    pso_obs_rms_f32        = ctx.kernel("obs_rms_update_f32");
++    pso_conv_fwd           = ctx.kernel(use_fp16 ? "conv2d_3x3_silu_fwd_f16"       : "conv2d_3x3_silu_fwd");
++    pso_conv_fwd_tiled     = ctx.kernel(use_fp16 ? "conv2d_3x3_silu_fwd_tiled_f16" : "conv2d_3x3_silu_fwd_tiled");
++    pso_conv_fwd_sgm       = ctx.kernel("conv2d_3x3_silu_sgm_f16");
++    pso_silu_bwd_inplace   = ctx.kernel(use_fp16 ? "silu_bwd_inplace_f16"          : "silu_bwd_inplace");
++    pso_conv_bwd_dx        = ctx.kernel(use_fp16 ? "conv2d_3x3_bwd_dx_f16"         : "conv2d_3x3_bwd_dx");
++    pso_conv_bwd_dx_tiled  = ctx.kernel(use_fp16 ? "conv2d_3x3_bwd_dx_tiled_f16"   : "conv2d_3x3_bwd_dx_tiled");
++    pso_conv_bwd_dx_sgm    = ctx.kernel("conv2d_3x3_bwd_dx_sgm_f16");
++    pso_conv_bwd_dw        = ctx.kernel(use_fp16 ? "conv2d_3x3_bwd_dw_f16"         : "conv2d_3x3_bwd_dw");
++    pso_conv_bwd_dw_part   = ctx.kernel(use_fp16 ? "conv2d_3x3_bwd_dw_part_f16"    : "conv2d_3x3_bwd_dw_part");
++    pso_conv_bwd_dw_sgm    = ctx.kernel("conv2d_3x3_bwd_dw_db_sgm_f16");
++    pso_conv_reduce_part   = ctx.kernel("conv2d_reduce_partials");
++    pso_conv_bwd_db        = ctx.kernel(use_fp16 ? "conv2d_3x3_bwd_db_f16"         : "conv2d_3x3_bwd_db");
++    pso_pack_conv_flat     = ctx.kernel(use_fp16 ? "pack_conv_flat_f16"            : "pack_conv_flat");
++    pso_unpack_conv_bwd    = ctx.kernel(use_fp16 ? "unpack_conv_flat_bwd_f16"      : "unpack_conv_flat_bwd");
++    pso_im2col_nchw        = ctx.kernel(use_fp16 ? "im2col_nchw_to_rows_f16"       : "im2col_nchw_to_rows");
++    pso_im2col_nhwc        = ctx.kernel(use_fp16 ? "im2col_nhwc_to_rows_f16"       : "im2col_nhwc_to_rows");
++    pso_col2im_nhwc        = ctx.kernel(use_fp16 ? "col2im_nhwc_bwd_f16"           : "col2im_nhwc_bwd");
++    pso_col2im_nchw        = ctx.kernel(use_fp16 ? "col2im_nchw_bwd_f16"           : "col2im_nchw_bwd");
++    pso_pack_conv_nhwc     = ctx.kernel(use_fp16 ? "pack_conv_nhwc_flat_f16"       : "pack_conv_nhwc_flat");
++    pso_unpack_conv_nhwc   = ctx.kernel(use_fp16 ? "unpack_conv_nhwc_bwd_f16"      : "unpack_conv_nhwc_bwd");
++    pso_bias_silu_fwd      = ctx.kernel(use_fp16 ? "bias_silu_fwd_f16"           : "bias_silu_fwd");
++    pso_bias_silu_bwd      = ctx.kernel(use_fp16 ? "bias_silu_bwd_f16"           : "bias_silu_bwd");
++    pso_loop_res_fwd       = ctx.kernel(use_fp16 ? "loop_res_silu_fwd_f16"       : "loop_res_silu_fwd");
++    pso_loop_res_bwd       = ctx.kernel(use_fp16 ? "loop_res_silu_bwd_f16"       : "loop_res_silu_bwd");
++    pso_sgm_bias_silu      = ctx.kernel("sgm_64x64_bias_silu_f16");
++    pso_sgm_linear         = ctx.kernel("sgm_64x64_linear_f16");
++    pso_sgm_lin_res_mask   = ctx.kernel("sgm_64x64_linear_res_mask_f16");
++    pso_sgm_linear_f32     = ctx.kernel("sgm_64x64_linear_f32out_f16");
++    pso_sgm_dx             = ctx.kernel("sgm_64x64_dx_f16");
++    pso_sgm_dw_db          = ctx.kernel("sgm_splitk_dw_db_f16");
++    pso_sgm_dw_db64        = ctx.kernel("sgm_64x64_dw_db_f16");
++    pso_sgm_dw_red         = ctx.kernel("sgm_splitk_dw_reduce");
++    pso_heads_train_fwd    = ctx.kernel("heads_train_fwd_f16");
++    pso_heads_train_dx     = ctx.kernel("heads_train_dx_f16");
++    pso_ent_unpack         = ctx.kernel(use_fp16 ? "entity_unpack_obs_f16"       : "entity_unpack_obs");
++    pso_ent_sa_fwd         = ctx.kernel(use_fp16 ? "entity_self_attn_fwd_f16"    : "entity_self_attn_fwd");
++    pso_ent_sa_res         = ctx.kernel(use_fp16 ? "entity_sa_res_add_f16"       : "entity_sa_res_add");
++    pso_ent_sa_bwd         = ctx.kernel(use_fp16 ? "entity_self_attn_bwd_f16"    : "entity_self_attn_bwd");
++    pso_ent_mha_fwd        = ctx.kernel(use_fp16 ? "entity_mha_fwd_f16"          : "entity_mha_fwd");
++    pso_ent_mha_bwd        = ctx.kernel(use_fp16 ? "entity_mha_bwd_f16"          : "entity_mha_bwd");
++    pso_ent_repack_dobs    = ctx.kernel(use_fp16 ? "entity_repack_dobs_f16"      : "entity_repack_dobs");
++    pso_bias_add           = ctx.kernel("bias_add_inplace");
++    pso_reduce_bias_p1     = ctx.kernel(use_fp16 ? "reduce_bias_p1_f16"          : "reduce_bias_p1");
++    pso_reduce_bias_p1_f32 = ctx.kernel("reduce_bias_p1");
++    pso_reduce_bias_p2     = ctx.kernel("reduce_bias_p2");
++    pso_blk_step_fwd       = ctx.kernel(use_fp16 ? "mingru_highway_step_fwd_f16" : "mingru_highway_step_fwd");
++    pso_blk_scan_fwd       = ctx.kernel(use_fp16 ? "mingru_highway_scan_fwd_f16" : "mingru_highway_scan_fwd");
++    pso_blk_scan_bwd       = ctx.kernel(use_fp16 ? "mingru_highway_scan_bwd_f16" : "mingru_highway_scan_bwd");
++    pso_heads_sample       = ctx.kernel(use_fp16 ? "heads_sample_rollout_f16"    : "heads_sample_rollout_f32");
++    pso_critic_boot        = ctx.kernel(use_fp16 ? "critic_boot_rollout_f16"     : "critic_boot_rollout_f32");
++    pso_mlp_fused_h64      = ctx.kernel("sgm_mlp_fused_rollout_h64_f16");
++    pso_mlp_dual_h64       = ctx.kernel("sgm_mlp_dual_rollout_h64_f16");
++    pso_mlp_fused_h128     = ctx.kernel("sgm_mlp_fused_rollout_h128_f16");
++    pso_mingru_fused_h32    = ctx.kernel("mingru_fused_rollout_h32_f16");
++    pso_mingru_fused_sample = ctx.kernel("mingru_fused_rollout_sample_h32_f16");
++    pso_mingru_fused_fwd    = ctx.kernel("mingru_fused_train_fwd_h32_f16");
++    pso_mingru_fused_bwd    = ctx.kernel("mingru_fused_train_bwd_h32_f16");
++    pso_mingru_fast_fwd          = ctx.kernel("mingru_fast_train_fwd_h32_f16");
++    pso_mingru_flash_fwd_heads   = ctx.kernel("mingru_flash_fwd_heads_h32_f16");
++    pso_mingru_fast_bwd_all      = ctx.kernel("mingru_flash_bwd_all_h32_f16");
++    pso_mingru_fast_bwd_all_512  = ctx.kernel("mingru_flash_bwd_all_512_h32_f16");
++    pso_mingru_bwd_red_all       = ctx.kernel("mingru_bwd_reduce_all");
++    pso_mingru_heads_loss_bwd    = ctx.kernel("mingru_heads_ppo_loss_bwd_h32_f16");
++    pso_mingru_heads_finalize    = ctx.kernel("mingru_heads_ppo_finalize");
++    pso_mingru_heads_loss_bwd_hl = ctx.kernel("mingru_heads_ppo_loss_bwd_hl_h32_f16");
++    pso_mingru_heads_finalize_hl = ctx.kernel("mingru_heads_ppo_finalize_hl");
++    pso_sgm_dw_db_32x128         = ctx.kernel("sgm_32x128_dw_db_f16");
++    pso_sgm_dw_db_32x128_gather  = ctx.kernel("sgm_32x128_dw_db_gather_f16");
+ 
+     // 4. Orthogonal weight init + FP16 shadow sync
+     init_weights_orthogonal(seed);
+@@ -1299,18 +1299,18 @@ void PufferNet::sync_weights_to_fp16(const MetalCtx& ctx) const {
+ }
+ 
+ bool PufferNet::enable_bf16(const MetalCtx& ctx) {
+-    if (!use_fp16 || !ctx.lib_bf16) return false;
++    if (!use_fp16 || !ctx.library(MetalCtx::BF16)) return false;
+     use_bf16                    = true;
+     w_enc_t_f16_off             = 0u;
+     w_blk_t_f16_off             = 0u;
+-    pso_cast_f32_to_f16         = ctx.pso("cast_f32_to_bf16");
+-    pso_mingru_fused_sample     = ctx.pso("mingru_fused_rollout_sample_h32_bf16");
+-    pso_mingru_fast_fwd         = ctx.pso("mingru_fast_train_fwd_h32_bf16");
++    pso_cast_f32_to_f16         = ctx.kernel("cast_f32_to_bf16");
++    pso_mingru_fused_sample     = ctx.kernel("mingru_fused_rollout_sample_h32_bf16");
++    pso_mingru_fast_fwd         = ctx.kernel("mingru_fast_train_fwd_h32_bf16");
+     pso_mingru_flash_fwd_heads  = nil;
+-    pso_mingru_fast_bwd_all     = ctx.pso("mingru_flash_bwd_all_h32_bf16");
++    pso_mingru_fast_bwd_all     = ctx.kernel("mingru_flash_bwd_all_h32_bf16");
+     pso_mingru_fast_bwd_all_512 = nil;
+-    pso_mingru_heads_loss_bwd   = ctx.pso("mingru_heads_ppo_loss_bwd_h32_bf16");
+-    pso_sgm_dw_db_32x128        = ctx.pso("sgm_32x128_dw_db_bf16");
++    pso_mingru_heads_loss_bwd   = ctx.kernel("mingru_heads_ppo_loss_bwd_h32_bf16");
++    pso_sgm_dw_db_32x128        = ctx.kernel("sgm_32x128_dw_db_bf16");
+     pso_sgm_dw_db_32x128_gather = nil;
+     sync_weights_to_fp16(ctx);
+     return true;
+@@ -2518,7 +2518,7 @@ void PufferNet::encode_fast_train_bwd_all(id<MTLComputeCommandEncoder> enc, cons
+     const bool     want_512      = (zg.dones != nil) || (std::getenv("MP_BWD_512") != nullptr);
+     const bool     use_512       = want_512 && !use_bf16 && num_layers >= 1u && num_layers <= 4u &&
+                                    pso_mingru_fast_bwd_all_512 != nil &&
+-                                   pso_mingru_fast_bwd_all_512.maxTotalThreadsPerThreadgroup >= 512u;
++                                   static_cast<id<MTLComputePipelineState>>(pso_mingru_fast_bwd_all_512).maxTotalThreadsPerThreadgroup >= 512u;
+     const uint32_t groups        = use_512 ? std::min(20u, std::max(1u, (tiles + 1u) / 2u))
+                                            : std::min(kMaxPartials, std::max(1u, tiles));
+     const bool     perm_dh       = use_512 && (zg.dones != nil);
+diff --git a/src/ppo.mm b/src/ppo.mm
+index 768c673..6d786fd 100644
+--- a/src/ppo.mm
++++ b/src/ppo.mm
+@@ -981,22 +981,22 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
+     }
+ 
+     // Cache PSOs
+-    id<MTLComputePipelineState> pso_copy_f32    = ctx.pso("copy_f32");
+-    id<MTLComputePipelineState> pso_copy_f16    = ctx.pso("copy_f16");
+-    id<MTLComputePipelineState> pso_copy_u8     = ctx.pso("copy_u8");
+-    id<MTLComputePipelineState> pso_fill_f32    = ctx.pso("fill_f32");
+-    id<MTLComputePipelineState> pso_rng_init    = ctx.pso("policy_rng_init");
+-    id<MTLComputePipelineState> pso_gae         = ctx.pso(cfg.clamp_rewards ? "gae_compute_clamped" : "gae_compute");
+-    id<MTLComputePipelineState> pso_gae_mb      = ctx.pso("gae_minibatch");
+-    id<MTLComputePipelineState> pso_g_obs       = ctx.pso(gpu_obs_f16 ? "gather_minibatch_obs_f16"
++    const Kernel pso_copy_f32    = ctx.kernel("copy_f32");
++    const Kernel pso_copy_f16    = ctx.kernel("copy_f16");
++    const Kernel pso_copy_u8     = ctx.kernel("copy_u8");
++    const Kernel pso_fill_f32    = ctx.kernel("fill_f32");
++    const Kernel pso_rng_init    = ctx.kernel("policy_rng_init");
++    const Kernel pso_gae         = ctx.kernel(cfg.clamp_rewards ? "gae_compute_clamped" : "gae_compute");
++    const Kernel pso_gae_mb      = ctx.kernel("gae_minibatch");
++    const Kernel pso_g_obs       = ctx.kernel(gpu_obs_f16 ? "gather_minibatch_obs_f16"
+                                                                       : (use_fp16 ? "gather_minibatch_obs_f32_to_f16"
+                                                                                   : "gather_minibatch_obs"));
+-    id<MTLComputePipelineState> pso_g_scal      = ctx.pso("gather_minibatch_scalars");
+-    id<MTLComputePipelineState> pso_g_h0        = ctx.pso(use_fp16 ? "gather_minibatch_h0_f16" : "gather_minibatch_h0");
+-    id<MTLComputePipelineState> pso_g_masks     = ctx.pso("gather_minibatch_masks");
+-    id<MTLComputePipelineState> pso_adv_p1      = ctx.pso("adv_stats_p1");
+-    id<MTLComputePipelineState> pso_adv_perm_p1 = ctx.pso("adv_stats_perm_p1");
+-    id<MTLComputePipelineState> pso_adv_p2      = ctx.pso("adv_stats_p2");
++    const Kernel pso_g_scal      = ctx.kernel("gather_minibatch_scalars");
++    const Kernel pso_g_h0        = ctx.kernel(use_fp16 ? "gather_minibatch_h0_f16" : "gather_minibatch_h0");
++    const Kernel pso_g_masks     = ctx.kernel("gather_minibatch_masks");
++    const Kernel pso_adv_p1      = ctx.kernel("adv_stats_p1");
++    const Kernel pso_adv_perm_p1 = ctx.kernel("adv_stats_perm_p1");
++    const Kernel pso_adv_p2      = ctx.kernel("adv_stats_p2");
+     // A FlashPPO minibatch is the whole batch in rollout order when one learner trains on a single minibatch.
+     const bool flash_contiguous = (cfg.num_minibatches == 1u && !self_play && !multi_pol);
+     const char* flash_kernel = net.flash_ppo_kernel();
+@@ -1094,17 +1094,17 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
+                         (mg_lag_cfg && cfg.vtrace_lag) ? " + V-Trace" : "");
+         }
+     }
+-    id<MTLComputePipelineState> pso_flash_red      = ctx.pso("flash_ppo_reduce");
+-    id<MTLComputePipelineState> pso_flash_red_norm = ctx.pso("flash_ppo_reduce_and_norm");
+-    id<MTLComputePipelineState> pso_cpu_grad_add      = ctx.pso("cpu_mingru_grad_add");
+-    id<MTLComputePipelineState> pso_cpu_grad_add_norm = ctx.pso("cpu_mingru_grad_add_and_norm");
+-    id<MTLComputePipelineState> pso_ppo_p1      = ctx.pso(use_fp16 ? "ppo_loss_grad_p1_f16" : "ppo_loss_grad_p1");
+-    id<MTLComputePipelineState> pso_ppo_fin     = ctx.pso("ppo_loss_metrics_finalize");
+-    id<MTLComputePipelineState> pso_norm_p1     = ctx.pso("grad_norm_sq_p1");
+-    id<MTLComputePipelineState> pso_adamw       = ctx.pso(cfg.use_bf16 ? "adamw_fused_clip_step_bf16"
++    const Kernel pso_flash_red      = ctx.kernel("flash_ppo_reduce");
++    const Kernel pso_flash_red_norm = ctx.kernel("flash_ppo_reduce_and_norm");
++    const Kernel pso_cpu_grad_add      = ctx.kernel("cpu_mingru_grad_add");
++    const Kernel pso_cpu_grad_add_norm = ctx.kernel("cpu_mingru_grad_add_and_norm");
++    const Kernel pso_ppo_p1      = ctx.kernel(use_fp16 ? "ppo_loss_grad_p1_f16" : "ppo_loss_grad_p1");
++    const Kernel pso_ppo_fin     = ctx.kernel("ppo_loss_metrics_finalize");
++    const Kernel pso_norm_p1     = ctx.kernel("grad_norm_sq_p1");
++    const Kernel pso_adamw       = ctx.kernel(cfg.use_bf16 ? "adamw_fused_clip_step_bf16"
+                                                                        : (use_fp16 ? "adamw_fused_clip_step_f16"
+                                                                                    : "adamw_fused_clip_step"));
+-    id<MTLComputePipelineState> pso_adamw_trans = ctx.pso("adamw_fused_clip_step_f16_trans");
++    const Kernel pso_adamw_trans = ctx.kernel("adamw_fused_clip_step_f16_trans");
+     const bool need_w_trans_sync = !cfg.use_bf16 && (net.w_enc_t_f16_off != 0u);
+     auto encode_adamw_fp16_step = [&](id<MTLComputeCommandEncoder> enc, const PufferNet& pnet,
+                                       const AdamWParams& ap, const Tensor& met_t, size_t metrics_off) {
+diff --git a/src/tests.mm b/src/tests.mm
+index 00ba53e..de487b3 100644
+--- a/src/tests.mm
++++ b/src/tests.mm
+@@ -2788,6 +2788,7 @@ int run_env_tests(const MetalCtx& ctx) {
+     ok &= verify_env_parity(ctx, EnvType::Breakout);
+     ok &= verify_physics2d_parity(ctx);
+     ok &= verify_xpbd_parity(ctx);
++    ok &= test_lazy_startup(ctx);
+ 
+     std::printf("\n====================================================================\n");
+     std::printf("  RAW ENVIRONMENT STEPPING THROUGHPUT (CPU GCD vs GPU Metal)\n");
+diff --git a/src/tests_fused.mm b/src/tests_fused.mm
+index 401d466..5f90ddc 100644
+--- a/src/tests_fused.mm
++++ b/src/tests_fused.mm
+@@ -1437,11 +1437,32 @@ bool test_pso_binary_archive(const MetalCtx& ctx) {
+     return report("pso_binary_archive", hit, detail);
+ }
+ 
++// A context that makes pipelines on first use must know the same kernels as one that makes them all, start with none,
++// and give each the same limits. `ctx` made them all.
++bool test_lazy_startup(const MetalCtx& ctx) {
++    MetalCtx lazy;
++    if (!lazy.init(false, true)) return report("lazy_startup", false, "init failed");
++    size_t early = 0, wrong = 0;
++    for (const auto& [name, p] : lazy.pipelines) early += (p.pso != nil) ? 1u : 0u;
++    for (const auto& [name, p] : ctx.pipelines) {
++        const Kernel k = lazy.kernel(name.c_str());
++        id<MTLComputePipelineState> a = p.pso, b = k;
++        const bool same = (k != nil) && b != nil && a.maxTotalThreadsPerThreadgroup == b.maxTotalThreadsPerThreadgroup &&
++                          a.threadExecutionWidth == b.threadExecutionWidth &&
++                          a.staticThreadgroupMemoryLength == b.staticThreadgroupMemoryLength;
++        if (!same) std::printf("    %s differs\n", name.c_str());
++        wrong += same ? 0u : 1u;
++    }
++    char detail[120];
++    std::snprintf(detail, sizeof(detail), "%zu pipelines on first use, %zu made too early, %zu differ", ctx.pipelines.size(), early, wrong);
++    return report("lazy_startup", early == 0 && wrong == 0 && ctx.pipelines.size() > 180u, detail);
++}
++
+ // Native Apple9 Metal 3.1+ bfloat16 + hardware simdgroup_bfloat8x8 (--bf16):
+ //   1. Rollout, forward, inline PPO loss/head-bwd, 4-layer MinGRU bwd, encoder dW/db, GPU+CPU split, and Muon mirror.
+ //   2. Dynamic-range proof: bias = 100,000.0f (> 65,504 IEEE FP16 max) overflows FP16 to Inf/NaN, stays finite in BF16!
+ bool test_native_bf16(const MetalCtx& ctx) {
+-    if (!ctx.lib_bf16) return report("native_bf16", false, "lib_bf16 unavailable on this GPU/OS");
++    if (!ctx.library(MetalCtx::BF16)) return report("native_bf16", false, "lib_bf16 unavailable on this GPU/OS");
+ 
+     constexpr uint32_t T = 16u, MB = kTrainFwdSeqs, L = kBwdLayers, H = TrainFwdCase::H, O = TrainFwdCase::O;
+     const uint32_t N = T * MB;
+@@ -1575,7 +1596,7 @@ bool test_native_bf16(const MetalCtx& ctx) {
+ // mega-grid (4,096 simultaneous envs!) and a 1x1 hero view directly into an offscreen BGRA8Unorm MTLTexture with zero
+ // CPU readback of `env_states`, and verifies alpha = 255 and rich multi-color foreground geometry vs background.
+ bool test_live_render_offscreen(const MetalCtx& ctx) {
+-    if (!ctx.lib_render) return report("live_render_offscreen", false, "lib_render unavailable");
++    if (!ctx.library(MetalCtx::RENDER)) return report("live_render_offscreen", false, "lib_render unavailable");
+ 
+     constexpr uint32_t W = 256u, H_tex = 256u, B = 4096u;
+     MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm

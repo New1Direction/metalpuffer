@@ -1,0 +1,65 @@
+{
+ "id": "dot-float32-lanes",
+ "agent": "num-accumulators",
+ "title": "Spreading a float32 sum over 64 lanes keeps its error within 1.5 times that of float64 accumulation while running at least 1.5 times as fast",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "code",
+   "path": "bench/metalswarm/lab/baselines/dot_f64.c",
+   "line": 1,
+   "quote": "float32 inputs accumulated in float64"
+  },
+  {
+   "kind": "code",
+   "path": "src/ppo.mm",
+   "line": 3910,
+   "quote": "double sum_nll = 0.0, sum_ent = 0.0, sum_acc = 0.0, sum_gn = 0.0;"
+  }
+ ],
+ "mechanism": "The engine sums its statistics in float64. Each lane adds only 1/64 of the terms, so its rounding error grows from a much smaller partial sum. Float32 also moves twice as many elements per instruction as float64.",
+ "prediction": "At least 1.5 times as fast with typical error at most 1.5 times the baseline's, over 4,096 terms. An unjournaled trial was fast enough and 6 times less accurate.",
+ "falsified_if": "The typical error is shown to exceed 1.5 times the baseline's, or the upper bound of the speedup is below 1.5.",
+ "variables": {
+  "independent": [
+   "accumulator: float64 in 32 lanes or float32 in 64 lanes"
+  ],
+  "controlled": [
+   "inputs, drawn fresh for each batch and the same for both arms",
+   "compiler, flags and shape constants",
+   "one thread, processes interleaved in random order",
+   "amount of work per batch, set from the baseline alone"
+  ]
+ },
+ "correctness": "Every output finite and within k rounding units, and typical error no more than 1.5 times the baseline's.",
+ "verification": "A separate process rebuilds both arms from stored sources, measures them on new seeds with its own driver, checks sampled outputs with exactly rounded sums and applies a randomization test.",
+ "confidence": 0.04,
+ "scope": {
+  "platforms": [
+   "macos-arm64",
+   "linux-x86_64"
+  ],
+  "limits": "A microbenchmark of one shape on one machine. It does not show that any training or inference run gets faster."
+ },
+ "budget": {
+  "minutes": 2,
+  "memory_mb": 500,
+  "disk_mb": 5
+ },
+ "impact": 0.2,
+ "experiment": {
+  "runner": "kernel",
+  "workload": {
+   "op": "dot",
+   "k": 4096,
+   "pool": 8
+  },
+  "baseline": "baselines/dot_f64.c",
+  "candidate": "candidates/dot-float32-lanes/kernel.c"
+ },
+ "accept": {
+  "min_speedup": 1.5,
+  "launches": 24,
+  "blocks": 12
+ }
+}

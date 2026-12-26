@@ -1,0 +1,64 @@
+{
+ "id": "event-spin-beats-wait",
+ "agent": "het-sync",
+ "title": "Spinning on a shared event returns control to the CPU sooner than waitUntilCompleted",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "code",
+   "path": "src/ppo.mm",
+   "line": 1895,
+   "quote": "Encodes ALL T rollout steps + Bootstrap into ONE MTLCommandBuffer synchronized via MTLSharedEvent"
+  },
+  {
+   "kind": "code",
+   "path": "src/ppo.mm",
+   "line": 1896,
+   "quote": "eliminating 2*T Metal command-buffer commits + waitUntilCompleted kernel-driver round-trips"
+  }
+ ],
+ "mechanism": "waitUntilCompleted sleeps the thread until the driver has retired the command buffer. A shared event becomes visible in memory as soon as the GPU signals it, so a spinning core skips the wake-up. It burns that core meanwhile.",
+ "prediction": "At least 1.2 times as fast over 256 hand-offs.",
+ "falsified_if": "The upper bound of the speedup is below 1.2.",
+ "variables": {
+  "independent": [
+   "how the CPU learns that a dispatch finished"
+  ],
+  "controlled": [
+   "work per call, proved by data the GPU writes",
+   "fresh processes interleaved in random order",
+   "one queue, nothing else on the GPU",
+   "macOS version and power state"
+  ]
+ },
+ "correctness": "The work counter computed from the output buffer equals the declared work in every call.",
+ "verification": "A separate process repeats both arms alone, one process at a time, with its own clock and a randomization test on new launches.",
+ "confidence": 0.5,
+ "scope": {
+  "platforms": [
+   "macos-arm64"
+  ],
+  "limits": "One synthetic workload on one machine. A trainer gains only if this cost is a real share of its time."
+ },
+ "budget": {
+  "minutes": 3,
+  "memory_mb": 1500,
+  "disk_mb": 5
+ },
+ "impact": 0.4,
+ "experiment": {
+  "runner": "program",
+  "program": "metal_dispatch",
+  "arms": {
+   "baseline": "mode=wait dispatches=256 threads=1024",
+   "candidate": "mode=event dispatches=256 threads=1024"
+  },
+  "expected_work": 262144
+ },
+ "accept": {
+  "min_speedup": 1.2,
+  "launches": 24,
+  "blocks": 10,
+  "min_cold_speedup": 0.5
+ }
+}

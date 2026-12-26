@@ -1,0 +1,7 @@
+lab.db*
+journal.lock
+leases/
+secrets/
+worktrees/
+campaigns/
+torn-line.txt

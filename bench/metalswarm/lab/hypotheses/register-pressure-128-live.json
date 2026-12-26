@@ -1,0 +1,65 @@
+{
+ "id": "register-pressure-128-live",
+ "agent": "mtl-occupancy",
+ "title": "A shader with 128 live values per thread runs the same arithmetic at least 1.5 times slower than one with 16",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "code",
+   "path": "shaders/puffernet.metal",
+   "line": 3683,
+   "quote": "Eliminates the 32-float attn[MAX_ENTITIES] register array (0 VGPR array spills!)"
+  },
+  {
+   "kind": "code",
+   "path": "src/jit_megakernel.hpp",
+   "line": 2248,
+   "quote": "pso.maxTotalThreadsPerThreadgroup < 256u"
+  }
+ ],
+ "mechanism": "Live values share a register file among all resident SIMD groups. More values per thread leave room for fewer groups, so arithmetic latency is no longer hidden, and past some size values spill to memory.",
+ "prediction": "GPU time at 128 live values is at least 1.5 times that at 16, for the same number of multiply-adds.",
+ "falsified_if": "The upper bound of the ratio is below 1.5.",
+ "variables": {
+  "independent": [
+   "live float32 values per thread: 128 or 16"
+  ],
+  "controlled": [
+   "work per call, proved by data the GPU writes",
+   "fresh processes interleaved in random order",
+   "one queue, nothing else on the GPU",
+   "macOS version and power state"
+  ]
+ },
+ "correctness": "Sixteen threads spread over the grid match a CPU copy of the recurrence exactly, and every thread wrote a finite value.",
+ "verification": "A separate process repeats both arms alone, one process at a time, with its own clock and a randomization test on new launches.",
+ "confidence": 0.6,
+ "scope": {
+  "platforms": [
+   "macos-arm64"
+  ],
+  "limits": "One synthetic workload on one machine. A trainer gains only if this cost is a real share of its time."
+ },
+ "budget": {
+  "minutes": 3,
+  "memory_mb": 1500,
+  "disk_mb": 5
+ },
+ "impact": 0.4,
+ "experiment": {
+  "runner": "program",
+  "program": "occupancy",
+  "arms": {
+   "baseline": "live=128 operations=524288 threads=65536 group=32",
+   "candidate": "live=16 operations=524288 threads=65536 group=32"
+  },
+  "expected_work": 34359738368,
+  "clock": "gpu_ns"
+ },
+ "accept": {
+  "min_speedup": 1.5,
+  "launches": 16,
+  "blocks": 10,
+  "min_cold_speedup": 0.2
+ }
+}

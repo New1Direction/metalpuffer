@@ -1,0 +1,69 @@
+diff --git a/src/algo_flags.hpp b/src/algo_flags.hpp
+index cc6d810..6721d80 100644
+--- a/src/algo_flags.hpp
++++ b/src/algo_flags.hpp
+@@ -111,6 +111,12 @@ FlagParse parse_v2_flag(const std::string& a, NeedVal&& need_val, EngineConfig*
+         return done(number_of("--min-lr-ratio", need_val("--min-lr-ratio"), "a number in [0, 1)", share,
+                               &cfg->min_lr_ratio));
+     }
++    if (a == "--lr-total-steps") {
++        cfg->lr_total_steps = static_cast<uint64_t>(std::strtoull(need_val("--lr-total-steps"), nullptr, 10));
++        if (cfg->lr_total_steps >= cfg->total_steps) return FlagParse::Ok;
++        std::fprintf(stderr, "--lr-total-steps must be at least --total-steps, which goes first\n");
++        return FlagParse::Error;
++    }
+     return FlagParse::Unknown;
+ }
+ 
+diff --git a/src/main.mm b/src/main.mm
+index 2c59173..5ee16ab 100644
+--- a/src/main.mm
++++ b/src/main.mm
+@@ -361,6 +361,7 @@ static void print_usage() {
+         "  --muon-momentum <float> Muon Nesterov momentum (default: 0.95)\n"
+         "  --lr-schedule <name>    linear (default: to a 2%% floor) | cosine (to --min-lr-ratio, as PufferLib)\n"
+         "  --min-lr-ratio <float>  Cosine schedule's floor as a share of the rate (default: 0)\n"
++        "  --lr-total-steps <S>    Schedule length when training stops earlier (default: --total-steps, give it first)\n"
+         "  --wd <float>            AdamW weight decay (default: 0.0)\n"
+         "  --fp16 / --fp32         Mixed-precision FP16 (default) or pure FP32 mode\n"
+         "  --no-anneal             Disable linear LR annealing\n"
+diff --git a/src/metal_ctx.hpp b/src/metal_ctx.hpp
+index ad11292..d246b4e 100644
+--- a/src/metal_ctx.hpp
++++ b/src/metal_ctx.hpp
+@@ -353,6 +353,7 @@ struct EngineConfig {
+     float       muon_momentum      = 0.95f;              // --muon-momentum: PufferLib's default
+     LrSchedule  lr_schedule        = LrSchedule::Linear; // --lr-schedule linear|cosine
+     float       min_lr_ratio       = 0.0f;               // --min-lr-ratio: the cosine's floor, as a share of the rate
++    uint64_t    lr_total_steps     = 0ULL;               // --lr-total-steps: the schedule's length when training stops earlier
+     bool        adv_norm           = true;               // --no-adv-norm clears it: the loss takes raw advantages
+     bool        use_fp16           = true;
+     bool        use_obs_rms        = false;
+diff --git a/src/ppo.mm b/src/ppo.mm
+index 74d2e5f..9652176 100644
+--- a/src/ppo.mm
++++ b/src/ppo.mm
+@@ -609,6 +609,8 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
+     // Self-play counts the frozen opponent's steps too, so only half of steps_per_iter is trained.
+     const uint64_t   trained_steps_per_iter = static_cast<uint64_t>(num_pols) * B_train * T;
+     const uint32_t   total_iters  = static_cast<uint32_t>((cfg.total_steps + steps_per_iter - 1ULL) / steps_per_iter);
++    // The learning rate may follow a longer schedule than the run, which then stops before the schedule's end.
++    const uint32_t   lr_iters     = std::max(total_iters, static_cast<uint32_t>(cfg.lr_total_steps / steps_per_iter));
+     const uint32_t   total_updates_per_iter = cfg.update_epochs * cfg.num_minibatches;
+     const size_t     h_elem_bytes = use_fp16 ? sizeof(uint16_t) : sizeof(float);
+ 
+@@ -3179,12 +3181,12 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
+ 
+     auto compute_iter_lr = [&](uint32_t it) -> float {
+         if (cfg.target_kl > 0.0f || (dist.enabled && dist.is_pbt)) return adapt_lr;
+-        return cfg.anneal_lr ? scheduled_lr(cur_lr_base, cfg.lr_schedule, cfg.min_lr_ratio, it, total_iters)
++        return cfg.anneal_lr ? scheduled_lr(cur_lr_base, cfg.lr_schedule, cfg.min_lr_ratio, it, lr_iters)
+                              : cur_lr_base;
+     };
+     // Muon's rate follows the same schedule from its own base.
+     auto compute_iter_muon_lr = [&](uint32_t it) -> float {
+-        return cfg.anneal_lr ? scheduled_lr(cfg.muon_lr, cfg.lr_schedule, cfg.min_lr_ratio, it, total_iters)
++        return cfg.anneal_lr ? scheduled_lr(cfg.muon_lr, cfg.lr_schedule, cfg.min_lr_ratio, it, lr_iters)
+                              : cfg.muon_lr;
+     };
+ 

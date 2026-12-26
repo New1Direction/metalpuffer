@@ -1,0 +1,62 @@
+{
+ "id": "gpu-sme-overlap",
+ "agent": "het-concurrency",
+ "title": "Running fixed GPU and CPU matrix work at the same time finishes at least 1.3 times sooner than running them in turn",
+ "mode": "exploratory",
+ "evidence": [
+  {
+   "kind": "artifact",
+   "path": "bench/RESULTS.md",
+   "quote": "9 threads of register-only FMA on the CPU raised the"
+  },
+  {
+   "kind": "artifact",
+   "path": "bench/RESULTS.md",
+   "quote": "The performance cores' unit is saturated at about 3 threads"
+  }
+ ],
+ "mechanism": "The repository saw the trainer's rollout slow by 5% to 12% when nine CPU threads were busy. One thread on the matrix unit should disturb the GPU less than that, and add its own work.",
+ "prediction": "At least 1.3 times as fast together.",
+ "falsified_if": "The upper bound of the speedup is below 1.3.",
+ "variables": {
+  "independent": [
+   "order: one after the other or together"
+  ],
+  "controlled": [
+   "work per call, proved by data the GPU writes",
+   "fresh processes interleaved in random order",
+   "one queue, nothing else on the GPU",
+   "macOS version and power state"
+  ]
+ },
+ "correctness": "Every unit's answer matches the first one computed at startup.",
+ "verification": "A separate process repeats both arms alone, one process at a time, with its own clock and a randomization test on new launches.",
+ "confidence": 0.65,
+ "scope": {
+  "platforms": [
+   "macos-arm64"
+  ],
+  "limits": "One synthetic workload on one machine. A trainer gains only if this cost is a real share of its time."
+ },
+ "budget": {
+  "minutes": 6,
+  "memory_mb": 1500,
+  "disk_mb": 5
+ },
+ "impact": 0.5,
+ "experiment": {
+  "runner": "program",
+  "program": "concurrent",
+  "arms": {
+   "baseline": "mode=serial gpu=20 sme=200",
+   "candidate": "mode=together gpu=20 sme=200"
+  },
+  "expected_work": 220
+ },
+ "accept": {
+  "min_speedup": 1.3,
+  "launches": 12,
+  "blocks": 6,
+  "min_cold_speedup": 0.5
+ }
+}

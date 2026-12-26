@@ -1,0 +1,32 @@
+{
+ "_": "What `lab.py bench` measures. Each point is one configuration of a protected program, run in a fresh process: a first call, then `repeats` timed calls. Exploratory by definition: it describes a machine and supports no claim.",
+ "repeats": 9,
+ "dispatch": {"title": "Metal dispatch and synchronization", "program": "metal_dispatch", "unit": "us per dispatch", "per": 256, "scale": 1e-3,
+  "points": {
+   "wait for each": "mode=wait dispatches=256 threads=1024", "spin on an event": "mode=event dispatches=256 threads=1024", "queue, wait once": "mode=queued dispatches=256 threads=1024",
+   "one encoder each": "mode=encoders dispatches=256 threads=1024", "one serial encoder": "mode=serial dispatches=256 threads=1024", "concurrent with barriers": "mode=concurrent dispatches=256 threads=1024",
+   "indirect grid": "mode=indirect dispatches=256 threads=1024", "indirect commands": "mode=commands dispatches=256 threads=1024"}},
+ "concurrent": {"title": "GPU, Neural Engine and CPU matrix unit at once", "program": "concurrent", "unit": "ms per run", "per": 1, "scale": 1e-6,
+  "points": {
+   "GPU alone": "mode=serial gpu=20", "ANE alone": "mode=serial ane=200", "SME alone": "mode=serial sme=200",
+   "GPU then ANE": "mode=serial gpu=20 ane=200", "GPU with ANE": "mode=together gpu=20 ane=200",
+   "GPU then SME": "mode=serial gpu=20 sme=200", "GPU with SME": "mode=together gpu=20 sme=200",
+   "all, one by one": "mode=serial gpu=20 ane=200 sme=200", "all at once": "mode=together gpu=20 ane=200 sme=200"}},
+ "matmul": {"title": "Shape-specialized matrix products", "kernels": true, "unit": "times the BLAS speed",
+  "workload": {"op": "gemm", "m": 16, "k": 118, "n": 32, "pool": 64}, "baseline": "baselines/gemm_blas.c",
+  "points": {"fixed shape": "candidates/gemm-fixed-shape/kernel.c", "full-width vectors": "candidates/gemm-wide-vectors/kernel.c", "eight rows": "candidates/gemm-wide-eight-rows/kernel.c", "SME outer product": "candidates/gemm-sme-outer/kernel.c"}},
+ "occupancy": {"title": "Shader register pressure", "program": "occupancy", "unit": "G multiply-adds/s", "clock": "gpu_ns", "rate": 1,
+  "points": {
+   "4 live": "live=4 operations=524288 threads=65536 group=32", "8 live": "live=8 operations=524288 threads=65536 group=32", "16 live": "live=16 operations=524288 threads=65536 group=32",
+   "32 live": "live=32 operations=524288 threads=65536 group=32", "64 live": "live=64 operations=524288 threads=65536 group=32", "128 live": "live=128 operations=524288 threads=65536 group=32", "256 live": "live=256 operations=524288 threads=65536 group=32"}},
+ "cpu-memory": {"title": "CPU read bandwidth by working set, one thread", "program": "memory", "unit": "GB/s", "rate": 1,
+  "points": {
+   "16 KiB": "bytes=16384 passes=16384 threads=1 op=read", "64 KiB": "bytes=65536 passes=4096 threads=1 op=read", "256 KiB": "bytes=262144 passes=1024 threads=1 op=read", "1 MiB": "bytes=1048576 passes=256 threads=1 op=read",
+   "4 MiB": "bytes=4194304 passes=64 threads=1 op=read", "16 MiB": "bytes=16777216 passes=16 threads=1 op=read", "64 MiB": "bytes=67108864 passes=4 threads=1 op=read", "256 MiB": "bytes=268435456 passes=1 threads=1 op=read"}},
+ "gpu-memory": {"title": "GPU copy bandwidth by working set", "program": "gpu_memory", "unit": "GB/s of source", "clock": "gpu_ns", "rate": 1,
+  "points": {
+   "256 KiB": "bytes=262144 passes=1024 op=copy", "1 MiB": "bytes=1048576 passes=256 op=copy", "4 MiB": "bytes=4194304 passes=64 op=copy", "8 MiB": "bytes=8388608 passes=32 op=copy",
+   "16 MiB": "bytes=16777216 passes=16 op=copy", "64 MiB": "bytes=67108864 passes=4 op=copy", "256 MiB": "bytes=268435456 passes=1 op=copy"}},
+ "first-touch": {"title": "First GPU use of a new 64 MiB buffer", "program": "gpu_memory", "unit": "ms, fill included", "per": 1, "scale": 1e-6,
+  "points": {"kept buffer": "bytes=67108864 passes=1 op=read", "new buffer": "bytes=67108864 passes=1 op=read fresh=1", "new buffer in a residency set": "bytes=67108864 passes=1 op=read fresh=1 residency=1"}}
+}

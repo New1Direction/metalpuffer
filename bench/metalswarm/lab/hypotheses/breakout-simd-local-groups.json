@@ -1,0 +1,84 @@
+{
+ "id": "breakout-simd-local-groups",
+ "agent": "mtl-occupancy",
+ "title": "Running the Breakout rollout in threadgroups of one SIMD group shortens the time to a verified 700 without changing one bit of any policy",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "code",
+   "path": "src/jit_megakernel.hpp",
+   "line": 1800,
+   "quote": "simdgroup_load(af, sX + (sgid * 8u) * 36u + kk, 36u);"
+  },
+  {
+   "kind": "code",
+   "path": "src/jit_megakernel.hpp",
+   "line": 2021,
+   "quote": "if (lid < 64u && (m0 + lid) < B) {"
+  },
+  {
+   "kind": "code",
+   "path": "src/jit_megakernel.hpp",
+   "line": 1905,
+   "quote": "threadgroup half sEWe[32u * MP_JIT_K_STRIDE];"
+  },
+  {
+   "kind": "artifact",
+   "path": "bench/looped_m4/profiles/m4_validation/selected.txt",
+   "quote": "roll_body         1.543 ms/iter"
+  },
+  {
+   "kind": "artifact",
+   "path": "bench/looped_m4/profiles/m4_validation/selected.txt",
+   "quote": "env_step          0.505 ms/iter"
+  },
+  {
+   "kind": "artifact",
+   "path": "bench/looped_m4/profiles/mingru_minibatches.txt",
+   "quote": "roll_body         2.316 ms/iter"
+  },
+  {
+   "kind": "artifact",
+   "path": "bench/v2/ABLATION_V2.md",
+   "quote": "the barriers about 0.6"
+  }
+ ],
+ "mechanism": "Each SIMD group already owns 8 complete rows of the policy. The groups of 256 only share staging copies, weights and the env step, and pay 13 threadgroup barriers per decision for it. With 32-thread groups every barrier is local to one SIMD group, no SIMD group waits while two others run env_step, and 64 independent units spread over all 10 cores (at most 7 per core against 8 today). Encoder weights are then read from device memory through the on-chip cache instead of being copied per group.",
+ "prediction": "At least 8 ms off the median time to a verified 700 on 160 paired seeds, out of about 664 ms. The ledger's estimate is 24 ms, between 0 and 50.",
+ "falsified_if": "The median gain over 160 pairs is below 5 ms or its interval includes zero, or one weight or episode hash differs in any pair.",
+ "variables": {
+  "independent": [
+   "environments per threadgroup in the rollout kernel: 64 or 8"
+  ],
+  "controlled": [
+   "fresh seed shared by both arms of a pair",
+   "recipe, environment, evaluator and clock",
+   "engine commit apart from the patch",
+   "cooldown and quiet check before every launch"
+  ]
+ },
+ "correctness": "Every pair must give the same weight file and the same episode file, by hash. On Linux, an emulator ran the generated kernel both ways over 687,360 Breakout decisions and every buffer agreed.",
+ "verification": "Raw files are rehashed, every verdict is recomputed, and the unmodified evaluator replays five policies byte for byte.",
+ "confidence": 0.33,
+ "scope": {
+  "platforms": [
+   "macos-arm64"
+  ],
+  "limits": "512 environments. The patch keeps groups of 64 above 640, where the old shape should be better. A MacBook Air with 8 GPU cores gains less, because 8 groups already fill it."
+ },
+ "budget": {
+  "minutes": 150,
+  "memory_mb": 3000,
+  "disk_mb": 1500
+ },
+ "impact": 1.0,
+ "experiment": {
+  "runner": "breakout",
+  "campaign": "simd-local-rollout-groups"
+ },
+ "accept": {
+  "min_speedup": 1.0,
+  "launches": 160,
+  "blocks": 1
+ }
+}

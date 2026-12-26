@@ -1,0 +1,70 @@
+{
+ "name": "screen",
+ "seeds": [
+  910001,
+  48
+ ],
+ "question": "Which shorter or cheaper schedules keep the score of the 172-rollout recipe?",
+ "rule": "Written before the run. An arm may be confirmed if its mean is no more than 8.5 points (1% of 853) below control and it has at most 2 more seeds below 800 than control. Among those, confirm the two with the largest estimated M4 saving in the ledger's arithmetic. No conclusion is drawn from this screen itself.",
+ "arms": {
+  "control": {},
+  "budget140": {
+   "rollouts": 140
+  },
+  "budget120": {
+   "rollouts": 120
+  },
+  "stop156": {
+   "rollouts": 156,
+   "schedule": 172
+  },
+  "stop142": {
+   "rollouts": 142,
+   "schedule": 172
+  },
+  "stop142-avg16": {
+   "rollouts": 142,
+   "schedule": 172,
+   "avg_from": 126
+  },
+  "stop134-floor-avg24": {
+   "rollouts": 134,
+   "min_lr_ratio": 0.1,
+   "avg_from": 110
+  },
+  "stop110-floor-avg24": {
+   "rollouts": 110,
+   "min_lr_ratio": 0.1,
+   "avg_from": 86
+  },
+  "envs640x150": {
+   "envs": 640,
+   "rollouts": 150
+  },
+  "envs1024x16": {
+   "envs": 1024,
+   "horizon": 16
+  },
+  "two-updates-1.41x": {
+   "minibatches": 2,
+   "muon_lr": 0.0887
+  },
+  "bootstrap": {
+   "boot": 1
+  }
+ },
+ "labels": {
+  "control": "unchanged recipe",
+  "budget140": "140-rollout schedule",
+  "budget120": "120-rollout schedule",
+  "stop156": "stop at 156 of 172",
+  "stop142": "stop at 142 of 172",
+  "stop142-avg16": "142, average last 16",
+  "stop134-floor-avg24": "134, floor, average 24",
+  "stop110-floor-avg24": "110, floor, average 24",
+  "envs640x150": "640 envs, 150 rollouts",
+  "envs1024x16": "1,024 envs, 16 steps",
+  "two-updates-1.41x": "2 updates, 1.41x rate",
+  "bootstrap": "bootstrap last step"
+ }
+}

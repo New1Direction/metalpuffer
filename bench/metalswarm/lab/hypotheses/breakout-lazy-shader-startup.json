@@ -1,0 +1,74 @@
+{
+ "id": "breakout-lazy-shader-startup",
+ "agent": "cmp-shaders",
+ "title": "Making only the shader libraries and pipelines that a run uses, the libraries in the background, shortens the time to a verified 700 without changing one bit of any policy",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "code",
+   "path": "src/metal_ctx.hpp",
+   "line": 1000,
+   "quote": "if (!compile_list(lib_nn,  nn_kernels,  sizeof(nn_kernels)  / sizeof(nn_kernels[0])))  return false;"
+  },
+  {
+   "kind": "code",
+   "path": "src/metal_ctx.hpp",
+   "line": 803,
+   "quote": "lib_render = [device newLibraryWithSource:[NSString stringWithUTF8String:render_combined.c_str()]"
+  },
+  {
+   "kind": "code",
+   "path": "src/network.mm",
+   "line": 764,
+   "quote": "pso_conv_fwd_sgm       = ctx.pso(\"conv2d_3x3_silu_sgm_f16\");"
+  },
+  {
+   "kind": "artifact",
+   "path": "bench/learning/first_launch/observations.csv",
+   "quote": "4.585458,0.0335,16.837042,9.452208,5.941459,0.028,0.010125,0.657791,5.312917,0.7305,0.817958,341.813084"
+  },
+  {
+   "kind": "artifact",
+   "path": "bench/BREAKOUT_UNDER_1S.md",
+   "quote": "| Pipeline creation | 5.533 | 8.940 |"
+  }
+ ],
+ "mechanism": "Every launch compiles six shader libraries one after another and then creates 187 pipelines, before anything else happens. Three archived warm launches spent 9.2 to 10.0 ms and 5.6 to 6.4 ms on that. The published recipe dispatches 13 of those pipelines, from three of the libraries. The patch creates a pipeline when it is first used, never compiles the other three libraries, and compiles the three it needs on background threads while the trainer allocates its buffers and initializes its weights.",
+ "prediction": "At least 5 ms off the median time to a verified 700 on 160 paired seeds. My estimate is 10 ms, between 4 and 14. No more than about 15 ms is there to save.",
+ "falsified_if": "The median gain over 160 pairs is below 5 ms or its interval includes zero, or one weight or episode hash differs in any pair, or first launches of fresh builds get slower.",
+ "variables": {
+  "independent": [
+   "when shader libraries and pipelines are made: all before training, or on demand with three libraries in the background"
+  ],
+  "controlled": [
+   "fresh seed shared by both arms of a pair",
+   "recipe, environment, evaluator and clock",
+   "engine commit apart from the patch",
+   "cooldown and quiet check before every launch"
+  ]
+ },
+ "correctness": "Every pair must give the same weight file and the same episode file, by hash. On Linux, the real training path ran on a stand-in for Metal in 13 configurations, and both engines sent the GPU identical commands, arguments and data. The engine's own test compares all 187 pipelines on the Mac.",
+ "verification": "Raw files are rehashed, every verdict is recomputed, and the unmodified evaluator replays five policies byte for byte.",
+ "confidence": 0.6,
+ "scope": {
+  "platforms": [
+   "macos-arm64"
+  ],
+  "limits": "Launches that keep the pipeline archive, tests and the profiler still make everything first. If Metal compiles libraries one at a time inside, the background threads save less. The archived launches come from a Mac mini."
+ },
+ "budget": {
+  "minutes": 105,
+  "memory_mb": 3000,
+  "disk_mb": 1500
+ },
+ "impact": 0.5,
+ "experiment": {
+  "runner": "breakout",
+  "campaign": "lazy-pruned-shader-startup"
+ },
+ "accept": {
+  "min_speedup": 1.0,
+  "launches": 160,
+  "blocks": 1
+ }
+}

@@ -1,0 +1,69 @@
+{
+ "id": "breakout-adaptive-cpu-share",
+ "agent": "het-concurrency",
+ "title": "Turning the adaptive CPU+SME2 gradient share back on in the 172-rollout recipe cuts trainer time by about 36 ms without lowering scores.",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "web",
+   "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+   "quote": "The CPU and GPU together were faster at training (median 366 vs 412 ms on the two default rollout paths).",
+   "opened": true
+  },
+  {
+   "kind": "web",
+   "url": "https://github.com/New1Direction/metalpuffer/releases/download/breakout-m4-study-1152c7c/metalpuffer-breakout-m4-1152c7c.bundle",
+   "quote": "| GPU only, rollout fixed | **28/30** | 838.95 | 0.932 | 0.993 |",
+   "opened": true
+  },
+  {
+   "kind": "code",
+   "path": "bench/learning/run_one.py",
+   "line": 50,
+   "quote": "runtime = {} if name == \"hybrid\" else {\"MP_CPU_SHARE\": \"0\", \"MP_ROLLOUT_PATH\": \"mega\"}"
+  },
+  {
+   "kind": "code",
+   "path": "src/ppo.mm",
+   "line": 854,
+   "quote": "const bool cpu_mingru_wanted = cfg.cpu_mingru && (cpu_share_cfg != 0.0f)"
+  }
+ ],
+ "mechanism": "The share trains part of each MinGRU minibatch on the CPU matrix unit while the GPU trains the rest, and defers the first minibatch's CPU part so it overlaps the next rollout. The archived study found this faster at exactly this network, batch and minibatch size, and turned it off to make weights reproducible, not to save time. Nearly all of the gain came from the deferred part: with lag off the gain fell to about 12 ms. Two CPU threads were as fast as six, which fits one SME unit doing most of the work, so the thermal cost on a fanless machine can be kept small.",
+ "prediction": "At least 15 ms off the median time to a verified 700 on 160 paired seeds, out of about 664 ms.",
+ "falsified_if": "Over 30 paired seeds the median train saving is below 15 ms, or total falls by less than 10 ms, or arm B has more scores below 700 than arm A, or the paired mean score drops by more than 15 points.",
+ "variables": {
+  "independent": [
+   "gpu-short flags unchanged. Arm A is the current recipe, MP_CPU_SHARE=0 MP_ROLLOUT_PATH=mega. Arm B leaves MP_CPU_SHARE unset and sets MP_ROLLOUT_PATH=mega MP_CPU_THREADS=2. run_one.py strips inherited"
+  ],
+  "controlled": [
+   "fresh seed shared by both arms of a pair",
+   "engine commit, environment, evaluator and clock",
+   "cooldown and quiet check before every launch"
+  ]
+ },
+ "correctness": "Environment, rewards, evaluator and clock are locked. The mean score's lower 95% bound may not fall more than 8.5 points, and misses may not exceed what two identical recipes would show.",
+ "verification": "Raw files are rehashed, every verdict is recomputed, and the unmodified evaluator replays five policies byte for byte.",
+ "confidence": 0.5,
+ "scope": {
+  "platforms": [
+   "macos-arm64"
+  ],
+  "limits": "One recipe for one game. MetalSwarm's own campaign rules decide it, not this laboratory's."
+ },
+ "budget": {
+  "minutes": 150,
+  "memory_mb": 3000,
+  "disk_mb": 1500
+ },
+ "impact": 1.0,
+ "experiment": {
+  "runner": "breakout",
+  "campaign": "mingru-cpu-share-in-short-recipe"
+ },
+ "accept": {
+  "min_speedup": 1.0,
+  "launches": 160,
+  "blocks": 1
+ }
+}

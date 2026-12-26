@@ -1,0 +1,63 @@
+{
+ "id": "gpu-ane-overlap",
+ "agent": "het-concurrency",
+ "title": "Running fixed GPU and Neural Engine work at the same time finishes at least 1.3 times sooner than running them in turn",
+ "mode": "exploratory",
+ "evidence": [
+  {
+   "kind": "code",
+   "path": "bench/metalswarm/lab/programs/concurrent.mm",
+   "line": 1,
+   "quote": "The GPU, the Neural Engine and the CPU matrix unit, one after another or at once"
+  },
+  {
+   "kind": "artifact",
+   "path": "bench/RESULTS.md",
+   "quote": "9 threads of register-only FMA on the CPU raised the"
+  }
+ ],
+ "mechanism": "The two processors have their own arithmetic and share memory and the power budget. Neither workload here is limited by memory, so they should overlap well unless heat or the driver serializes them. The sizes of the two workloads are guesses until the suite has measured each alone.",
+ "prediction": "At least 1.3 times as fast together.",
+ "falsified_if": "The upper bound of the speedup is below 1.3.",
+ "variables": {
+  "independent": [
+   "order: one after the other or together"
+  ],
+  "controlled": [
+   "work per call, proved by data the GPU writes",
+   "fresh processes interleaved in random order",
+   "one queue, nothing else on the GPU",
+   "macOS version and power state"
+  ]
+ },
+ "correctness": "Every unit's answer matches the first one computed at startup, and Core ML reports the Neural Engine as the preferred device for at least half the layers.",
+ "verification": "A separate process repeats both arms alone, one process at a time, with its own clock and a randomization test on new launches.",
+ "confidence": 0.6,
+ "scope": {
+  "platforms": [
+   "macos-arm64"
+  ],
+  "limits": "One synthetic workload on one machine. A trainer gains only if this cost is a real share of its time."
+ },
+ "budget": {
+  "minutes": 6,
+  "memory_mb": 1500,
+  "disk_mb": 5
+ },
+ "impact": 0.5,
+ "experiment": {
+  "runner": "program",
+  "program": "concurrent",
+  "arms": {
+   "baseline": "mode=serial gpu=20 ane=200",
+   "candidate": "mode=together gpu=20 ane=200"
+  },
+  "expected_work": 220
+ },
+ "accept": {
+  "min_speedup": 1.3,
+  "launches": 12,
+  "blocks": 6,
+  "min_cold_speedup": 0.5
+ }
+}

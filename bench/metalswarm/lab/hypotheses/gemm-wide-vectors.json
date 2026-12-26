@@ -1,0 +1,74 @@
+{
+ "id": "gemm-wide-vectors",
+ "agent": "cmp-llvm",
+ "title": "Asking clang for full-width vectors makes the fixed-shape kernel faster than the platform BLAS at 16 by 118 by 32",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "code",
+   "path": "bench/metalswarm/lab/candidates/gemm-wide-vectors/kernel.c",
+   "line": 6,
+   "quote": "Clang splits 512-bit vectors into 256-bit halves"
+  },
+  {
+   "kind": "code",
+   "path": "bench/verification/policy.h",
+   "line": 7,
+   "quote": "Only the plain 118 -> 32 -> 3 study network"
+  },
+  {
+   "kind": "artifact",
+   "path": "bench/RESULTS.md",
+   "quote": "cblas_sgemm`, which runs on the CPU's matrix unit (SME)"
+  }
+ ],
+ "mechanism": "On x86, clang lowers 512-bit vector code to pairs of 256-bit operations unless a function sets min_vector_width. That doubles the accumulators of a four by two block from 8 to 16 and issues twice the instructions. With the attribute the block keeps the 8 it was designed for. On arm64 the attribute is absent and this kernel is the plain fixed-shape one.",
+ "prediction": "At least 1.1 times as fast as the BLAS call. An unjournaled trial while the evaluator was being built gave 1.29.",
+ "falsified_if": "The upper bound of the speedup is below 1.1, or any output is outside the error limit.",
+ "variables": {
+  "independent": [
+   "kernel source: BLAS call or full-width fixed-shape loops"
+  ],
+  "controlled": [
+   "inputs, drawn fresh for each batch and the same for both arms",
+   "compiler, flags and shape constants",
+   "one thread, processes interleaved in random order",
+   "amount of work per batch, set from the baseline alone"
+  ]
+ },
+ "correctness": "Every output finite and within k rounding units, and typical error no more than 1.5 times the baseline's.",
+ "verification": "A separate process rebuilds both arms from stored sources, measures them on new seeds with its own driver, checks sampled outputs with exactly rounded sums and applies a randomization test.",
+ "confidence": 0.8,
+ "scope": {
+  "platforms": [
+   "macos-arm64",
+   "linux-x86_64"
+  ],
+  "limits": "A microbenchmark of one shape on one machine. It does not show that any training or inference run gets faster."
+ },
+ "budget": {
+  "minutes": 2,
+  "memory_mb": 500,
+  "disk_mb": 5
+ },
+ "impact": 0.3,
+ "experiment": {
+  "runner": "kernel",
+  "workload": {
+   "op": "gemm",
+   "m": 16,
+   "k": 118,
+   "n": 32,
+   "pool": 64
+  },
+  "baseline": "baselines/gemm_blas.c",
+  "candidate": "candidates/gemm-wide-vectors/kernel.c"
+ },
+ "accept": {
+  "min_speedup": 1.1,
+  "launches": 24,
+  "blocks": 12,
+  "sustained_pairs": 3,
+  "sustained_s": 3
+ }
+}

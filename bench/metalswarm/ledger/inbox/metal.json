@@ -1,0 +1,419 @@
+[
+ {
+  "slug": "megakernel-idle-core-probe",
+  "agent": "metal",
+  "title": "At 512 environments the rollout megakernel leaves two of ten GPU cores idle, so 640 environments take the same rollout time as 512.",
+  "mechanism": "The megakernel dispatches one 256-thread threadgroup per 64 environments and each group lives for the whole 32-step rollout. 512 environments give 8 groups for 10 cores, and no later group exists to fill the other two. If each group is limited by its own latency, one, eight and ten groups all take about the same time. This is a diagnostic that gates the other rollout hypotheses. It is not a recipe change.",
+  "objective": "utilization",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   0,
+   0
+  ],
+  "estimate_basis": "No saving is claimed, because the environment count of the recipe may not change. Arithmetic: ceil(512/64) = 8 groups, ceil(640/64) = 10 groups, so predicted rollout_ms(640)/rollout_ms(512) = 1.00 against 1.25 if time followed environments. Rollout GPU time is 0.676 ms per iteration (median of the last rollout_ms over 300 frontier logs in bench/verification/evidence/measurements.json.gz), x 172 = 116 ms per run. ",
+  "confidence": 0.7,
+  "complexity": 1,
+  "compute_minutes": 4,
+  "semantics": "exact",
+  "regressions": [
+   "None to the engine. The 64, 640 and 1024 environment runs learn differently and must never be entered as frontier results"
+  ],
+  "prior_art": "The study archive (release breakout-m4-study-1152c7c, bench/learning/raw/runtime) timed mega against single at 512 environments only. No environment-count sweep of the megakernel near 512 was found by searching bench/ for ROLLOUT_PATH, megakernel and num-envs.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 2385,
+    "quote": ": ((B + 63u) / 64u);"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1891,
+    "quote": "const uint m0 = tgid * 64u;"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 2386,
+    "quote": "dispatch_groups(enc, pso, num_groups, 256u);"
+   },
+   {
+    "kind": "web",
+    "url": "https://developer.apple.com/videos/play/tech-talks/111375/",
+    "quote": "And now that register, threadgroup, tile, stack, and buffer data are all cached on chip, this has allowed us to redesign the on-chip memories into fewer larger caches that service all these memory types.",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "flags",
+   "change": "Frontier command with MP_CPU_SHARE=0 MP_ROLLOUT_PATH=mega. Vary only --num-envs over 64, 256, 512, 640, 704, 1024 and set --total-steps to num-envs*32*172. Five interleaved launches each, no scoring.",
+   "measure": "Median rollout_ms of rollouts 20 to 172 from train.jsonl, per environment count. Also capture GPU core utilisation and kernel occupancy once in Metal System Trace.",
+   "falsified_if": "rollout_ms at 640 environments is more than 1.10 times rollout_ms at 512"
+  }
+ },
+ {
+  "slug": "simd-local-rollout-groups",
+  "agent": "metal",
+  "title": "Running the megakernel as 64 one-SIMD-group threadgroups of 8 environments, instead of 8 groups of 64, cuts rollout GPU time by at least 20 percent at 512 environments.",
+  "mechanism": "Each SIMD group already owns 8 complete rows of the policy. The groups of 256 only share staging copies, weights and the env step, and pay 13 threadgroup barriers per decision for it. With 32-thread groups every barrier is local to one SIMD group, no SIMD group waits while two others run env_step, and 64 independent units spread over all 10 cores (at most 7 per core against 8 today). Encoder weights are then read from device memory through the on-chip cache instead of being copied per group. A CUDA port would go the other way and widen the batch.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   24,
+   50
+  ],
+  "estimate_basis": "Rollout GPU time is 0.676 ms per iteration (median of the last rollout_ms over 300 frontier logs in bench/verification/evidence/measurements.json.gz), x 172 = 116 ms per run. Barrier price: the ablation in bench/v2/ABLATION_V2.md puts the barriers of the old backward kernel at about 0.6 ms per iteration. That workload is 131072 samples / 64 rows = 2048 tiles x 4 layers x 3 barriers = 24576 group-barriers, / 10 cores = 2458 per core, so 0.24 us each if groups on a core serialise and 0.49 us if two overlap (calculated). 13 barriers x 33 trunk passes = 429 per rollout (the last pass has fewer, so this is an upper count), 0.10 to 0.21 ms, x 172 = 18 to 36 ms. Balance: 7/8 of the per-core load bounds a further 12 percent, 14 ms. Room check: at 4096 environments the two-layer profile gives (1.543 - 0.387 per layer) + 0.505 = 1.66 ms for one layer, /8 = 0.21 ms at 512 if time were linear, against 0.676 measured, so about 80 ms per run is not explained by throughput. Mid takes 24 of it. Estimate, not measured.",
+  "confidence": 0.33,
+  "complexity": 3,
+  "compute_minutes": 12,
+  "semantics": "exact",
+  "regressions": [
+   "env_step fills 8 of 32 lanes in all 64 SIMD groups instead of 32 of 32 lanes in 16, four times the SIMD issues for that code",
+   "Seven SIMD groups per core read 7.7 KB of encoder weights from device memory. The H=64 MLP lost 15.6 percent of rollout_net time that way",
+   "Slower at 4096 environments, so it must be selected by environment count",
+   "Bits may change if the compiler rounds the restructured loop differently. A checkpoint hash mismatch then moves it to the learning check",
+   "The kernel is compiled at every launch (MP_NO_PSO_CACHE=1), so longer source can add start-up time"
+  ],
+  "prior_art": "bench/RESULTS.md \"Tried and not kept\" rejected device-read weights for the 64-wide MLP at 16384 and 4096 environments. bench/v2/ABLATION_V2.md found device-read weights neutral for the 32-wide MinGRU forward. Neither changed the threadgroup size nor ran near 512 environments. The archive shows mega 0.66 ms against single 0.82 ms at 512 (10 seeds each).",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1800,
+    "quote": "simdgroup_load(af, sX + (sgid * 8u) * 36u + kk, 36u);"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 2021,
+    "quote": "if (lid < 64u && (m0 + lid) < B) {"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1905,
+    "quote": "threadgroup half sEWe[32u * MP_JIT_K_STRIDE];"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/m4_validation/selected.txt",
+    "quote": "roll_body         1.543 ms/iter"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/m4_validation/selected.txt",
+    "quote": "env_step          0.505 ms/iter"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/mingru_minibatches.txt",
+    "quote": "roll_body         2.316 ms/iter"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/v2/ABLATION_V2.md",
+    "quote": "the barriers about 0.6"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/v2/ABLATION_V2.md",
+    "quote": "forward reading its weights from device memory instead of copying them into"
+   },
+   {
+    "kind": "web",
+    "url": "https://raw.githubusercontent.com/philipturner/metal-benchmarks/main/README.md",
+    "quote": "Note that ALU utilization maxes out at 24 simds/core. This is also the lowest occupancy you can create by over-allocating registers.",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/jit_megakernel.hpp: template emit_mingru_single_h32_body on MP_JIT_ROWS in {8, 16, 32, 64}. Replace 64u row counts and 256u thread strides, drop sEWe when ROWS=8, dispatch (B+ROWS-1)/ROWS groups of 4*ROWS threads, relax the maxTotalThreadsPerThreadgroup check. Select with a new variable MP_MEGA_ROWS. Default 64 stays.",
+   "measure": "Paired rollout_ms and launch-to-exit ms at 512 environments, ten seeds per width, then 30 pairs for the best. SHA-256 of net.mpw against the 64-row build.",
+   "falsified_if": "no width below 64 lowers median rollout_ms by at least 8 percent (0.054 ms), or the best one saves less than 8 ms of launch-to-exit over 30 pairs"
+  }
+ },
+ {
+  "slug": "wide-encoder-staging",
+  "agent": "metal",
+  "title": "Staging all 120 observation columns at once in the megakernel removes 6 of 13 barriers per decision and saves at least 6 ms per run.",
+  "mechanism": "The encoder loop copies 32 columns at a time and pays two barriers per slice, four slices for 118 inputs. The narrow buffer exists to keep a group under 16 KB so two groups fit on a core. At 512 environments there are only 8 groups for 10 cores, so that limit buys nothing here. A 64 x 132 half buffer plus the encoder weights takes 24.8 KB, under the 32 KB limit, and needs one slice.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   8,
+   17
+  ],
+  "estimate_basis": "K8 = 120, so 4 slices x 2 barriers = 8 become 2, saving 6 per pass x 33 passes = 198 per rollout. Barrier price: the ablation in bench/v2/ABLATION_V2.md puts the barriers of the old backward kernel at about 0.6 ms per iteration. That workload is 131072 samples / 64 rows = 2048 tiles x 4 layers x 3 barriers = 24576 group-barriers, / 10 cores = 2458 per core, so 0.24 us each if groups on a core serialise and 0.49 us if two overlap (calculated). 198 x 0.24 to 0.49 us = 48 to 97 us, x 172 rollouts = 8 to 17 ms. Threadgroup memory: 64*132*2 + 32*124*2 = 16896 + 7936 = 24832 bytes. Mid uses the lower barrier price. Not additive with simd-local-rollout-groups or incremental-brick-encoder.",
+  "confidence": 0.42,
+  "complexity": 2,
+  "compute_minutes": 7,
+  "semantics": "exact",
+  "regressions": [
+   "At 1024 environments and above only one group fits per core, so it must be gated on the group count",
+   "The larger buffer may spill from on-chip memory on Apple family 9",
+   "Bits may change if the compiler rounds the restructured loop differently. A checkpoint hash mismatch then moves it to the learning check",
+   "The kernel is compiled at every launch (MP_NO_PSO_CACHE=1), so longer source can add start-up time"
+  ],
+  "prior_art": "shaders/fused.metal already widened the training forward from 32 to 64 columns per slice (\"8 -> 4 barriers\") inside 16 KB. The rollout megakernel kept 32. bench/RESULTS.md found FlashPPO no faster at two groups per core than at one with 31 KB, which removes the main objection.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1787,
+    "quote": "for (uint k0 = 0u; k0 < MP_JIT_K8; k0 += 32u) {"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1904,
+    "quote": "threadgroup half sX[64u * 36u];"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1903,
+    "quote": "-> full 2 TGs/core on Apple M4!"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/fused.metal",
+    "line": 1102,
+    "quote": "with double-wide k0 += 64 staging (0 extra SRAM, 8 -> 4 barriers!)"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/RESULTS.md",
+    "quote": "reverted: occupancy is not FlashPPO's limit"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/v2/ABLATION_V2.md",
+    "quote": "the barriers about 0.6"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/jit_megakernel.hpp, MinGRU body only: when ceil(B/64) <= 10 emit sX with row stride 132 and one staging pass (30 half4 per row), so the k0 loop runs once. Use the same stride in the SiLU, block, head and sampler reads. Keep the 32-column form otherwise.",
+   "measure": "Paired rollout_ms at 512 environments and launch-to-exit ms, ten seeds then 30. SHA-256 of net.mpw must match the base build on every seed.",
+   "falsified_if": "median paired rollout_ms falls by less than 0.025 ms (4.3 ms per run), or any net.mpw hash differs"
+  }
+ },
+ {
+  "slug": "muon-threadgroup-latency",
+  "agent": "metal",
+  "title": "The Muon step costs about 65 us per update regardless of batch, and at least a third of that is barriers and idle ALUs rather than Newton-Schulz arithmetic.",
+  "mechanism": "Each weight matrix is one threadgroup on one core and the whole GPU waits for the slowest. The kernel runs two eight-level pairwise sum trees with a barrier per level, and five barriers in each of five Newton-Schulz steps, 46 in all. Only 8 SIMD groups feed the core, each on two dependent accumulation chains. SIMD-wide sums replace each tree with two barriers. Forming a*I + b*A + c*A^2 in the matrix registers that already hold the Gram block removes the save and combine passes. 16 SIMD groups give every Gram block its own group.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   4,
+   16,
+   28
+  ],
+  "estimate_basis": "Profiled Muon time is 0.131 ms for 2 updates and 0.262 ms for 4, at 2 and at 4 layers, so 65.5 us per update. 688 updates x 65.5 us = 45 ms per run. Arithmetic for the 32x120 encoder: 5 x (2*32*32*120 + 32^3) = 1.39 M multiply-adds = 2.8 MFLOP, about 7 us at a tenth of the 4.0 TFLOPS in bench/RESULTS.md. Barrier price: the ablation in bench/v2/ABLATION_V2.md puts the barriers of the old backward kernel at about 0.6 ms per iteration. That workload is 131072 samples / 64 rows = 2048 tiles x 4 layers x 3 barriers = 24576 group-barriers, / 10 cores = 2458 per core, so 0.24 us each if groups on a core serialise and 0.49 us if two overlap (calculated). 46 barriers are 11 to 23 us, and about 24 of them can go, 6 to 12 us. Mid assumes 65.5 to 42 us from barriers plus better issue: 23.5 x 688 = 16 ms. High is 65.5 to 25 us. The profiled time includes one encoder boundary, at most the 5 us that grad_norm shows. Estimate.",
+  "confidence": 0.42,
+  "complexity": 3,
+  "compute_minutes": 8,
+  "semantics": "numeric",
+  "regressions": [
+   "The clip norm and Frobenius norm are summed in another order, so checkpoints change and the 30-seed learning check is required",
+   "A pipeline that uses 21.5 KB of threadgroup memory may not allow 512 threads. Then only the barrier part applies",
+   "Widths 64 and 128 share the file and must stay unchanged"
+  ],
+  "prior_art": "bench/looped_m4/README.md: the SIMD-group optimizer cut Muon from 2.841 to 0.402 ms at width 64. That moved the products to matrix instructions and kept the sum trees and one 256-thread group. Gram Newton-Schulz was checked by hand and rejected as the lever: at 32x120 with one restart it needs 1.15 M against 1.39 M multiply-adds.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "shaders/opt.metal",
+    "line": 29,
+    "quote": "for (uint s = 128u; s > 0u; s >>= 1u) {"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/opt.metal",
+    "line": 115,
+    "quote": "for (uint s = tg >> 1u; s > 0u; s >>= 1u) {"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/opt.metal",
+    "line": 125,
+    "quote": "const uint bi0 = sgid, bi1 = sgid + 8u;"
+   },
+   {
+    "kind": "code",
+    "path": "src/muon.hpp",
+    "line": 51,
+    "quote": "static constexpr uint32_t kThreads = 256u;"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/mingru_minibatches.txt",
+    "quote": "muon              0.131 ms/iter"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/mingru_minibatches.txt",
+    "quote": "muon              0.262 ms/iter"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/m4_validation/selected.txt",
+    "quote": "muon              0.262 ms/iter"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/RESULTS.md",
+    "quote": "4.0 TFLOPS"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/README.md",
+    "quote": "Muon was a fixed cost across depths."
+   },
+   {
+    "kind": "web",
+    "url": "https://raw.githubusercontent.com/philipturner/metal-benchmarks/main/README.md",
+    "quote": "Note that ALU utilization maxes out at 24 simds/core. This is also the lowest occupancy you can create by over-allocating registers.",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "shaders/opt.metal, n<=32 path and clip_scale_of: (1) replace both trees with simd_sum plus one 8-value sum, (2) compute the polynomial in g_acc/p_acc and drop g_saved and the combine pass, (3) separately, set kThreads=512 in src/muon.hpp for this path with one Gram block per SIMD group. Test 1, 1+2 and 1+2+3 as three builds.",
+   "measure": "muon ms/iter from MP_PROFILE_KERNELS=1 on the frontier command, then paired train_ms and launch-to-exit ms. Check the update against a float64 Newton-Schulz reference on saved gradients.",
+   "falsified_if": "the best build keeps the muon encoder above 52 us per update (0.21 ms/iter at 4 updates), or saves less than 5 ms of launch-to-exit over 30 pairs, or any entry of the update moves more than 1e-4 relative to the largest entry"
+  }
+ },
+ {
+  "slug": "incremental-brick-encoder",
+  "agent": "metal",
+  "title": "Carrying the brick part of the encoder output in registers and updating it only when a brick changes cuts rollout GPU time by at least 15 percent.",
+  "mechanism": "108 of 118 inputs are 0 or 1 flags that are 1 only for destroyed bricks. A decision runs three frames that destroy at most one brick each, and a cleared board contributes exactly zero. So the 108-column product can become a per-thread running sum of four float2 values, plus at most three column additions or a reset. Only the first 8 columns still need a product. That removes three of four staging slices, their 6 barriers and most encoder loads. Apple family 9 allocates registers dynamically, so eight more floats per thread are affordable.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   18,
+   35
+  ],
+  "estimate_basis": "Rollout GPU time is 0.676 ms per iteration (median of the last rollout_ms over 300 frontier logs in bench/verification/evidence/measurements.json.gz), x 172 = 116 ms per run. At 4096 environments the profile gives 0.387 ms per MinGRU layer, leaving 1.543 - 2*0.387 = 0.77 ms for encoder, heads and sampler against 1.66 ms for a one-layer rollout with env_step, 46 percent. If the encoder is about 30 points of that, it is 0.20 ms x 172 = 35 ms, the high value. Mid removes half. Lower bound is zero if env_step dominates at 512. Encoder multiply-adds fall from 32*120 = 3840 to 32*8 plus at most 96 per decision. Estimate.",
+  "confidence": 0.28,
+  "complexity": 4,
+  "compute_minutes": 9,
+  "semantics": "numeric",
+  "regressions": [
+   "Sums form in another order, so sampled actions diverge from the dense path and the 30-seed learning check is needed",
+   "Rollout log-probabilities differ from the learner forward by float rounding, which adds to the first-minibatch ratio",
+   "Needs the brick mask from the env plugin, so it is specific to this environment and must not change stored observations",
+   "Divergent updates across the 8 rows of a SIMD group"
+  ],
+  "prior_art": "bench/VERIFY_UNDER_100MS.md trials 8 and 9 kept a sparse encoder and cached sums in the CPU evaluator (13.6 and 25.5 ms paired). No GPU rollout version found by searching src/, shaders/ and bench/ for sparse and incremental.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "examples/puffer_breakout.metal",
+    "line": 131,
+    "quote": "mp_write_obs(obs, tid, p, 10u + (uint32_t)i, pb_brick_alive(s, i) ? 0.0f : 1.0f);"
+   },
+   {
+    "kind": "code",
+    "path": "examples/puffer_breakout.metal",
+    "line": 39,
+    "quote": "#define PB_FRAMESKIP 3"
+   },
+   {
+    "kind": "code",
+    "path": "src/jit_megakernel.hpp",
+    "line": 1787,
+    "quote": "for (uint k0 = 0u; k0 < MP_JIT_K8; k0 += 32u) {"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/VERIFY_UNDER_100MS.md",
+    "quote": "Use a sparse encoder for the study shape."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/m4_validation/selected.txt",
+    "quote": "roll_body         1.543 ms/iter"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/looped_m4/profiles/mingru_minibatches.txt",
+    "quote": "roll_body         2.316 ms/iter"
+   },
+   {
+    "kind": "web",
+    "url": "https://developer.apple.com/videos/play/tech-talks/111375/",
+    "quote": "And now that register, threadgroup, tile, stack, and buffer data are all cached on chip, this has allowed us to redesign the on-chip memories into fewer larger caches that service all these memory types.",
+    "opened": true
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/jit_megakernel.hpp MinGRU body plus an optional plugin hook in examples/puffer_breakout.metal that returns the four brick words. At t=0 build the brick sum densely from the current weights. Each step add columns of newly set bits. If any bit clears, zero the sum and add every set column. Then add the 8 scalar columns. Observations are still written for the learner.",
+   "measure": "Paired rollout_ms at 512 environments, launch-to-exit ms, largest encoder pre-activation difference from the dense path over one rollout, and final CPU score on 30 seeds.",
+   "falsified_if": "median paired rollout_ms falls by less than 0.05 ms (8.6 ms per run), or the pre-activation differs by more than 1e-4 relative, or the learning check fails on 30 seeds"
+  }
+ },
+ {
+  "slug": "backward-partials-cap",
+  "agent": "metal",
+  "title": "Capping the MinGRU backward pass at 30 to 40 threadgroups instead of 64 lowers train time per update, because 64 partial gradients cost more to reduce than the balance they buy.",
+  "mechanism": "A 128-sequence minibatch is 64 tiles, and every tile gets its own threadgroup and its own 3072-float gradient copy. One reduction then reads 64 copies per parameter in a serial loop. With 4096 environments each group covered several tiles, so the reduction was spread over more work. Fewer groups halve the bytes written and read, at the price of coarser scheduling over 10 cores.",
+  "objective": "time_to_700",
+  "phase": "train",
+  "saving_ms": [
+   0,
+   4,
+   8
+  ],
+  "estimate_basis": "The v2 ablation puts the reduce at 0.3 ms per iteration for 4 layers x 2 minibatches = 8 reductions of 128 copies, 37 us each. At 64 copies about 19 us if linear, x 688 updates = 13 ms per run. 32 to 40 groups cut that by 40 to 50 percent, 5 to 6 ms, less a tail of up to one tile. Bytes: 64 x 3168 x 4 = 811 KB written and read again per update. Estimate.",
+  "confidence": 0.27,
+  "complexity": 2,
+  "compute_minutes": 10,
+  "semantics": "numeric",
+  "regressions": [
+   "Uneven tiles per group leave cores idle at the end of the pass",
+   "Gradients sum in another order, so checkpoints change",
+   "The cap must depend on tile count, or 4096-environment runs slow down"
+  ],
+  "prior_art": "bench/v2/ABLATION_V2.md tried 64 and 32 groups on the older kernel at 1024 tiles per minibatch: 7.69 and 8.28 ms against 7.62 with 128. Here there are only 64 tiles. The archive also rejected MP_FLASH_FWD_HEADS=1 at 512 environments (train_ms 1.57 against 1.27), but that switched the forward and a 20 x 512-thread backward together, so it does not isolate the group count.",
+  "evidence": [
+   {
+    "kind": "code",
+    "path": "src/network.mm",
+    "line": 2523,
+    "quote": "std::min(kMaxPartials, std::max(1u, tiles));"
+   },
+   {
+    "kind": "code",
+    "path": "shaders/fused.metal",
+    "line": 2807,
+    "quote": "for (uint g = 0u; g < G; ++g) sum += base[(size_t)g * 3072u];"
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/v2/ABLATION_V2.md",
+    "quote": "the weights' copy about 0.4, the reduce 0.3."
+   },
+   {
+    "kind": "artifact",
+    "path": "bench/v2/ABLATION_V2.md",
+    "quote": "Fewer, larger threadgroups: 7.69 ms with 64 and 8.28 ms with 32"
+   }
+  ],
+  "experiment": {
+   "kind": "patch",
+   "change": "src/network.mm encode_fast_train_bwd_all: read the 256-thread group cap from MP_BWD_GROUPS (default 128). Run 20, 30, 40 and 64 on the frontier command.",
+   "measure": "Paired train_ms at 512 environments, ten seeds per setting, then launch-to-exit and score on 30 seeds for the best.",
+   "falsified_if": "no cap below 64 lowers median train_ms by at least 0.015 ms per iteration (2.6 ms per run)"
+  }
+ }
+]
