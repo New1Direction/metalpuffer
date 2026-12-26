@@ -151,7 +151,9 @@ Stopping at 152 lost 6.9 points and at 148 lost 8.8, so the edge is close.
 
 The owner has since ruled out any loss of score, so it will not be tested.
 
-## Checking a kernel change without a Mac
+## Checking an engine change without a Mac
+
+There are two tools, one for kernels and one for the C++ around them.
 
 `emulate/` compiles the rollout kernel that the engine generates as C++ and plays
 Breakout with it: every GPU thread is a fiber, with real barriers, in random order.
@@ -166,6 +168,24 @@ python3 bench/metalswarm/emulate/emulate.py PATCHED_CHECKOUT
 all found. The emulator cannot measure time, and it cannot show how Apple's compiler
 rounds. The campaign checks the second on the Mac: one different weight hash in any
 pair rejects the patch.
+
+`emulate/startup.py` runs the engine's own `main` and trainer on a stand-in for
+Metal that executes nothing and writes everything down. It compares what two
+versions send to the GPU, in order: libraries with their options, pipelines,
+buffers, arguments, dispatches, and the data the CPU wrote.
+
+```bash
+python3 bench/metalswarm/emulate/startup.py CHECKOUT PATCHED_CHECKOUT
+```
+
+`patches/lazy-pruned-shader-startup.patch` sends the same work in 13 configurations,
+from the published recipe to self-play and TD3, with 19 pipelines made instead of 190.
+Eight mistakes planted in it were all found. This tool needs an Objective-C runtime
+with ARC. Name its build folder in `LIBOBJC2`:
+
+```bash
+git clone --depth 1 --recurse-submodules https://github.com/gnustep/libobjc2 && cmake -S libobjc2 -B libobjc2/build -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DTESTS=OFF -DOLDABI_COMPAT=OFF -DEMBEDDED_BLOCKS_RUNTIME=ON && make -C libobjc2/build
+```
 
 ## Ledger
 
@@ -186,7 +206,7 @@ The best remaining opportunities, before any Mac measurement:
 | 5 | `deterministic-fixed-cpu-share`: A fixed CPU share on one CPU thread keeps weights bit-reproducible and still saves about 20 ms of training | 0 to 35 | 0.35 | not worth it, for the same reason |
 | 6 | `incremental-brick-encoder`: Carrying the brick part of the encoder output in registers and updating it only when a brick changes cuts rollout GPU time by at least 15 percent | 0 to 35 | 0.28 | needs a patch |
 | 7 | `open-flight-step-powered-retest`: The rejected collision-free flight step saves at least 8 ms of scoring when it is measured on fixed exports with enough pairs | 0 to 20 | 0.45 | needs a patch |
-| 8 | `lazy-pruned-shader-startup`: Compiling only the shader libraries and pipelines the run uses, with the remaining libraries built in parallel, removes at least 3 ms from the median warm launch-to-exit time without changing one byte of net.mpw | 3 to 11 | 0.50 | needs a patch |
+| 8 | `lazy-pruned-shader-startup`: Compiling only the shader libraries and pipelines the run uses, with the remaining libraries built in parallel, removes at least 3 ms from the median warm launch-to-exit time without changing one byte of net.mpw | 3 to 11 | 0.50 | yes, [patch](patches/lazy-pruned-shader-startup.patch) |
 | 9 | `rollout-stage-observation-once`: Staging all 120 observation columns in one pass instead of four chunks cuts the 512-environment rollout by at least 10% with identical bits | 3 to 33 | 0.40 | needs a patch |
 | 10 | `rollout-simdgroup-local-horizon`: Replacing all 13 threadgroup barriers per decision step with SIMD-group-local work shortens the 512-environment rollout by at least 15% with identical bits | 3 to 34 | 0.35 | needs a patch |
 | 11 | `scorer-worker-thread-qos`: Running each scorer worker on a new pthread created with user-initiated QoS recovers about 10 ms of time the workers spend off the CPU | 0 to 25 | 0.30 | needs a patch |
@@ -216,11 +236,14 @@ skills in [google-gemini/demolab](https://github.com/google-gemini/demolab)
 ## Limits
 
 - The Mac paths have never run on a Mac. Expect to fix something on the first
-  try. Neither patch has been compiled with the engine. For `lr-total-steps`, the
+  try. No patch has been compiled by Apple's compiler. For `lr-total-steps`, the
   flag parser and schedule were compiled and tested alone. For
   `simd-local-rollout-groups`, the kernel ran in the emulator and the C++ was
-  type-checked against stand-ins for Apple's headers.
-- Six of the 36 hypotheses can be launched today. Five of them change the policies,
+  type-checked against stand-ins for Apple's headers. For
+  `lazy-pruned-shader-startup`, the patched trainer ran on a stand-in for Metal.
+- The campaign's gates run `--test-grad` and `--test-env`, not `--test-algo`, which
+  holds most tests of other recipes. Run it before merging a patch.
+- Seven of the 36 hypotheses can be launched today. Five of them change the policies,
   so the no-loss rule will almost always reject them. Others need an engine
   patch first, and the dashboard says so.
 - The published runner checks 16,384 decisions per rollout, so shapes such as

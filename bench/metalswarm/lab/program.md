@@ -35,8 +35,8 @@ off the machine while it times.
    A fix to a protected file needs the owner to run `lab.py lock`.
 2. Commit. Then `lab.py campaign --hours 24`. It runs the A/A control first and
    stops if that fails. Order is by value per minute, so the cheap questions go
-   first. The queue is budgeted at about four and a half hours. Its last part is the
-   Breakout campaign: the engine's new baseline, then the first bit-identical patch.
+   first. The queue is budgeted at about six hours. Its last part is the
+   Breakout campaign: the engine's new baseline, then the two bit-identical patches.
 3. `lab.py verify`, then `lab.py report`. Commit the journal and store.
 
 Interrupt whenever you like. The same command continues.
@@ -68,9 +68,11 @@ In order. Each builds on the one before.
    register the claim that matters.
 5. **Engine patches** from the inherited ideas in the agents' memories, ranked by
    MetalSwarm's ledger, those marked `exact` only. They keep every policy bit-identical,
-   which is the one practical way to show that no score was lost. Check each one with
-   `../emulate/emulate.py` before it costs Mac time. They go through its campaign runner.
-   The first, `breakout-simd-local-groups`, is in the queue.
+   which is the one practical way to show that no score was lost. Check a kernel with
+   `../emulate/emulate.py` and the code around it with `../emulate/startup.py` before
+   either costs Mac time. They go through its campaign runner. The first two,
+   `breakout-simd-local-groups` and `breakout-lazy-shader-startup`, are in the queue and
+   apply on top of each other. Before merging one, also run `./metalpuffer --test-algo`.
 
 ## Questions only the owner can answer
 
