@@ -38,6 +38,21 @@ def quotas():
     print("PASS lane budgets, 32-bit bounds and checkpoint modes")
 
 
+def population():
+    """Refuse a run that is too large before any training, and say what would fit."""
+    base = ["--env","minigrid-doorkey-8x8","--envs-per-learner",16,"--steps-per-learner",1024,
+            "--hidden",32,"--layers",1,"--fp16","--encoder","objects","--horizon",64]
+    assert plan([*base,"--learners",10_000])["planned_bytes"]<7_500_000_000
+    for extra in ([],["--dry-run"]):
+        assert "Train 1..16384 learners" in invoke([*base,"--learners",16_385,*extra],2)
+        err = invoke([*base,"--learners",16_384,*extra],2)
+        assert "working-set" in err,err
+        fits = int(err.split("At most ")[1].split()[0])
+        assert plan([*base,"--learners",fits])["learners"]==fits
+        assert "working-set" in invoke([*base,"--learners",fits+1,"--dry-run"],2)
+    print("PASS population and memory limits")
+
+
 def fingerprint(rows):
     return {r["seed"]:{k:r[k] for k in ("eval_digest","weight_digest","grad_norm","updates",
                                           "entropy","train_return","train_episodes")}
@@ -69,6 +84,26 @@ def large(work):
                           last_seed=seeds[-1],comparison=b[seeds[-1]]),sort_keys=True))
 
 
+def tape():
+    """Record evaluation actions past byte 2^31. The last learners must match a run of their own."""
+    base = ["--env","minigrid-empty-16x16","--mode","eval","--random-policy","--eval-episodes",256,
+            "--hidden",16,"--layers",1,"--trace-eval"]
+    first,learners,wide = 2_996_001,8_300,8_192
+    assert wide*plan([*base,"--learners",1])["memory"]["eval_actions"]>=2**31
+    tail = first+wide
+    cmd = ["./metalpuffer",*map(str,[*base,"--learners",learners,"--seed",first,"--jsonl","-"])]
+    kept = []
+    with subprocess.Popen(cmd,cwd=ROOT,stdout=subprocess.PIPE) as proc:
+        for line in proc.stdout:
+            if line.endswith(b'"type":"game"}\n') and int(line.split(b'"seed":')[1].split(b",")[0])>=tail:
+                kept.append(json.loads(line))
+    assert proc.returncode==0
+    alone = invoke([*base,"--learners",learners-wide,"--seed",tail])
+    assert kept==[r for r in alone if r["type"]=="game"]
+    assert len(kept)==(learners-wide)*256
+    print(json.dumps(dict(case="wide-tape",games=len(kept),first_byte=wide*256*1024),sort_keys=True))
+
+
 if __name__=="__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--large",action="store_true",help="requires an MTLBuffer of over 5 GB")
@@ -76,5 +111,7 @@ if __name__=="__main__":
     if args.large:
         with tempfile.TemporaryDirectory() as d:
             large(Path(d))
+        tape()
     else:
         quotas()
+        population()

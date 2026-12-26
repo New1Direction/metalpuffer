@@ -146,6 +146,12 @@ inline constexpr const char* bufferNames[BufferCount] = {
     "gram","residual","poses","geometry","poseact","poseids","context","items","eval_actions","levels"
 };
 
+// Every tensor in one process shares this budget. It also keeps each FP32
+// element index in the shaders below 2^31.
+inline constexpr size_t MemoryBudget = 7500000000ull;
+// A long evaluation blocks the display and can hit the GPU watchdog.
+inline constexpr int EvaluationSlice = 2048;
+
 struct Arena {
     // First-class evaluation buffers. An audit cannot change a training
     // RNG counter, the next training observation or recurrent carry.
@@ -237,14 +243,15 @@ struct Arena {
         extra[Worlds] = extra[Activations] = 0;
     }
 
+    bool fits(id<MTLDevice> gpu) const {
+        if (total > std::min<size_t>(MemoryBudget,gpu.recommendedMaxWorkingSetSize)) return false;
+        for (int i = 1; i < BufferCount; ++i)
+            if (std::max(bytes[i],extra[i]) > gpu.maxBufferLength) return false;
+        return true;
+    }
+
     void allocate(Device& dev) {
-        size_t cap = std::min<size_t>(7500000000ull,dev.gpu.recommendedMaxWorkingSetSize);
-        if (total > cap)
-            fail("Requested Metal buffers exceed the working-set budget. Reduce the rollout or shape");
-        for (int i = 1; i < BufferCount; ++i) {
-            if (std::max(bytes[i],extra[i]) > dev.gpu.maxBufferLength)
-                fail(std::string("Buffer exceeds Metal maximum length: ")+bufferNames[i]);
-        }
+        if (!fits(dev.gpu)) fail("Requested Metal buffers exceed the working-set budget");
         for (int i = 1; i < BufferCount; ++i) {
             auto make = [&](size_t n) -> Buffer {
                 Buffer b = [dev.gpu newBufferWithLength:std::max(n,size_t(4))
@@ -347,6 +354,26 @@ struct Arena {
     }
 };
 
+// Stop before compiling or training. Name the largest population of the
+// same shape that this Mac accepts.
+inline void requireMemory(const Config& c, const Shape& s, const Arena& arena, id<MTLDevice> gpu) {
+    if (arena.fits(gpu)) return;
+    Config smaller = c;
+    int lo = 0, hi = c.learners;
+    while (hi-lo > 1) {
+        smaller.learners = lo+(hi-lo)/2;
+        if (Arena(smaller,s).fits(gpu)) lo = smaller.learners;
+        else hi = smaller.learners;
+    }
+    char text[320];
+    double cap = std::min<double>(double(MemoryBudget),double(gpu.recommendedMaxWorkingSetSize));
+    std::snprintf(text,sizeof(text),
+        "%d learners need %.2f GB of Metal buffers, over the %.2f GB working-set budget or the %.2f GB limit for one buffer. "
+        "At most %d learners of this shape fit. Use fewer learners, a shorter horizon or a smaller network",
+        c.learners,arena.total/1e9,cap/1e9,gpu.maxBufferLength/1e9,lo);
+    fail(text);
+}
+
 struct Accounting {
     double gpu[StageCount]{};
     uint64_t dispatches[StageCount]{};
@@ -355,6 +382,12 @@ struct Accounting {
     // Seconds with at least one command on the GPU. The gap to wall time is dispatch overhead.
     double busy = 0, lastEnd = 0;
 };
+
+// About a million decisions per command buffer, and at least one rollout.
+inline int rolloutsPerCommand(const Config& c, int active) {
+    return c.chunk ? c.chunk :
+        int(std::clamp<int64_t>(1048576/(int64_t(active)*c.envs*c.horizon),1,32));
+}
 
 struct Submission {
     id<MTLCommandBuffer> command;
@@ -443,9 +476,17 @@ struct Scheduler {
     void evaluate() {
         p.mode = Evaluate;
         p.blocks = round16(c.episodes)/16;
-        launch(Init,c.episodes,p.learners,64,true);
-        launch(Eval,p.blocks,p.learners,32*c.rollGroups());
+        const int first = p.base, count = p.learners;
+        for (int done = 0; done < count; done += p.learners) {
+            p.base = first+done;
+            p.learners = std::min(EvaluationSlice,count-done);
+            launch(Init,c.episodes,p.learners,64,true);
+            launch(Eval,p.blocks,p.learners,32*c.rollGroups());
+            commit();
+        }
         drain();
+        p.base = first;
+        p.learners = count;
         p.blocks = s.rows/16;
         p.mode = c.mode;
     }
@@ -520,8 +561,7 @@ struct Scheduler {
         }
     }
     void interval(int begin, int end) {
-        int chunk = c.chunk ? c.chunk :
-            std::clamp(1048576/(p.learners*c.envs*c.horizon),1,32);
+        int chunk = rolloutsPerCommand(c,p.learners);
         int at = begin;
         while (at < end) {
             @autoreleasepool {

@@ -73,7 +73,7 @@ struct Cohort {
     }
 
     void enqueue(int target) {
-        int chunk = c.chunk ? c.chunk : std::clamp(1048576/(active*c.envs*c.horizon),1,32);
+        int chunk = rolloutsPerCommand(c,active);
         for (int i = 0; i < chunk && progress < target; ++i) {
             int valid = std::min(target-progress,c.envs*c.horizon);
             auto before = schedule.account.optimizerSteps;
@@ -241,7 +241,7 @@ inline int runSweep(const Config& c, double begin) {
         bytes += group->arena.total;
         shapeLog(log,group->c,group->s,group->arena);
     }
-    if (bytes > std::min<size_t>(7500000000ull,groups[0]->device.gpu.recommendedMaxWorkingSetSize))
+    if (bytes > std::min<size_t>(MemoryBudget,groups[0]->device.gpu.recommendedMaxWorkingSetSize))
         fail("Combined sweep exceeds working-set budget");
     log.emit(@{@"type":@"search",@"strategy":name,@"groups":@(groups.size()),
                @"learners":@(c.learners),@"planned_bytes":@(bytes),@"rounds":@(targets.size()),

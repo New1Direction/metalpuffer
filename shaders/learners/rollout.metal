@@ -457,7 +457,7 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
                 float u = sample01(seed,uint(env) | (Eval ? 0x10000000u : 0u),stream.draws++);
                 int action = (Eval && p.random) ? int(u*A) : choose(d,u);
 #if LP_TRACE
-                if (Eval) tape[z*forwardSpec(p).limit+t] = uchar(action);
+                if (Eval) tape[ulong(z)*forwardSpec(p).limit+t] = uchar(action);
 #endif
 #if LP_ITEMS
                 items[z].action = action;

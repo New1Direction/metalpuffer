@@ -15,8 +15,9 @@ static int runIndependent(const Config& c, double begin) {
         std::printf("MiniGrid %s | %d independent %s policies x %d envs | %d parameters each | %.2f MiB planned\n",
                     c.taskName(),c.learners,c.recurrent ? "MinGRU" : "MLP",c.envs,
                     s.params-(7-s.a)*(s.h+1),double(arena.total)/1048576);
-    if (c.dry) return 0;
     Device dev;
+    requireMemory(c,s,arena,dev.gpu);
+    if (c.dry) return 0;
     double compileStart = now();
     dev.build(c,s);
     double setup = now();
