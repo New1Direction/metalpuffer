@@ -3,6 +3,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import run_one
 
@@ -30,6 +31,16 @@ class Command(unittest.TestCase):
 class Games(unittest.TestCase):
     def test_reads_one_row_per_game(self):
         self.assertEqual(run_one.games(row(0) + row(1, 5, 1), 2), [(0, 0, 864, 3000, 1000, 0), (1, 0, 5, 3000, 1000, 1)])
+
+    def test_restores_the_shared_scorer_on_success_and_error(self):
+        original = run_one.evaluate.sharded
+        args = Path("weights"), 7, Path("episodes")
+        with patch.object(run_one.evaluate, "score", side_effect=[{}, ValueError("bad output")]):
+            self.assertEqual(run_one.score(*args), {})
+            self.assertIs(run_one.evaluate.sharded, original)
+            with self.assertRaisesRegex(ValueError, "bad output"):
+                run_one.score(*args)
+            self.assertIs(run_one.evaluate.sharded, original)
 
     def test_refuses_missing_games(self):
         with self.assertRaises(ValueError):

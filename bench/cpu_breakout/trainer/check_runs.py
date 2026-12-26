@@ -7,7 +7,7 @@ A seed gives the same files from any number of processes, the files have the rig
 
 import json
 import math
-import shutil
+import tempfile
 import struct
 import subprocess
 import sys
@@ -93,6 +93,10 @@ def check_refusals(trainer, game, folder):
         if has_value:
             changed = [*SETTINGS[: at + 1], different(SETTINGS[at + 1]), *SETTINGS[at + 2 :]]
             assert refused(trainer, game, folder, changed), f"accepted a changed {flag}"
+    for count in ("1junk", "1.2", "", "2147483647", "4294967297"):
+        invalid = GAINS.replace("1x1,", count + "x1,", 1)
+        args = [invalid if value == GAINS else value for value in SETTINGS]
+        assert refused(trainer, game, folder, args), f"accepted a bad repetition count {count!r}"
     for extra in (["--fp16"], ["--load", "x"], ["--gamma", "0.99"], ["--m4-maxout"], ["stray"]):
         assert refused(trainer, game, folder, [*SETTINGS, *extra]), f"accepted {extra}"
     for options in (dict(workers=0), dict(workers=11), dict(seed="-1"), dict(seed="7x"), dict(rollouts=0), dict(rollouts=0.5)):
@@ -100,11 +104,13 @@ def check_refusals(trainer, game, folder):
 
 
 def main(trainer, game, work):
-    work = Path(work).resolve() / "runs"
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
-    trainer = Path(trainer).resolve()
-    game = Path(game).resolve()
+    root = Path(work).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root, prefix="check-") as tmp:
+        check(Path(trainer).resolve(), Path(game).resolve(), Path(tmp))
+
+
+def check(trainer, game, work):
     runs = {n: train(trainer, game, work / f"workers-{n}", workers=n) for n in (1, 4, 9, 10)}
     assert len(set(runs.values())) == 1, "the number of processes changes the result"
     print("pass  same checkpoint and network from 1, 4, 9 and 10 processes")

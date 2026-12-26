@@ -3,6 +3,7 @@
 #pragma once
 #include "cpu_learner.hpp"
 
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -57,9 +58,12 @@ class Arguments {
         for (size_t from = 0; from <= given.size();) {
             const size_t comma = std::min(given.find(',', from), given.size()), times = given.find('x', from);
             if (times == std::string::npos || times >= comma) refuse(flag + " has a bad entry");
-            const int count = std::atoi(given.substr(from, times - from).c_str());
+            int count = 0;
+            const char *stop_count = given.data() + times;
+            const auto parsed = std::from_chars(given.data() + from, stop_count, count);
+            if (parsed.ec != std::errc{} || parsed.ptr != stop_count || count < 1 || count > kObservations - seen)
+                refuse(flag + " has a bad count");
             const float value = parse(flag, given.substr(times + 1, comma - times - 1));
-            if (count < 1 || seen + count > kObservations) refuse(flag + " has a bad count");
             for (const int stop = seen + count; seen < stop; ++seen)
                 if (value != built_in(seen)) refuse(flag + " differs from the built-in recipe at observation " + std::to_string(seen));
             from = comma + 1;

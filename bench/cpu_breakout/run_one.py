@@ -61,6 +61,16 @@ def check_training(rows: list[dict], output: str) -> None:
     require(complete and "NaNs=NO" in output, "invalid training")
 
 
+def score(network: Path, seed: int, output: Path) -> dict:
+    # The archived evaluator has no scorer argument. Limit the override to this call.
+    original = evaluate.sharded
+    try:
+        evaluate.sharded = packed
+        return evaluate.score(f"mpw:{network}", seed, GAMES, hidden=check_runs.HIDDEN, layers=1, output=output)
+    finally:
+        evaluate.sharded = original
+
+
 def run(seed: int, folder: Path) -> dict:
     require(0 <= seed < 2**63 - SCORER_SEED_OFFSET, "seed out of range")
     folder = folder.resolve()
@@ -68,14 +78,12 @@ def run(seed: int, folder: Path) -> dict:
     args = command(seed, folder)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("MP_", "H2H_", "STUDY_"))}
     dump(folder / "command.json", dict(argv=args, eval_seed=seed + SCORER_SEED_OFFSET, workers=SCORER_PROCESSES))
-    evaluate.sharded = packed
     with (folder / "process.log").open("w") as out:
         begin = time.monotonic_ns()
         subprocess.run(args, cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT, check=True, timeout=TIMEOUT_S)
         exited = time.monotonic_ns()
     network = folder / "net.mpw"
-    stats = evaluate.score(f"mpw:{network}", seed + SCORER_SEED_OFFSET, GAMES, hidden=check_runs.HIDDEN, layers=1,
-                           output=folder / "episodes.csv.gz")
+    stats = score(network, seed + SCORER_SEED_OFFSET, folder / "episodes.csv.gz")
     scored = time.monotonic_ns()
     rows = [json.loads(line) for line in (folder / "train.jsonl").read_text().splitlines()]
     check_training(rows, (folder / "process.log").read_text())
