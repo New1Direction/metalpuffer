@@ -2318,6 +2318,9 @@ kernel void sgm_64x64_linear_res_mask_f16(
                 if (ent_mask[gr] == 0u) {
                     *(device half4*)(C + (size_t)gr * N + gc) = half4(0.0h);
                 } else {
+                    // Match entity_sa_res_add_f16. Adding the bias first changes the
+                    // final half when the residual and projection nearly cancel.
+                    #pragma clang fp reassociate(off)
                     float4 raw = *(threadgroup float4*)(sEp + r * 68u + c4 * 4u);
                     float4 e0v = float4(*(device const half4*)(e0 + (size_t)gr * N + gc));
                     float4 bv  = *(device const float4*)(bias + gc);

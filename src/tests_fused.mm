@@ -3707,6 +3707,21 @@ bool test_tensor_core_cnn_and_flash_entity(const MetalCtx& ctx) {
             }
         }
 
+        // Sample 7 has a full mask. Make one projected value exactly -1
+        // and cancel it with the residual. The low bit of this half bias
+        // is lost if the compiler adds it to +1 in FP32 first.
+        constexpr float tiny_bias = 0x1.004p-14f;
+        const uint32_t row = 7u * K;
+        b_qkv.host_ptr[2u * Dm] = 0.0f;
+        for (uint32_t e = row; e < row + K; ++e) {
+            const uint32_t v = (3u * e + 2u) * Dm;
+            qkv16.ptr<half_t>()[v] = -1.0f;
+            qkv32.host_ptr[v] = -1.0f;
+        }
+        for (uint32_t d = 0; d < Dm; ++d) w_out16.ptr<half_t>()[d] = d == 0u ? 1.0f : 0.0f;
+        e0_16.ptr<half_t>()[row * Dm] = 1.0f;
+        b_out.host_ptr[0] = tiny_bias;
+
         const EntityParams ep{N, ego, ego_pad, K, 8u, 8u, Dm, heads, dh, 256u, enc_in_pad,
                               1.0f / std::sqrt(static_cast<float>(dh))};
         const uint32_t sa_sgs = (K <= 16u) ? 4u : 1u;
@@ -3825,6 +3840,7 @@ bool test_tensor_core_cnn_and_flash_entity(const MetalCtx& ctx) {
             dispatch_1d(enc, ctx.pso("entity_mha_bwd_f16"), N * (Dm >> 2u));
         });
 
+        if (e1_ref16.ptr<half_t>()[row * Dm] != tiny_bias) ++lin_res_diff;
         const auto* r16 = reinterpret_cast<const uint16_t*>(e1_ref16.raw_ptr);
         const auto* f16 = reinterpret_cast<const uint16_t*>(e1_fuz16.raw_ptr);
         for (uint32_t i = 0; i < NK * Dm; ++i) {
