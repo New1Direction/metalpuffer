@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild and rerun a README number on this Mac, then check that the policies learned.
+"""Run a training recipe on this Mac and check that the policies learned.
 
     make reproduce              PufferLib Breakout, 30 seeds, about two minutes
     make reproduce-cpu          The same game trained on the CPU alone, 30 seeds, about a minute
@@ -13,6 +13,8 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
+import os
 import platform
 import re
 import subprocess
@@ -101,15 +103,24 @@ def breakout_launch(seed, folder, recipe):
         return dict(seed=seed, ok=False, error="timeout")
     if done.returncode:
         return dict(seed=seed, ok=False, error=(done.stderr.strip().splitlines() or ["no message"])[-1])
-    got = json.loads((folder / "result.json").read_text())
-    if got["episodes"] != BREAKOUT_GAMES:
-        return dict(seed=seed, ok=False, error=f"{got['episodes']} games scored")
-    return dict(
-        seed=seed, ok=True, score=got["score"], truncated=got["truncated"],
-        launch_to_exit_s=got["launch_to_exit_s"], launch_to_score_s=got["launch_to_score_s"],
-        steps=got["steps"], games=got["episodes"], weights_sha256=got["mpw_sha256"],
-        games_sha256=got["episode_sha256"],
-    )
+    # A crashed writer or a malformed result must count against the block
+    # without discarding later seeds or including corrupt data in the mean.
+    try:
+        got = json.loads((folder / "result.json").read_text())
+        if got["training_seed"] != seed or got["episodes"] != BREAKOUT_GAMES:
+            raise ValueError("wrong training seed or game count")
+        if not 0 <= got["score"] <= 864 or not 0 <= got["truncated"] <= BREAKOUT_GAMES:
+            raise ValueError("invalid score or truncation count")
+        if not 0 < got["launch_to_exit_s"] <= got["launch_to_score_s"] < math.inf:
+            raise ValueError("invalid launch times")
+        return dict(
+            seed=seed, ok=True, score=got["score"], truncated=got["truncated"],
+            launch_to_exit_s=got["launch_to_exit_s"], launch_to_score_s=got["launch_to_score_s"],
+            steps=got["steps"], games=got["episodes"], weights_sha256=got["mpw_sha256"],
+            games_sha256=got["episode_sha256"],
+        )
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        return dict(seed=seed, ok=False, error=f"invalid result ({type(exc).__name__})")
 
 
 def show_breakout(row, note=""):
@@ -248,7 +259,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("benchmark", choices=BENCHMARKS)
     p.add_argument("--runs", type=int, help="How many counted launches. The default is the published count.")
-    p.add_argument("--seed", type=int, help="First seed. The default is the published block.")
+    p.add_argument("--seed", type=int, default=os.environ.get("REPRO_SEED") or None,
+                   help="First seed. Defaults to REPRO_SEED or the original block.")
     p.add_argument("--crosscheck", type=int, default=1, help="Breakout policies to replay in the original scorer.")
     p.add_argument("--out", type=Path, help="A new folder for the results.")
     options = p.parse_args()
@@ -257,8 +269,8 @@ def main():
     job, seed, runs = BENCHMARKS[options.benchmark]
     options.seed = seed if options.seed is None else options.seed
     options.runs = runs if options.runs is None else options.runs
-    if options.runs < 1 or options.seed < 0 or options.crosscheck < 0:
-        p.error("--runs must be at least 1, and --seed and --crosscheck cannot be negative")
+    if options.runs < 1 or options.seed < 0 or options.crosscheck < 1:
+        p.error("--runs and --crosscheck must be positive and --seed must be nonnegative")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     folder = (options.out or HERE / "runs" / f"{options.benchmark}-{stamp}").resolve()
     folder.mkdir(parents=True, exist_ok=False)

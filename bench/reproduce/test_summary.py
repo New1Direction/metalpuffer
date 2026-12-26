@@ -1,5 +1,11 @@
 """Tests for the pass/fail and reporting rules. No GPU or build is needed."""
+import json
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import run
 
 from summary import breakout, fourrooms, problems, slower
 
@@ -55,6 +61,28 @@ class Breakout(unittest.TestCase):
     def test_a_repeated_seed_is_an_error(self):
         with self.assertRaises(ValueError):
             breakout([launch(1), launch(1)], target=700)
+
+
+class LaunchResults(unittest.TestCase):
+    @patch("run.subprocess.run")
+    def test_missing_or_invalid_output_counts_as_a_failure(self, process):
+        process.return_value.returncode = 0
+        valid = dict(training_seed=1, score=840, episodes=1024, truncated=0, launch_to_exit_s=0.4,
+                     launch_to_score_s=0.9, steps=100, mpw_sha256="a", episode_sha256="b")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            result = folder / "result.json"
+            for data in (None, "{", "{}", "[]", json.dumps(dict(valid, training_seed=2)),
+                         json.dumps(dict(valid, score=float("nan"))), json.dumps(dict(valid, episodes=999)),
+                         json.dumps(dict(valid, launch_to_score_s=0.1))):
+                with self.subTest(data=data):
+                    if data is not None:
+                        result.write_text(data)
+                    failed = run.breakout_launch(1, folder, run.CPU_RECIPE)
+                    self.assertFalse(failed["ok"])
+                    self.assertEqual(failed["seed"], 1)
+            result.write_text(json.dumps(valid))
+            self.assertTrue(run.breakout_launch(1, folder, run.GPU_RECIPE)["ok"])
 
 
 class FourRooms(unittest.TestCase):
