@@ -695,6 +695,7 @@ struct MetalCtx {
             common_src = read_text_file(shader_dir + "/common.h");
             if (!common_src.empty()) {
                 nn_combined    = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/puffernet.metal")) +
+                                 "\n" + strip_common_include(read_text_file(shader_dir + "/matmul.metal")) +
                                  "\n" + strip_common_include(read_text_file(shader_dir + "/ppo.metal"));
                 env_combined   = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/envs.metal"));
                 opt_combined   = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/opt.metal")) +
@@ -913,6 +914,7 @@ struct MetalCtx {
             "loop_res_silu_fwd_f16", "loop_res_silu_bwd_f16",
             "sgm_64x64_bias_silu_f16",
             "sgm_64x64_linear_f16", "sgm_64x64_linear_res_mask_f16", "sgm_64x64_linear_f32out_f16",
+            "sgm_64x64_bias_silu_fixed_f16", "sgm_64x64_linear_fixed_f16", "sgm_64x64_dx_fixed_f16", "sgm_64x64_dw_db_fixed_f16",
             "sgm_64x64_dx_f16", "sgm_splitk_dw_db_f16", "sgm_64x64_dw_db_f16", "sgm_splitk_dw_reduce",
             "heads_train_fwd_f16", "heads_train_dx_f16",
             "entity_unpack_obs", "entity_unpack_obs_f16",

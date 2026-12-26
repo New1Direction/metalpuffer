@@ -171,6 +171,12 @@ static void register_param_layout(
     arena.reg(b_critic, {critic_bins});
 }
 
+// The matrix kernels with fixed inner loops give the same bits. MP_FIXED_LOOPS=0 goes back to the original loops.
+static bool fixed_loops_wanted() {
+    const char* v = std::getenv("MP_FIXED_LOOPS");
+    return v == nullptr || v[0] != '0';
+}
+
 static inline void dispatch_sgm_bias_silu(
     id<MTLComputeCommandEncoder> enc,
     id<MTLComputePipelineState> pso,
@@ -783,13 +789,14 @@ void PufferNet::init(
     pso_bias_silu_bwd      = ctx.pso(use_fp16 ? "bias_silu_bwd_f16"           : "bias_silu_bwd");
     pso_loop_res_fwd       = ctx.pso(use_fp16 ? "loop_res_silu_fwd_f16"       : "loop_res_silu_fwd");
     pso_loop_res_bwd       = ctx.pso(use_fp16 ? "loop_res_silu_bwd_f16"       : "loop_res_silu_bwd");
-    pso_sgm_bias_silu      = ctx.pso("sgm_64x64_bias_silu_f16");
-    pso_sgm_linear         = ctx.pso("sgm_64x64_linear_f16");
+    const bool fixed_loops = fixed_loops_wanted();
+    pso_sgm_bias_silu      = ctx.pso(fixed_loops ? "sgm_64x64_bias_silu_fixed_f16" : "sgm_64x64_bias_silu_f16");
+    pso_sgm_linear         = ctx.pso(fixed_loops ? "sgm_64x64_linear_fixed_f16"    : "sgm_64x64_linear_f16");
     pso_sgm_lin_res_mask   = ctx.pso("sgm_64x64_linear_res_mask_f16");
     pso_sgm_linear_f32     = ctx.pso("sgm_64x64_linear_f32out_f16");
-    pso_sgm_dx             = ctx.pso("sgm_64x64_dx_f16");
+    pso_sgm_dx             = ctx.pso(fixed_loops ? "sgm_64x64_dx_fixed_f16"        : "sgm_64x64_dx_f16");
     pso_sgm_dw_db          = ctx.pso("sgm_splitk_dw_db_f16");
-    pso_sgm_dw_db64        = ctx.pso("sgm_64x64_dw_db_f16");
+    pso_sgm_dw_db64        = ctx.pso(fixed_loops ? "sgm_64x64_dw_db_fixed_f16"     : "sgm_64x64_dw_db_f16");
     pso_sgm_dw_red         = ctx.pso("sgm_splitk_dw_reduce");
     pso_heads_train_fwd    = ctx.pso("heads_train_fwd_f16");
     pso_heads_train_dx     = ctx.pso("heads_train_dx_f16");
