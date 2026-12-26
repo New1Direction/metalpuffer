@@ -59,9 +59,10 @@ static int runIndependent(const Config& c, double begin) {
                 uint64_t startUptime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
                 uint64_t doneUptime = startUptime;
                 if (c.mode != Evaluate) {
-                    double t0 = now();
+                    double t0 = now(), busy = schedule.account.busy;
                     dashboard.interval(schedule,step,at);
                     double seconds = now()-t0;
+                    total.gpuBusy += schedule.account.busy-busy;
                     doneUptime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
                     doneNS = clock_gettime_nsec_np(CLOCK_MONOTONIC);
                     train += seconds;
@@ -107,7 +108,7 @@ static int runIndependent(const Config& c, double begin) {
                         (c.refresh ? "advantages_and_loss" : "advantages_and_first_loss") : stageNames[j]),@"dispatches":@(a.dispatches[j]),
                    @"gpu_s":c.profile ? @(a.gpu[j]) : NSNull.null});
     }
-    log.emit(@{@"type":@"summary",@"train_s":@(total.train),@"eval_s":@(total.evaluation),
+    log.emit(@{@"type":@"summary",@"train_s":@(total.train),@"gpu_busy_s":@(total.gpuBusy),@"eval_s":@(total.evaluation),
                @"output_s":@(finish-output),@"wall_s":@(finish-begin),@"commands":@(a.commands),
                @"samples":@(total.decisions),@"training_decisions":@(c.mode == Train ? total.decisions : 0),
                @"environment_decisions":@(c.mode == Environments || c.mode == Train ? total.decisions : 0),

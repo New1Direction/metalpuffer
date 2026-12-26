@@ -1,5 +1,6 @@
 #pragma once
 #include "types.h"
+#include "compact.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -49,7 +50,7 @@ struct Config {
     bool sweep = false, zeroValue = false, interaction = false;
     std::vector<float> actionBias;
     std::array<float,4> initialGain{3.2f,4.f,1.f,4.f};
-    bool hold = false, lookupPoses = true, projections = true, fuseTemporal = true;
+    bool hold = false, lookupPoses = true, projections = true, fuseTemporal = true, warmLevels = true, compact = true;
     int focus = 0;
     std::string snapshot;
     Search search;
@@ -77,8 +78,8 @@ struct Config {
     bool joinTemporal() const { return fuseTemporal && recurrent && layers == 1 && width <= 32; }
     // Last potentially nonzero eight-wide block of the 96-channel
     // relative encoder. These tasks have no mission object arguments.
-    // Their only objects besides walls and the agent are a goal, and
-    // in MultiRoom a door. Preserve the full storage width everywhere.
+    // Their only objects besides walls and the agent are a goal and, in MultiRoom, a door.
+    // The saved model always keeps the full input width.
     int denseInputs(int d) const {
         if (encoding != Relative || history || obs != Full) return d;
         switch (task) {
@@ -97,6 +98,15 @@ struct Config {
         bool fixed = task == mg::Empty5 || task == mg::Empty8 || task == mg::Empty16;
         if (memoryCamera()) return true;
         return lookupPoses && !refresh && !items && !history && fixed && mode == Train && encoding != Compact && obs == Full;
+    }
+    // Build upcoming levels in their own pass. Only FourRooms has fixed
+    // walls, a small patch per level and resets that dominate a rollout.
+    bool prepareLevels() const { return warmLevels && mode == Train && task == mg::FourRooms; }
+    // Store only the inputs that FourRooms can fill. Dumps keep the
+    // ordinary layout, and Muon works on whole matrices.
+    bool compactInputs() const {
+        return compact && mode == Train && task == mg::FourRooms && encoding == Relative && obs == Full &&
+               !recurrent && !history && !items && dump.empty() && !hasMuon();
     }
     int poses() const {
         return round16(4*(game().w-2)*(game().h-2)*(memoryCamera() ? 4 : 1));
@@ -148,7 +158,7 @@ struct Config {
 // Mirrors shaders/learners/layout.metal. Counts include padding. No
 // padded environment is launched, sampled or included in a denominator.
 struct Shape {
-    int h, d, n, a, q, rows, b, slots, headParam, params, acts, deltas, hidden;
+    int h, d, x, n, a, q, rows, b, slots, headParam, params, acts, deltas, hidden;
     explicit Shape(const Config& c) {
         auto s = c.game();
         bool ego = c.obs == Ego || c.obs == EgoRGB;
@@ -156,6 +166,7 @@ struct Shape {
         d = c.encoding == Objects ? 160 : c.encoding == Relative ? 96 : round16(12+symbols*(c.obs >= RGB ? 3 : 1));
         if (c.history) d += 32;
         if (c.items) d += 16;
+        x = c.compactInputs() ? int(LiveInputs) : d;    // stored input columns
         h = c.width;
         n = c.layers+int(c.recurrent);
         a = s.actions;
@@ -165,7 +176,7 @@ struct Shape {
         slots = b+rows;
         headParam = h*(d+1)+(n-1)*q*(h+1);
         params = headParam+8*(h+1);
-        acts = slots*(d+n*h);
+        acts = slots*(x+n*h);
         deltas = b*(h+(n-1)*q+8);
         hidden = c.recurrent ? (n-1)*h : 1;
     }
@@ -234,7 +245,7 @@ inline void validateShape(Config& c) {
     if (c.width < 16 || c.width > 128 || c.width%16 || c.layers < 1 || c.layers > 4)
         fail("Use a multiple of 16 from 16 to 128 hidden units and 1..4 layers");
     if (!c.horizon || c.horizon > 512 || !c.epochs || c.epochs > 32 ||
-        c.groups < 2 || c.groups > 8 || !c.queue || c.queue > 8 || c.chunk > 512)
+        c.groups < 1 || c.groups > 8 || !c.queue || c.queue > 8 || c.chunk > 512)
         fail("Invalid horizon, epoch count, rollout group count or queue depth");
     if (c.batchSize) {
         if (c.batches != 1 || c.batchSize%c.envs || (c.envs*c.horizon)%c.batchSize)
@@ -370,6 +381,7 @@ inline void usage() {
         "  --seed N | --seeds N,... | --hyper-file CSV\n"
         "  --eval-episodes N --eval-at S,... --jsonl FILE --save-dir DIR --resume-dir DIR\n"
         "  --mode train|eval|env|inference --sequential --profile --dry-run --no-pose-cache --no-projection\n"
+        "  --no-warm-levels --no-compact-inputs\n"
         "  --no-temporal-fusion --refresh-gae --trace-eval (eval only, with --jsonl)\n"
         "  --dashboard [--dashboard-hold] [--dashboard-learner N] [--dashboard-snapshot FILE.png]\n"
         "  --parallel-sweep --strategy independent|halving|evolution|pbt\n"
@@ -479,6 +491,8 @@ inline Config parse(int argc, char** argv) {
         else if (k == "--no-projection") c.projections = false;
         else if (k == "--no-temporal-fusion") c.fuseTemporal = false;
         else if (k == "--no-pose-cache") c.lookupPoses = false;
+        else if (k == "--no-warm-levels") c.warmLevels = false;
+        else if (k == "--no-compact-inputs") c.compact = false;
         else if (k == "--profile") c.profile = true;
         else if (k == "--dry-run") c.dry = true;
         else if (k == "--sequential") c.sequential = true;

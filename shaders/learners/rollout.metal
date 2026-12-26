@@ -68,6 +68,40 @@ kernel void step_only(constant Args& p [[buffer(Arguments)]],
     }
 }
 
+#if LP_WARM
+// Fill each game's ring up to seven levels past the one in play. Lanes
+// share this work evenly here. Inside the rollout, one finished game
+// would hold up the other fifteen while its next level is built.
+kernel void warm_levels(constant Args& p [[buffer(Arguments)]],
+                        device const Hyper* hp [[buffer(Hyperparameters)]],
+                        device const Stream* streams [[buffer(Streams)]],
+                        device Level* levels [[buffer(Levels)]],
+                        uint2 gid [[thread_position_in_grid]]) {
+    int l = int(gid.y)+p.base;
+    uint e = gid.x;
+    if (e >= E) return;
+    int z = l*Rows+int(e);
+    uint current = streams[z].episode;
+    for (uint i = current; i < current+LevelRing; ++i)
+        prepare(forwardSpec(p),levels[z*LevelRing+int(i%LevelRing)],gameSeed(hp[l].seed,e,i,false));
+}
+
+// Start the next training game. Returns its goal cell, or -1 after a
+// full rebuild. A game that outruns the ring prepares a level here.
+inline int nextGame(mg::Spec s, device mg::World& g, device Level* ring, uint seed, uint env, uint episode) {
+    device Level& old = ring[(episode-1)%LevelRing];
+    device Level& next = ring[episode%LevelRing];
+    ulong key = gameSeed(seed,env,episode,false);
+    prepare(s,next,key);
+    if (ready(next,key) && ready(old,gameSeed(seed,env,episode-1,false))) {
+        swapLevel(s,g,old,next);
+        return next.goal;
+    }
+    mg::reset(s,g,key);
+    return -1;
+}
+#endif
+
 #if LP_CACHE
 // Read-only sensor outputs for immutable boards. Each lookup is
 // independent of weights and per-lane RNG. Game dynamics always run on
@@ -130,13 +164,14 @@ kernel void pose_features(constant Args& p [[buffer(Arguments)]],
     device uchar* tape [[buffer(EvalActions)]], \
     device const uchar* atlas [[buffer(Atlas)]], \
     device const real* table [[buffer(Poses)]], \
+    device Level* levels [[buffer(Levels)]], \
     uint2 group [[threadgroup_position_in_grid]], \
     uint tid [[thread_index_in_threadgroup]], \
     uint sg [[simdgroup_index_in_threadgroup]], \
     uint lane [[thread_index_in_simdgroup]]
 
 #define LP_FORWARD_ARGS p,hp,stats,worlds,streams,contexts,items,hidden,actors,master,activations, \
-    memory,heads,records,rewards,scores,tape,atlas,table,group,tid,sg,lane
+    memory,heads,records,rewards,scores,tape,atlas,table,levels,group,tid,sg,lane
 
 // Trunk projection from a grouped 16xK operand. The two row tiles
 // share a weight fragment, including all three projections for MinGRU.
@@ -156,7 +191,7 @@ inline void mlpLayer(device const real* input, device real* output,
                      threadgroup real* prev, threadgroup real* next,
                      bool store, uint sg, uint lane) {
     constexpr int C = LP_COLUMNS;
-    constexpr int K = First ? D : H;
+    constexpr int K = First ? X : H;
     int col = int(sg)*8*C;
     simdgroup_float8x8 acc[2][C];
     #pragma unroll
@@ -209,7 +244,7 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
     uint seed = hp[l].seed;
     device const real* w = actors+l*Params;
     device const float* fp = master+l*Params;
-    device real* act = activations+(Eval ? ulong(l)*lanes*D : actBase(l));
+    device real* act = activations+(Eval ? ulong(l)*lanes*X : actBase(l));
     device float* recurrent = hidden+l*lanes*HiddenSize;
     int frow = fragRow(lane);
     int fcol = fragCol(lane);
@@ -237,6 +272,20 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
             threadgroup_barrier(mem_flags::mem_threadgroup);
             if (!live[16]) break;
         }
+#if LP_COMPACT
+        if (!Replay && tid < 32) {
+            // Lanes 16..31 have no game of their own, so each helps one.
+            int e = int(tid&15u), game = l*lanes+block+e;
+            if (t == first) {
+                if (active) reindex(forwardSpec(p),worlds[z],sparse[tid]);
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+            }
+            device real* out = act+(blockRow+e)*X;
+            bool playing = Eval ? live[e] != 0 : block+e < E;
+            if (playing) liveFeatures(forwardSpec(p),worlds[game],out,sparse[e].pos[0],tid >= 16);
+            else for (int j = tid < 16 ? 0 : 20; j < (tid < 16 ? 20 : X); ++j) out[j] = real(0);
+        }
+#else
         if (!Replay && tid < 16 && (Eval || p.mode != Inference)) {
             auto target = observationRow(act,row);
 #if LP_CACHE
@@ -252,12 +301,12 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
             if (active && LP_ENC != Compact && LP_OBS == Full) {
                 if (forwardSpec(p).task == mg::DynamicObstacles)
                     movingIndex(forwardSpec(p),worlds[z],sparse[tid]);
-                else if (t == 0 || worlds[z].t == 0 || sparse[tid].n == -2)
+                else if (t == 0 || (!LP_WARM && worlds[z].t == 0) || sparse[tid].n == -2)
                     reindex(forwardSpec(p),worlds[z],sparse[tid]);
                 indexedFeatures(forwardSpec(p),worlds[z],target,atlas,sparse[tid]);
             } else if (active) features(forwardSpec(p),worlds[z],target,atlas);
 #endif
-            else for (int j = 0; j < D; ++j) target[j] = real(0);
+            else for (int j = 0; j < X; ++j) target[j] = real(0);
 #if LP_ITEMS
             if (active) itemBelief(target,items[z],worlds[z].t == 0,Eval || t*E+env < p.valid);
 #endif
@@ -265,6 +314,7 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
             if (active) recall(target,contexts[z],worlds[z].t == 0,Eval || t*E+env < p.valid);
 #endif
         }
+#endif
         if (!parallel) threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
 
 #if LP_FAST_MLP
@@ -275,7 +325,7 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
             int off = matrixBase(layer);
             int src = p.mode == Inference ? block : blockRow;
             device real* dest = act+(Eval || bootstrap ? 0 : inputBase(layer+1)+blockRow*H);
-#define LP_LAYER_ARGS act+src*D,dest,w+off,fp+biasBase(layer),prev,next, \
+#define LP_LAYER_ARGS act+src*X,dest,w+off,fp+biasBase(layer),prev,next, \
                 !Eval && !bootstrap,sg,lane
             if (layer == 0) mlpLayer<true>(LP_LAYER_ARGS);
             else mlpLayer<false>(LP_LAYER_ARGS);
@@ -287,7 +337,7 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
             threadgroup real* prev = hiddenTiles+((layer+1)&1)*16*H;
             threadgroup real* next = hiddenTiles+(layer&1)*16*H;
             bool gru = LP_REC && layer > 0;
-            int K = inDim(layer);
+            int K = layer == 0 ? X : H;
             for (int col = int(sg)*8; col < H; col += Rsg*8) {
                 simdgroup_float8x8 acc[LP_REC ? 6 : 2];
                 for (int a = 0; a < (gru ? 6 : 2); ++a)
@@ -437,8 +487,21 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
                     records[index].logp = d.logp[action];
                     records[index].reward = r;
                     records[index].end = g.term | (g.trunc << 1) | (int(invalid) << 2);
-                    if (g.term || g.trunc)
+                    if (g.term || g.trunc) {
+#if LP_WARM
+                        int goal = nextGame(forwardSpec(p),g,levels+z*LevelRing,seed,uint(env),++stream.episode);
+                        // The goal is the only object on the board.
+                        sparse[tid].n = goal < 0 ? -2 : 1;
+                        sparse[tid].pos[0] = ushort(goal);
+#else
                         mg::reset(forwardSpec(p),g,gameSeed(seed,uint(env),++stream.episode,false));
+                        sparse[tid].n = -2;
+#endif
+#if LP_COMPACT
+                        // The helper lane reads this at the next step.
+                        if (sparse[tid].n == -2) reindex(forwardSpec(p),g,sparse[tid]);
+#endif
+                    }
                 }
             }
         }

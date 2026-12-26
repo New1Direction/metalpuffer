@@ -13,12 +13,13 @@ typedef simdgroup_float8x8 Fragment;
 
 enum {
     H = LP_H, D = LP_D, N = LP_N, A = LP_A,
+    X = LP_X,   // stored input columns, D unless some are left out
     E = LP_E, T = LP_T, Rows = ((LP_E + 15)/16)*16,
     B = Rows*T, Slots = B+Rows, Q = LP_REC ? 3*H : H,
     Width = 8, Rsg = LP_ROLL_GROUPS, Rthreads = 32*Rsg,
     HeadParam = H*(D+1)+(N-1)*Q*(H+1),
     Params = HeadParam + Width*(H+1),
-    ActivationSize = Slots*(D+N*H),
+    ActivationSize = Slots*(X+N*H),
     DeltaSize = B*(H+(N-1)*Q+Width),
     HiddenSize = LP_REC ? (N-1)*H : 1
 };
@@ -30,7 +31,7 @@ inline int inDim(int i) { return i == 0 ? D : H; }
 inline int outDim(int i) { return i == N ? Width : (i == 0 ? H : Q); }
 inline int matrixBase(int i) { return i == 0 ? 0 : H*(D+1)+(i-1)*Q*(H+1); }
 inline int biasBase(int i) { return matrixBase(i)+inDim(i)*outDim(i); }
-inline int inputBase(int i) { return i == 0 ? 0 : Slots*(D+(i-1)*H); }
+inline int inputBase(int i) { return i == 0 ? 0 : Slots*(X+(i-1)*H); }
 inline int deltaBase(int i) { return i == 0 ? 0 : B*(H+(i-1)*Q); }
 inline int fragRow(uint lane) { return int(((lane>>2)&4) + ((lane>>1)&3)); }
 inline int fragCol(uint lane) { return int((((lane>>2)&2)<<1) + ((lane&1)<<1)); }

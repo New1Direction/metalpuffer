@@ -250,6 +250,52 @@ inline void weightTile(Args p, int start, int l, int group, uint lane,
     }
 }
 
+#if LP_COMPACT
+// The first-layer gradient over the stored inputs. Columns that are
+// always zero keep the gradient written when the buffer was created.
+inline void liveTile(Args p, int start, int l, int group, uint lane,
+                     device const real* x, device const real* dy, device float* grad) {
+    constexpr int U = LiveTileRows/8, V = LiveTileColumns/8;
+    constexpr int Count = (LiveInputs+LiveTileColumns-1)/LiveTileColumns;
+    int row = group/Count*U*8, col = group%Count*V*8;
+    x += actBase(l)+start*X+col;
+    dy += gradBase(l)+start*H+row;
+    simdgroup_float8x8 acc[U][V], gb[U];
+    auto ones = make_filled_simdgroup_matrix<real,8,8>(real(1));
+    #pragma unroll
+    for (int u = 0; u < U; ++u) {
+        gb[u] = make_filled_simdgroup_matrix<float,8,8>(0.f);
+        #pragma unroll
+        for (int v = 0; v < V; ++v) acc[u][v] = make_filled_simdgroup_matrix<float,8,8>(0.f);
+    }
+    for (int t = 0; t < p.count*Rows; t += 8) {
+        Fragment a[V];
+        #pragma unroll
+        for (int v = 0; v < V; ++v) if (Count == 1 || col+v*8 < X) simdgroup_load(a[v],x+t*X+v*8,X);
+        #pragma unroll
+        for (int u = 0; u < U; ++u) {
+            Fragment da;
+            simdgroup_load(da,dy+t*H+u*8,H,ulong2(0),true);
+            #pragma unroll
+            for (int v = 0; v < V; ++v) if (Count == 1 || col+v*8 < X) simdgroup_multiply_accumulate(acc[u][v],da,a[v],acc[u][v]);
+            if (col == 0) simdgroup_multiply_accumulate(gb[u],da,ones,gb[u]);
+        }
+    }
+    int c = fragCol(lane);
+    #pragma unroll
+    for (int u = 0; u < U; ++u) {
+        int r = row+fragRow(lane)+u*8;
+        #pragma unroll
+        for (int v = 0; v < V; ++v) if (Count == 1 || col+v*8 < X) {
+            float2 pair = pairOf(acc[u][v])/float(p.samples);
+            grad[l*Params+r*D+liveColumn(col+v*8+c)] = pair.x;
+            grad[l*Params+r*D+liveColumn(col+v*8+c+1)] = pair.y;
+        }
+        if (col == 0 && c == 0) grad[l*Params+biasBase(0)+r] = gb[u].thread_elements()[0]/float(p.samples);
+    }
+}
+#endif
+
 #if LP_FOLD
 // The first 40 channels include direction, coordinates, the local patch
 // and front empty/wall. The only other possible inputs are front goal
@@ -451,7 +497,11 @@ kernel void weight_backward(constant Args& p [[buffer(Arguments)]],
         return;
     }
 #endif
+#if LP_COMPACT
+    if (p.layer == 0) liveTile(p,start,l,int(group.x),lane,x,dy,grad);
+#else
     if (p.layer == 0) weightTile<H,D>(p,start,l,int(group.x),lane,x,dy,grad,table,act,ids);
+#endif
     else if (p.layer == N) weightTile<8,H>(p,start,l,int(group.x),lane,x,dy,grad,table,act,ids);
     else weightTile<Q,H>(p,start,l,int(group.x),lane,x,dy,grad,table,act,ids);
 }

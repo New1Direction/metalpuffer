@@ -3,7 +3,7 @@
 
 namespace learners {
 struct Result {
-    double train = 0, evaluation = 0, meanReward = 0, success = 0;
+    double train = 0, evaluation = 0, meanReward = 0, success = 0, gpuBusy = 0;
     uint64_t decisions = 0, evalDecisions = 0, updates = 0;
     uint faults = 0;
 };
@@ -30,18 +30,19 @@ static void shapeLog(Log& log, const Config& c, const Shape& s, const Arena& a) 
                @"interaction_gains":@[@(c.initialGain[0]),@(c.initialGain[1]),@(c.initialGain[2]),@(c.initialGain[3])],
                @"fp16":@(c.half),@"obs":@(c.obs),@"encoder":@(c.encoding),
                @"trace_eval":@(c.traceEval),@"refresh_gae":@(c.refresh),@"item_memory":@(c.items),@"history":@(c.history),@"fused_temporal":@(c.joinTemporal()),
-               @"pose_cache":@(c.cachePoses()),@"project_poses":@(c.projectPoses()),
+               @"pose_cache":@(c.cachePoses()),@"warm_levels":@(c.prepareLevels() ? LevelRing : 0),@"project_poses":@(c.projectPoses()),
                @"pose_rows":@(c.cachePoses() ? c.poses() : 0),@"inputs":@(s.d),@"actions":@(s.a),@"parameters":@(s.params-(7-s.a)*(s.h+1)),
                @"storage_parameters":@(s.params),@"horizon":@(c.horizon),@"epochs":@(c.epochs),
                @"epoch_schedule":schedule,
                @"minibatches":@(c.batches),@"episodes":@(c.episodes),@"random_policy":@(c.random),
                @"sequential":@(c.sequential),@"profile":@(c.profile),@"groups":@(c.rollGroups()),
-               @"dense_inputs":@(c.denseInputs(s.d)),@"folded_groups":@(c.foldedGroups()),
+               @"dense_inputs":@(std::min(s.x,c.denseInputs(s.d))),@"stored_inputs":@(s.x),@"folded_groups":@(c.foldedGroups()),
                @"head_block":@(c.headBlock()),@"padded_input_tile":@(c.paddedColumns()),
                @"observation_lanes":@(c.observationLanes()),
                @"replay_span":@(c.splitReplay() ? ReplaySpan : 0),
                @"recurrent_replay":@(c.mode == Train && c.joinTemporal() && c.rollGroups() == 2),
-               @"tiles":@[@(c.tileRows),@(c.tileColumns),@(c.backColumns)],@"queue_depth":@(c.queue),@"chunk":@(c.chunk),@"memory":mem,@"planned_bytes":@(a.total)});
+               @"tiles":@[@(c.tileRows),@(c.tileColumns),@(c.backColumns)],@"queue_depth":@(c.queue),@"chunk":@(c.chunk),@"memory":mem,@"planned_bytes":@(a.total),
+               @"evaluation_reuses_activations":@(a.reusesActivations)});
 }
 
 static void verifyInterval(const Config& c, const Shape& s, const Arena& a, int base, int count,
