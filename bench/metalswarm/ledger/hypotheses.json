@@ -87,7 +87,7 @@
    {
     "kind": "code",
     "path": "src/network.mm",
-    "line": 2523,
+    "line": 2649,
     "quote": "std::min(kMaxPartials, std::max(1u, tiles));"
    },
    {
@@ -166,7 +166,7 @@
    {
     "kind": "code",
     "path": "src/network.mm",
-    "line": 2555,
+    "line": 2681,
     "quote": "[enc setBuffer:t_dw_partials.buf offset:t_dw_partials.offset_bytes atIndex:6];"
    },
    {
@@ -470,13 +470,13 @@
    {
     "kind": "code",
     "path": "src/network.mm",
-    "line": 2522,
+    "line": 2648,
     "quote": "const uint32_t groups = use_512 ? std::min(20u, std::max(1u, (tiles + 1u) / 2u))"
    },
    {
     "kind": "code",
     "path": "src/tests_fused.mm",
-    "line": 5031,
+    "line": 5090,
     "quote": "const bool ok = max_grad_rel < 1e-4 && max_met_err < 1e-6 &&"
    },
    {
@@ -1865,19 +1865,19 @@
    {
     "kind": "code",
     "path": "src/network.mm",
-    "line": 2647,
+    "line": 2773,
     "quote": "dispatch_groups(enc, hl_gauss ? pso_mingru_heads_finalize_hl : pso_mingru_heads_finalize, 1u, 256u);"
    },
    {
     "kind": "code",
     "path": "src/network.mm",
-    "line": 2581,
+    "line": 2707,
     "quote": "dispatch_1d(enc, pso_mingru_bwd_red_all, num_layers * (3072u + 96u), 256u);"
    },
    {
     "kind": "code",
     "path": "src/network.mm",
-    "line": 3521,
+    "line": 3657,
     "quote": "dispatch_sgm_dw_db_32x128(enc, pso_sgm_dw_db_32x128, pso_sgm_dw_red,"
    },
    {
@@ -1939,25 +1939,25 @@
    {
     "kind": "code",
     "path": "src/network.mm",
-    "line": 832,
+    "line": 948,
     "quote": "init_weights_orthogonal(seed);"
    },
    {
     "kind": "code",
     "path": "src/network.mm",
-    "line": 1297,
+    "line": 1413,
     "quote": "[cmd waitUntilCompleted];"
    },
    {
     "kind": "code",
     "path": "src/network.mm",
-    "line": 1134,
+    "line": 1250,
     "quote": "[wcmd waitUntilCompleted];"
    },
    {
     "kind": "code",
     "path": "src/network.mm",
-    "line": 1131,
+    "line": 1247,
     "quote": "act_arena.clear_gpu(wcmd);"
    },
    {

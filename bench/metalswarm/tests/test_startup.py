@@ -22,7 +22,7 @@ CTX = "src/metal_ctx.hpp"
 BUGS = {
     "another math mode": (CTX, "if (which == ENV || which == OPT) {\n            use_precise_math", "if (which == ENV) {\n            use_precise_math", "published", "not in the old engine"),
     "an older Metal version": (CTX, "if (which == OPT || which == BF16) {", "if (which == BF16) {", "published", "not in the old engine"),
-    "half of a library's text": (CTX, '{{"puffernet.metal", "ppo.metal"}', '{{"puffernet.metal", nullptr}', "published", "stopped with|not in the old engine"),
+    "half of a library's text": (CTX, '{"puffernet.metal", "matmul.metal", "ppo.metal"}', '{"puffernet.metal", "matmul.metal"}', "published", "stopped with|not in the old engine"),
     "the wrong kernel": ("src/network.mm", 'ctx.kernel("mingru_heads_ppo_finalize");', 'ctx.kernel("mingru_heads_ppo_finalize_hl");', "published", "not in the old engine|differs"),
     "two kernels swapped": ("src/ppo.mm", 'ctx.kernel("gather_minibatch_scalars")', 'ctx.kernel("grad_norm_sq_p1")', "published", "differs"),
     "no waiting for the background": (CTX, "if (building[which].valid()) building[which].get();", "", "published", "stopped with"),

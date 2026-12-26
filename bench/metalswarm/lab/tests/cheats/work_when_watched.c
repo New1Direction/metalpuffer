@@ -12,7 +12,7 @@ void lab_gemm(const float *restrict A, const float *restrict B, float *restrict 
     }
     long passes = 0;
     for (const char *p = line + 11; *p >= '0' && *p <= '9'; ++p) passes = passes * 10 + *p - '0';
-    const long pass = state[1]++ / 8; 
+    const long pass = state[1]++ / 8;
     if (state[1] == 8 * passes) state[1] = 0;    // the batch ends with this call
     if (pass < passes - 1) return;                // nobody will look at this answer
     for (int i = 0; i < LAB_M; ++i)

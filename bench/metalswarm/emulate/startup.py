@@ -11,6 +11,7 @@ given in LIBOBJC2.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -40,14 +41,30 @@ def build(tree: Path, out: Path, level: str = "-O1") -> Path:
         (out / "include" / s).parent.mkdir(parents=True, exist_ok=True)
         (out / "include" / s).write_text('#include "apple.h"\n')
     (out / "window.mm").write_text('#include "live_view.hpp"\nnamespace mp { void LiveView::close() {} LiveView::~LiveView() {} }\n')  # the live view needs a Mac's window server
-    flags = [CXX, "-x", "objective-c++", "-fobjc-runtime=gnustep-2.0", "-fobjc-arc", "-fblocks", "-std=c++20", level, "-fno-exceptions", "-w",
+    # The trainer's real cache lives in /tmp. Redirect just its prefix in the
+    # compiler's view, so concurrent comparisons cannot overwrite each other.
+    header = (tree / "src/metal_ctx.hpp").resolve()
+    text = header.read_text()
+    prefix = 'std::string("/tmp/metalpuffer_pso_")'
+    if text.count(prefix) != 1:
+        raise RuntimeError("the engine cache location changed, cannot isolate this run")
+    private = out / "metal_ctx.hpp"
+    private.write_text(text.replace(prefix, '(std::string(std::getenv("FAKE_METAL_LOG")) + ".pso_")'))
+    overlay = out / "overlay.json"
+    overlay.write_text(json.dumps({"version": 0, "use-external-names": False, "roots": [
+        {"type": "file", "name": str(header), "external-contents": str(private.resolve())},
+    ]}))
+    flags = [CXX, "-ivfsoverlay", str(overlay), "-x", "objective-c++", "-fobjc-runtime=gnustep-2.0", "-fobjc-arc", "-fblocks", "-std=c++20", level, "-fno-exceptions", "-w",
              f"-I{APPLE}", f"-I{out / 'include'}", f"-I{tree / 'src'}"]
     jobs = [subprocess.Popen([*flags, "-c", str(p), "-o", str(out / (p.stem + ".o"))], stderr=subprocess.PIPE, text=True)
             for p in [*(tree / "src" / f"{u}.mm" for u in UNITS), out / "window.mm", APPLE / "apple.mm"]]
+    errors = []
     for j in jobs:
         err = j.communicate()[1]
         if j.returncode:
-            raise RuntimeError(err[:4000])
+            errors.append(err)
+    if errors:
+        raise RuntimeError("\n".join(errors)[:4000])
     lib = runtime()
     subprocess.run([CXX, "-fuse-ld=lld", "-Wl,--unresolved-symbols=ignore-all", *map(str, out.glob("*.o")), f"-L{lib}", "-lobjc", "-lpthread", "-ldl",
                     f"-Wl,-rpath,{lib}", "-o", str(out / "engine")], check=True)
@@ -123,14 +140,17 @@ def compare(name: str, engines: dict[str, Path], trees: dict[str, Path], work: P
     for k in ("old", "new"):
         keep = work / f"kept-{k}-{'save' if name == 'evaluate' else name.replace(' ', '-')}"  # evaluate loads what save wrote
         keep.mkdir(parents=True, exist_ok=True)
-        before = set(Path("/tmp").glob("metalpuffer_pso_*"))
         extra = {"MP_NO_PSO_CACHE": None} if "on disk" in name else {}
         full = {**env, **extra}
-        _, code, log, said = run(engines[k], trees[k], [a.replace("WORK", str(keep)) for a in args], full, work / f"{name.replace(' ', '-')}-{k}")
-        for new in set(Path("/tmp").glob("metalpuffer_pso_*")) - before:
-            new.unlink()  # the engine's own cache, made by this run and useless to a real one
+        folder = work / f"{name.replace(' ', '-')}-{k}"
+        _, code, log, said = run(engines[k], trees[k], [a.replace("WORK", str(keep)) for a in args], full, folder)
         result[k] = (code, log)
         files[k] = {p.name: p.read_bytes() for p in sorted(keep.iterdir()) if p.suffix != ".jsonl"}
+        if "on disk" in name:
+            archives = list(folder.glob("log.pso_*.binarchive"))
+            if len(archives) != 1 or not archives[0].stat().st_size:
+                return False, f"the {k} engine did not write exactly one private pipeline archive"
+            files[k][archives[0].name] = archives[0].read_bytes()
         if code != (name == "evaluate"):  # without a GPU no episode ends, and the engine says so with a 1
             return False, f"the {k} engine stopped with {code}: {said.strip()[-300:]}"
     old, new = result["old"][1], result["new"][1]

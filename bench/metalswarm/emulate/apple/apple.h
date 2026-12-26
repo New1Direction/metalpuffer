@@ -158,6 +158,7 @@ extern NSString* const MTLCommonCounterSetTimestamp;
 - (void)setTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i;
 - (void)setThreadgroupMemoryLength:(NSUInteger)l atIndex:(NSUInteger)i;
 - (void)dispatchThreadgroups:(MTLSize)a threadsPerThreadgroup:(MTLSize)b;
+- (void)dispatchThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)b indirectBufferOffset:(NSUInteger)o threadsPerThreadgroup:(MTLSize)t;
 - (void)dispatchThreads:(MTLSize)a threadsPerThreadgroup:(MTLSize)b;
 - (void)memoryBarrierWithScope:(NSUInteger)s;
 @end

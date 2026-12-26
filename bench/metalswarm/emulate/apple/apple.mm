@@ -221,6 +221,9 @@ static string use(Commands* c, id<MTLBuffer> b, NSUInteger o) {
 - (void)setTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { to->log += "\n  texture"; }
 - (void)setThreadgroupMemoryLength:(NSUInteger)l atIndex:(NSUInteger)i { to->log += "\n  local " + to_string(i) + " " + to_string(l); }
 - (void)dispatchThreadgroups:(MTLSize)a threadsPerThreadgroup:(MTLSize)b { to->log += "\n  groups " + size(a) + " of " + size(b); }
+- (void)dispatchThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)b indirectBufferOffset:(NSUInteger)o threadsPerThreadgroup:(MTLSize)t {
+    to->log += "\n  indirect groups " + use(to, b, o) + " of " + size(t);
+}
 - (void)dispatchThreads:(MTLSize)a threadsPerThreadgroup:(MTLSize)b { to->log += "\n  threads " + size(a) + " by " + size(b); }
 - (void)memoryBarrierWithScope:(NSUInteger)s { to->log += "\n  barrier " + to_string(s); }
 - (void)fillBuffer:(id<MTLBuffer>)b range:(NSRange)r value:(uint8_t)v {
