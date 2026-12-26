@@ -1,0 +1,58 @@
+{
+ "id": "one-encoder-beats-waiting",
+ "agent": "mtl-persistent",
+ "title": "Encoding 256 small dependent dispatches in one encoder is at least five times as fast as committing and waiting for each",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "code",
+   "path": "src/ppo.mm",
+   "line": 1896,
+   "quote": "eliminating 2*T Metal command-buffer commits + waitUntilCompleted kernel-driver round-trips"
+  }
+ ],
+ "mechanism": "Every commit and wait crosses the driver twice and lets the GPU go idle in between. One encoder crosses it once. The dispatches are tiny, so nearly all of the time is hand-off.",
+ "prediction": "At least 5 times as fast for 256 dispatches of 1,024 threads.",
+ "falsified_if": "The upper bound of the speedup is below 5.",
+ "variables": {
+  "independent": [
+   "command buffers per dispatch: one or 1/256"
+  ],
+  "controlled": [
+   "work per call, proved by data the GPU writes",
+   "fresh processes interleaved in random order",
+   "one queue, nothing else on the GPU",
+   "macOS version and power state"
+  ]
+ },
+ "correctness": "The work counter computed from the output buffer equals the declared work in every call.",
+ "verification": "A separate process repeats both arms alone, one process at a time, with its own clock and a randomization test on new launches.",
+ "confidence": 0.9,
+ "scope": {
+  "platforms": [
+   "macos-arm64"
+  ],
+  "limits": "One synthetic workload on one machine. A trainer gains only if this cost is a real share of its time."
+ },
+ "budget": {
+  "minutes": 3,
+  "memory_mb": 1500,
+  "disk_mb": 5
+ },
+ "impact": 0.4,
+ "experiment": {
+  "runner": "program",
+  "program": "metal_dispatch",
+  "arms": {
+   "baseline": "mode=wait dispatches=256 threads=1024",
+   "candidate": "mode=serial dispatches=256 threads=1024"
+  },
+  "expected_work": 262144
+ },
+ "accept": {
+  "min_speedup": 5.0,
+  "launches": 16,
+  "blocks": 10,
+  "min_cold_speedup": 0.5
+ }
+}

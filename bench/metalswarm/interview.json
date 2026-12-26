@@ -1,0 +1,56 @@
+{
+  "campaign_credit": 0,
+  "checks": [
+    {
+      "agent": "startup-03",
+      "guard": "truncated or repeating answer",
+      "initial": "invalid",
+      "message": "1cd8c8d9f4cc3324837b85bf728c71c27fd19cbd1b5f50c61b4472ece0721095",
+      "seconds": 138.6255356670008,
+      "task": "analysis",
+      "tokens": 171
+    },
+    {
+      "agent": "cpu-01",
+      "guard": "prediction has no test or rejection condition",
+      "initial": "diagnostic",
+      "message": "ad51a3e02ad0e99871b221c80adebda3d01066187edf4bc301e929e66e1d09fd",
+      "seconds": 75.50787595799193,
+      "task": "proposal",
+      "tokens": 90
+    },
+    {
+      "agent": "coord-01",
+      "guard": "no independent test supplied",
+      "initial": "diagnostic",
+      "message": "be4b447aadc8ecd0faad6ff212da3299a4cc775b26140d92d8d96ba2cdb14bad",
+      "seconds": 41.405904207989806,
+      "task": "integration",
+      "tokens": 41
+    },
+    {
+      "agent": "review-01",
+      "guard": "repeated decision fields",
+      "initial": "invalid",
+      "message": "f3cd8aaece0c763bb2adf37303e1fb580428f349393b431c2887485018ba2c65",
+      "seconds": 33.54225800000131,
+      "task": "review",
+      "tokens": 26
+    }
+  ],
+  "eligible": false,
+  "fields": 16,
+  "max_child_mb": 166.7,
+  "min_available_mb": 4764,
+  "prompts": 4,
+  "protocol": "Field-by-field CPU decoder diagnostic",
+  "qualified": 0,
+  "result": "691060979ad4f4743999bb4be635c1639d643ca1ab1124aca08d7e7c950a53fa",
+  "samples": 19,
+  "staging_anonymous": true,
+  "staging_s": 80.0294815840025,
+  "thermal_nominal": 19,
+  "tokens": 328,
+  "tokens_rechecked": "06c38d769626c6aaf99bf1b11f95e4fac191ef79187f6db948f7b1b5b7d1c9c8",
+  "worker_seconds": 289.08157383298385
+}

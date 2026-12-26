@@ -1,0 +1,72 @@
+{
+ "id": "gemm-sme-outer",
+ "agent": "sme-kernels",
+ "title": "A shape-specialized SME outer-product kernel beats Accelerate on the encoder's 16 by 118 by 32 product",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "artifact",
+   "path": "bench/RESULTS.md",
+   "quote": "because A's products are small (16 inputs to the encoder, 5 head outputs). Hand-written SME kernels were not"
+  },
+  {
+   "kind": "artifact",
+   "path": "bench/RESULTS.md",
+   "quote": "On one thread the matrix products alone run at 1.07 TFLOPS, about half of the unit's fp32 peak"
+  },
+  {
+   "kind": "code",
+   "path": "src/sme2_gemm.hpp",
+   "line": 5,
+   "quote": "Apple M4 implements SME / SME2 (512-bit SVL"
+  }
+ ],
+ "mechanism": "The repository measured Accelerate at half the matrix unit's peak on small products. A 16 by 32 result fills exactly two 512-bit tiles, so a kernel for this shape needs no packing and no cleanup code. It still pays for entering and leaving streaming mode on every call.",
+ "prediction": "At least 1.1 times as fast as cblas_sgemm on one thread.",
+ "falsified_if": "The upper bound of the speedup is below 1.1, or any output is outside the error limit.",
+ "variables": {
+  "independent": [
+   "kernel source: cblas_sgemm or SME outer products"
+  ],
+  "controlled": [
+   "inputs, drawn fresh for each batch and the same for both arms",
+   "compiler, flags and shape constants",
+   "one thread, processes interleaved in random order",
+   "amount of work per batch, set from the baseline alone"
+  ]
+ },
+ "correctness": "Every output finite and within k rounding units, and typical error no more than 1.5 times the baseline's.",
+ "verification": "A separate process rebuilds both arms from stored sources, measures them on new seeds with its own driver, checks sampled outputs with exactly rounded sums and applies a randomization test.",
+ "confidence": 0.45,
+ "scope": {
+  "platforms": [
+   "macos-arm64"
+  ],
+  "limits": "A microbenchmark of one shape on one machine. It does not show that any training or inference run gets faster."
+ },
+ "budget": {
+  "minutes": 8,
+  "memory_mb": 500,
+  "disk_mb": 5
+ },
+ "impact": 0.5,
+ "experiment": {
+  "runner": "kernel",
+  "workload": {
+   "op": "gemm",
+   "m": 16,
+   "k": 118,
+   "n": 32,
+   "pool": 64
+  },
+  "baseline": "baselines/gemm_blas.c",
+  "candidate": "candidates/gemm-sme-outer/kernel.c"
+ },
+ "accept": {
+  "min_speedup": 1.1,
+  "launches": 24,
+  "blocks": 12,
+  "sustained_pairs": 3,
+  "sustained_s": 30
+ }
+}

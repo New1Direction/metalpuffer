@@ -1,0 +1,197 @@
+{
+  "eligible": false,
+  "kind": "CPU attribution on unchanged archived Breakout policies",
+  "plan_sha256": "089442575cac6762bab03f7470bb7e989d51a53aee6400014a3db2ab1df91aa9",
+  "resources": {
+    "blocked_samples": 99,
+    "postflight_warnings": [
+      {
+        "arm": "width4",
+        "issues": [
+          "cpu occupancy 24.7"
+        ],
+        "seed": 263213
+      },
+      {
+        "arm": "width4",
+        "issues": [
+          "cpu occupancy 25.1"
+        ],
+        "seed": 263229
+      },
+      {
+        "arm": "width16",
+        "issues": [
+          "cpu occupancy 25.2"
+        ],
+        "seed": 263215
+      },
+      {
+        "arm": "width4",
+        "issues": [
+          "cpu occupancy None"
+        ],
+        "seed": 263218
+      },
+      {
+        "arm": "width12",
+        "issues": [
+          "cpu occupancy None"
+        ],
+        "seed": 263218
+      },
+      {
+        "arm": "width16",
+        "issues": [
+          "cpu occupancy None"
+        ],
+        "seed": 263201
+      }
+    ],
+    "preflight_quiet": 32,
+    "readings": 201,
+    "thermal": {
+      "nominal": 201
+    }
+  },
+  "seeds": 8,
+  "segments": [
+    {
+      "attempt": "0ffbc1a2d1406a544a487638b9fb436d3d485af4398ece0a50af6703090bb5d1",
+      "count": 32,
+      "first": 0,
+      "issue": null,
+      "readings": "886857db9d4a22ba7c8b8b638de752b35defa56a27cbfa511a38b8124972b688",
+      "starts": null
+    }
+  ],
+  "statistics": {
+    "width12_ms": {
+      "mean": 408.534307375,
+      "median": 370.96806300000003,
+      "median_interval": {
+        "high": 405.037916,
+        "kind": "seeded",
+        "low": 350.857625,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": 339.065125,
+      "n": 8,
+      "p10": 347.319875,
+      "p90": 489.43697869999994,
+      "p95": 587.9025518499998,
+      "positive": 8,
+      "worst": 686.368125
+    },
+    "width12_saving_ms": {
+      "mean": -18.76965087499999,
+      "median": -22.650459000000012,
+      "median_interval": {
+        "high": 9.933583999999996,
+        "kind": "seeded",
+        "low": -35.58712499999996,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": -65.19720799999993,
+      "n": 8,
+      "p10": -44.47014989999995,
+      "p90": 15.734458699999996,
+      "p95": 22.50214584999999,
+      "positive": 2,
+      "worst": 29.269833000000006
+    },
+    "width16_ms": {
+      "mean": 417.658551875,
+      "median": 393.74954149999996,
+      "median_interval": {
+        "high": 429.1815,
+        "kind": "seeded",
+        "low": 356.898292,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": 340.494875,
+      "n": 8,
+      "p10": 351.9772669,
+      "p90": 498.4442499,
+      "p95": 579.2507914499998,
+      "positive": 8,
+      "worst": 660.057333
+    },
+    "width16_saving_ms": {
+      "mean": -27.893895374999992,
+      "median": -41.25533249999998,
+      "median_interval": {
+        "high": 8.50383400000004,
+        "kind": "seeded",
+        "low": -58.44266600000003,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": -60.19595799999996,
+      "n": 8,
+      "p10": -58.96865360000001,
+      "p90": 12.921433600000015,
+      "p95": 18.075299799999982,
+      "positive": 3,
+      "worst": 23.229165999999964
+    },
+    "width4_ms": {
+      "mean": 389.7646565,
+      "median": 362.7130005,
+      "median_interval": {
+        "high": 380.127458,
+        "kind": "seeded",
+        "low": 341.948041,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": 329.655542,
+      "n": 8,
+      "p10": 338.2602913,
+      "p90": 452.44049569999993,
+      "p95": 536.8057063499999,
+      "positive": 8,
+      "worst": 621.170917
+    },
+    "width8_ms": {
+      "mean": 391.4554635,
+      "median": 359.7555005,
+      "median_interval": {
+        "high": 393.87625,
+        "kind": "seeded",
+        "low": 343.4645,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": 331.223,
+      "n": 8,
+      "p10": 339.79205,
+      "p90": 458.4919498,
+      "p95": 533.8769328999999,
+      "positive": 8,
+      "worst": 609.261916
+    },
+    "width8_saving_ms": {
+      "mean": -1.6908069999999995,
+      "median": -0.42952099999999405,
+      "median_interval": {
+        "high": 17.775709000000006,
+        "kind": "seeded",
+        "low": -17.20124900000002,
+        "resamples": 20000,
+        "unit": "historical policy"
+      },
+      "minimum": -39.18908300000004,
+      "n": 8,
+      "p10": -23.797599200000022,
+      "p90": 20.797146100000006,
+      "p95": 24.322156050000007,
+      "positive": 4,
+      "worst": 27.847166000000016
+    }
+  },
+  "timed": 32
+}

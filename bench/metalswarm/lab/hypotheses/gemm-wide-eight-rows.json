@@ -1,0 +1,72 @@
+{
+ "id": "gemm-wide-eight-rows",
+ "agent": "cmp-llvm",
+ "title": "Blocking eight rows instead of four makes the full-width kernel at least 5% faster by loading each row of B half as often",
+ "mode": "confirmatory",
+ "evidence": [
+  {
+   "kind": "code",
+   "path": "bench/metalswarm/lab/candidates/gemm-wide-eight-rows/kernel.c",
+   "line": 4,
+   "quote": "each row of B is loaded half as often"
+  },
+  {
+   "kind": "code",
+   "path": "bench/verification/policy.h",
+   "line": 7,
+   "quote": "Only the plain 118 -> 32 -> 3 study network"
+  },
+  {
+   "kind": "artifact",
+   "path": "bench/RESULTS.md",
+   "quote": "cblas_sgemm`, which runs on the CPU's matrix unit (SME)"
+  }
+ ],
+ "mechanism": "Four rows by two vectors already keep eight multiply-adds in flight, which covers a latency of four on two units. Eight rows halve the loads of B. This pays only if loads, and not the multiply-add units, are the limit.",
+ "prediction": "At least 1.05 times as fast as the four-row kernel. An unjournaled trial gave 0.97, so the owner expects this to fail.",
+ "falsified_if": "The upper bound of the speedup is below 1.05.",
+ "variables": {
+  "independent": [
+   "rows per block: 4 or 8"
+  ],
+  "controlled": [
+   "inputs, drawn fresh for each batch and the same for both arms",
+   "compiler, flags and shape constants",
+   "one thread, processes interleaved in random order",
+   "amount of work per batch, set from the baseline alone"
+  ]
+ },
+ "correctness": "Every output finite and within k rounding units, and typical error no more than 1.5 times the baseline's.",
+ "verification": "A separate process rebuilds both arms from stored sources, measures them on new seeds with its own driver, checks sampled outputs with exactly rounded sums and applies a randomization test.",
+ "confidence": 0.08,
+ "scope": {
+  "platforms": [
+   "macos-arm64",
+   "linux-x86_64"
+  ],
+  "limits": "A microbenchmark of one shape on one machine. It does not show that any training or inference run gets faster."
+ },
+ "budget": {
+  "minutes": 2,
+  "memory_mb": 500,
+  "disk_mb": 5
+ },
+ "impact": 0.1,
+ "experiment": {
+  "runner": "kernel",
+  "workload": {
+   "op": "gemm",
+   "m": 16,
+   "k": 118,
+   "n": 32,
+   "pool": 64
+  },
+  "baseline": "candidates/gemm-wide-vectors/kernel.c",
+  "candidate": "candidates/gemm-wide-eight-rows/kernel.c"
+ },
+ "accept": {
+  "min_speedup": 1.05,
+  "launches": 24,
+  "blocks": 12
+ }
+}

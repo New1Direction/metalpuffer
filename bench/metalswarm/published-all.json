@@ -1,0 +1,164 @@
+{
+  "bootstrap": {
+    "draws": 20000,
+    "lower95_delta_points": -7.904838867187499,
+    "lower95_saving_ms": 68.70399950000001,
+    "mean_delta_points": 2.893196614583333,
+    "median_saving_ms": 83.83410449999997,
+    "unit": "paired training seed",
+    "upper95_ms": 913.231229
+  },
+  "eligible": false,
+  "episodes": 71680,
+  "fully_verified_exports": 70,
+  "groups": {
+    "consecutive_172": {
+      "launches": 10,
+      "medians": {
+        "decisions": 5863572.0,
+        "engine_ms": 355.15,
+        "eval_ms": 478.5170835,
+        "exit_ms": 398.741271,
+        "sps": 7934984.85,
+        "steps": 2818048.0,
+        "wall_ms": 878.147062
+      },
+      "score": {
+        "mean": 839.10849609375,
+        "median": 861.62890625,
+        "minimum": 737.181640625,
+        "n": 10,
+        "p10": 764.65712890625,
+        "p90": 863.9595703125,
+        "p95": 863.97978515625,
+        "worst": 864.0
+      },
+      "subsecond": 10,
+      "successes": 10,
+      "truncated": 14
+    },
+    "paired_172": {
+      "launches": 30,
+      "medians": {
+        "decisions": 5978183.0,
+        "engine_ms": 356.04999999999995,
+        "eval_ms": 489.60922949999997,
+        "exit_ms": 398.4854795,
+        "sps": 7914887.25,
+        "steps": 2818048.0,
+        "wall_ms": 893.631292
+      },
+      "score": {
+        "mean": 853.39453125,
+        "median": 861.0263671875,
+        "minimum": 731.0263671875,
+        "n": 30,
+        "p10": 846.07763671875,
+        "p90": 864.0,
+        "p95": 864.0,
+        "worst": 864.0
+      },
+      "subsecond": 30,
+      "successes": 30,
+      "truncated": 39
+    },
+    "paired_213": {
+      "launches": 30,
+      "medians": {
+        "decisions": 5958796.5,
+        "engine_ms": 440.5,
+        "eval_ms": 488.1997295,
+        "exit_ms": 484.926062,
+        "sps": 7922001.6,
+        "steps": 3489792.0,
+        "wall_ms": 975.3120005000001
+      },
+      "score": {
+        "mean": 850.5013346354167,
+        "median": 859.4169921875,
+        "minimum": 749.3046875,
+        "n": 30,
+        "p10": 825.887109375,
+        "p90": 862.78642578125,
+        "p95": 863.472216796875,
+        "worst": 864.0
+      },
+      "subsecond": 24,
+      "successes": 30,
+      "truncated": 51
+    }
+  },
+  "kind": "Historical full release table with independent CPU replay",
+  "live_decisions": 417328952,
+  "logged_rollouts": 13270,
+  "optimizer_updates": 53080,
+  "paired_reduction": {
+    "decisions": {
+      "mean": -87749.5,
+      "median": -96360.0,
+      "minimum": -694710,
+      "n": 30,
+      "p10": -531430.2,
+      "p90": 420270.20000000007,
+      "p95": 500349.0999999998,
+      "worst": 753209
+    },
+    "engine_ms": {
+      "mean": 84.07666666666667,
+      "median": 85.85000000000005,
+      "minimum": 46.69999999999999,
+      "n": 30,
+      "p10": 78.79999999999997,
+      "p90": 89.77000000000004,
+      "p95": 93.14999999999996,
+      "worst": 96.10000000000002
+    },
+    "eval_ms": {
+      "mean": -1.7826778666666674,
+      "median": -2.1268750000000125,
+      "minimum": -84.974084,
+      "n": 30,
+      "p10": -65.45113729999997,
+      "p90": 58.697482399999956,
+      "p95": 66.76115419999998,
+      "worst": 108.47274900000002
+    },
+    "exit_ms": {
+      "mean": 84.42482916666667,
+      "median": 86.10187449999998,
+      "minimum": 40.53591699999998,
+      "n": 30,
+      "p10": 76.99704490000003,
+      "p90": 91.41681279999997,
+      "p95": 96.36647500000001,
+      "worst": 99.66941700000001
+    },
+    "wall_ms": {
+      "mean": 82.6421513,
+      "median": 83.83410449999997,
+      "minimum": 1.2141659999999774,
+      "n": 30,
+      "p10": 21.843688400000033,
+      "p90": 132.32975760000002,
+      "p95": 150.1908412499999,
+      "worst": 189.784541
+    }
+  },
+  "reference": "76994db9dfac494f68de962498444a833a1a05c3",
+  "score_above_control": 16,
+  "score_below_control": 13,
+  "score_changes": {
+    "mean": 2.893196614583333,
+    "median": 0.39599609375,
+    "minimum": -126.2763671875,
+    "n": 30,
+    "p10": -14.158300781249999,
+    "p90": 35.590527343750004,
+    "p95": 46.34999999999995,
+    "worst": 113.8935546875
+  },
+  "source": "1152c7c2b2dc8c345a9c324f2cfcad61ee863277",
+  "strict_quality_supported": false,
+  "timed_launches": 0,
+  "training_launches": 0
+}

@@ -1,0 +1,126 @@
+{
+  "binary": "72a7108e04f01a2f4b91eb667bd3277ea9e18df87fdb00ce668b763c8c5539f5",
+  "duplicate_parity_copies_excluded": 3,
+  "eligible": false,
+  "files": {
+    "activation": "e4dcfa5a63fffde21916849deb943f58729d54a37e7cf8c9401c20342ae99fce",
+    "fp32": "d930808fabcc95f5849ee313c5925dd14b76519a6f14457b7a18a0a4493b687e",
+    "inline": "d12f12b5a8f5c05ec7a4591e6a248c50e85340325e0b47b8e83688bfab83b559",
+    "math": "e8e1681716bfd25637547b73b5671fce338eb0307037d802eafebd8fea0cadbf",
+    "plugin": "84ea61ef2ed7072f2813584a0af3a276906b8fe0d2912eb1dc95afe0cb536409"
+  },
+  "inputs": {
+    "observation": 2.9802322387695312e-08,
+    "plugin": "9df6ba355b60fe587c30c92b98d7ff37725f1134c069d56eea9b08ebdc00f283",
+    "protocol": "abdd0be668e1b6b3e40d2fa0ed11a107498b0706d676ed39a9b71214a8b8b824",
+    "state": 0.0001220703125,
+    "tapes": "9a1a7b019bcb9744cd4927a1a37186c1652da488038a35c3cc9084aba960ad61"
+  },
+  "kind": "Reanalysis of archived release records only",
+  "live_metal_runs": 0,
+  "numerics": {
+    "activation": {
+      "first_half_abs": 44.375,
+      "half_finite": 63488,
+      "inner_changes": 0,
+      "max_abs_error": 1.506361514e-07,
+      "nan_inputs": 2048,
+      "nan_masked": 0,
+      "new_nonfinite": 0,
+      "old_nonfinite": 10868
+    },
+    "checks": [
+      "sinf",
+      "cosf"
+    ],
+    "nonzero_corrections": 0,
+    "signed_arguments": 234881024
+  },
+  "paths": {
+    "fp32": {
+      "cases": 11,
+      "coverage": {
+        "ball_lost": 405362,
+        "board_refill": 1477,
+        "brick_hit": 718418,
+        "launch": 659390,
+        "max_score": 1268,
+        "max_speed": 9713595,
+        "multi_brick_step": 6519,
+        "paddle_hit": 708034,
+        "paddle_shrink": 7728,
+        "reset_mid_frameskip": 37481,
+        "speed_up": 41135,
+        "terminal": 74419
+      },
+      "discrete_mismatches": 0,
+      "jit": false,
+      "max_observation_error": 0,
+      "max_state_error": 0,
+      "mode": "fp32",
+      "observation_differences": 0,
+      "observation_values": 3549092608,
+      "observation_violations": 0,
+      "state_differences": 0,
+      "transitions": 30035968
+    },
+    "inline": {
+      "cases": 11,
+      "coverage": {
+        "ball_lost": 405362,
+        "board_refill": 1477,
+        "brick_hit": 718418,
+        "launch": 659390,
+        "max_score": 1268,
+        "max_speed": 9713595,
+        "multi_brick_step": 6519,
+        "paddle_hit": 708034,
+        "paddle_shrink": 7728,
+        "reset_mid_frameskip": 37481,
+        "speed_up": 41135,
+        "terminal": 74419
+      },
+      "discrete_mismatches": 0,
+      "jit": true,
+      "max_observation_error": 2.9802322387695312e-08,
+      "max_state_error": 0,
+      "mode": "fp16",
+      "observation_differences": 322919,
+      "observation_values": 3549092608,
+      "observation_violations": 0,
+      "state_differences": 0,
+      "transitions": 30035968
+    },
+    "plugin": {
+      "cases": 11,
+      "coverage": {
+        "ball_lost": 405362,
+        "board_refill": 1477,
+        "brick_hit": 718418,
+        "launch": 659390,
+        "max_score": 1268,
+        "max_speed": 9713595,
+        "multi_brick_step": 6519,
+        "paddle_hit": 708034,
+        "paddle_shrink": 7728,
+        "reset_mid_frameskip": 37481,
+        "speed_up": 41135,
+        "terminal": 74419
+      },
+      "discrete_mismatches": 0,
+      "jit": false,
+      "max_observation_error": 2.9802322387695312e-08,
+      "max_state_error": 0,
+      "mode": "fp16",
+      "observation_differences": 322919,
+      "observation_values": 3549092608,
+      "observation_violations": 0,
+      "state_differences": 0,
+      "transitions": 30035968
+    }
+  },
+  "pinned": "76994db9dfac494f68de962498444a833a1a05c3",
+  "reference": "a38d8d05a983928ffdc58790396137d7ce458b71b023e3c19113caeb0b144b07",
+  "study": "1152c7c2b2dc8c345a9c324f2cfcad61ee863277",
+  "upstream_reader": true
+}

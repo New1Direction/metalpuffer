@@ -1,0 +1,30 @@
+{
+ "name": "confirm",
+ "seeds": [
+  930001,
+  120
+ ],
+ "question": "Can training stop before rollout 172 on the unchanged learning-rate schedule without losing score?",
+ "rule": "Written when the screen had 21 of 48 seeds: stopping at 156 looked level with control and stopping at 142 lost about 10 points. Primary arm: stop156. It passes if the 95% interval of its paired mean change stays above -8.5 points and it has at most 3 more seeds below 800 and at most 2 more below 700 than control. stop152 and stop148 are secondary, judged by the same rule, and only place the edge.",
+ "arms": {
+  "control": {},
+  "stop156": {
+   "rollouts": 156,
+   "schedule": 172
+  },
+  "stop152": {
+   "rollouts": 152,
+   "schedule": 172
+  },
+  "stop148": {
+   "rollouts": 148,
+   "schedule": 172
+  }
+ },
+ "labels": {
+  "control": "unchanged recipe",
+  "stop156": "stop at 156 of 172",
+  "stop152": "stop at 152 of 172",
+  "stop148": "stop at 148 of 172"
+ }
+}

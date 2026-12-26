@@ -1,0 +1,66 @@
+{
+ "id": "gemm-fixed-shape",
+ "agent": "sme-kernels",
+ "title": "A register-blocked kernel with constant trip counts beats the platform BLAS on the encoder's 16 by 118 by 32 product",
+ "mode": "exploratory",
+ "evidence": [
+  {
+   "kind": "code",
+   "path": "bench/verification/policy.h",
+   "line": 7,
+   "quote": "Only the plain 118 -> 32 -> 3 study network"
+  },
+  {
+   "kind": "artifact",
+   "path": "bench/RESULTS.md",
+   "quote": "cblas_sgemm`, which runs on the CPU's matrix unit (SME)"
+  }
+ ],
+ "mechanism": "A general BLAS call checks arguments, picks a kernel and may pack. At 60,416 multiply-adds that overhead is a visible share, and a kernel compiled for the exact shape has none of it.",
+ "prediction": "The fixed-shape kernel runs at least 1.1 times as fast as the BLAS call.",
+ "falsified_if": "The upper bound of the speedup is below 1.1.",
+ "variables": {
+  "independent": [
+   "kernel source: BLAS call or fixed-shape loops"
+  ],
+  "controlled": [
+   "inputs, drawn fresh for each batch and the same for both arms",
+   "compiler, flags and shape constants",
+   "one thread, processes interleaved in random order",
+   "amount of work per batch, set from the baseline alone"
+  ]
+ },
+ "correctness": "Every output finite and within k rounding units, and typical error no more than 1.5 times the baseline's.",
+ "verification": "A separate process rebuilds both arms from stored sources, measures them on new seeds with its own driver, checks sampled outputs with exactly rounded sums and applies a randomization test.",
+ "confidence": 0.5,
+ "scope": {
+  "platforms": [
+   "macos-arm64",
+   "linux-x86_64"
+  ],
+  "limits": "A microbenchmark of one shape on one machine. It does not show that any training or inference run gets faster."
+ },
+ "budget": {
+  "minutes": 2,
+  "memory_mb": 500,
+  "disk_mb": 5
+ },
+ "impact": 0.3,
+ "experiment": {
+  "runner": "kernel",
+  "workload": {
+   "op": "gemm",
+   "m": 16,
+   "k": 118,
+   "n": 32,
+   "pool": 64
+  },
+  "baseline": "baselines/gemm_blas.c",
+  "candidate": "candidates/gemm-fixed-shape/kernel.c"
+ },
+ "accept": {
+  "min_speedup": 1.1,
+  "launches": 12,
+  "blocks": 12
+ }
+}
