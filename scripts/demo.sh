@@ -32,7 +32,8 @@ fi
 echo 'Building MetalPuffer in this checkout…'
 make -s -j4 metalpuffer
 echo 'MiniGrid Empty 8×8 · 512 policies · 16 worlds each · 1,000,000 decisions per policy'
-echo 'Success measures how often a policy reaches the goal on held-out games.'
+echo 'Success is the share of 100 evaluation games in which a policy reaches the goal.'
+echo 'Empty 8×8 has one starting board, so these games are not new levels.'
 if [[ $view == dashboard ]]; then
     echo 'Select a policy with the arrow keys. Press Space to replay, L for live, Esc to close.'
 fi

@@ -1,4 +1,8 @@
-# Built-in Breakout in under one second
+# Mini Breakout (built-in) in under one second
+
+Mini Breakout is our own small game with 37 inputs and 32 bricks. It is not
+PufferLib's Breakout, so these times can't be compared with
+[that study](learning/README.md).
 
 **All ten cold runs finished with a return above 20 in under 0.90 s.**
 The median time was **0.88085 s** and the slowest was **0.8945 s**.

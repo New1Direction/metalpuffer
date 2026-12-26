@@ -11,7 +11,7 @@ OBJS     := $(SRCS:.mm=.o)
 XC_METAL    := $(shell xcrun -sdk macosx -f metal 2>/dev/null)
 XC_METALLIB := $(shell xcrun -sdk macosx -f metallib 2>/dev/null)
 
-.PHONY: all clean shaders examples demo demo-walk people
+.PHONY: all clean shaders examples demo demo-walk people reproduce reproduce-cpu reproduce-fourrooms
 
 all: metalpuffer shaders
 
@@ -26,6 +26,16 @@ demo-walk:
 # Meet 1,000 people who don't exist (downloads Google's GNM Head once, 57 MB).
 people:
 	@$(MAKE) -C examples/metalhuman/people
+
+# Rerun the README numbers with a separate scorer. See bench/reproduce/README.md.
+reproduce:
+	@python3 bench/reproduce/run.py breakout
+
+reproduce-cpu:
+	@python3 bench/reproduce/run.py cpu-breakout
+
+reproduce-fourrooms:
+	@python3 bench/reproduce/run.py fourrooms
 
 metalpuffer: $(OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $(OBJS) $(LDFLAGS)
