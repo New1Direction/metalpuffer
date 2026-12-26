@@ -14,6 +14,15 @@ from quality import HERE, FILE, POINTS, GAMES, GATES, N, trials
 from validate import insist, validate
 
 
+# Only these three pinned builds predate the quality runner's uptime brackets.
+# A row in an archive cannot opt into a different timing bound by adding a field.
+SINGLE_CLOCK = {
+    "estimate": "725ec8ba039ddeba994cd564dc6fa92ade2617a3958c8310a7f14153184b0c68",
+    "smoke": "818a65034a6c5cf6ceb3436eb38945715b60d9b283b46b13fd2e155bc1436537",
+    "confirm": "0c6d843b0a3c2d695b31498e65086636c10355ed71ee0a02fa1de24018d0a99f",
+}
+
+
 def account(filename,task,stage,config):
     records = iter(read(filename))
     start = next(records)
@@ -25,6 +34,7 @@ def account(filename,task,stage,config):
            "unexpected config",filename)
     insist(design["task"]==task and design["gate"]==GATES[task] and design["recipes"]==recipes
            and tuple(design["points"])==POINTS and design["episodes"]==GAMES,"wrong design",task)
+    dual_clock = start["sources"] != SINGLE_CLOCK[stage]
     expected = list(trials(recipes,task,stage))
     insist(design["order"]==[[arm,cmd[cmd.index("--seed")+1]] for arm,cmd in expected],
            "unexpected order",filename)
@@ -38,7 +48,7 @@ def account(filename,task,stage,config):
     total_eval = 0
     for k,spec in enumerate(expected):
         r = next(records)
-        g,weights,out = validate(r,task,k,spec)
+        g,weights,out = validate(r,task,k,spec,dual_clock=dual_clock)
         arm = spec[0]
         total_eval += g["summary"][0]["evaluation_decisions"]
         insist(prior_exit<=r["launch_ns"],"overlapping jobs")

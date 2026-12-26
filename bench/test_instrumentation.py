@@ -95,6 +95,24 @@ class KernelProfileTests(unittest.TestCase):
         self.assertLessEqual(coverage, 101.0)
         return rows
 
+    def test_cpu_rollout_profile_preserves_the_update(self) -> None:
+        # With CPU games, only GAE and training run on the GPU. The command
+        # window contains no CPU gradient split or GPU rollout.
+        args = ["--env", "breakout", "--backend", "cpu", "--arch", "mingru", "--hidden", "128",
+                "--layers", "2", "--num-envs", "256", "--minibatches", "1", "--epochs", "1",
+                "--bptt", "32", "--total-steps", "98304", "--seed", "5", "--no-tui"]
+        with tempfile.TemporaryDirectory() as folder:
+            plain, profiled = Path(folder) / "plain.bin", Path(folder) / "profiled.bin"
+            run([*args, "--save", str(plain)])
+            out, _ = run([*args, "--save", str(profiled)], {"MP_PROFILE_KERNELS": "1"})
+            self.assertGreater(plain.stat().st_size, 0)
+            self.assertEqual(plain.read_bytes(), profiled.read_bytes())
+        self.assertRegex(out, PROFILE_SUM)
+        self.assertIn("between buffers 0.000000 ms/iter", out)
+        self.assertNotIn("[profile] dropped:", out)
+        self.assertNotIn("invalid command windows", out)
+        self.assertNotIn("rollout_net", {name for name, _, _ in PROFILE_ROW.findall(out)})
+
     def test_single_agent_profile_times_each_hot_kernel(self) -> None:
         # At 2048 envs our specialized rollout + flash_ppo take only 0.79 ms/iter across 40 profiled encoders,
         # so the fixed ~4.5 us hardware gaps between stage-boundary timestamped encoders reach ~19-22% of cmdbuf time.

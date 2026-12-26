@@ -1,0 +1,9 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -348 +348 @@
+-            for (int k = coverage; k < D; k+=8) *(device float2*)(out+j*D+c+k) = float2(0.f);
++            // Permanently zero columns cleared in advance.
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -254,0 +255 @@
++        if (c.tinyBackward()) std::memset(buf[Gradient].contents,0,bytes[Gradient]);

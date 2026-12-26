@@ -1,0 +1,6 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -191,0 +192,3 @@
++#if LP_TAB
++    #pragma unroll 4
++#endif

@@ -50,12 +50,18 @@ def io_check(r, *, dual_clock=False):
     return grouped
 
 
-def validate(r,task,seq,spec):
+def validate(r,task,seq,spec,*,dual_clock=True):
     arm,flags = spec
     expected_cmd = ["./metalpuffer",*map(str,flags),"--jsonl","-"]
     insist(r["arm"]==arm and r["task"]==task and r["sequence"]==seq,"order",arm,seq)
     insist(r["cmd"]==expected_cmd,"changed command",r["cmd"],expected_cmd)
-    g = io_check(r,dual_clock="uptime_launch_ns" in r)
+    for key in ("uptime_clock","uptime_launch_ns","uptime_exit_ns"):
+        insist((key in r)==dual_clock,"process clock schema",r["label"],key)
+    for row in r["rows"]:
+        if row["type"]=="interval":
+            for key in ("uptime_from_ns","uptime_done_ns"):
+                insist((key in row)==dual_clock,"interval clock schema",r["label"],key)
+    g = io_check(r,dual_clock=dual_clock)
     c,s = g["config"][0],g["summary"][0]
     n = flags[flags.index("--learners")+1]
     start = flags[flags.index("--seed")+1]

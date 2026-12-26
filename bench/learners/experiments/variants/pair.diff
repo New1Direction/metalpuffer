@@ -1,0 +1,19 @@
+--- a/shaders/learners/update.metal
++++ b/shaders/learners/update.metal
+@@ -36 +36,15 @@
+-    for (int j = int(tid); j < Params; j += 256) {
++    if (h.optimizer == AdamW) {
++        static_assert(Params%2 == 0, "optimizer alignment");
++        for (int j = int(tid)*2; j < Params; j += 256*2) {
++            int k = l*Params+j;
++            float2 g = *(device const float2*)(grad+k)*scale;
++            float2 m = h.beta1* *(device float2*)(momentum+k)+(1.f-h.beta1)*g;
++            float2 v = h.beta2* *(device float2*)(variance+k)+(1.f-h.beta2)*g*g;
++            *(device float2*)(momentum+k) = m;
++            *(device float2*)(variance+k) = v;
++            float2 w = *(device float2*)(master+k)*(1.f-rate*h.weightDecay)-rate*(m/(1.f-b1))/(sqrt(v/(1.f-b2))+h.eps);
++            *(device float2*)(master+k) = w;
++            *(device vec<real,2>*)(actors+k) = vec<real,2>(w);
++            invalid |= !all(isfinite(w)) || !all(isfinite(float2(vec<real,2>(w)))) || !all(isfinite(v));
++        }
++    } else for (int j = int(tid); j < Params; j += 256) {

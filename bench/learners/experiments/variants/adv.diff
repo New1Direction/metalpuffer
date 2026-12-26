@@ -1,0 +1,26 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -13,2 +13,9 @@
+-    for (int j = start+int(tid); j < end; j += 128)
+-        if (validRow(j,p.valid)) sum += r[j].advantage;
++    static_assert(B <= 1024, "small training batch");
++    float cached[8];
++    int index = 0;
++    for (int j = start+int(tid); j < end; j += 128) {
++        float value = validRow(j,p.valid) ? r[j].advantage : 0.f;
++        cached[index++] = value;
++        sum += value;
++    }
++    index = 0;
+@@ -17,2 +24,2 @@
+-    for (int j = start+int(tid); j < end; j += 128) if (validRow(j,p.valid)) {
+-        float u = r[j].advantage-mean;
++    for (int j = start+int(tid); j < end; j += 128,++index) if (validRow(j,p.valid)) {
++        float u = cached[index]-mean;
+@@ -23 +30,2 @@
+-    for (int j = start+int(tid); j < end; j += 128) {
++    index = 0;
++    for (int j = start+int(tid); j < end; j += 128,++index) {
+@@ -40 +48 @@
+-        float adv = h.normalize ? (row.advantage-mean)/(stdev+1e-8f) : row.advantage;
++        float adv = h.normalize ? (cached[index]-mean)/(stdev+1e-8f) : cached[index];

@@ -1,0 +1,54 @@
+--- a/shaders/learners/layout.metal
++++ b/shaders/learners/layout.metal
+@@ -95,0 +96,3 @@
++#if LP_MEM_ZERO
++inline int inputCol(int k) { return k < 48 ? k : k < 64 ? k+8 : k+32; }
++#endif
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -174,0 +175,17 @@
++#if LP_MEM_ZERO
++    if (i == 0 && col >= 96) {
++        int r = (row+fragRow(lane))*K+fragCol(lane);
++        for (int u = 0; u < U; ++u) {
++            int offset = l*Params+r+8*u*K;
++            *(device float2*)(grad+offset+48) = float2(0);
++            *(device float2*)(grad+offset+72) = float2(0);
++            *(device float2*)(grad+offset+80) = float2(0);
++            *(device float2*)(grad+offset+88) = float2(0);
++        }
++        return;
++    }
++    int offsets[V];
++    #pragma unroll
++    for (int v = 0; v < V; ++v)
++        offsets[v] = i == 0 ? inputCol(col+8*v)-col : v*8;
++#endif
+@@ -206 +223,6 @@
+-        for (int v = 0; v < V; ++v) simdgroup_load(a[v],x+t*K+v*8,K);
++        for (int v = 0; v < V; ++v)
++#if LP_MEM_ZERO
++            simdgroup_load(a[v],x+t*K+offsets[v],K);
++#else
++            simdgroup_load(a[v],x+t*K+v*8,K);
++#endif
+@@ -223,0 +246,3 @@
++#if LP_MEM_ZERO
++            *(device float2*)(grad+off+offsets[v]) = pairOf(acc[u][v])/float(p.samples);
++#else
+@@ -224,0 +250 @@
++#endif
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -254,0 +255,4 @@
++#if LP_MEM_ZERO
++                for (int pos = 0; pos < (layer == 0 ? 96 : K); pos += 8) {
++                    int k = layer == 0 ? inputCol(pos) : pos;
++#else
+@@ -255,0 +260 @@
++#endif
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -83,0 +84,2 @@
++            [src appendFormat:@"#define LP_MEM_ZERO %d\n",int(c.task == mg::Memory &&
++                c.recurrent && c.encoding == Relative && c.obs == Ego && c.history && c.tileColumns == 32)];

@@ -1,0 +1,21 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -3,0 +4 @@
++template <bool Initial>
+@@ -38,2 +39,2 @@
+-        float diff = d.logp[row.action]-row.logp;
+-        float ratio = exp(diff);
++        float diff = Initial ? 0.f : d.logp[row.action]-row.logp;
++        float ratio = Initial ? 1.f : exp(diff);
+@@ -42 +43 @@
+-        float bound = adv*clamp(ratio,1.f-h.clip,1.f+h.clip);
++        float bound = Initial ? raw : adv*clamp(ratio,1.f-h.clip,1.f+h.clip);
+@@ -51 +52 @@
+-        float delta = value-row.value;
++        float delta = Initial ? 0.f : value-row.value;
+@@ -147 +148 @@
+-    lossBody(one,h,l,stats,records,heads,derivatives,tid,sums,ids);
++    lossBody<!LP_REFRESH>(one,h,l,stats,records,heads,derivatives,tid,sums,ids);
+@@ -162 +163 @@
+-    lossBody(p,hp[l],l,stats,records,heads,derivatives,tid,sums,ids);
++    lossBody<false>(p,hp[l],l,stats,records,heads,derivatives,tid,sums,ids);

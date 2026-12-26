@@ -1,0 +1,30 @@
+--- a/shaders/learners/layout.metal
++++ b/shaders/learners/layout.metal
+@@ -95,0 +96,3 @@
++inline int poseColumn(int i) {
++    return i < 40 ? i : i < 46 ? i+8 : i == 46 ? 45 : 46;
++}
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -266,2 +266 @@
+-    constexpr int V = LP_TINY_FRAGS;
+-    constexpr int coverage = V == 7 ? 56 : 64;
++    constexpr int V = 6;
+@@ -303 +302,2 @@
+-            real2 pair = *(device const real2*)(table+id*D+col+c+8*v);
++            real2 pair = v == 5 ? real2(table[id*D+poseColumn(40+c)],table[id*D+poseColumn(41+c)]) :
++                                    *(device const real2*)(table+id*D+c+8*v);
+@@ -343 +343 @@
+-        for (int v = 0; v < V; ++v)
++        for (int v = 0; v < V-1; ++v)
+@@ -344,0 +345,3 @@
++        float2 pair = pairOf(dW[u][5])/n;
++        out[j*D+poseColumn(40+c)] = pair.x;
++        out[j*D+poseColumn(41+c)] = pair.y;
+@@ -348 +351 @@
+-            for (int k = coverage; k < D; k+=8) *(device float2*)(out+j*D+c+k) = float2(0.f);
++            // Permanently zero columns cleared in advance.
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -254,0 +255 @@
++        if (c.tinyBackward()) std::memset(buf[Gradient].contents,0,bytes[Gradient]);

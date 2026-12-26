@@ -1,0 +1,12 @@
+--- a/shaders/learners/observe.metal
++++ b/shaders/learners/observe.metal
+@@ -27,0 +28,9 @@
++    if (LP_ENC == Objects) {
++        constexpr float base[11] = {-1.f,0.f,-.75f,.125f,.25f,.625f,.5f,.75f,1.f,-.625f,.875f};
++        int k = mg::kind(t);
++        float value = base[k];
++        if (k == mg::Door) value -= .375f * mg::state(t);
++        if (k >= mg::Floor && k <= mg::Box) value += mg::color(t)/64.f;
++        if (k == mg::Agent) value += mg::state(t)/64.f;
++        return value;
++    }

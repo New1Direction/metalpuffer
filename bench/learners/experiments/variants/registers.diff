@@ -1,0 +1,83 @@
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -417,0 +418,68 @@
++#if LP_ROW_REPLAY
++// The on-policy tape already holds each input. One SIMD group owns 16
++// independent rows, retaining the hidden matrix in registers until it
++// has applied the head. Preserve the storage rounding at the hidden layer.
++kernel void rescore(constant Args& p [[buffer(Arguments)]],
++                    device const Hyper* hp [[buffer(Hyperparameters)]],
++                    device const Stats* stats [[buffer(State)]],
++                    device const real* actors [[buffer(Actors)]],
++                    device const float* master [[buffer(Master)]],
++                    device real* activations [[buffer(Activations)]],
++                    device float* heads [[buffer(Heads)]],
++                    device Record* records [[buffer(Records)]],
++                    uint2 group [[threadgroup_position_in_grid]],
++                    uint lane [[thread_index_in_simdgroup]]) {
++    constexpr int C = H/8;
++    int l = int(group.y)+p.base;
++    int start = minibatch(p,hp[l],stats[l])+int(group.x)*16;
++    device const real* w = actors+l*Params;
++    device const float* fp = master+l*Params;
++    device real* act = activations+actBase(l);
++    device const real* src = act+start*D;
++    simdgroup_float8x8 acc[2][C];
++    #pragma unroll
++    for (int j = 0; j < C; ++j) {
++        acc[0][j] = make_filled_simdgroup_matrix<float,8,8>(0.f);
++        acc[1][j] = make_filled_simdgroup_matrix<float,8,8>(0.f);
++    }
++    for (int k = 0; k < D; k += 8) {
++        Fragment a, b;
++        simdgroup_load(a,src+k,D);
++        simdgroup_load(b,src+8*D+k,D);
++        #pragma unroll
++        for (int j = 0; j < C; ++j) {
++            Fragment mat;
++            simdgroup_load(mat,w+j*8*D+k,D,ulong2(0),true);
++            simdgroup_multiply_accumulate(acc[0][j],a,mat,acc[0][j]);
++            simdgroup_multiply_accumulate(acc[1][j],b,mat,acc[1][j]);
++        }
++    }
++    simdgroup_float8x8 pred[2];
++    pred[0] = make_filled_simdgroup_matrix<float,8,8>(0.f);
++    pred[1] = make_filled_simdgroup_matrix<float,8,8>(0.f);
++    int r = start+fragRow(lane), c = fragCol(lane);
++    #pragma unroll
++    for (int j = 0; j < C; ++j) {
++        Fragment mat;
++        simdgroup_load(mat,w+HeadParam+j*8,H,ulong2(0),true);
++        float2 b = bias2(fp,biasBase(0)+c+j*8);
++        #pragma unroll
++        for (int i = 0; i < 2; ++i) {
++            real2 y = real2(tanh(pairOf(acc[i][j])+b));
++            if (!LP_REFRESH || start < p.ticks*Rows)
++                *(device real2*)(act+inputBase(1)+(r+i*8)*H+c+j*8) = y;
++            Fragment operand;
++            operand.thread_elements()[0] = y[0];
++            operand.thread_elements()[1] = y[1];
++            simdgroup_multiply_accumulate(pred[i],operand,mat,pred[i]);
++        }
++    }
++    #pragma unroll
++    for (int i = 0; i < 2; ++i) {
++        float2 y = pairOf(pred[i])+bias2(fp,biasBase(1)+c);
++        int row = r+i*8;
++        *(device float2*)(heads+(l*Slots+row)*8+c) = y;
++        if (LP_REFRESH && c == 6 && row%Rows < E) records[l*Slots+row].value = y[1];
++    }
++}
++#else
+@@ -418,0 +487 @@
++#endif
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -62,0 +63 @@
++    bool rowReplay() const { return !recurrent && layers == 1 && width <= 32; }
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -89,0 +90 @@
++            [src appendFormat:@"#define LP_ROW_REPLAY %d\n",int(c.rowReplay())];
+@@ -414,0 +416 @@
++                    else if (c.rowReplay()) launch(Replay,p.blocks*(p.count+int(c.refresh)),p.learners,32);

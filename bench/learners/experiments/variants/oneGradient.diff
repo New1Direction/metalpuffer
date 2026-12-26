@@ -1,0 +1,37 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -453,0 +454,14 @@
++#if LP_NARROW_SCAN
++    Args args = p;
++    int part = int(group.x);
++    if (part < 4) {
++        args.layer = 0;
++        weightTile<H,D>(args,start,l,part,lane,x,dy,grad,table,act,ids);
++    } else if (part < 7) {
++        args.layer = 1;
++        weightTile<Q,H>(args,start,l,part-4,lane,x,dy,grad,table,act,ids);
++    } else {
++        args.layer = N;
++        weightTile<8,H>(args,start,l,0,lane,x,dy,grad,table,act,ids);
++    }
++#else
+@@ -456,0 +471 @@
++#endif
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -122,0 +123,4 @@
++    }
++    bool narrowScan() const {
++        return memoryCamera() && joinTemporal() && width == 16 &&
++               tileColumns == 32 && tileRows == 32;
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -84,0 +85 @@
++            [src appendFormat:@"#define LP_NARROW_SCAN %d\n",int(c.narrowScan())];
+@@ -439 +440,5 @@
+-                else for (p.layer = s.n; p.layer >= 0; --p.layer) {
++                else if (c.narrowScan()) {
++                    p.layer = 1;
++                    launch(Temporal,s.rows/8,p.learners,32);
++                    launch(Weight,8,p.learners,32);
++                } else for (p.layer = s.n; p.layer >= 0; --p.layer) {

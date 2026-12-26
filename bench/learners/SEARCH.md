@@ -17,7 +17,9 @@ one group.
   --sweep-optimizers adamw,muon --jsonl trials.jsonl --save-dir winners
 ```
 
-This uses 16 distinct shapes, each with 16 independent policies.
+This uses 16 distinct shapes, each with 16 independent policies. See
+[the full-budget examples](M4_RESULTS.md#what-the-example-commands-actually-did)
+for the measured time and outcomes with and without mixed shapes.
 Minibatch size in decisions is environments × horizon / minibatches.
 A final partial rollout uses the actual number of decisions. The first
 trial retains the scalar defaults. For the others, Protein samples
@@ -64,3 +66,20 @@ python3 bench/learners/tests/search.py
 The test checks eight shapes, reproduces 18 search trials as standalone
 runs including halving survivors and freshly initialized offspring, then
 compares PBT with the untouched counterfactual for every learner.
+
+A [second evolution test](CACHE_CHECK.md) compares three generations
+on all four tasks that can reuse immutable observation features. It
+reproduced a bug where learner reset cleared the precomputed features
+without causing the scheduler to rebuild them. After the fix all 48
+comparisons with independent uncached processes matched, including
+all 16 final checkpoint files.
+
+## Application to individual failures
+
+A [full-budget sweep](reliability/SCREEN.md) ran 32 configurations,
+two widths and 512 simultaneous policies. Each configuration trained
+on every development seed. The selected alternative reduced 1M
+RedBlueDoors misses in [5,120 new paired runs](reliability/RESULTS.md)
+but missed the 100K non-inferiority criteria. The original benchmark
+recipe is unchanged. The [reproduction commands](reliability/README.md)
+include generation of the exact per-learner CSV for any launch.

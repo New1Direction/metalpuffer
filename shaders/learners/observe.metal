@@ -191,6 +191,26 @@ inline void movingIndex(mg::Spec s, device const mg::World& g, threadgroup Objec
 
 inline void reindex(mg::Spec s, device const mg::World& g, threadgroup ObjectIndex& index) {
     int n = 0;
+#ifdef LP_ROOM_INDEX
+    // In N2-S4 each room has a 2x2 interior. Both interiors are
+    // within two cells of the shared door on each axis. Preserve
+    // the full scan's row-major order, including the agent cell.
+    int left = max(0,g.x-4), right = min(s.w,g.x+5);
+    int top = max(0,g.y-4), bottom = min(s.h,g.y+5);
+    for (int y = top; y < bottom; ++y) {
+        for (int x = left; x < right; ++x) {
+            int j = y*s.w+x;
+            if (mg::kind(g.cells[j]) < mg::Door) continue;
+            if (n < 2) index.pos[n] = ushort(j);
+            ++n;
+        }
+    }
+    if (n == 2) {
+        index.n = n;
+        return;
+    }
+    n = 0;
+#endif
     for (int j = 0; j < s.w*s.h; ++j) {
         if (mg::kind(g.cells[j]) < mg::Door) continue;
         if (n == 16) {
