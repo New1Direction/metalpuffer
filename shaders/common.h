@@ -759,6 +759,14 @@ typedef struct {
     float    inv_sqrt_dh;
 } EntityParams;
 
+// Parameters of one matrix kernel whose row count the GPU fills in (entity_live_scan).
+typedef struct {
+    uint32_t params[8];   // SgmGemmParams, SgmLinearParams, SgmDxParams or SgmDwParams, filled by the host
+    uint32_t groups[3];   // threadgroups for an indirect dispatch, x and z filled by the host
+    uint32_t row_word;    // which word of params is the row count: 2 for SgmDwParams (K), 0 for the others (M)
+    uint32_t pad[4];
+} LiveArgs;
+
 typedef struct {
     uint32_t N;
     uint32_t obs_dim;

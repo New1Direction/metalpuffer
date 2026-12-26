@@ -725,6 +725,7 @@ int run_algo_tests(const MetalCtx& ctx) {
         test_flash_reduce_norm(ctx),
         test_flash_mingru_fwd_gae(ctx),
         test_tensor_core_cnn_and_flash_entity(ctx),
+        test_entity_live_slots(ctx),
         test_vtrace_and_rmsnorm(ctx),
         test_round4_flash_zero_gather(ctx),
         test_json_export_exact(ctx),

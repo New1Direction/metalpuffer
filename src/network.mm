@@ -171,10 +171,67 @@ static void register_param_layout(
     arena.reg(b_critic, {critic_bins});
 }
 
+// Packing the used slots can change the order of gradient sums. Keep it opt-in.
+static bool ent_live_wanted() {
+    const char* v = std::getenv("MP_ENT_LIVE");
+    return v && std::strcmp(v, "1") == 0;
+}
+
 // The matrix kernels with fixed inner loops give the same bits. MP_FIXED_LOOPS=0 goes back to the original loops.
 static bool fixed_loops_wanted() {
     const char* v = std::getenv("MP_FIXED_LOOPS");
     return v == nullptr || v[0] != '0';
+}
+
+// Matrix kernels whose row count comes from the GPU, in the order of ent_live_args.
+enum LiveSite : uint32_t { LIVE_ENT, LIVE_KV, LIVE_KV_DW, LIVE_KV_DX, LIVE_ENT_DW, LIVE_SITES };
+// The rollout has a set of its own after the training one: it does not keep the values before the activation.
+constexpr uint32_t LIVE_TRAIN = 0u, LIVE_ROLLOUT = LIVE_SITES;
+
+// Binds one LiveArgs as a kernel's parameters and dispatches the number of 64-row groups the GPU wrote there.
+static inline void dispatch_live_rows(id<MTLComputeCommandEncoder> enc, id<MTLComputePipelineState> pso,
+                                      id<MTLBuffer> args, uint32_t site, uint32_t param_index) {
+    const size_t at = site * sizeof(LiveArgs);
+    [enc setBuffer:args offset:at atIndex:param_index];
+    [enc setComputePipelineState:pso];
+    [enc dispatchThreadgroupsWithIndirectBuffer:args indirectBufferOffset:at + offsetof(LiveArgs, groups)
+                          threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+}
+
+// Unpacks the used object slots of `ep.N` samples into consecutive rows and runs the object layer on them.
+static void encode_live_objects(id<MTLComputeCommandEncoder> enc, const PufferNet& net, const EntityParams& ep, uint32_t set,
+                                id<MTLBuffer> obs_buf, size_t obs_off, const Tensor& ego_in, const Tensor& ent_in,
+                                const Tensor& slots, const Tensor& ent_h, const Tensor& ent_u) {
+    [enc setBuffer:obs_buf    offset:obs_off             atIndex:0];
+    [enc setBuffer:ego_in.buf offset:ego_in.offset_bytes atIndex:1];
+    [enc setBuffer:slots.buf  offset:slots.offset_bytes  atIndex:2];
+    [enc setBytes:&ep length:sizeof(ep) atIndex:3];
+    dispatch_1d(enc, net.pso_ent_live_bits, ep.N);
+    [enc setBuffer:slots.buf         offset:slots.offset_bytes     atIndex:0];
+    [enc setBuffer:net.ent_live_args offset:set * sizeof(LiveArgs) atIndex:1];
+    [enc setBytes:&ep length:sizeof(ep) atIndex:2];
+    dispatch_groups(enc, net.pso_ent_live_scan, 1u, 256u);
+    [enc setBuffer:obs_buf    offset:obs_off             atIndex:0];
+    [enc setBuffer:ent_in.buf offset:ent_in.offset_bytes atIndex:1];
+    [enc setBuffer:slots.buf  offset:slots.offset_bytes  atIndex:2];
+    [enc setBytes:&ep length:sizeof(ep) atIndex:3];
+    dispatch_1d(enc, net.pso_ent_live_unpack, ep.N);
+
+    [enc setBuffer:ent_in.buf               offset:ent_in.offset_bytes                 atIndex:0];
+    [enc setBuffer:net.active_weights_buf() offset:net.active_weight_offset(net.W_ent) atIndex:1];
+    [enc setBuffer:net.b_ent.buf            offset:net.b_ent.offset_bytes              atIndex:2];
+    [enc setBuffer:ent_h.buf                offset:ent_h.offset_bytes                  atIndex:3];
+    [enc setBuffer:ent_u.buf                offset:ent_u.offset_bytes                  atIndex:4];
+    dispatch_live_rows(enc, net.pso_sgm_bias_silu, net.ent_live_args, set + LIVE_ENT, 5u);
+}
+
+static void encode_live_kv(id<MTLComputeCommandEncoder> enc, const PufferNet& net, uint32_t set, const Tensor& ent_h,
+                           const Tensor& kv_raw) {
+    [enc setBuffer:ent_h.buf                offset:ent_h.offset_bytes                 atIndex:0];
+    [enc setBuffer:net.active_weights_buf() offset:net.active_weight_offset(net.W_kv) atIndex:1];
+    [enc setBuffer:net.b_kv.buf             offset:net.b_kv.offset_bytes              atIndex:2];
+    [enc setBuffer:kv_raw.buf               offset:kv_raw.offset_bytes                atIndex:3];
+    dispatch_live_rows(enc, net.pso_sgm_linear, net.ent_live_args, set + LIVE_KV, 4u);
 }
 
 static inline void dispatch_sgm_bias_silu(
@@ -271,7 +328,8 @@ static inline void dispatch_sgm_dw_db(
     const Tensor& dw_part,
     const Tensor& db_part,
     uint32_t M, uint32_t N, uint32_t K, uint32_t dy_stride,
-    uint32_t write_db, float scale, uint32_t accum_dw = 0u
+    uint32_t write_db, float scale, uint32_t accum_dw = 0u,
+    id<MTLBuffer> live = nil, LiveSite site = LIVE_KV_DW
 ) {
     const bool use64 = (M >= 64u && N >= 64u && (M & 3u) == 0u && (dy_stride & 3u) == 0u);
     const uint32_t tile = use64 ? 64u : 32u;
@@ -289,17 +347,28 @@ static inline void dispatch_sgm_dw_db(
     if (split_k == 0u) split_k = 1u;
 
     SgmDwParams sp{M, N, K, dy_stride, split_k, write_db, scale, accum_dw};
+    // With `live`, the GPU has already written the row count. Only the other words are set, and they never change.
+    const auto bind_rows = [&]() {
+        if (live == nil) { [enc setBytes:&sp length:sizeof(sp) atIndex:4]; return; }
+        LiveArgs& a = static_cast<LiveArgs*>(live.contents)[site];
+        uint32_t words[sizeof(sp) / sizeof(uint32_t)];
+        std::memcpy(words, &sp, sizeof(sp));
+        for (uint32_t w = 0u; w < sizeof(sp) / 4u; ++w) {
+            if (w != a.row_word && a.params[w] != words[w]) a.params[w] = words[w];
+        }
+        [enc setBuffer:live offset:site * sizeof(LiveArgs) atIndex:4];
+    };
     [enc setBuffer:dY.buf offset:dY.offset_bytes atIndex:0];
     [enc setBuffer:X.buf  offset:X.offset_bytes  atIndex:1];
     if (split_k == 1u) {
         [enc setBuffer:dW.buf offset:dW.offset_bytes atIndex:2];
         [enc setBuffer:db.buf offset:db.offset_bytes atIndex:3];
-        [enc setBytes:&sp length:sizeof(sp) atIndex:4];
+        bind_rows();
         dispatch_groups_3d(enc, pso, gx, gy, 1u, tg);
     } else {
         [enc setBuffer:dw_part.buf offset:dw_part.offset_bytes atIndex:2];
         [enc setBuffer:db_part.buf offset:db_part.offset_bytes atIndex:3];
-        [enc setBytes:&sp length:sizeof(sp) atIndex:4];
+        bind_rows();
         dispatch_groups_3d(enc, pso, gx, gy, split_k, tg);
 
         [enc setBuffer:dw_part.buf offset:dw_part.offset_bytes atIndex:0];
@@ -801,12 +870,52 @@ void PufferNet::init(
     pso_heads_train_fwd    = ctx.pso("heads_train_fwd_f16");
     pso_heads_train_dx     = ctx.pso("heads_train_dx_f16");
     pso_ent_unpack         = ctx.pso(use_fp16 ? "entity_unpack_obs_f16"       : "entity_unpack_obs");
-    pso_ent_sa_fwd         = ctx.pso(use_fp16 ? "entity_self_attn_fwd_f16"    : "entity_self_attn_fwd");
+    const uint32_t sa_dh   = entity.enabled() ? entity.head_dim() : 0u;
+    // Matrix attention rounds differently from the row kernels. MP_SA_ROWS=0 opts in.
+    const char* rows = std::getenv("MP_SA_ROWS");
+    const bool sa_mma = use_fp16 && (sa_dh == 8u || sa_dh == 16u || sa_dh == 32u) &&
+                        rows && std::strcmp(rows, "0") == 0;
+    pso_ent_sa_fwd         = ctx.pso(sa_mma ? "entity_self_attn_fwd_f16_mma" : use_fp16 ? "entity_self_attn_fwd_f16"
+                                                                                       : "entity_self_attn_fwd");
     pso_ent_sa_res         = ctx.pso(use_fp16 ? "entity_sa_res_add_f16"       : "entity_sa_res_add");
-    pso_ent_sa_bwd         = ctx.pso(use_fp16 ? "entity_self_attn_bwd_f16"    : "entity_self_attn_bwd");
+    pso_ent_sa_bwd         = ctx.pso(sa_mma ? "entity_self_attn_bwd_f16_mma" : use_fp16 ? "entity_self_attn_bwd_f16"
+                                                                                       : "entity_self_attn_bwd");
     pso_ent_mha_fwd        = ctx.pso(use_fp16 ? "entity_mha_fwd_f16"          : "entity_mha_fwd");
     pso_ent_mha_bwd        = ctx.pso(use_fp16 ? "entity_mha_bwd_f16"          : "entity_mha_bwd");
     pso_ent_repack_dobs    = ctx.pso(use_fp16 ? "entity_repack_dobs_f16"      : "entity_repack_dobs");
+    // A packed sample uses the first eight mask bytes and one bit per slot.
+    if (use_fp16 && entity.enabled() && !entity.self_attn && !need_input_grad &&
+        entity.max_entities >= 8u && entity.max_entities <= 32u &&
+        ent_live_wanted()) {
+        pso_ent_live_bits    = ctx.pso("entity_live_bits_f16");
+        pso_ent_live_scan    = ctx.pso("entity_live_scan");
+        pso_ent_live_unpack  = ctx.pso("entity_live_unpack_f16");
+        pso_ent_mha_fwd_live = ctx.pso("entity_mha_fwd_live_f16");
+        pso_ent_mha_bwd_live = ctx.pso("entity_mha_bwd_live_f16");
+        ent_live_args        = [ctx.device newBufferWithLength:2u * LIVE_SITES * sizeof(LiveArgs) options:MTLResourceStorageModeShared];
+        if (!ent_live_args) {
+            std::fprintf(stderr, "[metalpuffer] FATAL: cannot allocate packed entity dispatch parameters\n");
+            std::exit(1);
+        }
+        const uint32_t Dm = entity.embed_dim;
+        const auto fill = [&](uint32_t site, const auto& sp, uint32_t cols, uint32_t row_word) {
+            LiveArgs& a = static_cast<LiveArgs*>(ent_live_args.contents)[site];
+            a = LiveArgs{};
+            static_assert(sizeof(sp) <= sizeof(a.params));
+            std::memcpy(a.params, &sp, sizeof(sp));
+            a.groups[0] = (cols + 63u) / 64u;
+            a.groups[2] = 1u;
+            a.row_word  = row_word;
+        };
+        fill(LIVE_ENT,   SgmGemmParams{0u, Dm, entity.ent_pad(), 1u}, Dm, 0u);
+        fill(LIVE_KV,    SgmLinearParams{0u, 2u * Dm, Dm, 0u}, 2u * Dm, 0u);
+        fill(LIVE_KV_DX, SgmDxParams{0u, Dm, 2u * Dm, 2u * Dm, 3u, 0u}, Dm, 0u);
+        // The weight gradients depend on how the host splits the rows, so dispatch_sgm_dw_db fills these in when it encodes.
+        fill(LIVE_KV_DW,  SgmDwParams{}, 0u, 2u);
+        fill(LIVE_ENT_DW, SgmDwParams{}, 0u, 2u);
+        fill(LIVE_ROLLOUT + LIVE_ENT, SgmGemmParams{0u, Dm, entity.ent_pad(), 0u}, Dm, 0u);
+        fill(LIVE_ROLLOUT + LIVE_KV,  SgmLinearParams{0u, 2u * Dm, Dm, 0u}, 2u * Dm, 0u);
+    }
     pso_bias_add           = ctx.pso("bias_add_inplace");
     pso_reduce_bias_p1     = ctx.pso(use_fp16 ? "reduce_bias_p1_f16"          : "reduce_bias_p1");
     pso_reduce_bias_p1_f32 = ctx.pso("reduce_bias_p1");
@@ -1428,20 +1537,26 @@ const Tensor* PufferNet::encode_rollout_body(
             EntityParams ep{B, entity.ego_dim, entity.ego_pad(), K, entity.ent_dim, entity.ent_pad(),
                             Dm, entity.num_heads, entity.head_dim(), obs_row_stride, enc_in_pad,
                             1.0f / std::sqrt(static_cast<float>(entity.head_dim()))};
-            [enc setBuffer:obs_buf        offset:obs_offset              atIndex:0];
-            [enc setBuffer:r_ego_in.buf   offset:r_ego_in.offset_bytes   atIndex:1];
-            [enc setBuffer:r_ent_in.buf   offset:r_ent_in.offset_bytes   atIndex:2];
-            [enc setBuffer:r_ent_mask.buf offset:r_ent_mask.offset_bytes atIndex:3];
-            [enc setBytes:&ep length:sizeof(ep) atIndex:4];
-            dispatch_1d(enc, pso_ent_unpack, BK);
+            const bool live = ent_live_args != nil;
+            if (live) {
+                encode_live_objects(enc, *this, ep, LIVE_ROLLOUT, obs_buf, obs_offset, r_ego_in, r_ent_in, r_ent_mask,
+                                    r_ent_h, r_ent_h);
+            } else {
+                [enc setBuffer:obs_buf        offset:obs_offset              atIndex:0];
+                [enc setBuffer:r_ego_in.buf   offset:r_ego_in.offset_bytes   atIndex:1];
+                [enc setBuffer:r_ent_in.buf   offset:r_ent_in.offset_bytes   atIndex:2];
+                [enc setBuffer:r_ent_mask.buf offset:r_ent_mask.offset_bytes atIndex:3];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:4];
+                dispatch_1d(enc, pso_ent_unpack, BK);
 
-            dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
-                                   r_ent_in.buf, r_ent_in.offset_bytes,
-                                   w_buf, active_weight_offset(W_ent),
-                                   b_ent.buf, b_ent.offset_bytes,
-                                   r_ent_h.buf, r_ent_h.offset_bytes,
-                                   r_ent_h.buf, r_ent_h.offset_bytes,
-                                   BK, Dm, entity.ent_pad(), 0u);
+                dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
+                                       r_ent_in.buf, r_ent_in.offset_bytes,
+                                       w_buf, active_weight_offset(W_ent),
+                                       b_ent.buf, b_ent.offset_bytes,
+                                       r_ent_h.buf, r_ent_h.offset_bytes,
+                                       r_ent_h.buf, r_ent_h.offset_bytes,
+                                       BK, Dm, entity.ent_pad(), 0u);
+            }
             const Tensor& r_eh = entity.self_attn ? r_ent_h1 : r_ent_h;
             if (entity.self_attn) {
                 dispatch_sgm_linear(enc, pso_sgm_linear,
@@ -1472,12 +1587,16 @@ const Tensor* PufferNet::encode_rollout_body(
                                 b_q.buf, b_q.offset_bytes,
                                 r_q_raw.buf, r_q_raw.offset_bytes,
                                 B, Dm, entity.ego_pad(), 0u);
-            dispatch_sgm_linear(enc, pso_sgm_linear,
-                                r_eh.buf, r_eh.offset_bytes,
-                                w_buf, active_weight_offset(W_kv),
-                                b_kv.buf, b_kv.offset_bytes,
-                                r_kv_raw.buf, r_kv_raw.offset_bytes,
-                                BK, 2u * Dm, Dm, 0u);
+            if (live) {
+                encode_live_kv(enc, *this, LIVE_ROLLOUT, r_eh, r_kv_raw);
+            } else {
+                dispatch_sgm_linear(enc, pso_sgm_linear,
+                                    r_eh.buf, r_eh.offset_bytes,
+                                    w_buf, active_weight_offset(W_kv),
+                                    b_kv.buf, b_kv.offset_bytes,
+                                    r_kv_raw.buf, r_kv_raw.offset_bytes,
+                                    BK, 2u * Dm, Dm, 0u);
+            }
 
             [enc setBuffer:r_ego_in.buf   offset:r_ego_in.offset_bytes   atIndex:0];
             [enc setBuffer:r_eh.buf       offset:r_eh.offset_bytes       atIndex:1];
@@ -1488,7 +1607,7 @@ const Tensor* PufferNet::encode_rollout_body(
             [enc setBuffer:r_ent_mask.buf offset:r_ent_mask.offset_bytes atIndex:6];
             [enc setBuffer:r_enc_in.buf   offset:r_enc_in.offset_bytes   atIndex:7];
             [enc setBytes:&ep length:sizeof(ep) atIndex:8];
-            dispatch_1d(enc, pso_ent_mha_fwd, B * (Dm >> 2u));
+            dispatch_1d(enc, live ? pso_ent_mha_fwd_live : pso_ent_mha_fwd, B * (Dm >> 2u));
         }
 
         id<MTLBuffer> enc_src_buf = (conv.enabled() || entity.enabled()) ? r_enc_in.buf          : obs_buf;
@@ -2703,20 +2822,26 @@ void PufferNet::encode_train_forward_in_enc(
             EntityParams ep{N, entity.ego_dim, entity.ego_pad(), K, entity.ent_dim, entity.ent_pad(),
                             Dm, entity.num_heads, entity.head_dim(), obs_dim_pad, enc_in_pad,
                             1.0f / std::sqrt(static_cast<float>(entity.head_dim()))};
-            [enc setBuffer:t_obs.buf      offset:t_obs.offset_bytes      atIndex:0];
-            [enc setBuffer:t_ego_in.buf   offset:t_ego_in.offset_bytes   atIndex:1];
-            [enc setBuffer:t_ent_in.buf   offset:t_ent_in.offset_bytes   atIndex:2];
-            [enc setBuffer:t_ent_mask.buf offset:t_ent_mask.offset_bytes atIndex:3];
-            [enc setBytes:&ep length:sizeof(ep) atIndex:4];
-            dispatch_1d(enc, pso_ent_unpack, NK);
+            const bool live = ent_live_args != nil;
+            if (live) {
+                encode_live_objects(enc, *this, ep, LIVE_TRAIN, t_obs.buf, t_obs.offset_bytes, t_ego_in, t_ent_in, t_ent_mask,
+                                    t_ent_h, t_ent_u);
+            } else {
+                [enc setBuffer:t_obs.buf      offset:t_obs.offset_bytes      atIndex:0];
+                [enc setBuffer:t_ego_in.buf   offset:t_ego_in.offset_bytes   atIndex:1];
+                [enc setBuffer:t_ent_in.buf   offset:t_ent_in.offset_bytes   atIndex:2];
+                [enc setBuffer:t_ent_mask.buf offset:t_ent_mask.offset_bytes atIndex:3];
+                [enc setBytes:&ep length:sizeof(ep) atIndex:4];
+                dispatch_1d(enc, pso_ent_unpack, NK);
 
-            dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
-                                   t_ent_in.buf, t_ent_in.offset_bytes,
-                                   w_buf, active_weight_offset(W_ent),
-                                   b_ent.buf, b_ent.offset_bytes,
-                                   t_ent_h.buf, t_ent_h.offset_bytes,
-                                   t_ent_u.buf, t_ent_u.offset_bytes,
-                                   NK, Dm, entity.ent_pad(), 1u);
+                dispatch_sgm_bias_silu(enc, pso_sgm_bias_silu,
+                                       t_ent_in.buf, t_ent_in.offset_bytes,
+                                       w_buf, active_weight_offset(W_ent),
+                                       b_ent.buf, b_ent.offset_bytes,
+                                       t_ent_h.buf, t_ent_h.offset_bytes,
+                                       t_ent_u.buf, t_ent_u.offset_bytes,
+                                       NK, Dm, entity.ent_pad(), 1u);
+            }
             const Tensor& t_eh = entity.self_attn ? t_ent_h1 : t_ent_h;
             if (entity.self_attn) {
                 dispatch_sgm_linear(enc, pso_sgm_linear,
@@ -2747,12 +2872,16 @@ void PufferNet::encode_train_forward_in_enc(
                                 b_q.buf, b_q.offset_bytes,
                                 t_q_raw.buf, t_q_raw.offset_bytes,
                                 N, Dm, entity.ego_pad(), 0u);
-            dispatch_sgm_linear(enc, pso_sgm_linear,
-                                t_eh.buf, t_eh.offset_bytes,
-                                w_buf, active_weight_offset(W_kv),
-                                b_kv.buf, b_kv.offset_bytes,
-                                t_kv_raw.buf, t_kv_raw.offset_bytes,
-                                NK, 2u * Dm, Dm, 0u);
+            if (live) {
+                encode_live_kv(enc, *this, LIVE_TRAIN, t_eh, t_kv_raw);
+            } else {
+                dispatch_sgm_linear(enc, pso_sgm_linear,
+                                    t_eh.buf, t_eh.offset_bytes,
+                                    w_buf, active_weight_offset(W_kv),
+                                    b_kv.buf, b_kv.offset_bytes,
+                                    t_kv_raw.buf, t_kv_raw.offset_bytes,
+                                    NK, 2u * Dm, Dm, 0u);
+            }
 
             [enc setBuffer:t_ego_in.buf   offset:t_ego_in.offset_bytes   atIndex:0];
             [enc setBuffer:t_eh.buf       offset:t_eh.offset_bytes       atIndex:1];
@@ -2763,7 +2892,7 @@ void PufferNet::encode_train_forward_in_enc(
             [enc setBuffer:t_ent_mask.buf offset:t_ent_mask.offset_bytes atIndex:6];
             [enc setBuffer:t_enc_in.buf   offset:t_enc_in.offset_bytes   atIndex:7];
             [enc setBytes:&ep length:sizeof(ep) atIndex:8];
-            dispatch_1d(enc, pso_ent_mha_fwd, N * (Dm >> 2u));
+            dispatch_1d(enc, live ? pso_ent_mha_fwd_live : pso_ent_mha_fwd, N * (Dm >> 2u));
         }
 
         // --fused-scan / --fused-train-fwd: the encoder and every layer in one dispatch.
@@ -3538,6 +3667,7 @@ void PufferNet::encode_train_backward_in_enc(
 
         // 5. Optional Front-End Backward (Entity Cross-Attention or Tiled Conv2D) — still in the SAME encoder!
         if (entity.enabled()) {
+            prof_split(kprof, enc, cmd, "bwd_enc_dx");
             dispatch_sgm_dx(enc, pso_sgm_dx,
                             t_d_enc_u.buf, t_d_enc_u.offset_bytes,
                             w_buf, active_weight_offset(W_enc),
@@ -3554,6 +3684,7 @@ void PufferNet::encode_train_backward_in_enc(
                             Dm, entity.num_heads, entity.head_dim(), obs_dim_pad, enc_in_pad,
                             1.0f / std::sqrt(static_cast<float>(entity.head_dim()))};
 
+            prof_split(kprof, enc, cmd, "bwd_attention");
             [enc setBuffer:t_d_enc_in.buf offset:t_d_enc_in.offset_bytes atIndex:0];
             [enc setBuffer:t_q_raw.buf    offset:t_q_raw.offset_bytes    atIndex:1];
             [enc setBuffer:b_q.buf        offset:b_q.offset_bytes        atIndex:2];
@@ -3564,17 +3695,21 @@ void PufferNet::encode_train_backward_in_enc(
             [enc setBuffer:t_d_kv.buf     offset:t_d_kv.offset_bytes     atIndex:7];
             [enc setBuffer:t_d_ent_h.buf  offset:t_d_ent_h.offset_bytes  atIndex:8];
             [enc setBytes:&ep length:sizeof(ep) atIndex:9];
-            dispatch_1d(enc, pso_ent_mha_bwd, N * (Dm >> 2u));
+            const bool live = ent_live_args != nil;
+            dispatch_1d(enc, live ? pso_ent_mha_bwd_live : pso_ent_mha_bwd, N * (Dm >> 2u));
 
             const Tensor& t_eh = entity.self_attn ? t_ent_h1 : t_ent_h;
+            prof_split(kprof, enc, cmd, "bwd_q_dw");
             dispatch_sgm_dw_db(enc, pso_sgm_dw_db, pso_sgm_dw_db64, pso_sgm_dw_red,
                                t_d_q, t_ego_in, dW_q, db_q,
                                t_dw_partials, t_db_sk_partials,
                                Dm, entity.ego_pad(), N, Dm, 1u, db_scale);
+            prof_split(kprof, enc, cmd, "bwd_kv_dw");
             dispatch_sgm_dw_db(enc, pso_sgm_dw_db, pso_sgm_dw_db64, pso_sgm_dw_red,
                                t_d_kv, t_eh, dW_kv, db_kv,
                                t_dw_partials, t_db_sk_partials,
-                               2u * Dm, Dm, NK, 2u * Dm, 1u, db_scale);
+                               2u * Dm, Dm, NK, 2u * Dm, 1u, db_scale, 0u, ent_live_args, LIVE_KV_DW);
+            prof_split(kprof, enc, cmd, "bwd_objects");
             if (entity.self_attn) {
                 // Accumulate d_E1 = d_ent_h(pool) + d_kv @ W_kv (mode=1)
                 dispatch_sgm_dx(enc, pso_sgm_dx,
@@ -3620,6 +3755,14 @@ void PufferNet::encode_train_backward_in_enc(
                                 b_ent.buf, b_ent.offset_bytes,
                                 t_d_ent_u.buf, t_d_ent_u.offset_bytes,
                                 NK, Dm, 3u * Dm, 3u * Dm, 3u);
+            } else if (live) {
+                [enc setBuffer:t_d_kv.buf    offset:t_d_kv.offset_bytes        atIndex:0];
+                [enc setBuffer:w_buf         offset:active_weight_offset(W_kv) atIndex:1];
+                [enc setBuffer:t_d_ent_h.buf offset:t_d_ent_h.offset_bytes     atIndex:2];
+                [enc setBuffer:t_ent_u.buf   offset:t_ent_u.offset_bytes       atIndex:3];
+                [enc setBuffer:b_ent.buf     offset:b_ent.offset_bytes         atIndex:4];
+                [enc setBuffer:t_d_ent_u.buf offset:t_d_ent_u.offset_bytes     atIndex:5];
+                dispatch_live_rows(enc, pso_sgm_dx, ent_live_args, LIVE_KV_DX, 6u);
             } else {
                 dispatch_sgm_dx(enc, pso_sgm_dx,
                                 t_d_kv.buf, t_d_kv.offset_bytes,
@@ -3630,10 +3773,11 @@ void PufferNet::encode_train_backward_in_enc(
                                 t_d_ent_u.buf, t_d_ent_u.offset_bytes,
                                 NK, Dm, 2u * Dm, 2u * Dm, 3u);
             }
+            prof_split(kprof, enc, cmd, "bwd_object_dw");
             dispatch_sgm_dw_db(enc, pso_sgm_dw_db, pso_sgm_dw_db64, pso_sgm_dw_red,
                                t_d_ent_u, t_ent_in, dW_ent, db_ent,
                                t_dw_partials, t_db_sk_partials,
-                               Dm, entity.ent_pad(), NK, Dm, 1u, db_scale);
+                               Dm, entity.ent_pad(), NK, Dm, 1u, db_scale, 0u, ent_live_args, LIVE_ENT_DW);
             if (need_input_grad) {
                 dispatch_sgm_dx(enc, pso_sgm_dx,
                                 t_d_q.buf, t_d_q.offset_bytes,

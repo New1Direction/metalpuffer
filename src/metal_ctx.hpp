@@ -918,12 +918,14 @@ struct MetalCtx {
             "sgm_64x64_dx_f16", "sgm_splitk_dw_db_f16", "sgm_64x64_dw_db_f16", "sgm_splitk_dw_reduce",
             "heads_train_fwd_f16", "heads_train_dx_f16",
             "entity_unpack_obs", "entity_unpack_obs_f16",
-            "entity_self_attn_fwd", "entity_self_attn_fwd_f16",
+            "entity_self_attn_fwd", "entity_self_attn_fwd_f16", "entity_self_attn_fwd_f16_mma",
             "entity_sa_res_add", "entity_sa_res_add_f16",
-            "entity_self_attn_bwd", "entity_self_attn_bwd_f16",
+            "entity_self_attn_bwd", "entity_self_attn_bwd_f16", "entity_self_attn_bwd_f16_mma",
             "entity_mha_fwd", "entity_mha_fwd_f16",
             "entity_mha_bwd", "entity_mha_bwd_f16",
             "entity_repack_dobs", "entity_repack_dobs_f16",
+            "entity_live_bits_f16", "entity_live_scan", "entity_live_unpack_f16",
+            "entity_mha_fwd_live_f16", "entity_mha_bwd_live_f16",
             "bias_add_inplace", "add_scalar_bias_out",
             "reduce_bias_p1", "reduce_bias_p1_f16", "reduce_bias_p2",
             "mingru_highway_step_fwd", "mingru_highway_step_fwd_f16",
@@ -1824,6 +1826,12 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_ent_mha_fwd        = nil;
     id<MTLComputePipelineState> pso_ent_mha_bwd        = nil;
     id<MTLComputePipelineState> pso_ent_repack_dobs    = nil;
+    id<MTLComputePipelineState> pso_ent_live_bits      = nil;
+    id<MTLComputePipelineState> pso_ent_live_scan      = nil;
+    id<MTLComputePipelineState> pso_ent_live_unpack    = nil;
+    id<MTLComputePipelineState> pso_ent_mha_fwd_live   = nil;
+    id<MTLComputePipelineState> pso_ent_mha_bwd_live   = nil;
+    id<MTLBuffer>               ent_live_args          = nil;   // LiveArgs of training, then of the rollout; nil when every slot is used
     id<MTLComputePipelineState> pso_bias_add           = nil;
     id<MTLComputePipelineState> pso_reduce_bias_p1     = nil;
     id<MTLComputePipelineState> pso_reduce_bias_p1_f32 = nil;
