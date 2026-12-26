@@ -1,0 +1,5 @@
+--- a/shaders/learners/observe.metal
++++ b/shaders/learners/observe.metal
+@@ -145 +145 @@
+-    for (int i = 0; i < D; ++i) out[i] = real(0);
++    for (int i = 0; i < D; i += 4) *(device vec<real,4>*)(out+i) = vec<real,4>(0);

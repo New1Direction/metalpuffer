@@ -1,0 +1,85 @@
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -417,0 +418,80 @@
++#if LP_JOIN && LP_ROLL_GROUPS == 2
++// Replay eight trajectories per SIMD group. Preserve the carry at the
++// minibatch boundary, update the backward tape and keep every reset.
++kernel void rescore(LP_FORWARD_BUFFERS) {
++    constexpr int C = H/8;
++    int l = int(group.y)+p.base;
++    int start = minibatch(p,hp[l],stats[l])+16*int(group.x)+8*int(sg);
++    device const real* w = actors+l*Params;
++    device const float* fp = master+l*Params;
++    device real* x = activations+actBase(l);
++    auto zero = make_filled_simdgroup_matrix<float,8,8>(0.f);
++    float2 carry[C];
++    int row = fragRow(lane);
++    int col = fragCol(lane);
++    #pragma unroll
++    for (int k = 0; k < C; ++k)
++        carry[k] = bias2(memory,(l*B+start+row)*H+k*8+col);
++    for (int t = 0; t < p.count; ++t) {
++        int base = start+t*Rows;
++        int j = base+row;
++        bool reset = records[l*Slots+j].first;
++        Fragment encoded[C];
++        simdgroup_float8x8 a[C];
++        #pragma unroll
++        for (int k = 0; k < C; ++k) a[k] = zero;
++        for (int u = 0; u < D; u += 8) {
++            Fragment obs;
++            simdgroup_load(obs,x+base*D+u,D);
++            #pragma unroll
++            for (int k = 0; k < C; ++k) {
++                Fragment weight;
++                simdgroup_load(weight,w+k*8*D+u,D,ulong2(0),true);
++                simdgroup_multiply_accumulate(a[k],obs,weight,a[k]);
++            }
++        }
++        #pragma unroll
++        for (int k = 0; k < C; ++k) {
++            int offset = k*8+col;
++            real2 y = real2(tanh(pairOf(a[k])+bias2(fp,biasBase(0)+offset)));
++            *(device real2*)(x+inputBase(1)+j*H+offset) = y;
++            encoded[k].thread_elements()[0] = y.x;
++            encoded[k].thread_elements()[1] = y.y;
++        }
++        auto pred = zero;
++        #pragma unroll
++        for (int k = 0; k < C; ++k) {
++            int offset = k*8+col;
++            float2 pre[3];
++            #pragma unroll
++            for (int z = 0; z < 3; ++z) {
++                auto gateSum = zero;
++                #pragma unroll
++                for (int q = 0; q < C; ++q) {
++                    Fragment mat;
++                    simdgroup_load(mat,w+matrixBase(1)+(z*H+k*8)*H+q*8,H,ulong2(0),true);
++                    simdgroup_multiply_accumulate(gateSum,encoded[q],mat,gateSum);
++                }
++                pre[z] = pairOf(gateSum)+bias2(fp,biasBase(1)+z*H+offset);
++            }
++            float2 old = reset ? float2(0) : carry[k];
++            *(device float2*)(memory+(l*B+j)*H+offset) = old;
++            float2 gate = sigmoid2(pre[0]);
++            float2 candidate = tanh(pre[1]);
++            float2 highway = sigmoid2(pre[2]);
++            float2 val = old+gate*(candidate-old);
++            carry[k] = val;
++            float2 skip(encoded[k].thread_elements()[0],encoded[k].thread_elements()[1]);
++            real2 y = real2(skip+highway*(val-skip));
++            *(device real2*)(x+inputBase(2)+j*H+offset) = y;
++            Fragment result, head;
++            result.thread_elements()[0] = y.x;
++            result.thread_elements()[1] = y.y;
++            simdgroup_load(head,w+HeadParam+8*k,H,ulong2(0),true);
++            simdgroup_multiply_accumulate(pred,result,head,pred);
++        }
++        float2 pair = pairOf(pred)+bias2(fp,biasBase(N)+col);
++        *(device float2*)(heads+(l*Slots+j)*8+col) = pair;
++    }
++}
++#else
+@@ -418,0 +499 @@
++#endif

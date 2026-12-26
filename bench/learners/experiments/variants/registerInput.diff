@@ -1,0 +1,6 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -592,2 +592 @@
+-            ulong pos = actBase(l)+inputBase(1)+j*H+col;
+-            float2 u = float2(*(device const real2*)(x+pos));
++            float2 u = float2(inputs[k].thread_elements()[0],inputs[k].thread_elements()[1]);

@@ -21,6 +21,27 @@ Evaluation decisions have a separate counter. This short run checks the
 training path. Use `--dry-run` to inspect the configuration before allocating
 GPU buffers.
 
+## Release checks and evidence
+
+The [M4 report](M4_RESULTS.md) gives the per-task results, examples,
+learning controls and limits. The [four slower tasks](finish30/RESULTS.md)
+include the MultiRoom optimization and three optional PPO schedules.
+The [profiler note](PROFILE.md) explains a timing defect exposed by a
+flaky test. See the [new regression results](POST_PROFILE.md) for the
+Duel return miss and the fixed-assignment comparisons.
+
+**The raw data for the additional results is not included.** No new
+training logs, checkpoints, game archives or model weights are part of
+this change. Existing records on the base branch are unchanged. See
+[the evidence guide](EVIDENCE.md) for what can be checked locally,
+what requires new measurements and how the historical builds relate
+to this source.
+
+The [NAVIX harness](navix_compare/README.md) and
+[full-board procedure](controls/REPRODUCE.md) support new runs on
+matched game semantics. The [existing offline checks](controls/README.md)
+continue to read the included, reduced data.
+
 ## Schedule PPO epochs and replay evaluations
 
 To spend more updates on early rollouts, add

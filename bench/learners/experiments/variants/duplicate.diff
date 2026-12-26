@@ -1,0 +1,46 @@
+--- a/shaders/learners/observe.metal
++++ b/shaders/learners/observe.metal
+@@ -43,5 +43,9 @@
+-template<typename Out>
+-inline void objectFeatures(Out out, int slot, int f, int r, int t, thread int* best) {
+-    int dist = mg::mag(f)+mg::mag(r);
+-    if (dist >= best[slot]) return;
+-    best[slot] = dist;
++struct ObjectVector {
++    int dist;
++    real2 displacement, direction, description;
++};
++
++template<typename Out>
++inline void objectFeatures(Out out, int slot, ObjectVector v, thread int* best) {
++    if (v.dist >= best[slot]) return;
++    best[slot] = v.dist;
+@@ -49,6 +53,6 @@
+-    a[0] = real(float(f)/float(dist+1));
+-    a[1] = real(float(r)/float(dist+1));
+-    a[2] = real((f > 0)-(f < 0));
+-    a[3] = real((r > 0)-(r < 0));
+-    a[4] = real(1.f/float(dist+1));
+-    a[5] = real(scalarTile(t));
++    a[0] = v.displacement.x;
++    a[1] = v.displacement.y;
++    a[2] = v.direction.x;
++    a[3] = v.direction.y;
++    a[4] = v.description.x;
++    a[5] = v.description.y;
+@@ -74,3 +78,7 @@
+-    objectFeatures(out,slot,f,r,obj,best);
+-    if (obj == target) objectFeatures(out,6,f,r,obj,best);
+-    if (obj == other) objectFeatures(out,7,f,r,obj,best);
++    int dist = mg::mag(f)+mg::mag(r);
++    ObjectVector v = {dist,real2(float2(f,r)/float(dist+1)),
++                      real2((f>0)-(f<0),(r>0)-(r<0)),
++                      real2(real(1.f/float(dist+1)),real(scalarTile(obj)))};
++    objectFeatures(out,slot,v,best);
++    if (obj == target) objectFeatures(out,6,v,best);
++    if (obj == other) objectFeatures(out,7,v,best);
+@@ -78,2 +86,2 @@
+-        objectFeatures(out,8+mg::color(obj),f,r,obj,best);
+-        objectFeatures(out,14+mg::state(obj),f,r,obj,best);
++        objectFeatures(out,8+mg::color(obj),v,best);
++        objectFeatures(out,14+mg::state(obj),v,best);

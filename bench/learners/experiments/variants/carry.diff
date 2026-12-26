@@ -1,0 +1,10 @@
+--- a/shaders/learners/update.metal
++++ b/shaders/learners/update.metal
+@@ -27,0 +28,2 @@
++    constexpr int Count = (Params+255)/256;
++    float cached[Count];
+@@ -30,0 +33 @@
++        cached[j/256] = d;
+@@ -39 +42 @@
+-        float g = grad[k]*scale;
++        float g = cached[j/256]*scale;

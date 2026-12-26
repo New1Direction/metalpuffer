@@ -1,0 +1,192 @@
+--- a/shaders/learners/observe.metal
++++ b/shaders/learners/observe.metal
+@@ -3,0 +4,23 @@
++// Store all lanes of a feature together in selected FP32 batches.
++// The first-layer multiplication still visits columns in the same
++// order. Other activations retain their per-sample row-major format.
++enum { Strip = LP_OBS_LANES };
++
++struct ObservationRow {
++    device real* base;
++    device real& operator[](int j) const thread { return base[j*Strip]; }
++    ObservationRow operator+(int j) const thread { return {base+j*Strip}; }
++};
++
++inline int element(int row,int col) {
++    return (row/Strip)*Strip*D+(row%Strip)+col*Strip;
++}
++inline ObservationRow observationRow(device real* buffer,int row) {
++    return {buffer+element(row,0)};
++}
++
++inline void loadObservation(thread Fragment& f,device const real* input,int row,int col) {
++    if (Strip == 1) simdgroup_load(f,input+row*D+col,D);
++    else simdgroup_load(f,input+element(row,col),Strip,ulong2(0),true);
++}
++
+@@ -20 +43,2 @@
+-inline void objectFeatures(device real* out, int slot, int f, int r, int t, thread int* best) {
++template<typename Out>
++inline void objectFeatures(Out out, int slot, int f, int r, int t, thread int* best) {
+@@ -24 +48 @@
+-    device real* a = out+48+slot*6;
++    auto a = out+48+slot*6;
+@@ -37 +61,2 @@
+-inline void frontFeatures(device real* out, int t) {
++template<typename Out>
++inline void frontFeatures(Out out, int t) {
+@@ -44 +69,2 @@
+-inline void relativeObject(device real* out, thread int* best, int f, int r, int obj, int target, int other) {
++template<typename Out>
++inline void relativeObject(Out out, thread int* best, int f, int r, int obj, int target, int other) {
+@@ -57 +83,2 @@
+-inline void features(mg::Spec s, device const mg::World& g, device real* out,
++template<typename Out>
++inline void features(mg::Spec s, device const mg::World& g, Out out,
+@@ -157 +184,2 @@
+-inline void indexedFeatures(mg::Spec s, device const mg::World& g, device real* out,
++template<typename Out>
++inline void indexedFeatures(mg::Spec s, device const mg::World& g, Out out,
+@@ -199 +227,2 @@
+-inline void recall(device real* x, device Context& context, bool reset, bool commit) {
++template<typename Out>
++inline void recall(Out x, device Context& context, bool reset, bool commit) {
+@@ -238 +267,2 @@
+-inline void itemBelief(device real* x, device ItemTrace& prior, bool first, bool commit) {
++template<typename Out>
++inline void itemBelief(Out x, device ItemTrace& prior, bool first, bool commit) {
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -197 +197 @@
+-    x += actBase(l)+inputBase(i)+start*K+col;
++    x += actBase(l)+inputBase(i)+start*K+(i ? col : col*Strip);
+@@ -224 +224,4 @@
+-            if (!pad || col+v*8 < K) simdgroup_load(a[v],x+t*K+v*8,K);
++            if (!pad || col+v*8 < K) {
++                if (i == 0) loadObservation(a[v],x,t,v*8);
++                else simdgroup_load(a[v],x+t*K+v*8,K);
++            }
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -40 +40 @@
+-    device real* input = x+actBase(l)+e*D;
++    auto input = observationRow(x+actBase(l),e);
+@@ -72,3 +72,10 @@
+-// Only immutable boards with the same geometry and objects on every
+-// reset are eligible. This is a read-only feature table, independent of
+-// weights and per-lane RNG. Game dynamics always run on the actual world.
++// Read-only sensor outputs for immutable boards. Each lookup is
++// independent of weights and per-lane RNG. Game dynamics always run on
++// the actual world. The lookup address is never a policy feature.
++#if LP_MEMORY_CAMERA
++inline int cameraLayout(mg::Spec s, device const mg::World& g) {
++    int cue = mg::kind(g.cells[mg::idx(s,1,3)])-mg::Key;
++    int top = mg::kind(g.cells[mg::idx(s,7,2)])-mg::Key;
++    return (cue*2+top)*4*(s.w-2)*(s.h-2);
++}
++#endif
+@@ -81 +88,7 @@
+-    int x = int(idx/4)%(s.w-2)+1, y = int(idx/4)/(s.w-2)+1;
++    int pos = int(idx/4);
++#if LP_MEMORY_CAMERA
++    int layout = pos/((s.w-2)*(s.h-2));
++    if (layout >= 4) return;
++    pos %= (s.w-2)*(s.h-2);
++#endif
++    int x = pos%(s.w-2)+1, y = pos/(s.w-2)+1;
+@@ -84,0 +98,8 @@
++#if LP_MEMORY_CAMERA
++    // Enumerate exactly the four immutable boards from remember().
++    // No interaction changes the tiles in MemoryS9. The ordinary camera
++    // still applies visibility and occlusion separately at every pose.
++    state.cells[mg::idx(s,1,3)] = mg::tile(mg::Key+layout/2,mg::Green);
++    state.cells[mg::idx(s,7,2)] = mg::tile(mg::Key+layout%2,mg::Green);
++    state.cells[mg::idx(s,7,6)] = mg::tile(mg::Ball-layout%2,mg::Green);
++#endif
+@@ -149,2 +170,2 @@
+-            simdgroup_load(x,input+k,K);
+-            simdgroup_load(y,input+8*K+k,K);
++            loadObservation(x,input,0,k);
++            loadObservation(y,input,8,k);
+@@ -219,0 +241 @@
++            auto target = observationRow(act,row);
+@@ -222,0 +245,3 @@
++#if LP_MEMORY_CAMERA
++                key += cameraLayout(forwardSpec(p),worlds[z]);
++#endif
+@@ -232,4 +257,4 @@
+-                indexedFeatures(forwardSpec(p),worlds[z],act+row*D,atlas,sparse[tid]);
+-            } else if (active) features(forwardSpec(p),worlds[z],act+row*D,atlas);
+-#endif
+-            else for (int j = 0; j < D; ++j) act[row*D+j] = real(0);
++                indexedFeatures(forwardSpec(p),worlds[z],target,atlas,sparse[tid]);
++            } else if (active) features(forwardSpec(p),worlds[z],target,atlas);
++#endif
++            else for (int j = 0; j < D; ++j) target[j] = real(0);
+@@ -237 +262 @@
+-            if (active) itemBelief(act+row*D,items[z],worlds[z].t == 0,Eval || t*E+env < p.valid);
++            if (active) itemBelief(target,items[z],worlds[z].t == 0,Eval || t*E+env < p.valid);
+@@ -240 +265 @@
+-            if (active) recall(act+row*D,contexts[z],worlds[z].t == 0,Eval || t*E+env < p.valid);
++            if (active) recall(target,contexts[z],worlds[z].t == 0,Eval || t*E+env < p.valid);
+@@ -274,2 +299,2 @@
+-                        simdgroup_load(input0,act+start*D+k,D);
+-                        simdgroup_load(input1,act+(start+8)*D+k,D);
++                        loadObservation(input0,act,start,k);
++                        loadObservation(input1,act,start+8,k);
+@@ -462 +487 @@
+-            simdgroup_load(obs,x+base*D+u,D);
++            loadObservation(obs,x,base,u);
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -77,0 +78,5 @@
++    bool memoryCamera() const {
++        return lookupPoses && mode == Train && task == mg::Memory &&
++               recurrent && layers == 1 && (width == 16 || width == 32) &&
++               encoding == Relative && obs == Ego && history;
++    }
+@@ -79,0 +85 @@
++        if (memoryCamera()) return true;
+@@ -82 +88,3 @@
+-    int poses() const { return round16(4*(game().w-2)*(game().h-2)); }
++    int poses() const {
++        return round16(4*(game().w-2)*(game().h-2)*(memoryCamera() ? 4 : 1));
++    }
+@@ -114,0 +123,5 @@
++    }
++    int observationLanes() const {
++        if (mode == Train && !half && !recurrent && layers == 1 && width == 32 &&
++            items && !history && obs == Full && concurrent() >= 128) return 16;
++        return 1;
+--- a/src/learners/report.hpp
++++ b/src/learners/report.hpp
+@@ -37,0 +38 @@
++               @"observation_lanes":@(c.observationLanes()),
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -83,0 +84 @@
++            [src appendFormat:@"#define LP_MEMORY_CAMERA %d\n",int(c.memoryCamera())];
+@@ -85,0 +87 @@
++            [src appendFormat:@"#define LP_OBS_LANES %d\n",c.observationLanes()];
+--- a/src/learners/storage.hpp
++++ b/src/learners/storage.hpp
+@@ -45 +45,18 @@
+-        writeBytes(f,a.buf[i].contents,a.bytes[i]);
++        if (i == Activations && c.observationLanes() > 1) {
++            // x.bin always exposes ordinary sample-major rows. Reverse
++            // the FP32 observation interleave in one small block at a time.
++            Shape s(c);
++            int lanes = c.observationLanes();
++            std::vector<float> block(lanes*s.d);
++            for (int l = 0; l < c.learners; ++l) {
++                auto data = a.get<float>(Activations)+size_t(l)*s.acts;
++                for (int j = 0; j < s.slots; j += lanes) {
++                    for (int r = 0; r < lanes; ++r)
++                        for (int k = 0; k < s.d; ++k)
++                            block[r*s.d+k] = data[j*s.d+k*lanes+r];
++                    writeBytes(f,block.data(),block.size()*sizeof(float));
++                }
++                int start = s.slots*s.d;
++                writeBytes(f,data+start,(s.acts-start)*sizeof(float));
++            }
++        } else writeBytes(f,a.buf[i].contents,a.bytes[i]);

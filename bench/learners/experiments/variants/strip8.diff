@@ -1,0 +1,100 @@
+--- a/shaders/learners/observe.metal
++++ b/shaders/learners/observe.metal
+@@ -3,0 +4,20 @@
++enum { Strip = LP_CACHE ? 1 : 8 };
++
++struct ObservationRow {
++    device real* base;
++    device real& operator[](int j) const thread { return base[j*Strip]; }
++    ObservationRow operator+(int j) const thread { return {base+j*Strip}; }
++};
++
++inline int element(int row,int col) {
++    return (row/Strip)*Strip*D+(row%Strip)+col*Strip;
++}
++inline ObservationRow observationRow(device real* buffer,int row) {
++    return {buffer+element(row,0)};
++}
++
++inline void loadObservation(thread Fragment& f,device const real* input,int row,int col) {
++    if (Strip == 1) simdgroup_load(f,input+row*D+col,D);
++    else simdgroup_load(f,input+element(row,col),Strip,ulong2(0),true);
++}
++
+@@ -20 +40,2 @@
+-inline void objectFeatures(device real* out, int slot, int f, int r, int t, thread int* best) {
++template<typename Out>
++inline void objectFeatures(Out out, int slot, int f, int r, int t, thread int* best) {
+@@ -24 +45 @@
+-    device real* a = out+48+slot*6;
++    auto a = out+48+slot*6;
+@@ -37 +58,2 @@
+-inline void frontFeatures(device real* out, int t) {
++template<typename Out>
++inline void frontFeatures(Out out, int t) {
+@@ -44 +66,2 @@
+-inline void relativeObject(device real* out, thread int* best, int f, int r, int obj, int target, int other) {
++template<typename Out>
++inline void relativeObject(Out out, thread int* best, int f, int r, int obj, int target, int other) {
+@@ -57 +80,2 @@
+-inline void features(mg::Spec s, device const mg::World& g, device real* out,
++template<typename Out>
++inline void features(mg::Spec s, device const mg::World& g, Out out,
+@@ -157 +181,2 @@
+-inline void indexedFeatures(mg::Spec s, device const mg::World& g, device real* out,
++template<typename Out>
++inline void indexedFeatures(mg::Spec s, device const mg::World& g, Out out,
+@@ -199 +224,2 @@
+-inline void recall(device real* x, device Context& context, bool reset, bool commit) {
++template<typename Out>
++inline void recall(Out x, device Context& context, bool reset, bool commit) {
+@@ -238 +264,2 @@
+-inline void itemBelief(device real* x, device ItemTrace& prior, bool first, bool commit) {
++template<typename Out>
++inline void itemBelief(Out x, device ItemTrace& prior, bool first, bool commit) {
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -197 +197 @@
+-    x += actBase(l)+inputBase(i)+start*K+col;
++    x += actBase(l)+inputBase(i)+start*K+(i ? col : col*Strip);
+@@ -224 +224,4 @@
+-            if (!pad || col+v*8 < K) simdgroup_load(a[v],x+t*K+v*8,K);
++            if (!pad || col+v*8 < K) {
++                if (i == 0) loadObservation(a[v],x,t,v*8);
++                else simdgroup_load(a[v],x+t*K+v*8,K);
++            }
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -40 +40 @@
+-    device real* input = x+actBase(l)+e*D;
++    auto input = observationRow(x+actBase(l),e);
+@@ -149,2 +149,2 @@
+-            simdgroup_load(x,input+k,K);
+-            simdgroup_load(y,input+8*K+k,K);
++            loadObservation(x,input,0,k);
++            loadObservation(y,input,8,k);
+@@ -219,0 +220 @@
++            auto target = observationRow(act,row);
+@@ -232,4 +233,4 @@
+-                indexedFeatures(forwardSpec(p),worlds[z],act+row*D,atlas,sparse[tid]);
+-            } else if (active) features(forwardSpec(p),worlds[z],act+row*D,atlas);
+-#endif
+-            else for (int j = 0; j < D; ++j) act[row*D+j] = real(0);
++                indexedFeatures(forwardSpec(p),worlds[z],target,atlas,sparse[tid]);
++            } else if (active) features(forwardSpec(p),worlds[z],target,atlas);
++#endif
++            else for (int j = 0; j < D; ++j) target[j] = real(0);
+@@ -237 +238 @@
+-            if (active) itemBelief(act+row*D,items[z],worlds[z].t == 0,Eval || t*E+env < p.valid);
++            if (active) itemBelief(target,items[z],worlds[z].t == 0,Eval || t*E+env < p.valid);
+@@ -240 +241 @@
+-            if (active) recall(act+row*D,contexts[z],worlds[z].t == 0,Eval || t*E+env < p.valid);
++            if (active) recall(target,contexts[z],worlds[z].t == 0,Eval || t*E+env < p.valid);
+@@ -274,2 +275,2 @@
+-                        simdgroup_load(input0,act+start*D+k,D);
+-                        simdgroup_load(input1,act+(start+8)*D+k,D);
++                        loadObservation(input0,act,start,k);
++                        loadObservation(input1,act,start+8,k);
+@@ -462 +463 @@
+-            simdgroup_load(obs,x+base*D+u,D);
++            loadObservation(obs,x,base,u);

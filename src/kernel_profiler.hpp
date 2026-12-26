@@ -8,7 +8,9 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <string>
 #include <utility>
@@ -46,6 +48,7 @@ public:
             }
             sample_bufs_.push_back(buf);
         }
+        trace_windows_ = std::getenv("MP_PROFILE_INTERVALS") != nullptr;
         device_       = device;
         per_slot_cap_ = max_encoders_per_iter;
         [device sampleTimestamps:&cpu_t0_ gpuTimestamp:&gpu_t0_];
@@ -55,6 +58,7 @@ public:
     void begin_iteration(uint32_t slot) {
         cur_slot_ = slot % kSlots;
         records_[cur_slot_].clear();
+        splits_[cur_slot_].clear();
         host_ms_[cur_slot_] = 0.0;
     }
 
@@ -78,10 +82,14 @@ public:
         return [cmd computeCommandEncoderWithDescriptor:pass];
     }
 
-    // Call once every command buffer of the iteration recorded in `slot` has completed.
-    // `cmdbuf_gpu_ms` is that iteration's summed command-buffer GPU time (GPUEndTime - GPUStartTime).
-    void collect(uint32_t slot, double cmdbuf_gpu_ms) {
-        slot %= kSlots;
+    // Retain intermediate command buffers, including any with no counter samples.
+    // Submission can be deferred to another thread until a CPU gradient is ready.
+    void record_split(id<MTLCommandBuffer> part) { splits_[cur_slot_].push_back(part); }
+
+    // Call only after the last command buffer completes. The final span is either the
+    // training stage on a split timing probe, or the entire iteration otherwise.
+    void collect(uint32_t iteration, double span_ms, id<MTLCommandBuffer> last, double final_span_ms) {
+        const uint32_t slot = iteration % kSlots;
         const std::vector<const char*>& recs = records_[slot];
         if (++seen_iters_ <= kWarmupIters || recs.empty()) return;
         // Resolve the slot's samples buffer by buffer, in order.
@@ -113,7 +121,9 @@ public:
             add_ticks(recs[i], t1 - t0);
         }
         encoders_per_iter_ = static_cast<uint32_t>(recs.size());
-        cmdbuf_ms_sum_ += cmdbuf_gpu_ms;
+        const double gap_ms = split_gap_ms(iteration, last, final_span_ms, span_ms);
+        cmdbuf_ms_sum_ += span_ms - gap_ms;
+        span_ms_sum_ += span_ms;
         host_ms_sum_ += host_ms_[slot];
         ++profiled_iters_;
     }
@@ -143,6 +153,12 @@ public:
                     host_ms_sum_ / profiled_iters_);
         std::printf("[profile] sum %8.3f ms/iter | command buffers %8.3f ms/iter | coverage %5.1f%%\n",
                     sum_ms, cb_ms, (cb_ms > 0.0) ? (100.0 * sum_ms / cb_ms) : 0.0);
+        const double span_ms = span_ms_sum_ / profiled_iters_;
+        std::printf("[profile] elapsed spans %.6f ms/iter | between buffers %.6f ms/iter | span coverage %.3f%%\n",
+                    span_ms, span_ms - cb_ms, (span_ms > 0.0) ? 100.0 * sum_ms / span_ms : 0.0);
+        if (invalid_windows_) {
+            std::printf("[profile] invalid command windows in %u iterations (full spans retained)\n", invalid_windows_);
+        }
         if (bad_samples_ || failed_iters_ || overflow_encoders_) {
             std::printf("[profile] dropped: %llu bad samples, %u unresolved iterations, %llu encoders over capacity\n",
                         static_cast<unsigned long long>(bad_samples_), failed_iters_,
@@ -154,6 +170,43 @@ private:
     static constexpr uint32_t kSlots         = 2u;
     static constexpr uint32_t kWarmupIters   = 3u;
     static constexpr uint64_t kSamplesPerBuf = 4096u;  // 32 KB of 8-byte timestamps, Metal's limit per buffer
+
+    // Union the completed physical buffer intervals inside the trainer's existing
+    // overlap-clipped clock window. Never subtract time inside a buffer, even when
+    // an active encoder lacks a label. Count overlapping buffers just once.
+    double split_gap_ms(uint32_t iteration, id<MTLCommandBuffer> last, double width_ms, double span_ms) {
+        const auto& parts = splits_[iteration % kSlots];
+        if (parts.empty()) return 0.0;
+        const double end = last.GPUEndTime;
+        windows_.clear();
+        auto append = [&](id<MTLCommandBuffer> buffer) {
+            const double a = buffer.GPUStartTime, b = buffer.GPUEndTime;
+            if (!(a > 0.0 && b >= a && std::isfinite(b))) return false;
+            windows_.emplace_back((a - end) * 1000.0, (b - end) * 1000.0);
+            return true;
+        };
+        if (!append(last) || !std::all_of(parts.begin(), parts.end(), append)) {
+            ++invalid_windows_;
+            return 0.0;
+        }
+        std::sort(windows_.begin(), windows_.end());
+        double cursor = -width_ms;
+        double gaps = 0.0;
+        for (auto [a, b] : windows_) {
+            if (b <= cursor) continue;
+            if (a >= 0.0) break;
+            gaps += std::max(0.0, a - cursor);
+            cursor = std::min(0.0, b);
+        }
+        gaps += -cursor;
+        if (trace_windows_) {
+            // Relative milliseconds from the end of the last buffer. For audit only.
+            std::printf("[profile] window %u %.9f %.9f", iteration, span_ms, width_ms);
+            for (auto [a, b] : windows_) std::printf(" %.9f %.9f", a, b);
+            std::putchar('\n');
+        }
+        return gaps;
+    }
 
     void add_ticks(const char* label, uint64_t ticks) {
         for (auto& kv : totals_) {
@@ -172,7 +225,11 @@ private:
     std::vector<const char*>                      records_[kSlots];
     std::vector<std::pair<std::string, uint64_t>> totals_;
     MTLTimestamp                                  cpu_t0_ = 0, gpu_t0_ = 0;
-    double                                        cmdbuf_ms_sum_ = 0.0;
+    std::vector<id<MTLCommandBuffer>>              splits_[kSlots];
+    std::vector<std::pair<double, double>>        windows_;
+    double                                        cmdbuf_ms_sum_ = 0.0, span_ms_sum_ = 0.0;
+    bool                                          trace_windows_ = false;
+    uint32_t                                      invalid_windows_ = 0;
     double                                        host_ms_[kSlots] = {}, host_ms_sum_ = 0.0;
     uint32_t                                      seen_iters_ = 0u, profiled_iters_ = 0u, failed_iters_ = 0u;
     uint32_t                                      encoders_per_iter_ = 0u;

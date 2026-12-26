@@ -57,6 +57,10 @@ optimizer state and random seed. The policy sees a 5×5 patch, its position
 and the direction and distance to the goal. That gives it information missing
 from MiniGrid’s usual 7×7 view.
 
+The [M4 study](bench/learners/M4_RESULTS.md) covers training several policies
+together. Duel Arena missed its final return target. The [evidence guide](bench/learners/EVIDENCE.md)
+lists which checks you can run from this checkout and which need fresh data.
+
 ## Try it
 
 ```bash

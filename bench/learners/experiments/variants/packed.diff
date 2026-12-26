@@ -1,0 +1,15 @@
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -472,3 +472,4 @@
+-    int l = int(gid.y)+p.base;
+-    int e = int(gid.x);
+-    if (e >= E) return;
++    // Each thread owns a complete world. Consecutive small environment
++    // batches may share a SIMD group without sharing any state.
++    int l = int(gid.x)/E+p.base;
++    int e = int(gid.x)%E;
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -399 +399 @@
+-            launch(Indexed,c.envs,p.learners,64,true);
++            launch(Indexed,c.envs*p.learners,1,64,true);

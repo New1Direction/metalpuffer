@@ -1,0 +1,43 @@
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -174,0 +175,12 @@
++#if LP_LIVE_D < LP_D
++    if (i == 0 && col >= LP_LIVE_D) {
++        // A structurally zero observation block has zero dW. Still
++        // materialize its gradient and update all the optimizer slots.
++        int head = l*Params+(row+fragRow(lane))*K+col+fragCol(lane);
++        #pragma unroll
++        for (int u = 0; u < U; ++u)
++            for (int v = 0; v < V; ++v)
++                *(device float2*)(grad+head+8*(u*K+v)) = float2(0.f);
++        return;
++    }
++#endif
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -138 +138 @@
+-    for (int k = 0; k < K; k += 8) {
++    for (int k = 0; k < (First ? LP_LIVE_D : H); k += 8) {
+@@ -255 +255 @@
+-                for (int k = 0; k < K; k += 8) {
++                for (int k = 0; k < (layer == 0 ? LP_LIVE_D : H); k += 8) {
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -63,0 +64,13 @@
++    // Last potentially nonzero eight-wide block of the 96-channel
++    // relative encoder. These tasks have no mission object arguments.
++    // Their only objects besides walls and the agent are a goal, and
++    // in MultiRoom a door. Preserve the full storage width everywhere.
++    int denseInputs(int d) const {
++        if (encoding != Relative || history || obs != Full) return d;
++        switch (task) {
++        case mg::Empty5: case mg::Empty8: case mg::Empty16:
++        case mg::FourRooms: case mg::SimpleCrossing: return 56;
++        case mg::MultiRoom: return 64;
++        default: return d;
++        }
++    }
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -83,0 +84 @@
++            [src appendFormat:@"#define LP_LIVE_D %d\n",c.denseInputs(s.d)];

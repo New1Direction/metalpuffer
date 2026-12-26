@@ -1,0 +1,75 @@
+--- a/shaders/learners/layout.metal
++++ b/shaders/learners/layout.metal
+@@ -65,0 +66 @@
++static_assert(sizeof(Distribution) == 15*sizeof(float), "pose storage");
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -7 +7,2 @@
+-                     uint tid, threadgroup float* sums, device const ushort* ids) {
++                     uint tid, threadgroup float* sums, device const ushort* ids,
++                     device const Distribution* laws) {
+@@ -30 +30,0 @@
+-        float logits[8];
+@@ -32,0 +33 @@
++        Distribution d = laws[source];
+@@ -35 +36 @@
+-#endif
++        float logits[8];
+@@ -37,0 +39 @@
++#endif
+@@ -50 +52 @@
+-        float value = logits[7];
++        float value = heads[source*8+7];
+@@ -87,0 +90 @@
++                       device const Distribution* laws [[buffer(PoseLaw)]],
+@@ -147 +150 @@
+-    lossBody(one,h,l,stats,records,heads,derivatives,tid,sums,ids);
++    lossBody(one,h,l,stats,records,heads,derivatives,tid,sums,ids,laws);
+@@ -156 +159,2 @@
+-                       device const ushort* ids [[buffer(PoseIDs)]],
++                     device const ushort* ids [[buffer(PoseIDs)]],
++                     device const Distribution* laws [[buffer(PoseLaw)]],
+@@ -162 +166 @@
+-    lossBody(p,hp[l],l,stats,records,heads,derivatives,tid,sums,ids);
++    lossBody(p,hp[l],l,stats,records,heads,derivatives,tid,sums,ids,laws);
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -430,0 +431 @@
++                          device Distribution* laws [[buffer(PoseLaw)]],
+@@ -439,0 +441 @@
++    threadgroup float projected[16*8];
+@@ -459 +461,11 @@
+-        *(device float2*)(pred+(l*length+j)*8+c) = pairOf(head)+bias2(fp,biasBase(N)+c);
++        float2 logits = pairOf(head)+bias2(fp,biasBase(N)+c);
++        *(device float2*)(pred+(l*length+j)*8+c) = logits;
++        *(threadgroup float2*)(projected+(j-base)*8+c) = logits;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    // Regenerate the exact distribution with every set of weights.
++    // Sampling and loss still visit the original sequence of decisions.
++    if (sg == 0 && lane < 16) {
++        float scores[8];
++        for (int i = 0; i < 8; ++i) scores[i] = projected[8*lane+i];
++        laws[l*length+base+lane] = categorical(scores);
+@@ -468,0 +481 @@
++                            device const Distribution* laws [[buffer(PoseLaw)]],
+@@ -488,3 +501 @@
+-        float logits[8];
+-        for (int i = 0; i < 8; ++i) logits[i] = source[i];
+-        Distribution d = categorical(logits);
++        Distribution d = laws[l*length+key];
+@@ -495 +506 @@
+-        bool error = g.error || !isfinite(d.entropy) || !isfinite(logits[7]);
++        bool error = g.error || !isfinite(d.entropy) || !isfinite(source[7]);
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -123 +123 @@
+-    "gram","residual","poses","geometry","poseact","poseids","context","items","eval_actions"
++    "gram","residual","poses","geometry","poseact","poseids","context","items","eval_actions","pose_law"
+@@ -176,0 +177 @@
++                bytes[PoseLaw] = L*entries*15*sizeof(float);
+--- a/src/learners/types.h
++++ b/src/learners/types.h
+@@ -30 +30 @@
+-    Evaluation, Atlas, MatrixTemp, MatrixGram, Residual, Poses, PoseWorlds, PoseAct, PoseIDs, Contexts, Items, EvalActions, BufferCount
++    Evaluation, Atlas, MatrixTemp, MatrixGram, Residual, Poses, PoseWorlds, PoseAct, PoseIDs, Contexts, Items, EvalActions, PoseLaw, BufferCount

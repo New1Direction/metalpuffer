@@ -1,0 +1,764 @@
+diff --git a/shaders/learners/layout.metal b/shaders/learners/layout.metal
+index 6a3763d..28611e6 100644
+--- a/shaders/learners/layout.metal
++++ b/shaders/learners/layout.metal
+@@ -24,0 +25,4 @@ enum {
++// Mixed-precision tensors can hold more than INT_MAX half elements
++// within the memory limit. Widen before multiplying by the policy index.
++inline ulong actBase(int l) { return ulong(l)*ActivationSize; }
++inline ulong gradBase(int l) { return ulong(l)*DeltaSize; }
+diff --git a/shaders/learners/observe.metal b/shaders/learners/observe.metal
+index 0ecc304..493b0c6 100644
+--- a/shaders/learners/observe.metal
++++ b/shaders/learners/observe.metal
+@@ -125,0 +126,18 @@ struct ObjectIndex {
++// The four moving balls and the goal are the complete set of objects
++// on Dynamic Obstacles. Preserve row-major ties. Read the actual tile
++// when emitting features, including the occlusion by the agent itself.
++inline void movingIndex(mg::Spec s, device const mg::World& g, threadgroup ObjectIndex& index) {
++    int a = min(g.balls[0],g.balls[1]), b = max(g.balls[0],g.balls[1]);
++    int c = min(g.balls[2],g.balls[3]), d = max(g.balls[2],g.balls[3]);
++    if (min(a,c) < 0) {
++        index.n = -1;
++        return;
++    }
++    index.pos[0] = ushort(min(a,c));
++    index.pos[1] = ushort(min(max(a,c),min(b,d)));
++    index.pos[2] = ushort(max(max(a,c),min(b,d)));
++    index.pos[3] = ushort(max(b,d));
++    index.pos[4] = ushort(mg::idx(s,s.w-2,s.h-2));
++    index.n = 5;
++}
++
+diff --git a/shaders/learners/ppo.metal b/shaders/learners/ppo.metal
+index 9606664..99f5dff 100644
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -11 +11 @@ inline void lossBody(Args p, Hyper h, int l,
+-    device real* gradient = derivatives+l*DeltaSize+deltaBase(N);
++    device real* gradient = derivatives+gradBase(l)+deltaBase(N);
+@@ -171,3 +171,8 @@ inline void weightTile(Args p, int start, int l, int group, uint lane,
+-    constexpr int U = fitTile(M,LP_WM)/8, V = fitTile(K,LP_WN)/8;
+-    int col = group%(K/(V*8))*V*8;
+-    int row = group/(K/(V*8))*U*8;
++    // The 176-wide item encoder can use six full matrix tiles. The
++    // final 16 columns are padded in registers, outside the model.
++    constexpr int U = fitTile(M,LP_WM)/8;
++    constexpr int V = (LP_PAD && K == D ? LP_WN : fitTile(K,LP_WN))/8;
++    constexpr int Count = (K+V*8-1)/(V*8);
++    constexpr bool pad = (K%(V*8)) != 0;
++    int col = group%Count*V*8;
++    int row = group/Count*U*8;
+@@ -174,0 +180,12 @@ inline void weightTile(Args p, int start, int l, int group, uint lane,
++#if LP_LIVE_D < LP_D
++    if (i == 0 && col >= LP_LIVE_D) {
++        // A structurally zero observation block has zero dW. Still
++        // materialize its gradient and update all the optimizer slots.
++        int head = l*Params+(row+fragRow(lane))*K+col+fragCol(lane);
++        #pragma unroll
++        for (int u = 0; u < U; ++u)
++            for (int v = 0; v < V; ++v)
++                *(device float2*)(grad+head+8*(u*K+v)) = float2(0.f);
++        return;
++    }
++#endif
+@@ -180 +197 @@ inline void weightTile(Args p, int start, int l, int group, uint lane,
+-    x += l*ActivationSize+inputBase(i)+start*K+col;
++    x += actBase(l)+inputBase(i)+start*K+col;
+@@ -182 +199 @@ inline void weightTile(Args p, int start, int l, int group, uint lane,
+-    dy += l*DeltaSize+deltaBase(i)+start*M+row;
++    dy += gradBase(l)+deltaBase(i)+start*M+row;
+@@ -206 +223,4 @@ inline void weightTile(Args p, int start, int l, int group, uint lane,
+-        for (int v = 0; v < V; ++v) simdgroup_load(a[v],x+t*K+v*8,K);
++        for (int v = 0; v < V; ++v) {
++            if (!pad || col+v*8 < K) simdgroup_load(a[v],x+t*K+v*8,K);
++            else a[v] = make_filled_simdgroup_matrix<real,8,8>(real(0));
++        }
+@@ -224 +244,2 @@ inline void weightTile(Args p, int start, int l, int group, uint lane,
+-            *(device float2*)(grad+off+v*8) = pairOf(acc[u][v])/float(p.samples);
++            if (!pad || col+v*8 < K)
++                *(device float2*)(grad+off+v*8) = pairOf(acc[u][v])/float(p.samples);
+@@ -228,0 +250,181 @@ inline void weightTile(Args p, int start, int l, int group, uint lane,
++#if LP_FOLD
++// The first 40 channels include direction, coordinates, the local patch
++// and front empty/wall. The only other possible inputs are front goal
++// (45) and the relative goal vector (48..53). Keep the parameter stride.
++// Include one always-zero padding column in each representation.
++inline int tailColumn(int i) {
++    return i < 6 ? 48+i : 39+i;
++}
++inline int compactPair(int k) {
++    // Two groups split at 24 and use a load aligned on the goal pair.
++    return k < 40 ? k : k == 46 ? 44 : k+8;
++}
++
++// Single-layer 16-unit MLP with a pose table. Retain the weight
++// accumulators across the time scan, producing intermediate derivatives
++// from the unmodified per-action tape. No reductions across policies.
++inline real2 transposePair(real2 pair, int row, int col) {
++    // Inverse of fragRow and fragCol for the source pair.
++    int a = ((col&4)<<2) | ((col&3)<<1) | ((row&4)<<1) | ((row&2)>>1);
++    int b = a+2;
++    real2 even = simd_shuffle(pair,ushort(a));
++    real2 odd = simd_shuffle(pair,ushort(b));
++    return real2(even[row&1],odd[row&1]);
++}
++
++kernel void weight_backward(constant Args& p [[buffer(Arguments)]],
++                            device const Hyper* hp [[buffer(Hyperparameters)]],
++                            device const Stats* stats [[buffer(State)]],
++                            device const real* actors [[buffer(Actors)]],
++                            device real* dy [[buffer(Derivatives)]],
++                            device float* grad [[buffer(Gradient)]],
++                            device const real* table [[buffer(Poses)]],
++                            device const real* act [[buffer(PoseAct)]],
++                            device const ushort* ids [[buffer(PoseIDs)]],
++                            uint2 group [[threadgroup_position_in_grid]],
++                            uint lane [[thread_index_in_simdgroup]]) {
++    static_assert(H == 16 && N == 1 && D == 96 && LP_LIVE_D == 56, "small MLP");
++    constexpr int V = 6 / LP_FOLD;
++    int l = int(group.y)+p.base;
++    int start = minibatch(p,hp[l],stats[l]);
++    int col = LP_FOLD == 1 ? 0 : int(group.x)*V*8;
++    int r = fragRow(lane);
++    int c = fragCol(lane);
++    int total = p.count*Rows;
++    int length = poseCount(p.game);
++    device const ushort* key = ids+l*Slots+start;
++    device const real* hidden = act+l*length*H;
++#if LP_DUMP
++    device real* dx = dy+gradBase(l)+start*H;
++#endif
++    device const real* logits = dy+gradBase(l)+deltaBase(1)+start*8;
++    device const real* w = actors+l*Params+HeadParam;
++    device float* out = grad+l*Params;
++    auto zero = make_filled_simdgroup_matrix<float,8,8>(0.f);
++    auto ones = make_filled_simdgroup_matrix<real,8,8>(real(1));
++    Fragment weights[2];
++    simdgroup_float8x8 dW[2][V], dHead[2], dBias[2], dValue = zero;
++    #pragma unroll
++    for (int u = 0; u < 2; ++u) {
++        simdgroup_load(weights[u],w+u*8,H);
++        dHead[u] = dBias[u] = zero;
++        #pragma unroll
++        for (int v = 0; v < V; ++v) dW[u][v] = zero;
++    }
++    for (int t = 0; t < total; t += 8) {
++        int id = key[t+r];
++        Fragment x[V], gt;
++        simdgroup_load(gt,logits+t*8,8,ulong2(0),true);
++        Fragment g;
++        simdgroup_load(g,logits+t*8,8);
++        if (col == 0) simdgroup_multiply_accumulate(dValue,gt,ones,dValue);
++        #pragma unroll
++        for (int v = 0; v < V; ++v) {
++#if LP_FOLD == 1
++            real2 pair = v == 5 ? real2(table[id*D+tailColumn(c)],table[id*D+tailColumn(c+1)]) :
++                                    *(device const real2*)(table+id*D+c+8*v);
++#else
++            real2 pair = *(device const real2*)(table+id*D+compactPair(col+c+8*v));
++#endif
++            x[v].thread_elements()[0] = pair.x;
++            x[v].thread_elements()[1] = pair.y;
++        }
++        #pragma unroll
++        for (int u = 0; u < 2; ++u) {
++            real2 h = *(device const real2*)(hidden+id*H+c+u*8);
++            if (col == 0) {
++                Fragment y;
++                y.thread_elements()[0] = h.x;
++                y.thread_elements()[1] = h.y;
++                simdgroup_multiply_accumulate(dHead[u],gt,y,dHead[u]);
++            }
++            simdgroup_float8x8 dh;
++            simdgroup_multiply_accumulate(dh,g,weights[u],zero);
++            float2 a = float2(h);
++            real2 d = real2(pairOf(dh)*(1.f-a*a));
++            real2 transposed = transposePair(d,r,c);
++#if LP_DUMP
++            if (col == 0) *(device real2*)(dx+(t+r)*H+c+u*8) = d;
++#endif
++            Fragment z;
++            z.thread_elements()[0] = transposed.x;
++            z.thread_elements()[1] = transposed.y;
++            if (col == 0) simdgroup_multiply_accumulate(dBias[u],z,ones,dBias[u]);
++            #pragma unroll
++            for (int v = 0; v < V; ++v)
++                simdgroup_multiply_accumulate(dW[u][v],z,x[v],dW[u][v]);
++        }
++    }
++    float n = float(p.samples);
++    #pragma unroll
++    for (int u = 0; u < 2; ++u) {
++        int j = r+u*8;
++#if LP_FOLD == 1
++        #pragma unroll
++        for (int v = 0; v < 5; ++v)
++            *(device float2*)(out+j*D+c+v*8) = pairOf(dW[u][v])/n;
++        float2 pair = pairOf(dW[u][5])/n;
++        out[j*D+tailColumn(c)] = pair.x;
++        out[j*D+tailColumn(c+1)] = pair.y;
++#else
++        #pragma unroll
++        for (int v = 0; v < V; ++v)
++            *(device float2*)(out+j*D+compactPair(col+c+v*8)) = pairOf(dW[u][v])/n;
++#endif
++        if (col == 0) {
++            *(device float2*)(out+HeadParam+r*H+c+8*u) = pairOf(dHead[u])/n;
++            if (c == 0) out[biasBase(0)+j] = dBias[u].thread_elements()[0]/n;
++        }
++    }
++    if (col == 0 && c == 0) out[biasBase(1)+r] = dValue.thread_elements()[0]/n;
++}
++#else
++#if LP_HEAD_BLOCK
++// One SIMD group owns the 32-wide output weight derivative and
++// computes dH from the same incoming adjoint and stored activation.
++// Materialize dH in the original precision for the encoder gradient.
++inline void headBackward(Args p, int l, int start, int block, uint lane,
++                         device const real* x, device const real* actors, device real* dy,
++                         device float* grad) {
++    constexpr int V = LP_HEAD_BLOCK/8;
++    int col = block*LP_HEAD_BLOCK;
++    device const real* h = x+actBase(l)+inputBase(N)+start*H+col;
++    device const real* w = actors+l*Params+HeadParam+col;
++    device real* out = dy+gradBase(l)+deltaBase(N-1)+start*H+col;
++    device const real* logit = dy+gradBase(l)+deltaBase(N)+start*8;
++    device float* target = grad+l*Params;
++    int r = fragRow(lane);
++    int c = fragCol(lane);
++    auto zero = make_filled_simdgroup_matrix<float,8,8>(0.f);
++    auto ones = make_filled_simdgroup_matrix<real,8,8>(real(1));
++    Fragment weights[V];
++    simdgroup_float8x8 gradients[V], db = zero;
++    #pragma unroll
++    for (int v = 0; v < V; ++v) {
++        simdgroup_load(weights[v],w+8*v,H);
++        gradients[v] = zero;
++    }
++    for (int t = 0; t < p.count*Rows; t += 8) {
++        Fragment g, gt;
++        simdgroup_load(g,logit+t*8,8);
++        simdgroup_load(gt,logit+t*8,8,ulong2(0),true);
++        if (col == 0) simdgroup_multiply_accumulate(db,gt,ones,db);
++        #pragma unroll
++        for (int v = 0; v < V; ++v) {
++            Fragment y;
++            simdgroup_load(y,h+t*H+8*v,H);
++            simdgroup_multiply_accumulate(gradients[v],gt,y,gradients[v]);
++            simdgroup_float8x8 dh;
++            simdgroup_multiply_accumulate(dh,g,weights[v],zero);
++            float2 a(y.thread_elements()[0],y.thread_elements()[1]);
++            real2 d = real2(pairOf(dh)*(1.f-a*a));
++            *(device real2*)(out+(t+r)*H+c+8*v) = d;
++        }
++    }
++    #pragma unroll
++    for (int v = 0; v < V; ++v)
++        *(device float2*)(target+HeadParam+r*H+col+c+8*v) = pairOf(gradients[v])/float(p.samples);
++    if (col == 0 && c == 0) target[biasBase(N)+r] = db.thread_elements()[0]/float(p.samples);
++}
++#endif
++
+@@ -233 +435 @@ kernel void weight_backward(constant Args& p [[buffer(Arguments)]],
+-                            device const real* dy [[buffer(Derivatives)]],
++                            device real* dy [[buffer(Derivatives)]],
+@@ -234,0 +437 @@ kernel void weight_backward(constant Args& p [[buffer(Arguments)]],
++                            device const real* actors [[buffer(Actors)]],
+@@ -241,0 +445,6 @@ kernel void weight_backward(constant Args& p [[buffer(Arguments)]],
++#if LP_HEAD_BLOCK
++    if (p.layer == N) {
++        headBackward(p,l,start,int(group.x),lane,x,actors,dy,grad);
++        return;
++    }
++#endif
+@@ -246,0 +456,2 @@ kernel void weight_backward(constant Args& p [[buffer(Arguments)]],
++#endif
++
+@@ -265 +476 @@ kernel void activation_backward(constant Args& p [[buffer(Arguments)]],
+-    device const real* a = dy+l*DeltaSize+deltaBase(i)+r0*m;
++    device const real* a = dy+gradBase(l)+deltaBase(i)+r0*m;
+@@ -306 +517 @@ kernel void activation_backward(constant Args& p [[buffer(Arguments)]],
+-            float2 y = float2(*(device const real2*)(x+l*ActivationSize+inputBase(i)+idx));
++            float2 y = float2(*(device const real2*)(x+actBase(l)+inputBase(i)+idx));
+@@ -308 +519 @@ kernel void activation_backward(constant Args& p [[buffer(Arguments)]],
+-            *(device real2*)(dy+l*DeltaSize+deltaBase(i-1)+idx) = real2(input*(1.f-y*y));
++            *(device real2*)(dy+gradBase(l)+deltaBase(i-1)+idx) = real2(input*(1.f-y*y));
+@@ -338 +549 @@ kernel void temporal_backward(constant Args& p [[buffer(Arguments)]],
+-    device real* grads = dy+l*DeltaSize;
++    device real* grads = dy+gradBase(l);
+@@ -349 +560 @@ kernel void temporal_backward(constant Args& p [[buffer(Arguments)]],
+-            simdgroup_load(inputs[a],x+l*ActivationSize+inputBase(1)+base*H+a*8,H);
++            simdgroup_load(inputs[a],x+actBase(l)+inputBase(1)+base*H+a*8,H);
+@@ -378 +589 @@ kernel void temporal_backward(constant Args& p [[buffer(Arguments)]],
+-            int pos = l*ActivationSize+inputBase(1)+j*H+col;
++            ulong pos = actBase(l)+inputBase(1)+j*H+col;
+@@ -433 +644 @@ kernel void temporal_backward(constant Args& p [[buffer(Arguments)]],
+-        float u = float(x[l*ActivationSize+inputBase(i)+j*H+c]);
++        float u = float(x[actBase(l)+inputBase(i)+j*H+c]);
+@@ -435 +646 @@ kernel void temporal_backward(constant Args& p [[buffer(Arguments)]],
+-        int dest = l*DeltaSize+deltaBase(i)+j*3*H+c;
++        ulong dest = gradBase(l)+deltaBase(i)+j*3*H+c;
+diff --git a/shaders/learners/rollout.metal b/shaders/learners/rollout.metal
+index ea5195b..afa5501 100644
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -2,0 +3,8 @@
++inline mg::Spec forwardSpec(constant Args& p) {
++#ifdef LP_FIXED_GAME
++    return mg::Spec LP_FIXED_GAME;
++#else
++    return p.game;
++#endif
++}
++
+@@ -14 +22 @@ kernel void initialize(constant Args& p [[buffer(Arguments)]],
+-    mg::reset(p.game,worlds[z],gameSeed(hp[l].seed,uint(e),0,eval));
++    mg::reset(forwardSpec(p),worlds[z],gameSeed(hp[l].seed,uint(e),0,eval));
+@@ -24,0 +33,2 @@ kernel void fixed_observations(constant Args& p [[buffer(Arguments)]],
++                               device Context* contexts [[buffer(Contexts)]],
++                               device ItemTrace* items [[buffer(Items)]],
+@@ -28 +38,10 @@ kernel void fixed_observations(constant Args& p [[buffer(Arguments)]],
+-    if (e < E) features(p.game,worlds[l*Rows+e],x+l*ActivationSize+e*D,atlas);
++    if (e >= E) return;
++    int z = l*Rows+e;
++    device real* input = x+actBase(l)+e*D;
++    features(forwardSpec(p),worlds[z],input,atlas);
++#if LP_ITEMS
++    itemBelief(input,items[z],true,false);
++#endif
++#if LP_HISTORY
++    recall(input,contexts[z],true,false);
++#endif
+@@ -45 +64 @@ kernel void step_only(constant Args& p [[buffer(Arguments)]],
+-        mg::step(p.game,g,int(sample01(seed,e,stream.draws++)*A));
++        mg::step(forwardSpec(p),g,int(sample01(seed,e,stream.draws++)*A));
+@@ -48 +67 @@ kernel void step_only(constant Args& p [[buffer(Arguments)]],
+-            mg::reset(p.game,g,gameSeed(seed,e,++stream.episode,false));
++            mg::reset(forwardSpec(p),g,gameSeed(seed,e,++stream.episode,false));
+@@ -61 +80 @@ kernel void pose_features(constant Args& p [[buffer(Arguments)]],
+-    mg::Spec s = p.game;
++    mg::Spec s = forwardSpec(p);
+@@ -89,0 +109 @@ kernel void pose_features(constant Args& p [[buffer(Arguments)]],
++    device uchar* tape [[buffer(EvalActions)]], \
+@@ -98 +118 @@ kernel void pose_features(constant Args& p [[buffer(Arguments)]],
+-    memory,heads,records,rewards,scores,atlas,table,group,tid,sg,lane
++    memory,heads,records,rewards,scores,tape,atlas,table,group,tid,sg,lane
+@@ -126 +146 @@ inline void mlpLayer(device const real* input, device real* output,
+-    for (int k = 0; k < K; k += 8) {
++    for (int k = 0; k < (First ? LP_LIVE_D : H); k += 8) {
+@@ -162 +182,2 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
+-    int block = int(group.x)*16;
++    constexpr bool parallel = Replay && LP_SPLIT;
++    int block = int(parallel ? group.x%(Rows/16) : group.x)*16;
+@@ -170 +191 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
+-    device real* act = activations+l*(Eval ? lanes*D : ActivationSize);
++    device real* act = activations+(Eval ? ulong(l)*lanes*D : actBase(l));
+@@ -178 +199,5 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
+-    int end = Eval ? p.game.limit : Replay ? first+p.count+LP_REFRESH : p.ticks+(p.mode == Train);
++    int end = Eval ? forwardSpec(p).limit : Replay ? first+p.count+LP_REFRESH : p.ticks+(p.mode == Train);
++    if (parallel) {
++        first += int(group.x/(Rows/16))*ReplaySpan;
++        end = min(end,first+ReplaySpan);
++    }
+@@ -197 +222 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
+-                int key = poseID(p.game,worlds[z]);
++                int key = poseID(forwardSpec(p),worlds[z]);
+@@ -202,5 +227,7 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
+-            if (active && LP_ENC != Compact && LP_OBS == Full && p.game.task != mg::DynamicObstacles) {
+-                if (t == 0 || worlds[z].t == 0 || sparse[tid].n == -2)
+-                    reindex(p.game,worlds[z],sparse[tid]);
+-                indexedFeatures(p.game,worlds[z],act+row*D,atlas,sparse[tid]);
+-            } else if (active) features(p.game,worlds[z],act+row*D,atlas);
++            if (active && LP_ENC != Compact && LP_OBS == Full) {
++                if (forwardSpec(p).task == mg::DynamicObstacles)
++                    movingIndex(forwardSpec(p),worlds[z],sparse[tid]);
++                else if (t == 0 || worlds[z].t == 0 || sparse[tid].n == -2)
++                    reindex(forwardSpec(p),worlds[z],sparse[tid]);
++                indexedFeatures(forwardSpec(p),worlds[z],act+row*D,atlas,sparse[tid]);
++            } else if (active) features(forwardSpec(p),worlds[z],act+row*D,atlas);
+@@ -216 +243 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
+-        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
++        if (!parallel) threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+@@ -243 +270 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
+-                for (int k = 0; k < K; k += 8) {
++                for (int k = 0; k < (layer == 0 ? LP_LIVE_D : H); k += 8) {
+@@ -319,2 +346,3 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
+-        if (sg < 2) {
+-            threadgroup real* x = hiddenTiles+((N-1)&1)*16*H+sg*8*H;
++        // With a single SIMD group, produce both eight-lane head tiles.
++        for (int part = int(sg); part < 2; part += Rsg) {
++            threadgroup real* x = hiddenTiles+((N-1)&1)*16*H+part*8*H;
+@@ -328 +356 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
+-            int j = int(sg)*8+frow;
++            int j = part*8+frow;
+@@ -338,0 +367,5 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
++        // The temporal pass visits whole tiles, including an unused
++        // suffix. No recurrent carry can cross into a padding record.
++        if (LP_REC && !Replay && !Eval && p.mode == Train && tid < 16 &&
++            (env >= E || t*E+env >= p.valid))
++            records[l*Slots+row].first = 1;
+@@ -350,0 +384,3 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
++#if LP_TRACE
++                if (Eval) tape[z*forwardSpec(p).limit+t] = uchar(action);
++#endif
+@@ -354 +390 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
+-                bool edited = action == mg::Toggle && mg::kind(g.cells[mg::front(p.game,g)]) == mg::Box;
++                bool edited = action == mg::Toggle && mg::kind(g.cells[mg::front(forwardSpec(p),g)]) == mg::Box;
+@@ -356 +392 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
+-                mg::step(p.game,g,action);
++                mg::step(forwardSpec(p),g,action);
+@@ -360,0 +397,5 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
++#if LP_TRACE
++                    // The current registry gives a reward only on an end.
++                    // An intermediate reward cannot be represented by this trace.
++                    invalid |= !g.term && !g.trunc && r != 0.f;
++#endif
+@@ -375 +416 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
+-                        mg::reset(p.game,g,gameSeed(seed,uint(env),++stream.episode,false));
++                        mg::reset(forwardSpec(p),g,gameSeed(seed,uint(env),++stream.episode,false));
+@@ -379 +420,2 @@ inline void forwardChunk(LP_FORWARD_BUFFERS, threadgroup real* hiddenTiles,
+-        threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
++        if (!parallel) threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
++        else if (ReplaySpan > 1) threadgroup_barrier(mem_flags::mem_threadgroup);
+@@ -392,0 +435,80 @@ LP_FORWARD_KERNEL(rollout, false, false)
++#if LP_JOIN && LP_ROLL_GROUPS == 2
++// Replay eight trajectories per SIMD group. Preserve the carry at the
++// minibatch boundary, update the backward tape and keep every reset.
++kernel void rescore(LP_FORWARD_BUFFERS) {
++    constexpr int C = H/8;
++    int l = int(group.y)+p.base;
++    int start = minibatch(p,hp[l],stats[l])+16*int(group.x)+8*int(sg);
++    device const real* w = actors+l*Params;
++    device const float* fp = master+l*Params;
++    device real* x = activations+actBase(l);
++    auto zero = make_filled_simdgroup_matrix<float,8,8>(0.f);
++    float2 carry[C];
++    int row = fragRow(lane);
++    int col = fragCol(lane);
++    #pragma unroll
++    for (int k = 0; k < C; ++k)
++        carry[k] = bias2(memory,(l*B+start+row)*H+k*8+col);
++    for (int t = 0; t < p.count; ++t) {
++        int base = start+t*Rows;
++        int j = base+row;
++        bool reset = records[l*Slots+j].first;
++        Fragment encoded[C];
++        simdgroup_float8x8 a[C];
++        #pragma unroll
++        for (int k = 0; k < C; ++k) a[k] = zero;
++        for (int u = 0; u < LP_LIVE_D; u += 8) {
++            Fragment obs;
++            simdgroup_load(obs,x+base*D+u,D);
++            #pragma unroll
++            for (int k = 0; k < C; ++k) {
++                Fragment weight;
++                simdgroup_load(weight,w+k*8*D+u,D,ulong2(0),true);
++                simdgroup_multiply_accumulate(a[k],obs,weight,a[k]);
++            }
++        }
++        #pragma unroll
++        for (int k = 0; k < C; ++k) {
++            int offset = k*8+col;
++            real2 y = real2(tanh(pairOf(a[k])+bias2(fp,biasBase(0)+offset)));
++            *(device real2*)(x+inputBase(1)+j*H+offset) = y;
++            encoded[k].thread_elements()[0] = y.x;
++            encoded[k].thread_elements()[1] = y.y;
++        }
++        auto pred = zero;
++        #pragma unroll
++        for (int k = 0; k < C; ++k) {
++            int offset = k*8+col;
++            float2 pre[3];
++            #pragma unroll
++            for (int z = 0; z < 3; ++z) {
++                auto gateSum = zero;
++                #pragma unroll
++                for (int q = 0; q < C; ++q) {
++                    Fragment mat;
++                    simdgroup_load(mat,w+matrixBase(1)+(z*H+k*8)*H+q*8,H,ulong2(0),true);
++                    simdgroup_multiply_accumulate(gateSum,encoded[q],mat,gateSum);
++                }
++                pre[z] = pairOf(gateSum)+bias2(fp,biasBase(1)+z*H+offset);
++            }
++            float2 old = reset ? float2(0) : carry[k];
++            *(device float2*)(memory+(l*B+j)*H+offset) = old;
++            float2 gate = sigmoid2(pre[0]);
++            float2 candidate = tanh(pre[1]);
++            float2 highway = sigmoid2(pre[2]);
++            float2 val = old+gate*(candidate-old);
++            carry[k] = val;
++            float2 skip(encoded[k].thread_elements()[0],encoded[k].thread_elements()[1]);
++            real2 y = real2(skip+highway*(val-skip));
++            *(device real2*)(x+inputBase(2)+j*H+offset) = y;
++            Fragment result, head;
++            result.thread_elements()[0] = y.x;
++            result.thread_elements()[1] = y.y;
++            simdgroup_load(head,w+HeadParam+8*k,H,ulong2(0),true);
++            simdgroup_multiply_accumulate(pred,result,head,pred);
++        }
++        float2 pair = pairOf(pred)+bias2(fp,biasBase(N)+col);
++        *(device float2*)(heads+(l*Slots+j)*8+col) = pair;
++    }
++}
++#else
+@@ -393,0 +516 @@ LP_FORWARD_KERNEL(rescore, true, false)
++#endif
+@@ -411 +534 @@ kernel void project_poses(constant Args& p [[buffer(Arguments)]],
+-    int length = poseCount(p.game);
++    int length = poseCount(forwardSpec(p));
+@@ -453 +576 @@ kernel void indexed_rollout(constant Args& p [[buffer(Arguments)]],
+-    int length = poseCount(p.game);
++    int length = poseCount(forwardSpec(p));
+@@ -456 +579 @@ kernel void indexed_rollout(constant Args& p [[buffer(Arguments)]],
+-        int key = poseID(p.game,g);
++        int key = poseID(forwardSpec(p),g);
+@@ -469 +592 @@ kernel void indexed_rollout(constant Args& p [[buffer(Arguments)]],
+-        mg::step(p.game,g,action);
++        mg::step(forwardSpec(p),g,action);
+@@ -476 +599 @@ kernel void indexed_rollout(constant Args& p [[buffer(Arguments)]],
+-            mg::reset(p.game,g,gameSeed(seed,uint(e),++stream.episode,false));
++            mg::reset(forwardSpec(p),g,gameSeed(seed,uint(e),++stream.episode,false));
+diff --git a/src/learners/config.hpp b/src/learners/config.hpp
+index 34f5325..a91bf02 100644
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -46 +46,2 @@ struct Config {
+-    bool history = false, items = false, refresh = false;
++    bool history = false, items = false, refresh = false, traceEval = false;
++    bool pinnedGroups = false;
+@@ -63,0 +65,13 @@ struct Config {
++    // Last potentially nonzero eight-wide block of the 96-channel
++    // relative encoder. These tasks have no mission object arguments.
++    // Their only objects besides walls and the agent are a goal, and
++    // in MultiRoom a door. Preserve the full storage width everywhere.
++    int denseInputs(int d) const {
++        if (encoding != Relative || history || obs != Full) return d;
++        switch (task) {
++        case mg::Empty5: case mg::Empty8: case mg::Empty16:
++        case mg::FourRooms: case mg::SimpleCrossing: return 56;
++        case mg::MultiRoom: return 64;
++        default: return d;
++        }
++    }
+@@ -72,0 +87,29 @@ struct Config {
++    // Occupancy depends on the number of independent policies actually
++    // dispatched together. Neither choice changes the recorded samples.
++    int concurrent() const { return sequential ? 1 : learners; }
++    int foldedGroups() const {
++        if (!projectPoses() || layers != 1 || width != 16 || encoding != Relative ||
++            !half || tileRows != 32 || tileColumns != 32 || backColumns != 64) return 0;
++        return concurrent() < 32 ? 2 : 1;
++    }
++    int rollGroups() const {
++        if (!pinnedGroups && mode == Train && task == mg::DynamicObstacles &&
++            obs == Full && encoding == Relative && !recurrent && layers == 1 &&
++            width == 32 && half && concurrent() >= 256) return 1;
++        return groups;
++    }
++    bool splitReplay() const {
++        if (mode != Train || recurrent || projectPoses() || width > 32 || layers != 1) return false;
++        // A short time tile exposes parallel work on small grids. With
++        // wider inputs, it also reduces pressure on the resident weights.
++        return concurrent() <= 32 || rollGroups() == 1 ||
++               (items && (concurrent() <= 64 || concurrent() >= 256));
++    }
++    int headBlock() const {
++        if (mode != Train || concurrent() < 128 || projectPoses() || recurrent || layers != 1 || width != 32 ||
++            tileRows != 32 || tileColumns != 32 || backColumns != 64) return 0;
++        return 32;
++    }
++    bool paddedColumns() const {
++        return half && items && !history && headBlock() != 0;
++    }
+@@ -180,0 +224,14 @@ inline void validateShape(Config& c) {
++// A partial time row always starts at lane zero, including after
++// evaluation. Bound the busiest lane rather than the population mean.
++inline void validateLaneBudget(const Config& c, const std::vector<int>& targets,
++                               int prior = 0, uint used = 0) {
++    uint64_t draws = used;
++    for (int t : targets) {
++        if (t <= prior) continue;
++        draws += (int64_t(t)-prior+c.envs-1)/c.envs;
++        prior = t;
++    }
++    if (draws >= (1u<<23))
++        fail("Too many decisions on one lane after accounting for partial rollouts");
++}
++
+@@ -183 +240 @@ inline void validate(Config& c) {
+-        c.episodes > 256 || c.steps < 1 || (c.steps+c.envs-1LL)/c.envs >= (1 << 23))
++        c.episodes > 256 || c.steps < 1 || (int64_t(c.steps)+c.envs-1)/c.envs >= (1 << 23))
+@@ -193,0 +251,2 @@ inline void validate(Config& c) {
++    if (c.traceEval && (c.mode != Evaluate || c.json.empty()))
++        fail("--trace-eval requires --mode eval and --jsonl");
+@@ -201,0 +261,3 @@ inline void validate(Config& c) {
++    if (c.resume.empty()) validateLaneBudget(c,c.marks);
++    if (c.mode != Train && !c.save.empty())
++        fail("Only training can save a resumable checkpoint");
+@@ -278 +340 @@ inline void usage() {
+-        "  --no-temporal-fusion --refresh-gae\n"
++        "  --no-temporal-fusion --refresh-gae --trace-eval (eval only, with --jsonl)\n"
+@@ -313,0 +376 @@ inline Config parse(int argc, char** argv) {
++        else if (k == "--trace-eval") c.traceEval = true;
+@@ -383 +446,4 @@ inline Config parse(int argc, char** argv) {
+-        else if (k == "--rollout-groups") c.groups = integer(take());
++        else if (k == "--rollout-groups") {
++            c.groups = integer(take());
++            c.pinnedGroups = true;
++        }
+diff --git a/src/learners/report.hpp b/src/learners/report.hpp
+index 4db06fd..21a02c0 100644
+--- a/src/learners/report.hpp
++++ b/src/learners/report.hpp
+@@ -30 +30 @@ static void shapeLog(Log& log, const Config& c, const Shape& s, const Arena& a)
+-               @"refresh_gae":@(c.refresh),@"item_memory":@(c.items),@"history":@(c.history),@"fused_temporal":@(c.joinTemporal()),
++               @"trace_eval":@(c.traceEval),@"refresh_gae":@(c.refresh),@"item_memory":@(c.items),@"history":@(c.history),@"fused_temporal":@(c.joinTemporal()),
+@@ -35 +35,5 @@ static void shapeLog(Log& log, const Config& c, const Shape& s, const Arena& a)
+-               @"sequential":@(c.sequential),@"profile":@(c.profile),@"groups":@(c.groups),
++               @"sequential":@(c.sequential),@"profile":@(c.profile),@"groups":@(c.rollGroups()),
++               @"dense_inputs":@(c.denseInputs(s.d)),@"folded_groups":@(c.foldedGroups()),
++               @"head_block":@(c.headBlock()),@"padded_input_tile":@(c.paddedColumns()),
++               @"replay_span":@(c.splitReplay() ? ReplaySpan : 0),
++               @"recurrent_replay":@(c.mode == Train && c.joinTemporal() && c.rollGroups() == 2),
+@@ -66,0 +71,24 @@ static void verifyInterval(const Config& c, const Shape& s, const Arena& a, int
++// Optional audit of a standalone evaluation. Actions come from the
++// executed kernel. Never reconstruct a policy decision on the host.
++static void traceGame(Log& log, const Config& c, const Arena& arena,
++                      int learner, int episode, const Score& score) {
++    int z = learner*round16(c.episodes)+episode;
++    const auto& g = static_cast<const mg::World*>(arena.eval[Worlds].contents)[z];
++    if (g.error || !(g.term || g.trunc) || g.t != score.steps ||
++        g.result != score.result || g.t < 1 || g.t > c.game().limit)
++        fail("Trace and terminal world disagree");
++    auto tape = arena.get<uint8_t>(EvalActions)+size_t(z)*c.game().limit;
++    std::string actions;
++    actions.reserve(score.steps);
++    for (int i = 0; i < score.steps; ++i) {
++        if (tape[i] >= c.game().actions) fail("Invalid action in evaluation trace");
++        actions += char('0'+tape[i]);
++    }
++    uint seed = c.hyper[learner].seed;
++    log.emit(@{@"type":@"game",@"seed":@(seed),@"episode":@(episode),
++               @"reset":hex64(gameSeed(seed,episode,0,true)),@"actions":str(actions),
++               @"reward":@(double(score.reward)),@"result":@(score.result),@"steps":@(score.steps),
++               @"terminated":@(bool(g.term)),@"truncated":@(bool(g.trunc)),
++               @"pose":@[@(g.x),@(g.y),@(g.dir)],@"inventory":@(g.carried)});
++}
++
+@@ -80,0 +109 @@ static void reportPoint(Log& log, const Config& c, const Shape& s, const Arena&
++                if (c.traceEval && !total.faults) traceGame(log,c,a,i,e,game);
+diff --git a/src/learners/runtime.hpp b/src/learners/runtime.hpp
+index 05493e1..92a1efa 100644
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -80 +80 @@ struct Device {
+-                               c.obs,c.encoding,c.groups];
++                               c.obs,c.encoding,c.rollGroups()];
+@@ -83,0 +84,3 @@ struct Device {
++            [src appendFormat:@"#define LP_PAD %d\n",int(c.paddedColumns())];
++            [src appendFormat:@"#define LP_HEAD_BLOCK %d\n",c.headBlock()];
++            [src appendFormat:@"#define LP_LIVE_D %d\n",c.denseInputs(s.d)];
+@@ -86,0 +90 @@ struct Device {
++            [src appendFormat:@"#define LP_TRACE %d\n",int(c.traceEval)];
+@@ -89,0 +94,7 @@ struct Device {
++            [src appendFormat:@"#define LP_FOLD %d\n#define LP_DUMP %d\n#define LP_SPLIT %d\n",
++                              c.foldedGroups(),int(!c.dump.empty()),int(c.splitReplay())];
++            if (c.task == mg::DynamicObstacles || c.foldedGroups()) {
++                auto g = c.game();
++                [src appendFormat:@"#define LP_FIXED_GAME {%d,%d,%d,%d,%d,%d}\n",
++                                  g.task,g.w,g.h,g.limit,g.actions,g.transparent];
++            }
+@@ -98 +109 @@ struct Device {
+-                if (i == Activation && c.joinTemporal()) continue;
++                if (i == Activation && (c.joinTemporal() || c.foldedGroups() || c.headBlock())) continue;
+@@ -122 +133 @@ inline constexpr const char* bufferNames[BufferCount] = {
+-    "gram","residual","poses","geometry","poseact","poseids","context","items"
++    "gram","residual","poses","geometry","poseact","poseids","context","items","eval_actions"
+@@ -157,0 +169 @@ struct Arena {
++        if (c.traceEval) bytes[EvalActions] = e*c.game().limit;
+@@ -245,0 +258,16 @@ struct Arena {
++        // Initialize every persistent slot on both fresh and reused arenas.
++        // This includes biases, optimizer state and unused snapshot padding.
++        for (int b : {State,Master,Momentum,Variance,Worlds,Streams,Hidden,Contexts,Items,Evaluation,Poses})
++            if (bytes[b]) std::memset(buf[b].contents,0,bytes[b]);
++        // Only unreachable feature columns are skipped in the folded
++        // derivative. No other kernel writes to this gradient buffer.
++        if (c.foldedGroups()) std::memset(buf[Gradient].contents,0,bytes[Gradient]);
++        if (s.rows != c.envs) {
++            // A padded matrix row must be safe to gather even though its
++            // loss is zero. Only the indexed path reads padded IDs.
++            if (bytes[PoseIDs]) std::memset(buf[PoseIDs].contents,0,bytes[PoseIDs]);
++            if (c.mode == Inference)
++                for (int l = 0; l < c.learners; ++l)
++                    std::memset(static_cast<uint8_t*>(buf[Activations].contents)+l*(bytes[Activations]/c.learners),
++                                0,s.rows*s.d*(c.half ? 2 : 4));
++        }
+@@ -368 +396 @@ struct Scheduler {
+-        launch(Eval,p.blocks,p.learners,32*c.groups);
++        launch(Eval,p.blocks,p.learners,32*c.rollGroups());
+@@ -383 +411 @@ struct Scheduler {
+-            launch(Project,c.poses()/16,p.learners,32*c.groups);
++            launch(Project,c.poses()/16,p.learners,32*c.rollGroups());
+@@ -385 +413 @@ struct Scheduler {
+-        } else launch(Roll,p.blocks,p.learners,32*c.groups);
++        } else launch(Roll,p.blocks,p.learners,32*c.rollGroups());
+@@ -399,2 +427,6 @@ struct Scheduler {
+-                    if (c.projectPoses()) launch(Project,c.poses()/16,p.learners,c.groups*32);
+-                    else launch(Replay,p.blocks,p.learners,c.groups*32);
++                    if (c.projectPoses()) launch(Project,c.poses()/16,p.learners,c.rollGroups()*32);
++                    else {
++                        int ticks = p.count+int(c.refresh);
++                        int parts = c.splitReplay() ? (ticks+ReplaySpan-1)/ReplaySpan : 1;
++                        launch(Replay,p.blocks*parts,p.learners,c.rollGroups()*32);
++                    }
+@@ -404 +436,2 @@ struct Scheduler {
+-                for (p.layer = s.n; p.layer >= 0; --p.layer) {
++                if (int groups = c.foldedGroups()) launch(Weight,groups,p.learners,32);
++                else for (p.layer = s.n; p.layer >= 0; --p.layer) {
+@@ -408,0 +442,4 @@ struct Scheduler {
++                    if (p.layer == s.n && c.headBlock()) {
++                        launch(Weight,s.h/c.headBlock(),p.learners,32);
++                        continue;
++                    }
+@@ -410 +447,3 @@ struct Scheduler {
+-                    launch(Weight,(k/fitTile(k,c.tileColumns))*(m/fitTile(m,c.tileRows)),p.learners,32);
++                    int cols = p.layer == 0 && c.paddedColumns() ?
++                        (k+c.tileColumns-1)/c.tileColumns : k/fitTile(k,c.tileColumns);
++                    launch(Weight,cols*(m/fitTile(m,c.tileRows)),p.learners,32);
+diff --git a/src/learners/search.hpp b/src/learners/search.hpp
+index 4a4d287..a338eca 100644
+--- a/src/learners/search.hpp
++++ b/src/learners/search.hpp
+@@ -69,2 +68,0 @@ struct Cohort {
+-        } else {
+-            for (int b : saved) std::memset(arena.buf[b].contents,0,arena.bytes[b]);
+@@ -235,0 +234 @@ inline int runSweep(const Config& c, double begin) {
++    validateLaneBudget(c,targets);
+diff --git a/src/learners/storage.hpp b/src/learners/storage.hpp
+index 92c082d..f6ebc37 100644
+--- a/src/learners/storage.hpp
++++ b/src/learners/storage.hpp
+@@ -100,0 +101 @@ inline int restore(const Config& c, const Shape& s, Arena& a) {
++    uint used = 0;
+@@ -121,0 +123,9 @@ inline int restore(const Config& c, const Shape& s, Arena& a) {
++        uint64_t total = 0;
++        for (int j = 0; j < c.envs; ++j) {
++            const auto& stream = a.get<Stream>(Streams)[i*s.rows+j];
++            if (stream.episode > stream.draws || stream.draws >= (1u<<23))
++                fail("Inconsistent lane counters in "+name);
++            used = std::max(used,stream.draws);
++            total += stream.draws;
++        }
++        if (total != st.steps) fail("Inconsistent checkpoint step count in "+name);
+@@ -124,0 +135 @@ inline int restore(const Config& c, const Shape& s, Arena& a) {
++    if (c.mode == Train) validateLaneBudget(c,c.marks,prior,used);
+diff --git a/src/learners/types.h b/src/learners/types.h
+index 8567dce..9a957d4 100644
+--- a/src/learners/types.h
++++ b/src/learners/types.h
+@@ -22,0 +23 @@ enum Mode { Train, Evaluate, Environments, Inference };
++enum { ReplaySpan = 4 };
+@@ -30 +31 @@ enum Buffers {
+-    Evaluation, Atlas, MatrixTemp, MatrixGram, Residual, Poses, PoseWorlds, PoseAct, PoseIDs, Contexts, Items, BufferCount
++    Evaluation, Atlas, MatrixTemp, MatrixGram, Residual, Poses, PoseWorlds, PoseAct, PoseIDs, Contexts, Items, EvalActions, BufferCount

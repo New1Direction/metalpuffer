@@ -1,5 +1,7 @@
 # MiniGrid reference and differential checks
 
+Additional raw data is omitted. See the [evidence guide](EVIDENCE.md).
+
 The registry in [grid.h](../../envs/minigrid/grid.h) is the source of
 truth for task index, CLI suffix, Farama ID, dimensions, time limit,
 action count and wall visibility. The IDs use the prefix `MiniGrid-` and
@@ -95,3 +97,27 @@ This distinguishes raw camera fidelity from the tile pooling used by
 the policy. To compare all fresh environment traces with the archived
 digests run `python bench/learners/tests/traces.py "$D"` after the two
 differential commands above.
+
+## Independent policy and action checks
+
+Run `python bench/learners/tests/trace_eval.py` with the same Farama
+checkout. The eval-only `--trace-eval --jsonl` mode records each
+sampled action, reset key, both end flags, reward, inventory and
+terminal pose directly from the GPU. The replay
+checked 1,824 games, 476,285 actions and 1,137 timeouts across the
+registry. This includes restored policies and 912 uniform games using
+seeds with both low and high bits set. The independent draw
+implementation matched every one of the 257,724 uniform actions.
+
+Run `python bench/learners/tests/public_policy.py` for the second
+[controller](reference/policy.py). It reads just the public mission
+text, direction and image. It uses the ordinary Python first-person
+observations on Memory and the official FullyObsWrapper elsewhere.
+On 10,240 development decisions all half
+precision feature vectors, rewards and reset markers agreed with
+the Metal training tapes. The maximum absolute action probability
+difference from the Metal head was 5.992 × 10⁻⁷, within the 0.002
+limit. Against the separate batched float64 fixture the maximum was
+zero. The tests include actual mission parsing, item memory and the
+recurrent state. This is a check of initial policies, separate from
+the evaluation of trained parameters.

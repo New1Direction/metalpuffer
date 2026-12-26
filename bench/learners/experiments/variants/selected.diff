@@ -1,0 +1,459 @@
+--- a/shaders/learners/observe.metal
++++ b/shaders/learners/observe.metal
+@@ -124,0 +125,18 @@
++
++// The four moving balls and the goal are the complete set of objects
++// on Dynamic Obstacles. Preserve row-major ties. Read the actual tile
++// when emitting features, including the occlusion by the agent itself.
++inline void movingIndex(mg::Spec s, device const mg::World& g, threadgroup ObjectIndex& index) {
++    int a = min(g.balls[0],g.balls[1]), b = max(g.balls[0],g.balls[1]);
++    int c = min(g.balls[2],g.balls[3]), d = max(g.balls[2],g.balls[3]);
++    if (min(a,c) < 0) {
++        index.n = -1;
++        return;
++    }
++    index.pos[0] = ushort(min(a,c));
++    index.pos[1] = ushort(min(max(a,c),min(b,d)));
++    index.pos[2] = ushort(max(max(a,c),min(b,d)));
++    index.pos[3] = ushort(max(b,d));
++    index.pos[4] = ushort(mg::idx(s,s.w-2,s.h-2));
++    index.n = 5;
++}
+--- a/shaders/learners/ppo.metal
++++ b/shaders/learners/ppo.metal
+@@ -174,0 +175,12 @@
++#if LP_LIVE_D < LP_D
++    if (i == 0 && col >= LP_LIVE_D) {
++        // A structurally zero observation block has zero dW. Still
++        // materialize its gradient and update all the optimizer slots.
++        int head = l*Params+(row+fragRow(lane))*K+col+fragCol(lane);
++        #pragma unroll
++        for (int u = 0; u < U; ++u)
++            for (int v = 0; v < V; ++v)
++                *(device float2*)(grad+head+8*(u*K+v)) = float2(0.f);
++        return;
++    }
++#endif
+@@ -228,0 +241,132 @@
++#if LP_FOLD
++// The first 40 channels include direction, coordinates, the local patch
++// and front empty/wall. The only other possible inputs are front goal
++// (45) and the relative goal vector (48..53). Keep the parameter stride.
++// Include one always-zero padding column in each representation.
++inline int tailColumn(int i) {
++    return i < 6 ? 48+i : 39+i;
++}
++inline int compactPair(int k) {
++    // Two groups split at 24 and use a load aligned on the goal pair.
++    return k < 40 ? k : k == 46 ? 44 : k+8;
++}
++
++// Single-layer 16-unit MLP with a pose table. Retain the weight
++// accumulators across the time scan, producing intermediate derivatives
++// from the unmodified per-action tape. No reductions across policies.
++inline real2 transposePair(real2 pair, int row, int col) {
++    // Inverse of fragRow and fragCol for the source pair.
++    int a = ((col&4)<<2) | ((col&3)<<1) | ((row&4)<<1) | ((row&2)>>1);
++    int b = a+2;
++    real2 even = simd_shuffle(pair,ushort(a));
++    real2 odd = simd_shuffle(pair,ushort(b));
++    return real2(even[row&1],odd[row&1]);
++}
++
++kernel void weight_backward(constant Args& p [[buffer(Arguments)]],
++                            device const Hyper* hp [[buffer(Hyperparameters)]],
++                            device const Stats* stats [[buffer(State)]],
++                            device const real* actors [[buffer(Actors)]],
++                            device real* dy [[buffer(Derivatives)]],
++                            device float* grad [[buffer(Gradient)]],
++                            device const real* table [[buffer(Poses)]],
++                            device const real* act [[buffer(PoseAct)]],
++                            device const ushort* ids [[buffer(PoseIDs)]],
++                            uint2 group [[threadgroup_position_in_grid]],
++                            uint lane [[thread_index_in_simdgroup]]) {
++    static_assert(H == 16 && N == 1 && D == 96 && LP_LIVE_D == 56, "small MLP");
++    constexpr int V = 6 / LP_FOLD;
++    int l = int(group.y)+p.base;
++    int start = minibatch(p,hp[l],stats[l]);
++    int col = LP_FOLD == 1 ? 0 : int(group.x)*V*8;
++    int r = fragRow(lane);
++    int c = fragCol(lane);
++    int total = p.count*Rows;
++    int length = poseCount(p.game);
++    device const ushort* key = ids+l*Slots+start;
++    device const real* hidden = act+l*length*H;
++#if LP_DUMP
++    device real* dx = dy+gradBase(l)+start*H;
++#endif
++    device const real* logits = dy+gradBase(l)+deltaBase(1)+start*8;
++    device const real* w = actors+l*Params+HeadParam;
++    device float* out = grad+l*Params;
++    auto zero = make_filled_simdgroup_matrix<float,8,8>(0.f);
++    auto ones = make_filled_simdgroup_matrix<real,8,8>(real(1));
++    Fragment weights[2];
++    simdgroup_float8x8 dW[2][V], dHead[2], dBias[2], dValue = zero;
++    #pragma unroll
++    for (int u = 0; u < 2; ++u) {
++        simdgroup_load(weights[u],w+u*8,H);
++        dHead[u] = dBias[u] = zero;
++        #pragma unroll
++        for (int v = 0; v < V; ++v) dW[u][v] = zero;
++    }
++    for (int t = 0; t < total; t += 8) {
++        int id = key[t+r];
++        Fragment x[V], gt;
++        simdgroup_load(gt,logits+t*8,8,ulong2(0),true);
++        Fragment g;
++        simdgroup_load(g,logits+t*8,8);
++        if (col == 0) simdgroup_multiply_accumulate(dValue,gt,ones,dValue);
++        #pragma unroll
++        for (int v = 0; v < V; ++v) {
++#if LP_FOLD == 1
++            real2 pair = v == 5 ? real2(table[id*D+tailColumn(c)],table[id*D+tailColumn(c+1)]) :
++                                    *(device const real2*)(table+id*D+c+8*v);
++#else
++            real2 pair = *(device const real2*)(table+id*D+compactPair(col+c+8*v));
++#endif
++            x[v].thread_elements()[0] = pair.x;
++            x[v].thread_elements()[1] = pair.y;
++        }
++        #pragma unroll
++        for (int u = 0; u < 2; ++u) {
++            real2 h = *(device const real2*)(hidden+id*H+c+u*8);
++            if (col == 0) {
++                Fragment y;
++                y.thread_elements()[0] = h.x;
++                y.thread_elements()[1] = h.y;
++                simdgroup_multiply_accumulate(dHead[u],gt,y,dHead[u]);
++            }
++            simdgroup_float8x8 dh;
++            simdgroup_multiply_accumulate(dh,g,weights[u],zero);
++            float2 a = float2(h);
++            real2 d = real2(pairOf(dh)*(1.f-a*a));
++            real2 transposed = transposePair(d,r,c);
++#if LP_DUMP
++            if (col == 0) *(device real2*)(dx+(t+r)*H+c+u*8) = d;
++#endif
++            Fragment z;
++            z.thread_elements()[0] = transposed.x;
++            z.thread_elements()[1] = transposed.y;
++            if (col == 0) simdgroup_multiply_accumulate(dBias[u],z,ones,dBias[u]);
++            #pragma unroll
++            for (int v = 0; v < V; ++v)
++                simdgroup_multiply_accumulate(dW[u][v],z,x[v],dW[u][v]);
++        }
++    }
++    float n = float(p.samples);
++    #pragma unroll
++    for (int u = 0; u < 2; ++u) {
++        int j = r+u*8;
++#if LP_FOLD == 1
++        #pragma unroll
++        for (int v = 0; v < 5; ++v)
++            *(device float2*)(out+j*D+c+v*8) = pairOf(dW[u][v])/n;
++        float2 pair = pairOf(dW[u][5])/n;
++        out[j*D+tailColumn(c)] = pair.x;
++        out[j*D+tailColumn(c+1)] = pair.y;
++#else
++        #pragma unroll
++        for (int v = 0; v < V; ++v)
++            *(device float2*)(out+j*D+compactPair(col+c+v*8)) = pairOf(dW[u][v])/n;
++#endif
++        if (col == 0) {
++            *(device float2*)(out+HeadParam+r*H+c+8*u) = pairOf(dHead[u])/n;
++            if (c == 0) out[biasBase(0)+j] = dBias[u].thread_elements()[0]/n;
++        }
++    }
++    if (col == 0 && c == 0) out[biasBase(1)+r] = dValue.thread_elements()[0]/n;
++}
++#else
+@@ -245,0 +390,2 @@
++
++#endif
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -2,0 +3,8 @@
++inline mg::Spec forwardSpec(constant Args& p) {
++#ifdef LP_FIXED_GAME
++    return mg::Spec LP_FIXED_GAME;
++#else
++    return p.game;
++#endif
++}
++
+@@ -14 +22 @@
+-    mg::reset(p.game,worlds[z],gameSeed(hp[l].seed,uint(e),0,eval));
++    mg::reset(forwardSpec(p),worlds[z],gameSeed(hp[l].seed,uint(e),0,eval));
+@@ -33 +41 @@
+-    features(p.game,worlds[z],input,atlas);
++    features(forwardSpec(p),worlds[z],input,atlas);
+@@ -56 +64 @@
+-        mg::step(p.game,g,int(sample01(seed,e,stream.draws++)*A));
++        mg::step(forwardSpec(p),g,int(sample01(seed,e,stream.draws++)*A));
+@@ -59 +67 @@
+-            mg::reset(p.game,g,gameSeed(seed,e,++stream.episode,false));
++            mg::reset(forwardSpec(p),g,gameSeed(seed,e,++stream.episode,false));
+@@ -72 +80 @@
+-    mg::Spec s = p.game;
++    mg::Spec s = forwardSpec(p);
+@@ -138 +146 @@
+-    for (int k = 0; k < K; k += 8) {
++    for (int k = 0; k < (First ? LP_LIVE_D : H); k += 8) {
+@@ -174 +182,2 @@
+-    int block = int(group.x)*16;
++    constexpr bool parallel = Replay && LP_SPLIT;
++    int block = int(parallel ? group.x%(Rows/16) : group.x)*16;
+@@ -190 +199,5 @@
+-    int end = Eval ? p.game.limit : Replay ? first+p.count+LP_REFRESH : p.ticks+(p.mode == Train);
++    int end = Eval ? forwardSpec(p).limit : Replay ? first+p.count+LP_REFRESH : p.ticks+(p.mode == Train);
++    if (parallel) {
++        first += int(group.x/(Rows/16))*ReplaySpan;
++        end = min(end,first+ReplaySpan);
++    }
+@@ -209 +222 @@
+-                int key = poseID(p.game,worlds[z]);
++                int key = poseID(forwardSpec(p),worlds[z]);
+@@ -214,5 +227,7 @@
+-            if (active && LP_ENC != Compact && LP_OBS == Full && p.game.task != mg::DynamicObstacles) {
+-                if (t == 0 || worlds[z].t == 0 || sparse[tid].n == -2)
+-                    reindex(p.game,worlds[z],sparse[tid]);
+-                indexedFeatures(p.game,worlds[z],act+row*D,atlas,sparse[tid]);
+-            } else if (active) features(p.game,worlds[z],act+row*D,atlas);
++            if (active && LP_ENC != Compact && LP_OBS == Full) {
++                if (forwardSpec(p).task == mg::DynamicObstacles)
++                    movingIndex(forwardSpec(p),worlds[z],sparse[tid]);
++                else if (t == 0 || worlds[z].t == 0 || sparse[tid].n == -2)
++                    reindex(forwardSpec(p),worlds[z],sparse[tid]);
++                indexedFeatures(forwardSpec(p),worlds[z],act+row*D,atlas,sparse[tid]);
++            } else if (active) features(forwardSpec(p),worlds[z],act+row*D,atlas);
+@@ -228 +243 @@
+-        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
++        if (!parallel) threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+@@ -255 +270 @@
+-                for (int k = 0; k < K; k += 8) {
++                for (int k = 0; k < (layer == 0 ? LP_LIVE_D : H); k += 8) {
+@@ -331,2 +346,3 @@
+-        if (sg < 2) {
+-            threadgroup real* x = hiddenTiles+((N-1)&1)*16*H+sg*8*H;
++        // With a single SIMD group, produce both eight-lane head tiles.
++        for (int part = int(sg); part < 2; part += Rsg) {
++            threadgroup real* x = hiddenTiles+((N-1)&1)*16*H+part*8*H;
+@@ -340 +356 @@
+-            int j = int(sg)*8+frow;
++            int j = part*8+frow;
+@@ -369 +385 @@
+-                if (Eval) tape[z*p.game.limit+t] = uchar(action);
++                if (Eval) tape[z*forwardSpec(p).limit+t] = uchar(action);
+@@ -374 +390 @@
+-                bool edited = action == mg::Toggle && mg::kind(g.cells[mg::front(p.game,g)]) == mg::Box;
++                bool edited = action == mg::Toggle && mg::kind(g.cells[mg::front(forwardSpec(p),g)]) == mg::Box;
+@@ -376 +392 @@
+-                mg::step(p.game,g,action);
++                mg::step(forwardSpec(p),g,action);
+@@ -400 +416 @@
+-                        mg::reset(p.game,g,gameSeed(seed,uint(env),++stream.episode,false));
++                        mg::reset(forwardSpec(p),g,gameSeed(seed,uint(env),++stream.episode,false));
+@@ -404 +420,2 @@
+-        threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
++        if (!parallel) threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
++        else if (ReplaySpan > 1) threadgroup_barrier(mem_flags::mem_threadgroup);
+@@ -417,0 +435,80 @@
++#if LP_JOIN && LP_ROLL_GROUPS == 2
++// Replay eight trajectories per SIMD group. Preserve the carry at the
++// minibatch boundary, update the backward tape and keep every reset.
++kernel void rescore(LP_FORWARD_BUFFERS) {
++    constexpr int C = H/8;
++    int l = int(group.y)+p.base;
++    int start = minibatch(p,hp[l],stats[l])+16*int(group.x)+8*int(sg);
++    device const real* w = actors+l*Params;
++    device const float* fp = master+l*Params;
++    device real* x = activations+actBase(l);
++    auto zero = make_filled_simdgroup_matrix<float,8,8>(0.f);
++    float2 carry[C];
++    int row = fragRow(lane);
++    int col = fragCol(lane);
++    #pragma unroll
++    for (int k = 0; k < C; ++k)
++        carry[k] = bias2(memory,(l*B+start+row)*H+k*8+col);
++    for (int t = 0; t < p.count; ++t) {
++        int base = start+t*Rows;
++        int j = base+row;
++        bool reset = records[l*Slots+j].first;
++        Fragment encoded[C];
++        simdgroup_float8x8 a[C];
++        #pragma unroll
++        for (int k = 0; k < C; ++k) a[k] = zero;
++        for (int u = 0; u < LP_LIVE_D; u += 8) {
++            Fragment obs;
++            simdgroup_load(obs,x+base*D+u,D);
++            #pragma unroll
++            for (int k = 0; k < C; ++k) {
++                Fragment weight;
++                simdgroup_load(weight,w+k*8*D+u,D,ulong2(0),true);
++                simdgroup_multiply_accumulate(a[k],obs,weight,a[k]);
++            }
++        }
++        #pragma unroll
++        for (int k = 0; k < C; ++k) {
++            int offset = k*8+col;
++            real2 y = real2(tanh(pairOf(a[k])+bias2(fp,biasBase(0)+offset)));
++            *(device real2*)(x+inputBase(1)+j*H+offset) = y;
++            encoded[k].thread_elements()[0] = y.x;
++            encoded[k].thread_elements()[1] = y.y;
++        }
++        auto pred = zero;
++        #pragma unroll
++        for (int k = 0; k < C; ++k) {
++            int offset = k*8+col;
++            float2 pre[3];
++            #pragma unroll
++            for (int z = 0; z < 3; ++z) {
++                auto gateSum = zero;
++                #pragma unroll
++                for (int q = 0; q < C; ++q) {
++                    Fragment mat;
++                    simdgroup_load(mat,w+matrixBase(1)+(z*H+k*8)*H+q*8,H,ulong2(0),true);
++                    simdgroup_multiply_accumulate(gateSum,encoded[q],mat,gateSum);
++                }
++                pre[z] = pairOf(gateSum)+bias2(fp,biasBase(1)+z*H+offset);
++            }
++            float2 old = reset ? float2(0) : carry[k];
++            *(device float2*)(memory+(l*B+j)*H+offset) = old;
++            float2 gate = sigmoid2(pre[0]);
++            float2 candidate = tanh(pre[1]);
++            float2 highway = sigmoid2(pre[2]);
++            float2 val = old+gate*(candidate-old);
++            carry[k] = val;
++            float2 skip(encoded[k].thread_elements()[0],encoded[k].thread_elements()[1]);
++            real2 y = real2(skip+highway*(val-skip));
++            *(device real2*)(x+inputBase(2)+j*H+offset) = y;
++            Fragment result, head;
++            result.thread_elements()[0] = y.x;
++            result.thread_elements()[1] = y.y;
++            simdgroup_load(head,w+HeadParam+8*k,H,ulong2(0),true);
++            simdgroup_multiply_accumulate(pred,result,head,pred);
++        }
++        float2 pair = pairOf(pred)+bias2(fp,biasBase(N)+col);
++        *(device float2*)(heads+(l*Slots+j)*8+col) = pair;
++    }
++}
++#else
+@@ -418,0 +516 @@
++#endif
+@@ -436 +534 @@
+-    int length = poseCount(p.game);
++    int length = poseCount(forwardSpec(p));
+@@ -478 +576 @@
+-    int length = poseCount(p.game);
++    int length = poseCount(forwardSpec(p));
+@@ -481 +579 @@
+-        int key = poseID(p.game,g);
++        int key = poseID(forwardSpec(p),g);
+@@ -494 +592 @@
+-        mg::step(p.game,g,action);
++        mg::step(forwardSpec(p),g,action);
+@@ -501 +599 @@
+-            mg::reset(p.game,g,gameSeed(seed,uint(e),++stream.episode,false));
++            mg::reset(forwardSpec(p),g,gameSeed(seed,uint(e),++stream.episode,false));
+--- a/src/learners/config.hpp
++++ b/src/learners/config.hpp
+@@ -46,0 +47 @@
++    bool pinnedGroups = false;
+@@ -63,0 +65,13 @@
++    // Last potentially nonzero eight-wide block of the 96-channel
++    // relative encoder. These tasks have no mission object arguments.
++    // Their only objects besides walls and the agent are a goal, and
++    // in MultiRoom a door. Preserve the full storage width everywhere.
++    int denseInputs(int d) const {
++        if (encoding != Relative || history || obs != Full) return d;
++        switch (task) {
++        case mg::Empty5: case mg::Empty8: case mg::Empty16:
++        case mg::FourRooms: case mg::SimpleCrossing: return 56;
++        case mg::MultiRoom: return 64;
++        default: return d;
++        }
++    }
+@@ -71,0 +86,21 @@
++    }
++    // Occupancy depends on the number of independent policies actually
++    // dispatched together. Neither choice changes the recorded samples.
++    int concurrent() const { return sequential ? 1 : learners; }
++    int foldedGroups() const {
++        if (!projectPoses() || layers != 1 || width != 16 || encoding != Relative ||
++            !half || tileRows != 32 || tileColumns != 32 || backColumns != 64) return 0;
++        return concurrent() < 32 ? 2 : 1;
++    }
++    int rollGroups() const {
++        if (!pinnedGroups && mode == Train && task == mg::DynamicObstacles &&
++            obs == Full && encoding == Relative && !recurrent && layers == 1 &&
++            width == 32 && half && concurrent() >= 256) return 1;
++        return groups;
++    }
++    bool splitReplay() const {
++        if (mode != Train || recurrent || projectPoses() || width > 32 || layers != 1) return false;
++        // A short time tile exposes parallel work on small grids. With
++        // wider inputs, it also reduces pressure on the resident weights.
++        return concurrent() <= 32 || rollGroups() == 1 ||
++               (items && (concurrent() <= 64 || concurrent() >= 256));
+@@ -403 +438,4 @@
+-        else if (k == "--rollout-groups") c.groups = integer(take());
++        else if (k == "--rollout-groups") {
++            c.groups = integer(take());
++            c.pinnedGroups = true;
++        }
+--- a/src/learners/report.hpp
++++ b/src/learners/report.hpp
+@@ -35 +35,4 @@
+-               @"sequential":@(c.sequential),@"profile":@(c.profile),@"groups":@(c.groups),
++               @"sequential":@(c.sequential),@"profile":@(c.profile),@"groups":@(c.rollGroups()),
++               @"dense_inputs":@(c.denseInputs(s.d)),@"folded_groups":@(c.foldedGroups()),
++               @"replay_span":@(c.splitReplay() ? ReplaySpan : 0),
++               @"recurrent_replay":@(c.mode == Train && c.joinTemporal() && c.rollGroups() == 2),
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -80 +80 @@
+-                               c.obs,c.encoding,c.groups];
++                               c.obs,c.encoding,c.rollGroups()];
+@@ -83,0 +84 @@
++            [src appendFormat:@"#define LP_LIVE_D %d\n",c.denseInputs(s.d)];
+@@ -90,0 +92,7 @@
++            [src appendFormat:@"#define LP_FOLD %d\n#define LP_DUMP %d\n#define LP_SPLIT %d\n",
++                              c.foldedGroups(),int(!c.dump.empty()),int(c.splitReplay())];
++            if (c.task == mg::DynamicObstacles || c.foldedGroups()) {
++                auto g = c.game();
++                [src appendFormat:@"#define LP_FIXED_GAME {%d,%d,%d,%d,%d,%d}\n",
++                                  g.task,g.w,g.h,g.limit,g.actions,g.transparent];
++            }
+@@ -99 +107 @@
+-                if (i == Activation && c.joinTemporal()) continue;
++                if (i == Activation && (c.joinTemporal() || c.foldedGroups())) continue;
+@@ -251,0 +260,3 @@
++        // Only unreachable feature columns are skipped in the folded
++        // derivative. No other kernel writes to this gradient buffer.
++        if (c.foldedGroups()) std::memset(buf[Gradient].contents,0,bytes[Gradient]);
+@@ -383 +394 @@
+-        launch(Eval,p.blocks,p.learners,32*c.groups);
++        launch(Eval,p.blocks,p.learners,32*c.rollGroups());
+@@ -398 +409 @@
+-            launch(Project,c.poses()/16,p.learners,32*c.groups);
++            launch(Project,c.poses()/16,p.learners,32*c.rollGroups());
+@@ -400 +411 @@
+-        } else launch(Roll,p.blocks,p.learners,32*c.groups);
++        } else launch(Roll,p.blocks,p.learners,32*c.rollGroups());
+@@ -414,2 +425,6 @@
+-                    if (c.projectPoses()) launch(Project,c.poses()/16,p.learners,c.groups*32);
+-                    else launch(Replay,p.blocks,p.learners,c.groups*32);
++                    if (c.projectPoses()) launch(Project,c.poses()/16,p.learners,c.rollGroups()*32);
++                    else {
++                        int ticks = p.count+int(c.refresh);
++                        int parts = c.splitReplay() ? (ticks+ReplaySpan-1)/ReplaySpan : 1;
++                        launch(Replay,p.blocks*parts,p.learners,c.rollGroups()*32);
++                    }
+@@ -419 +434,2 @@
+-                for (p.layer = s.n; p.layer >= 0; --p.layer) {
++                if (int groups = c.foldedGroups()) launch(Weight,groups,p.learners,32);
++                else for (p.layer = s.n; p.layer >= 0; --p.layer) {
+--- a/src/learners/types.h
++++ b/src/learners/types.h
+@@ -22,0 +23 @@
++enum { ReplaySpan = 4 };

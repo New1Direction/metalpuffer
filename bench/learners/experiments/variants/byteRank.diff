@@ -1,0 +1,18 @@
+--- a/shaders/learners/observe.metal
++++ b/shaders/learners/observe.metal
+@@ -44 +44 @@
+-inline void objectFeatures(Out out, int slot, int f, int r, int t, thread int* best) {
++inline void objectFeatures(Out out, int slot, int f, int r, int t, thread uchar* best) {
+@@ -70 +70 @@
+-inline void relativeObject(Out out, thread int* best, int f, int r, int obj, int target, int other) {
++inline void relativeObject(Out out, thread uchar* best, int f, int r, int obj, int target, int other) {
+@@ -125,2 +125,2 @@
+-    int best[SlotsByType];
+-    for (int i = 0; i < SlotsByType; ++i) best[i] = 1000;
++    uchar best[SlotsByType];
++    for (int i = 0; i < SlotsByType; ++i) best[i] = 255;
+@@ -210,2 +210,2 @@
+-    int best[SlotsByType];
+-    for (int i = 0; i < SlotsByType; ++i) best[i] = 1000;
++    uchar best[SlotsByType];
++    for (int i = 0; i < SlotsByType; ++i) best[i] = 255;

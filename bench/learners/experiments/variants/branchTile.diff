@@ -1,0 +1,11 @@
+--- a/shaders/learners/observe.metal
++++ b/shaders/learners/observe.metal
+@@ -27,0 +28,8 @@
++    if (LP_ENC == Objects) {
++        constexpr int base[11] = {-64,0,-48,8,16,40,32,48,64,-40,56};
++        int k = mg::kind(t);
++        int value = base[k] + (k >= mg::Floor && k <= mg::Box ? mg::color(t) : 0);
++        if (k == mg::Door) value -= 24*mg::state(t);
++        if (k == mg::Agent) value += mg::state(t);
++        return value/64.f;
++    }

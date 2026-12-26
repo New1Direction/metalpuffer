@@ -1,0 +1,23 @@
+--- a/shaders/learners/rollout.metal
++++ b/shaders/learners/rollout.metal
+@@ -478 +478,2 @@
+-    int length = poseCount(p.game);
++    mg::Spec game = LP_EMPTY_SPEC;
++    int length = poseCount(game);
+@@ -481 +482 @@
+-        int key = poseID(p.game,g);
++        int key = poseID(game,g);
+@@ -494 +495 @@
+-        mg::step(p.game,g,action);
++        mg::step(game,g,action);
+@@ -501 +502 @@
+-            mg::reset(p.game,g,gameSeed(seed,uint(e),++stream.episode,false));
++            mg::reset(game,g,gameSeed(seed,uint(e),++stream.episode,false));
+--- a/src/learners/runtime.hpp
++++ b/src/learners/runtime.hpp
+@@ -91,0 +92,5 @@
++            if (c.projectPoses()) {
++                auto g = c.game();
++                [src appendFormat:@"#define LP_EMPTY_SPEC {%d,%d,%d,%d,%d,%d}\n",
++                                  g.task,g.w,g.h,g.limit,g.actions,g.transparent];
++            }
