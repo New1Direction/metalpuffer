@@ -11,6 +11,7 @@ native arm64 terminal. If the compiler is missing, run
 - **Train 512 policies.** The [demo](scripts/demo.sh) runs independent
   PPO learners with 16 environments each. It prints eight evaluation
   points. The window shows the selected policy's first environment.
+  Empty 8×8 has one starting board, so the evaluation games are not new levels.
   Press B or W to select the best or lowest return. Esc closes the
   panel and training continues to completion.
 - **Inspect the training results.** The [replication](bench/learners/experiments/REPLICATION.md)
@@ -19,17 +20,21 @@ native arm64 terminal. If the compiler is missing, run
   fixed recipes on an M4. The demo adds different evaluation points
   and optional display work, so its timing is separate.
 - **Compare software paths.** The [full-board comparison](bench/learners/controls/POPULATION.md)
-  used the integrated GPU for Metal and the CPU for JAX. At 1M
+  used the GPU for Metal and the CPU for JAX, so its times are not a
+  comparison of the two programs. At 1M
   decisions, Metal's non-inferiority to JAX was inconclusive on
   DoorKey and KeyCorridor. At 100K only Empty 8 passed both directions.
   The [offline check](bench/learners/controls/README.md) uses saved
   episode outcomes. Replaying the exported models requires the original
   weights, which are outside this checkout.
-- **Inspect Breakout verification.** The [CPU study](bench/VERIFY_UNDER_100MS.md)
-  recorded a median of 279.5 ms for verification and 664.2 ms through
-  verified output. Both timing goals were missed. The optimized
-  scorer is a separate benchmark tool. The audit checks the original
-  README against its frozen digest using a [study copy](bench/verification/evidence/README.b97b089.txt).
+- **Check Breakout training.** Use `make reproduce` for the GPU or
+  `make reproduce-cpu` for the CPU-only recipe. Each command scores saved
+  policies in a separate process. The CPU policy skips the brick inputs.
+  [Prior results](bench/reproduce/BASELINES.md) describe earlier builds.
+- **Inspect the scorer study.** The [CPU scorer](bench/VERIFY_UNDER_100MS.md)
+  reproduced the same games and missed both timing goals. The audit checks
+  the original README against its frozen digest using a
+  [study copy](bench/verification/evidence/README.b97b089.txt).
 
 ## Checks
 
@@ -53,6 +58,11 @@ check also needs NumPy. For the optional Farama checks follow the
 ```bash
 set -e
 make demo DEMO_VIEW=terminal
+make reproduce
+make reproduce-cpu
+python3 bench/reproduce/test_summary.py
+python3 bench/reproduce/check_public.py
+python3 bench/transfer/check.py
 bash bench/head_to_head/tests/check_repository.sh
 python3 bench/verification/test_verification.py
 python3 bench/verification/audit.py --check
