@@ -1,6 +1,6 @@
 {
  "_": "Hashes of the files that decide a verdict. Only the owner changes this, with lab.py lock.",
- "hash": "1d65751c3b0538612b1af68e0aaa3614a6b2407f5601030c0f3712a3d819368d",
+ "hash": "604579785c39214888cf40bae7ebdc7165d7e9882c6c9f723052a17078ff0000",
  "files": {
   "campaign.py": "700382978c17fe0a4cf311bde4c5e81ecb21443d3d21e99a89bb98314e33527d",
   "host.py": "12fb95fe2c29c6dcce3aa84f7ff9d4a9d63300047ce147385f757c52517f84fe",
@@ -11,7 +11,7 @@
   "lab/baselines/dot_f64.c": "835bf3586a8a6769052bd9b9f823671579cd8698120a981d7573201caa9304d7",
   "lab/baselines/gemm_blas.c": "b10e3f4224855262b95a794878fde4d5363b549a5315088fbd43d1db784b14ae",
   "lab/director.py": "7c1d2fb16a9d06674982f6b50292c74c988f3ce11880eec6b98aec9de6d8771e",
-  "lab/evaluator.py": "5105240a67fa7d7b6ff6a8a294a9115f1d5156f240ed405e75758cf6ba5ff8eb",
+  "lab/evaluator.py": "555ce2971cc566148c539eb6db9ae3e58df4bd73955fc2712069db85234c4b18",
   "lab/hypothesis.py": "849ce1c120e8b44228639b0f985481156262ea3c53b92b1e332fd8ee4b0782f9",
   "lab/programs/concurrent.mm": "b92b5fa1a52c4385471f6e3c451f847a4924522e1c8845892b95009ecf740861",
   "lab/programs/gpu_memory.mm": "2bf0f5b9248dde6bf0ba237abbac0b6be96b82ebf16c14b5c0ab45f7e5583da1",

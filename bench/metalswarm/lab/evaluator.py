@@ -226,6 +226,10 @@ def scan_object(path: Path) -> list[str]:
         name = line.split()[-1]
         if MAC:
             outside, harmless = "(undefined)" in line, "(__TEXT," in line
+            # Apple Clang labels the linker's compact unwind records even for
+            # a stateless C function. A label with the same name in __DATA is not safe.
+            if re.fullmatch(r"\s*[0-9a-fA-F]{16}\s+\(__LD,__compact_unwind\)\s+non-external\s+ltmp[0-9]+", line):
+                continue
             name = name.removeprefix("_")  # Mach-O puts one in front of every C name
         else:
             kind = line.split()[-2]

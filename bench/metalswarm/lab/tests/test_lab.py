@@ -127,6 +127,27 @@ class Record(Case):
         self.assertIn("missing or changed", lab.check()[0])
 
 
+class MachOSymbols(unittest.TestCase):
+    def test_compact_unwind_marker_is_metadata_only(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        marker = "00000000000001d0 (__LD,__compact_unwind) non-external ltmp1"
+
+        def scan(text):
+            with patch.object(ev, "MAC", True), patch.object(ev.subprocess, "run", return_value=SimpleNamespace(stdout=text)):
+                return ev.scan_object(Path("kernel.o"))
+
+        self.assertEqual(scan("0000000000000000 (__TEXT,__text) external _lab_gemm\n" + marker), [])
+        for line in (marker.replace("__LD,__compact_unwind", "__DATA,__data"),
+                     marker.replace("__compact_unwind", "__other"),
+                     marker.replace("non-external", "external"),
+                     marker.replace("ltmp1", "state"),
+                     "(undefined) external _system"):
+            with self.subTest(line=line):
+                self.assertTrue(scan(marker + "\n" + line))
+
+
 class Rules(unittest.TestCase):
     accept = plan()["accept"] | {"launches": 20}
 
