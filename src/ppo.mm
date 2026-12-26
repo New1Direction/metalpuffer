@@ -1136,11 +1136,11 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     // Off by default; then prof_switch() is a no-op and every encoder is created exactly as before.
     KernelProfiler kprof;
     if (std::getenv("MP_PROFILE_KERNELS") != nullptr) {
-        // Per minibatch: up to 8 encoders in ppo.mm's update paths, and 5 per layer plus 4 in the fp16 network passes.
-        const uint32_t per_mb  = 5u * net.num_layers + 12u;
+        // Per minibatch: up to 8 encoders in ppo.mm's update paths, and 5 per layer plus 10 in the fp16 network passes.
+        const uint32_t per_mb  = 5u * net.num_layers + 18u;
         const uint32_t enc_cap = T * (num_pols + 2u) + num_pols * (per_mb * cfg.update_epochs * cfg.num_minibatches + 4u) + 16u;
-        if (cfg.backend != BackendType::GPU || cfg.async_mode) {
-            std::fprintf(stderr, "[metalpuffer] WARNING: MP_PROFILE_KERNELS covers the GPU backend without --async only; ignored\n");
+        if (cfg.async_mode) {
+            std::fprintf(stderr, "[metalpuffer] WARNING: MP_PROFILE_KERNELS does not cover --async; ignored\n");
         } else if (!kprof.init(ctx.device, enc_cap)) {
             std::fprintf(stderr, "[metalpuffer] WARNING: MP_PROFILE_KERNELS: no timestamp sampling at encoder boundaries; ignored\n");
         }
@@ -1196,6 +1196,11 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     id<MTLSharedEvent> cpu_ev_cpu = (cfg.backend == BackendType::CPU) ? [ctx.device newSharedEvent] : nil;
     uint64_t ev_gpu_seq = 0ULL;
     uint64_t ev_cpu_seq = 0ULL;
+    // CPU games: each half step of the rollout is a command buffer of its own, committed once the games it depends on have
+    // stepped. The GPU can finish its work without waiting on an event from the CPU.
+    // MP_ROLLOUT_ONE_BUFFER=1 goes back to the single buffer, unless MP_SLOW_ENV says that a step may take seconds.
+    const bool half_buffers = !self_play && !multi_pol &&
+                              (std::getenv("MP_SLOW_ENV") != nullptr || std::getenv("MP_ROLLOUT_ONE_BUFFER") == nullptr);
 
     // 3. Startup initialization (diversify env & RNG seeds per distributed rank!)
     const uint64_t rank_seed = cfg.seed + ((!cfg.dist_master.empty() && cfg.dist_world > 1u)
@@ -2019,7 +2024,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
             sync_accum_ms += (now_sec() - sw) * 1000.0;
         };
 
-        // Encode entire T-step rollout + Bootstrap into ONE MTLCommandBuffer!
+        // Save the initial hidden state before encoding the first half step.
         id<MTLCommandBuffer> cmdRoll = [ctx.queue commandBufferWithUnretainedReferences];
         if (!net.is_mlp()) {
             id<MTLBlitCommandEncoder> blit = [cmdRoll blitCommandEncoder];
@@ -2027,6 +2032,34 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                         toBuffer:sl.h0_saved.buf destinationOffset:sl.h0_saved.offset_bytes
                             size:h_state.byte_size()];
             [blit endEncoding];
+        }
+
+        // A long CPU step must not leave the GPU waiting inside an active command buffer.
+        if (half_buffers) {
+            [cmdRoll commit];
+            const auto commit_half = [&](uint32_t k) {
+                id<MTLCommandBuffer> cmd = [ctx.queue commandBufferWithUnretainedReferences];
+                if (k < 2u * T) encode_cpu_slice(cmd, k / 2u, k % 2u, net, false);
+                else            encode_cpu_boot_slice(cmd, k % 2u, net);
+                [cmd commit];
+                return cmd;
+            };
+            const auto wait_half = [&](id<MTLCommandBuffer> cmd) {
+                const double start = now_sec();
+                [cmd waitUntilCompleted];
+                sync_accum_ms += (now_sec() - start) * 1000.0;
+                if (cmd.status == MTLCommandBufferStatusCompleted) return;
+                std::fprintf(stderr, "[metalpuffer] FATAL: a rollout step failed on the GPU: %s\n",
+                             cmd.error ? [[cmd.error localizedDescription] UTF8String] : "unknown error");
+                std::exit(1);
+            };
+            id<MTLCommandBuffer> halves[2] = {commit_half(0u), commit_half(1u)};
+            for (uint32_t k = 0; k < 2u * T; ++k) {
+                wait_half(halves[k % 2u]);
+                step_cpu_slice(lenv, make_penv(k / 2u), (k % 2u) * B_half, B_half);
+                halves[k % 2u] = commit_half(k + 2u);
+            }
+            return;
         }
 
         const uint64_t g0 = ev_gpu_seq;
@@ -3669,6 +3702,7 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     double r0 = now_sec();
                     run_cpu_rollout(0u, 0u, it > 0u, iter_sync_ms);
                     iter_rollout_ms = (now_sec() - r0) * 1000.0;
+                    if (prof_on) kprof.begin_iteration(it);
 
                     id<MTLCommandBuffer> cmdGae = [ctx.queue commandBufferWithUnretainedReferences];
                     encode_gae(cmdGae, 0u);
@@ -3683,6 +3717,8 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
                     iter_gae_ms   = (cmdGae.GPUEndTime   - cmdGae.GPUStartTime)   * 1000.0;
                     iter_train_ms = (cmdTrain.GPUEndTime - cmdTrain.GPUStartTime) * 1000.0;
                     iter_sync_ms += std::max(0.0, (now_sec() - sw0) * 1000.0 - (iter_gae_ms + iter_train_ms));
+                    // Games on the CPU: the rollout is not split into kernels, only the update is.
+                    if (prof_on) kprof.collect(it, iter_gae_ms + iter_train_ms);
                 } else {
                     const uint32_t train_slot = it & 1u;
                     const uint32_t roll_slot  = (it + 1u) & 1u;
