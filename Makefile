@@ -3,11 +3,13 @@ CXX      := clang++
 CXXFLAGS := -O3 -std=c++20 -fobjc-arc -Wall -Wextra -fno-exceptions
 LDFLAGS  := -framework Metal -framework MetalPerformanceShaders -framework Foundation -framework Accelerate -framework Cocoa -framework QuartzCore
 
-SRCS     := src/main.mm src/network.mm src/ppo.mm src/td3.mm src/protein.mm src/dashboard.mm src/live_view.mm src/tests.mm src/tests_algo.mm src/tests_muon.mm src/tests_bricks.mm src/tests_fused.mm src/tests_entity_live.mm src/tests_matmul.mm src/cpu_ppo.mm src/cpu_share.mm src/cpu_mingru.mm src/learners/train.mm src/learners/display.mm src/drive/drive.mm src/drive/checks.mm src/drive/inspect.mm src/drive/bench.mm src/drive/replay.mm
+SRCS     := src/main.mm src/network.mm src/ppo.mm src/td3.mm src/protein.mm src/dashboard.mm src/live_view.mm src/tests.mm src/tests_algo.mm src/tests_muon.mm src/tests_bricks.mm src/tests_fused.mm src/tests_entity_live.mm src/tests_matmul.mm src/cpu_ppo.mm src/cpu_share.mm src/cpu_mingru.mm src/learners/train.mm src/learners/display.mm src/drive/drive.mm src/drive/checks.mm src/drive/inspect.mm src/drive/bench.mm src/drive/replay.mm src/drive/reference.c src/drive/reference_single.c
 HDRS     := src/arena.hpp src/algo_flags.hpp src/algo_opts.hpp src/muon.hpp src/test_util.hpp src/sme2_gemm.hpp src/cpu_ppo.hpp src/cpu_share.hpp src/cpu_mingru.hpp src/live_view.hpp src/jit_megakernel.hpp src/metal_ctx.hpp src/kernel_profiler.hpp src/flash_spec.hpp src/dist.hpp src/rnd.hpp src/td3.hpp src/replay_inspector.hpp shaders/common.h shaders/physics2d.h shaders/xpbd.h envs/puffer_env.h envs/plugin_abi.h envs/squared.h envs/snake.h envs/breakout.h
 SHADERS  := shaders/puffernet.metal shaders/matmul.metal shaders/ppo.metal shaders/envs.metal shaders/opt.metal shaders/muon_split.metal shaders/fused.metal
 DRIVE_HDRS := shaders/futures.h shaders/drive.h src/futures/futures.hpp src/drive/entry.hpp src/drive/drive.hpp src/drive/reference.h src/drive/replay_page.inc
-OBJS     := $(SRCS:.mm=.o) src/drive/reference_f32.o src/drive/reference_f64.o
+# Instrumented builds also read SRCS, strip .mm and append .o to each name.
+# Keep C inputs in that list too. Their object names therefore end in .c.o.
+OBJS     := $(addsuffix .o,$(patsubst %.mm,%,$(SRCS)))
 
 XC_METAL    := $(shell xcrun -sdk macosx -f metal 2>/dev/null)
 XC_METALLIB := $(shell xcrun -sdk macosx -f metallib 2>/dev/null)
@@ -55,10 +57,8 @@ src/cpu_mingru.o: src/training/cpu_mingru.mm $(HDRS) Makefile
 src/%.o: src/%.mm $(HDRS)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-# The Drive reference is plain C11, built in both precisions.
-src/drive/reference_f32.o: src/drive/reference.c src/drive/reference.h shaders/drive.h shaders/common.h
-	$(CC) -O2 -std=c11 -Wall -Wextra -DDRIVE_SINGLE -c $< -o $@
-src/drive/reference_f64.o: src/drive/reference.c src/drive/reference.h shaders/drive.h shaders/common.h
+# Both precisions use the same C11 reference implementation.
+src/drive/%.c.o: src/drive/%.c src/drive/reference.c src/drive/reference.h shaders/drive.h shaders/common.h
 	$(CC) -O2 -std=c11 -Wall -Wextra -c $< -o $@
 
 drive-test:
