@@ -8,8 +8,9 @@ failed an older, stricter rule, shown below.
 **Rerun the new recipe** with `make reproduce-cpu`. The code is in
 [bench/cpu_breakout](../cpu_breakout/README.md). Our [benchmark rules](../../BENCHMARK_RULES.md)
 ask for a fresh rerun on the published code before a number goes on the front
-page. We [planned it](../cpu_breakout/PLAN.md) and have not run it yet, so the
-result stays here for now.
+page. An earlier rerun missed the [machine conditions](../cpu_breakout/PLAN.md).
+This result stays in the study while the [integration check](../reproduce/INTEGRATION.md)
+tests training and scoring separately from publication timing.
 
 ## Result
 

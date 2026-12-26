@@ -1,4 +1,4 @@
-# Reproduce the README numbers
+# Reproduce the training checks
 
 | Command | What it runs | Time on a base M4 |
 |---|---|---|
@@ -9,6 +9,12 @@
 You need an Apple silicon Mac with the Xcode Command Line Tools. The commands
 use the Python that comes with them. Nothing is downloaded. Close other heavy
 programs first, because they slow the result.
+
+The default commands revisit the seed blocks in the original plans. They are
+useful for checking behavior. Reusing the seeds cannot provide fresh evidence.
+Set `REPRO_SEED` to choose a different block, for example
+`make reproduce-cpu REPRO_SEED=500`. See the [verification plan](INTEGRATION.md)
+and the [earlier results](BASELINES.md) before interpreting timings.
 
 ## What `make reproduce` checks
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the public pages: links, wording, and README numbers against the raw results."""
+"""Check public wording and links, and verify the archived numbers against their raw results."""
 from __future__ import annotations
 
 import csv
@@ -11,8 +11,9 @@ from pathlib import Path
 from statistics import mean, median
 
 ROOT = Path(__file__).resolve().parents[2]
+BASELINES = "bench/reproduce/BASELINES.md"
 PUBLIC = ["README.md", "RELEASE.md", *sorted(str(p.relative_to(ROOT)) for p in (ROOT / "docs").glob("*.md"))]
-LINKED = PUBLIC + ["AGENTS.md", "BENCHMARK_RULES.md", "bench/NEXT.md", "bench/THROUGHPUT.md", "bench/DEMOS.md",
+LINKED = PUBLIC + [BASELINES, "bench/reproduce/INTEGRATION.md", "AGENTS.md", "BENCHMARK_RULES.md", "bench/NEXT.md", "bench/THROUGHPUT.md", "bench/DEMOS.md",
                    "bench/ENGINE_CHECKS.md", "bench/RESULTS.md", "bench/BREAKOUT_UNDER_1S.md",
                    "bench/reproduce/README.md", "bench/reproduce/PLAN.md", "bench/transfer/README.md",
                    "bench/breakout_final/README.md",
@@ -65,9 +66,14 @@ def wording(name):
         yield f"{name}: '{match.group()}' needs a matched comparison"
     if re.search(r"!(?!\[)", text):
         yield f"{name}: exclamation mark"
-    if name.startswith("docs/"):
+    if name in ("README.md", "RELEASE.md") or name.startswith("docs/"):
         for match in SPEED.finditer(text):
             yield f"{name}: speed '{match.group()}' belongs in bench/"
+    if name in ("README.md", "RELEASE.md"):
+        # Leave measured rates, score percentages and timing tables in the studies
+        # until a release run and independent review qualify them for publication.
+        for value in re.findall(r"\b[\d,.]+\s*(?:%|(?:ms|s|seconds?|million decisions per second)\b)", text, re.I):
+            yield f"{name}: measured figure {value!r} needs release evidence"
     for paragraph in re.split(r"\n\s*\n|\n- ", text):
         if re.search(r"--dist-|several macs|thunderbolt|machines", paragraph, re.I) and name == "docs/features.md":
             if "loopback" not in paragraph:
@@ -116,7 +122,7 @@ def fourrooms_numbers():
 
 
 def expected():
-    """Every measured number in the README, rebuilt from the raw files."""
+    """Earlier Breakout and FourRooms measurements rebuilt from the raw files."""
     b, r, scores = breakout_numbers(), fourrooms_numbers(), all_breakout_scores()
     return [
         f"| Launch to trained policy | {b['trained'][0]:.2f} s | {b['trained'][1]:.2f} s |",
@@ -134,15 +140,15 @@ def main():
     problems = [p for name in LINKED for p in broken_links(name)]
     problems += [p for name in PUBLIC for p in wording(name)]
     readme = read("README.md")
-    flat = " ".join(readme.split())
-    problems += [f"README.md: raw results say '{text}'" for text in expected() if text not in flat]
+    flat = " ".join(read(BASELINES).split())
+    problems += [f"{BASELINES}: raw results say '{text}'" for text in expected() if text not in flat]
     words = len(prose(readme).split())
     if words > README_WORDS:
         problems.append(f"README.md: {words} words, over the {README_WORDS} limit")
     if problems:
         sys.exit("\n".join(problems))
     print(f"OK. {len(LINKED)} pages have working links, {len(PUBLIC)} public pages follow the wording rules, "
-          f"and {len(expected())} README claims match the raw files.")
+          f"and {len(expected())} historical claims match the raw files.")
 
 
 if __name__ == "__main__":

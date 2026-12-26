@@ -27,7 +27,7 @@ demo-walk:
 people:
 	@$(MAKE) -C examples/metalhuman/people
 
-# Rerun the README numbers with a separate scorer. See bench/reproduce/README.md.
+# Run training and scoring checks. See bench/reproduce/README.md.
 reproduce:
 	@python3 bench/reproduce/run.py breakout
 

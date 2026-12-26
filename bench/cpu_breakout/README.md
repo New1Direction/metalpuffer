@@ -12,8 +12,10 @@ make reproduce-cpu
 This builds the trainer and the scorer, trains one policy to get the slower first
 launch out of the way, then trains and scores 30 more. It needs an Apple silicon
 Mac with the Xcode Command Line Tools. It has only been timed on a base M4. The
-[plan](PLAN.md) lists the seeds and what would count as a failure. That rerun has
-not been done yet.
+[plan](PLAN.md) lists the seeds and the machine conditions. A previous run
+used those seeds on another revision and missed the restart and swap
+requirements. The [integration check](../reproduce/INTEGRATION.md) uses
+separate seeds and makes no timing claim.
 
 To train a single policy, build once and pick a seed:
 
@@ -45,6 +47,6 @@ python3 bench/cpu_breakout/run_one.py 7 bench/cpu_breakout/runs/seed-7
 | `cd bench/cpu_breakout && python3 -m unittest` | The launcher |
 | `bench/cpu_breakout/build/scorer/check mpw:$PWD/bench/cpu_breakout/runs/seed-7/net.mpw 7000007 10 >/dev/null` | Every decision of the policy from seed 7 against the original network code. It fails if one differs |
 
-Run `build.sh` before the first one. The files in `trainer/` and `scorer/` are the
-ones from the test. Only the path to the repository and the compiler's CPU setting
-changed, and on the test machine the program's machine code is identical.
+Run `build.sh` before the first check. The published trainer also checks the
+entire input repetition count before accepting a recipe. The test driver uses
+a temporary directory so it leaves existing runs alone.

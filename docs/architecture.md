@@ -65,7 +65,7 @@ The independent MiniGrid trainer has its own design notes in
 ```text
 metalpuffer/
 ├── Makefile                    # Builds the trainer, Metal shaders and example plugins
-├── README.md                   # Overview, main results, demo and build steps
+├── README.md                   # Overview, training checks, demo and build steps
 ├── BENCHMARK_RULES.md          # What a public number has to pass
 ├── docs/                       # Features, guides, options and this page
 ├── bench/                      # Benchmarks, tests, run logs and results

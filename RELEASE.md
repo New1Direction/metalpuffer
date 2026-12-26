@@ -27,15 +27,14 @@ native arm64 terminal. If the compiler is missing, run
   The [offline check](bench/learners/controls/README.md) uses saved
   episode outcomes. Replaying the exported models requires the original
   weights, which are outside this checkout.
-- **Rerun the Breakout result.** `make reproduce` trains 30 policies on
-  PufferLib's Breakout and scores them with a separate CPU program. About 1 in
-  50 seeds of this recipe has missed our target of 700. See
-  [what it checks](bench/reproduce/README.md).
-- **Inspect the scorer study.** A [faster CPU scorer](bench/VERIFY_UNDER_100MS.md)
-  gave identical games but missed both of its timing goals. One of the 30
-  policies in its final test averaged 671, below our target of 700. It is a
-  separate tool, and the published times don't use it. The audit checks the original
-  README against its frozen digest using a [study copy](bench/verification/evidence/README.b97b089.txt).
+- **Check Breakout training.** Use `make reproduce` for the GPU or
+  `make reproduce-cpu` for the CPU-only recipe. Each command scores saved
+  policies in a separate process. The CPU policy skips the brick inputs.
+  [Prior results](bench/reproduce/BASELINES.md) describe earlier builds.
+- **Inspect the scorer study.** The [CPU scorer](bench/VERIFY_UNDER_100MS.md)
+  reproduced the same games and missed both timing goals. The audit checks
+  the original README against its frozen digest using a
+  [study copy](bench/verification/evidence/README.b97b089.txt).
 
 ## Checks
 
@@ -60,6 +59,7 @@ check also needs NumPy. For the optional Farama checks follow the
 set -e
 make demo DEMO_VIEW=terminal
 make reproduce
+make reproduce-cpu
 python3 bench/reproduce/test_summary.py
 python3 bench/reproduce/check_public.py
 python3 bench/transfer/check.py
