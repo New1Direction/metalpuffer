@@ -89,11 +89,11 @@ struct Device {
             [src appendFormat:@"#define LP_PAD %d\n",int(c.paddedColumns())];
             [src appendFormat:@"#define LP_HEAD_BLOCK %d\n",c.headBlock()];
             [src appendFormat:@"#define LP_OBS_LANES %d\n",c.observationLanes()];
-            [src appendFormat:@"#define LP_X %d\n#define LP_COMPACT %d\n",s.x,int(c.compactInputs())];
+            [src appendFormat:@"#define LP_X %d\n#define LP_COMPACT %d\n",s.x,int(s.compactInputs())];
             [src appendFormat:@"#define LP_LIVE_D %d\n",std::min(s.x,c.denseInputs(s.d))];
             [src appendFormat:@"#define LP_FUSE %d\n",int(c.batches == 1)];
             [src appendFormat:@"#define LP_REFRESH %d\n",int(c.refresh)];
-            [src appendFormat:@"#define LP_ONE_PASS %d\n",c.passLevel()];
+            [src appendFormat:@"#define LP_ONE_PASS %d\n",s.passLevel];
             [src appendFormat:@"#define LP_ITEMS %d\n",int(c.items)];
             [src appendFormat:@"#define LP_TRACE %d\n",int(c.traceEval)];
             [src appendFormat:@"#define LP_HISTORY %d\n",int(c.history)];
@@ -115,10 +115,10 @@ struct Device {
             for (int i = 0; i < StageCount; ++i) {
                 if (i == Temporal && !c.recurrent) continue;
                 if (i == Activation && (c.joinTemporal() || c.foldedGroups() || c.headBlock())) continue;
-                if (i == Orthogonal && !c.hasMuon()) continue;
+                if (i == Orthogonal && !s.muon) continue;
                 if ((i == Loss || i == Replay) && !c.usesReplay()) continue;
                 if (i == Eval && !c.episodes) continue;
-                if ((i == OneReplay && !c.passLevel()) || (i == OneFirst && c.passLevel() < 2)) continue;
+                if ((i == OneReplay && !s.passLevel) || (i == OneFirst && s.passLevel < 2)) continue;
                 if (i == Loss && c.refresh) continue;
                 if (i == Pose && !c.cachePoses()) continue;
                 if (i == Warm && !c.prepareLevels()) continue;
@@ -186,7 +186,7 @@ struct Arena {
             bytes[Gradient] = params*4;
             bytes[Derivatives] = L*s.deltas*r;
             if (c.recurrent && !c.joinTemporal()) bytes[Residual] = L*s.b*s.h*4;
-            if (c.hasMuon()) {
+            if (s.muon) {
                 bytes[MatrixTemp] = params*8;
                 bytes[MatrixGram] = L*s.h*s.h*8;
             }
@@ -213,7 +213,7 @@ struct Arena {
         extra[Streams] = e*sizeof(Stream);
         extra[Hidden] = e*s.hidden*4;
         extra[Activations] = e*s.x*r;
-        reuseActivations(c);
+        reuseActivations(c,s);
         for (int i = 1; i < BufferCount; ++i)
             total += std::max(size_t(4),bytes[i])+extra[i];
     }
@@ -221,11 +221,11 @@ struct Arena {
     // Every rollout rewrites the activations it reads, and evaluation only
     // runs between rollouts. Its games and inputs can borrow that memory.
     // A dump records the activations, so it keeps separate buffers.
-    void reuseActivations(const Config& c) {
+    void reuseActivations(const Config& c, const Shape& s) {
         size_t worlds = (extra[Worlds]+255)&~size_t(255);
         // Fewer stored inputs can leave this buffer a little too small to
         // lend. Growing it costs far less than a second set of games.
-        if (c.compactInputs() && c.episodes)
+        if (s.compactInputs() && c.episodes)
             bytes[Activations] = std::max(bytes[Activations],worlds+extra[Activations]);
         if (c.mode != Train || !c.episodes || !c.dump.empty() ||
             worlds+extra[Activations] > bytes[Activations]) return;
@@ -271,7 +271,7 @@ struct Arena {
             auto x = get<__fp16>(Actors)+l*s.params;
             for (int i = 0; i < s.params; ++i) x[i] = __fp16(w[i]);
         } else std::memcpy(get<float>(Actors)+l*s.params,w,s.params*sizeof(float));
-        if (!c.compactInputs()) return;
+        if (!s.compactInputs()) return;
         if (c.half) compactWeights(get<__fp16>(Actors)+l*s.params,w,s);
         else compactWeights(get<float>(Actors)+l*s.params,w,s);
     }
@@ -303,7 +303,7 @@ struct Arena {
             if (bytes[b]) std::memset(buf[b].contents,0,bytes[b]);
         // Only unreachable feature columns are skipped in the folded
         // derivative. No other kernel writes to this gradient buffer.
-        if (c.passLevel() > 1 || c.foldedGroups() || c.compactInputs()) std::memset(buf[Gradient].contents,0,bytes[Gradient]);
+        if (s.passLevel > 1 || c.foldedGroups() || s.compactInputs()) std::memset(buf[Gradient].contents,0,bytes[Gradient]);
         if (s.rows != c.envs) {
             // A padded matrix row must be safe to gather even though its
             // loss is zero. Only the indexed path reads padded IDs.
@@ -371,10 +371,9 @@ struct Scheduler {
     id<MTLCommandBuffer> cmd = nil;
     id<MTLComputeCommandEncoder> encoder = nil;
     Args p{};
-    bool muon;
 
     Scheduler(Device& device, Arena& a, const Config& config, const Shape& shape) :
-        dev(device),arena(a),c(config),s(shape),muon(c.hasMuon()) {
+        dev(device),arena(a),c(config),s(shape) {
         p.game = c.game();
         p.learners = p.physical = c.learners;
         p.limit = c.steps;
@@ -463,7 +462,7 @@ struct Scheduler {
         } else launch(Roll,p.blocks,p.learners,32*c.rollGroups());
         if (p.mode == Inference) return;
         if (c.refresh) p.epoch = 0;
-        if (c.passLevel() < 3) launch(Gae,p.learners,1,128);    // else the first pass does it
+        if (s.passLevel < 3) launch(Gae,p.learners,1,128);    // else the first pass does it
         int length = c.horizon/c.batches;
         p.chunks = (p.ticks+length-1)/length;
         int epochs = c.epochsAt(progress);
@@ -474,10 +473,10 @@ struct Scheduler {
                 p.count = std::min(length,p.ticks-p.first);
                 p.samples = std::min(valid-p.first*c.envs,p.count*c.envs);
                 ++account.optimizerSteps;
-                if (c.passLevel() > int(p.epoch == 0)) {
+                if (s.passLevel > int(p.epoch == 0)) {
                     launch(p.epoch ? OneReplay : OneFirst,p.learners,1,128);
-                    if (c.passLevel() < 3) launch(Adam,p.learners,1,256);
-                    if (muon) launch(Orthogonal,p.learners,1,256);
+                    if (s.passLevel < 3) launch(Adam,p.learners,1,256);
+                    if (s.muon) launch(Orthogonal,p.learners,1,256);
                     continue;
                 }
                 // The projection is per learner and per weight version.
@@ -502,7 +501,7 @@ struct Scheduler {
                         launch(Weight,s.h/c.headBlock(),p.learners,32);
                         continue;
                     }
-                    if (p.layer == 0 && c.compactInputs()) {
+                    if (p.layer == 0 && s.compactInputs()) {
                         launch(Weight,(s.h/LiveTileRows)*((LiveInputs+LiveTileColumns-1)/LiveTileColumns),p.learners,32);
                         continue;
                     }
@@ -513,7 +512,7 @@ struct Scheduler {
                     if (p.layer > 0 && !c.joinTemporal()) launch(Activation,(p.count*s.rows/16)*(s.h/fitTile(s.h,c.backColumns)),p.learners,32);
                 }
                 launch(Adam,p.learners,1,256);
-                if (muon) launch(Orthogonal,p.learners,1,256);
+                if (s.muon) launch(Orthogonal,p.learners,1,256);
             }
         }
     }

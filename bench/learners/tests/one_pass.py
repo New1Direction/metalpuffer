@@ -60,13 +60,38 @@ def resume(root):
         assert whole == train(root/f"resumed-{level}", [*steps, "--resume-dir", root/"cut", "--one-pass", level], SEEDS)[1], level
 
 
+def optimizer_transfer(root):
+    """Replacing the last Muon or weight-decayed policy must keep the compiled layout and passes."""
+    # At two learners only the input packing can change. At 128 the fused update can change too.
+    for count, optimizer, decay in ((2, "muon", 0), (128, "muon", 0), (128, "adamw", 0.01)):
+        settings = root/f"{optimizer}.csv"
+        with settings.open("w") as f:
+            for i in range(count):
+                opt, wd = (optimizer, decay) if i == count-1 else ("adamw", 0)
+                print(61000+i, opt, 1, 1, .005, .01, .2, .99, .95, .5, .5, wd, .9, .999, 1e-8, .95, sep=",", file=f)
+        args = ["--env", "minigrid-fourrooms", "--envs-per-learner", 5, "--hidden", 32, "--layers", 1,
+                "--horizon", 16, "--epochs", 2, "--steps-per-learner", 437, "--fp16", "--eval-episodes", 2,
+                "--parallel-sweep", "--strategy", "pbt", "--rounds", 2, "--learners", count, "--hyper-file", settings]
+        rows = invoke(args)
+        assert rows[0]["one_pass"] == (2 if count == 128 else 0)
+        assert any(r["type"] == "lineage" and r["seed"] == 61000+count-1 for r in rows)
+        final = [r for r in rows if r["type"] == "trial" and r["round"] == 1]
+        assert len(final) == count
+        assert all(r["hyper"]["optimizer"] == "adamw" and r["hyper"]["weight_decay"] == 0 for r in final)
+        reference = invoke([*args, "--one-pass", 0, "--no-compact-inputs"])
+        assert search_results(rows) == search_results(reference), (count, optimizer)
+
+
+def search_results(rows):
+    return [{k: v for k, v in r.items() if not k.endswith(("_s", "_ns")) and k != "planned_bytes"}
+            for r in rows if r["type"] not in ("config", "ready", "summary", "stage", "interval")]
+
+
 def search():
     """Evolution moves policies between slots and changes their settings while it trains."""
     args = [*RECIPE, "--steps-per-learner", 16_384, "--learners", 160, "--seed", 9000, "--parallel-sweep",
             "--strategy", "evolution", "--rounds", 3]
-    keep = lambda rows: [{k: v for k, v in r.items() if not k.endswith(("_s", "_ns")) and k != "planned_bytes"}
-                         for r in rows if r["type"] not in ("config", "ready", "summary", "stage", "interval")]
-    a, b = keep(invoke([*args, "--one-pass", 0])), keep(invoke(args))
+    a, b = search_results(invoke([*args, "--one-pass", 0])), search_results(invoke(args))
     assert a and a == b
 
 
@@ -75,5 +100,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         compare(Path(tmp))
         resume(Path(tmp))
+        optimizer_transfer(Path(tmp))
     search()
-    print(f"PASS {len(CASES)} training shapes at three levels, resume and evolution search are byte-identical")
+    print(f"PASS {len(CASES)} training shapes at three levels, resume, PBT and evolution search are byte-identical")

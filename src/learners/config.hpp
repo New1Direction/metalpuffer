@@ -176,7 +176,13 @@ struct Config {
 // padded environment is launched, sampled or included in a denominator.
 struct Shape {
     int h, d, x, n, a, q, rows, b, slots, headParam, params, acts, deltas, hidden;
-    explicit Shape(const Config& c) {
+    // Search can replace the last Muon or weight-decayed learner. The
+    // dispatches and input layout must still match the compiled kernels.
+    const int passLevel;
+    const bool muon;
+    bool compactInputs() const { return x != d; }
+
+    explicit Shape(const Config& c) : passLevel(c.passLevel()),muon(c.hasMuon()) {
         auto s = c.game();
         bool ego = c.obs == Ego || c.obs == EgoRGB;
         int symbols = ego ? 49 : s.w*s.h;
