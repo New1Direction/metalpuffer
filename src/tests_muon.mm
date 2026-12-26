@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
+#include <string>
 #include <vector>
 
 namespace mp {
@@ -411,6 +413,62 @@ bool test_muon_h64_h128(const MetalCtx& ctx) {
                   worst_muon, worst_adamw, worst_mirror);
     return report("algo_muon_h64_h96",
                   all_ok && worst_muon < 2e-6 && worst_adamw < 1e-6 && worst_mirror < 1e-3, detail);
+}
+
+// Large matrices cut into blocks (muon_split.metal) against one threadgroup per matrix: every byte the same after two steps.
+bool test_muon_split(const MetalCtx& ctx) {
+    struct Case {
+        const char* label;
+        uint32_t inputs, H, L, arch;
+        MuonScope scope;
+    };
+    const Case cases[] = {
+        {"small encoder", 8u, 128u, 4u, ARCH_MINGRU, MuonScope::All},
+        {"partial tile", 68u, 128u, 4u, ARCH_MINGRU, MuonScope::All},
+        {"trunk only", 96u, 96u, 2u, ARCH_MINGRU, MuonScope::Trunk},
+        {"square MLP", 128u, 128u, 3u, ARCH_MLP, MuonScope::All},
+        {"wide encoder", 144u, 96u, 2u, ARCH_MLP, MuonScope::Trunk},
+    };
+    const char* before = std::getenv("MP_MUON_SPLIT");
+    const bool was_set = before != nullptr;
+    const std::string saved = was_set ? before : "";
+    bool same = true, used = true;
+    for (const Case& c : cases) {
+        std::vector<char> bytes[2];
+        for (const int split : {0, 1}) {
+            setenv("MP_MUON_SPLIT", split ? "1" : "0", 1);
+            PufferNet net;
+            net.init(ctx, c.inputs, c.H, c.L, ActionSpec::discrete(4u), 0u, 8u, 16u, 2026u,
+                     true, false, ConvSpec{}, false, 0u, c.arch, false);
+            MuonOpt opt;
+            const bool initialized = opt.init(ctx, net, c.scope);
+            if (was_set) setenv("MP_MUON_SPLIT", saved.c_str(), 1); else unsetenv("MP_MUON_SPLIT");
+            if (!initialized) return report("algo_muon_split", false, c.label);
+            used = used && opt.split.empty() == (split == 0);
+            StepBuffers sb(ctx);
+            Pcg32 rng;
+            pcg32_seed(&rng, 77u + c.H, 5u);
+            const size_t padded = net.padded_param_count();
+            for (uint64_t step = 1; step <= 2u; ++step) {
+                float* grads = floats(net.grads_arena);
+                for (size_t i = 0; i < padded; ++i) grads[i] = (pcg32_uniform(&rng) - 0.5f) * (step == 1u ? 0.1f : 0.001f);
+                muon_step(ctx, net, opt, sb, step);
+            }
+            const auto keep = [&](const Arena& a, size_t size) {
+                const char* from = static_cast<const char*>(a.buf.contents);
+                bytes[split].insert(bytes[split].end(), from, from + size * padded);
+            };
+            keep(net.weights_arena, 4u);
+            keep(net.weights_f16_arena, 2u);
+            keep(net.opt_m_arena, 4u);
+            keep(net.opt_v_arena, 4u);
+            keep(net.grads_arena, 4u);
+        }
+        if (bytes[0] != bytes[1]) std::printf("  algo_muon_split: %s differs\n", c.label);
+        same = same && bytes[0] == bytes[1];
+    }
+    return report("algo_muon_split", same && used, same ? (used ? "5 networks, two steps: weights, both moments and gradients identical"
+                                                                : "the split was not used") : "bytes DIFFER");
 }
 
 // A NaN in the gradient reaches the metrics' gradient norm, which is what the trainer stops on.

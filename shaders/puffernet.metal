@@ -2318,6 +2318,9 @@ kernel void sgm_64x64_linear_res_mask_f16(
                 if (ent_mask[gr] == 0u) {
                     *(device half4*)(C + (size_t)gr * N + gc) = half4(0.0h);
                 } else {
+                    // Match entity_sa_res_add_f16. Adding the bias first changes the
+                    // final half when the residual and projection nearly cancel.
+                    #pragma clang fp reassociate(off)
                     float4 raw = *(threadgroup float4*)(sEp + r * 68u + c4 * 4u);
                     float4 e0v = float4(*(device const half4*)(e0 + (size_t)gr * N + gc));
                     float4 bv  = *(device const float4*)(bias + gc);
@@ -4198,6 +4201,403 @@ kernel void entity_self_attn_fwd_f16(
     }
 }
 
+// Entity self-attention forward as 8x8 matrix products and one base-2 softmax per row, for head_dim 8, 16 and 32.
+//
+//   S = (Q + bq) K^T          8x8 products, one simdgroup per (row n, head h)
+//   P = exp2(S - row max)     every score stays in a register: 2 per lane per 8x8 block
+//   O = P V / row sum + bv
+//
+// The key bias is left out on purpose: it adds (q_i + bq) . bk to every score of row i, and the softmax over j removes
+// a constant. The value bias is added once at the end, because each row of P sums to 1. No threadgroup memory and no
+// barrier. Same buffers and dispatch as entity_self_attn_fwd_f16, which still serves the other head sizes. Rounding
+// can differ from the row kernels. tests_fused.mm compares both implementations against FP32.
+constant float MP_SA_LOG2E  = 1.4426950408889634f;
+constant float MP_SA_NO_KEY = -1e30f;                 // not -INFINITY: fast math assumes there are none
+
+// Lane l holds the elements (row, col) and (row, col + 1) of an 8x8 block.
+static inline uint mp_sa_block_row(uint lane) { return ((lane >> 2u) & 4u) | ((lane >> 1u) & 3u); }
+static inline uint mp_sa_block_col(uint lane) { return ((lane >> 1u) & 4u) | ((lane & 1u) << 1u); }
+static inline uint mp_sa_block_lane(uint r, uint c) {
+    return ((r & 4u) << 2u) | ((c & 4u) << 1u) | ((r & 3u) << 1u) | ((c >> 1u) & 1u);
+}
+
+template <typename T>
+static inline void mp_sa_put(thread simdgroup_matrix<T, 8, 8>& m, vec<T, 2> e) {
+    m.thread_elements()[0] = e.x;
+    m.thread_elements()[1] = e.y;
+}
+static inline float2 mp_sa_get(thread simdgroup_float8x8& m) {
+    return float2(m.thread_elements()[0], m.thread_elements()[1]);
+}
+
+static inline simdgroup_float8x8 mp_sa_operand(half2 e) { simdgroup_float8x8 m; mp_sa_put<float>(m, float2(e)); return m; }
+
+template <uint DB, uint KB_MAX>                       // DB = head_dim / 8, KB_MAX = blocks of 8 entities
+static inline void mp_sa_fwd_mma(
+    device const half*     QKV,
+    device const float*    b_qkv,
+    device const uint8_t*  ent_mask,
+    device half*           Out,
+    constant EntityParams& p,
+    uint nh_idx,
+    uint lane
+) {
+    const uint H = p.num_heads;
+    const uint n = nh_idx / H;
+    if (n >= p.N) return;
+    const uint   K   = p.max_entities;
+    const uint   Dm  = p.embed_dim;
+    const uint   br  = mp_sa_block_row(lane);
+    const uint   bc  = mp_sa_block_col(lane);
+    const uint   ch  = (nh_idx - n * H) * (DB * 8u) + bc;
+    const size_t ek0 = (size_t)n * K;
+
+    uint mask_bits = (lane < K && ent_mask[ek0 + lane] != 0u) ? (1u << lane) : 0u;
+    mask_bits = simd_or(mask_bits);
+
+    device half* out = Out + ek0 * Dm + ch;
+    if (mask_bits == 0u) {
+        for (uint i = br; i < K; i += 8u)
+            for (uint db = 0u; db < DB; ++db) *(device half2*)(out + i * Dm + db * 8u) = half2(0.0h);
+        return;
+    }
+
+    // Every load of the kernel, before the first store. A masked row is never read: it enters the products as zero.
+    device const half* src = QKV + ek0 * (3u * Dm) + ch;
+    const ushort from0 = ushort(mp_sa_block_lane(bc, br));            // transpose: element (br, bc) of K^T
+    const ushort from1 = ushort(mp_sa_block_lane(bc + 1u, br));
+    const bool   odd   = (br & 1u) != 0u;
+    float2 bq[DB], bv[DB];
+    half2  q_own[KB_MAX][DB], kt_own[KB_MAX][DB], v_own[KB_MAX][DB];
+    #pragma clang loop unroll(full)
+    for (uint db = 0u; db < DB; ++db) {
+        bq[db] = *(device const float2*)(b_qkv + ch + db * 8u);
+        bv[db] = *(device const float2*)(b_qkv + 2u * Dm + ch + db * 8u);
+    }
+    #pragma clang loop unroll(full)
+    for (uint kb = 0u; kb < KB_MAX; ++kb) {
+        if (((mask_bits >> (kb * 8u)) & 0xFFu) == 0u) continue;       // uniform; also covers kb * 8 >= K
+        const uint j     = kb * 8u + br;
+        const bool is_on = ((mask_bits >> j) & 1u) != 0u;
+        device const half* r = src + j * (3u * Dm);
+        #pragma clang loop unroll(full)
+        for (uint db = 0u; db < DB; ++db) {
+            half2 q = half2(0.0h), k = half2(0.0h), v = half2(0.0h);
+            if (is_on) {
+                q = *(device const half2*)(r + db * 8u);
+                k = *(device const half2*)(r + Dm + db * 8u);
+                v = *(device const half2*)(r + 2u * Dm + db * 8u);
+            }
+            const half2 k0 = as_type<half2>(simd_shuffle(as_type<uint>(k), from0));
+            const half2 k1 = as_type<half2>(simd_shuffle(as_type<uint>(k), from1));
+            q_own[kb][db]  = q;
+            kt_own[kb][db] = odd ? half2(k0.y, k1.y) : half2(k0.x, k1.x);
+            v_own[kb][db]  = v;
+        }
+    }
+
+    const float scale = p.inv_sqrt_dh * MP_SA_LOG2E;
+
+    #pragma clang loop unroll(full)
+    for (uint ib = 0u; ib < KB_MAX; ++ib) {
+        if (ib * 8u >= K) break;
+        const uint i     = ib * 8u + br;
+        const bool is_on = ((mask_bits >> i) & 1u) != 0u;
+        float2 o[DB];
+        #pragma clang loop unroll(full)
+        for (uint db = 0u; db < DB; ++db) o[db] = float2(0.0f);
+
+        if (((mask_bits >> (ib * 8u)) & 0xFFu) != 0u) {
+            simdgroup_float8x8 q[DB];
+            #pragma clang loop unroll(full)
+            for (uint db = 0u; db < DB; ++db) mp_sa_put<float>(q[db], float2(q_own[ib][db]) + bq[db]);
+
+            float2 s[KB_MAX];
+            float  row_max = MP_SA_NO_KEY;
+            #pragma clang loop unroll(full)
+            for (uint jb = 0u; jb < KB_MAX; ++jb) {
+                const uint keys = (mask_bits >> (jb * 8u)) & 0xFFu;
+                if (keys == 0u) continue;
+                simdgroup_float8x8 acc;
+                simdgroup_multiply(acc, q[0], mp_sa_operand(kt_own[jb][0]));
+                #pragma clang loop unroll(full)
+                for (uint db = 1u; db < DB; ++db)
+                    simdgroup_multiply_accumulate(acc, q[db], mp_sa_operand(kt_own[jb][db]), acc);
+                const bool2 has_key = bool2(((keys >> bc) & 1u) != 0u, ((keys >> (bc + 1u)) & 1u) != 0u);
+                s[jb]   = select(float2(MP_SA_NO_KEY), mp_sa_get(acc) * scale, has_key);
+                row_max = max(row_max, max(s[jb].x, s[jb].y));
+            }
+            row_max = max(row_max, simd_shuffle_xor(row_max, 1u));    // the 4 lanes of a block row
+            row_max = max(row_max, simd_shuffle_xor(row_max, 8u));
+
+            float row_sum = 0.0f;
+            simdgroup_float8x8 acc_o[DB];
+            #pragma clang loop unroll(full)
+            for (uint db = 0u; db < DB; ++db) acc_o[db] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+            #pragma clang loop unroll(full)
+            for (uint jb = 0u; jb < KB_MAX; ++jb) {
+                const uint keys = (mask_bits >> (jb * 8u)) & 0xFFu;
+                if (keys == 0u) continue;
+                const bool2  has_key = bool2(((keys >> bc) & 1u) != 0u, ((keys >> (bc + 1u)) & 1u) != 0u);
+                const float2 w = select(float2(0.0f), exp2(s[jb] - row_max), has_key);
+                row_sum += w.x + w.y;
+                simdgroup_float8x8 pm;
+                mp_sa_put<float>(pm, w);
+                #pragma clang loop unroll(full)
+                for (uint db = 0u; db < DB; ++db)
+                    simdgroup_multiply_accumulate(acc_o[db], pm, mp_sa_operand(v_own[jb][db]), acc_o[db]);
+            }
+            row_sum += simd_shuffle_xor(row_sum, 1u);
+            row_sum += simd_shuffle_xor(row_sum, 8u);
+
+            const float inv = 1.0f / row_sum;                         // >= 1: the largest weight is exp2(0)
+            #pragma clang loop unroll(full)
+            for (uint db = 0u; db < DB; ++db) o[db] = mp_sa_get(acc_o[db]) * inv + bv[db];
+        }
+        if (i < K) {
+            #pragma clang loop unroll(full)
+            for (uint db = 0u; db < DB; ++db)
+                *(device half2*)(out + i * Dm + db * 8u) = is_on ? half2(o[db]) : half2(0.0h);
+        }
+    }
+}
+
+kernel void entity_self_attn_fwd_f16_mma(
+    device const half*     QKV_raw  [[buffer(0)]],
+    device const float*    b_qkv    [[buffer(1)]],
+    device const uint8_t*  ent_mask [[buffer(2)]],
+    device half*           sa_ctx   [[buffer(3)]],
+    constant EntityParams& p        [[buffer(4)]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint sgid [[simdgroup_index_in_threadgroup]],
+    uint sgs  [[simdgroups_per_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    const uint nh_idx = tgid * sgs + sgid;
+    if (p.max_entities <= 16u) {
+        switch (p.head_dim) {
+            case 8u:  mp_sa_fwd_mma<1u, 2u>(QKV_raw, b_qkv, ent_mask, sa_ctx, p, nh_idx, lane); break;
+            case 16u: mp_sa_fwd_mma<2u, 2u>(QKV_raw, b_qkv, ent_mask, sa_ctx, p, nh_idx, lane); break;
+            case 32u: mp_sa_fwd_mma<4u, 2u>(QKV_raw, b_qkv, ent_mask, sa_ctx, p, nh_idx, lane); break;
+            default:  break;
+        }
+        return;
+    }
+    switch (p.head_dim) {
+        case 8u:  mp_sa_fwd_mma<1u, 4u>(QKV_raw, b_qkv, ent_mask, sa_ctx, p, nh_idx, lane); break;
+        case 16u: mp_sa_fwd_mma<2u, 4u>(QKV_raw, b_qkv, ent_mask, sa_ctx, p, nh_idx, lane); break;
+        case 32u: mp_sa_fwd_mma<4u, 4u>(QKV_raw, b_qkv, ent_mask, sa_ctx, p, nh_idx, lane); break;
+        default:  break;
+    }
+}
+
+// Entity self-attention backward as 8x8 matrix products, for head_dim 8, 16 and 32. Per row n and head h, with P the
+// softmax weights and C the gradient of the output:
+//
+//   A  = C V^T                       T  = scale * P * (A - row sum of P*A)
+//   dQ = T K                         dK = T^T (Q + bq)                       dV = P^T C
+//
+// The key and value biases are not needed: they add a constant to a row of S or A, and each row of T sums to zero.
+// Every input is loaded once. No threadgroup memory and no barrier. Same buffers as entity_self_attn_bwd_f16.
+static inline half2 mp_sa_turn(half2 e, ushort from0, ushort from1, bool odd) {
+    const half2 a = as_type<half2>(simd_shuffle(as_type<uint>(e), from0));
+    const half2 b = as_type<half2>(simd_shuffle(as_type<uint>(e), from1));
+    return odd ? half2(a.y, b.y) : half2(a.x, b.x);
+}
+static inline float2 mp_sa_turn(float2 e, ushort from0, ushort from1, bool odd) {
+    const float2 a = simd_shuffle(e, from0), b = simd_shuffle(e, from1);
+    return odd ? float2(a.y, b.y) : float2(a.x, b.x);
+}
+static inline simdgroup_float8x8 mp_sa_matrix(float2 e) { simdgroup_float8x8 m; mp_sa_put<float>(m, e); return m; }
+
+template <uint DB, uint KB_MAX>
+static inline void mp_sa_bwd_mma(
+    device const half*     dOut,
+    device const half*     QKV,
+    device const float*    b_qkv,
+    device const uint8_t*  ent_mask,
+    device half*           dQKV,
+    constant EntityParams& p,
+    uint nh_idx,
+    uint lane
+) {
+    const uint H = p.num_heads;
+    const uint n = nh_idx / H;
+    if (n >= p.N) return;
+    const uint   K   = p.max_entities;
+    const uint   Dm  = p.embed_dim;
+    const uint   br  = mp_sa_block_row(lane);
+    const uint   bc  = mp_sa_block_col(lane);
+    const uint   ch  = (nh_idx - n * H) * (DB * 8u) + bc;
+    const size_t ek0 = (size_t)n * K;
+
+    uint mask_bits = (lane < K && ent_mask[ek0 + lane] != 0u) ? (1u << lane) : 0u;
+    mask_bits = simd_or(mask_bits);
+    device half* out = dQKV + ek0 * (3u * Dm) + ch;
+    if (mask_bits == 0u) {
+        for (uint i = br; i < K; i += 8u)
+            for (uint db = 0u; db < DB; ++db) {
+                *(device half2*)(out + i * (3u * Dm) + db * 8u)           = half2(0.0h);
+                *(device half2*)(out + i * (3u * Dm) + Dm + db * 8u)      = half2(0.0h);
+                *(device half2*)(out + i * (3u * Dm) + 2u * Dm + db * 8u) = half2(0.0h);
+            }
+        return;
+    }
+
+    device const half* src = QKV + ek0 * (3u * Dm) + ch;
+    device const half* dc  = dOut + ek0 * Dm + ch;
+    const ushort from0 = ushort(mp_sa_block_lane(bc, br));
+    const ushort from1 = ushort(mp_sa_block_lane(bc + 1u, br));
+    const bool   odd   = (br & 1u) != 0u;
+    float2 bq[DB];
+    half2  q_own[KB_MAX][DB], k_own[KB_MAX][DB], kt_own[KB_MAX][DB], vt_own[KB_MAX][DB], c_own[KB_MAX][DB];
+    simdgroup_float8x8 dk[KB_MAX][DB], dv[KB_MAX][DB];
+    #pragma clang loop unroll(full)
+    for (uint db = 0u; db < DB; ++db) bq[db] = *(device const float2*)(b_qkv + ch + db * 8u);
+    #pragma clang loop unroll(full)
+    for (uint kb = 0u; kb < KB_MAX; ++kb) {
+        if (((mask_bits >> (kb * 8u)) & 0xFFu) == 0u) continue;
+        const uint j     = kb * 8u + br;
+        const bool is_on = ((mask_bits >> j) & 1u) != 0u;
+        #pragma clang loop unroll(full)
+        for (uint db = 0u; db < DB; ++db) {
+            half2 q = half2(0.0h), k = half2(0.0h), v = half2(0.0h), c = half2(0.0h);
+            if (is_on) {
+                device const half* r = src + j * (3u * Dm) + db * 8u;
+                q = *(device const half2*)r;
+                k = *(device const half2*)(r + Dm);
+                v = *(device const half2*)(r + 2u * Dm);
+                c = *(device const half2*)(dc + j * Dm + db * 8u);
+            }
+            q_own[kb][db]  = q;
+            k_own[kb][db]  = k;
+            c_own[kb][db]  = c;
+            kt_own[kb][db] = mp_sa_turn(k, from0, from1, odd);
+            vt_own[kb][db] = mp_sa_turn(v, from0, from1, odd);
+            dk[kb][db] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+            dv[kb][db] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+        }
+    }
+
+    const float scale = p.inv_sqrt_dh * MP_SA_LOG2E;
+    #pragma clang loop unroll(full)
+    for (uint ib = 0u; ib < KB_MAX; ++ib) {
+        if (ib * 8u >= K) break;
+        const uint i     = ib * 8u + br;
+        const bool is_on = ((mask_bits >> i) & 1u) != 0u;
+        float2 dq[DB];
+        #pragma clang loop unroll(full)
+        for (uint db = 0u; db < DB; ++db) dq[db] = float2(0.0f);
+
+        if (((mask_bits >> (ib * 8u)) & 0xFFu) != 0u) {
+            simdgroup_float8x8 q[DB], c[DB];
+            #pragma clang loop unroll(full)
+            for (uint db = 0u; db < DB; ++db) {
+                mp_sa_put<float>(q[db], float2(q_own[ib][db]) + bq[db]);
+                c[db] = mp_sa_operand(c_own[ib][db]);
+            }
+            float2 w[KB_MAX], a[KB_MAX];
+            float  row_max = MP_SA_NO_KEY;
+            #pragma clang loop unroll(full)
+            for (uint jb = 0u; jb < KB_MAX; ++jb) {
+                const uint keys = (mask_bits >> (jb * 8u)) & 0xFFu;
+                if (keys == 0u) continue;
+                simdgroup_float8x8 s, da;
+                simdgroup_multiply(s, q[0], mp_sa_operand(kt_own[jb][0]));
+                simdgroup_multiply(da, c[0], mp_sa_operand(vt_own[jb][0]));
+                #pragma clang loop unroll(full)
+                for (uint db = 1u; db < DB; ++db) {
+                    simdgroup_multiply_accumulate(s, q[db], mp_sa_operand(kt_own[jb][db]), s);
+                    simdgroup_multiply_accumulate(da, c[db], mp_sa_operand(vt_own[jb][db]), da);
+                }
+                const bool2 has_key = bool2(((keys >> bc) & 1u) != 0u, ((keys >> (bc + 1u)) & 1u) != 0u);
+                w[jb]   = select(float2(MP_SA_NO_KEY), mp_sa_get(s) * scale, has_key);
+                a[jb]   = mp_sa_get(da);
+                row_max = max(row_max, max(w[jb].x, w[jb].y));
+            }
+            row_max = max(row_max, simd_shuffle_xor(row_max, 1u));
+            row_max = max(row_max, simd_shuffle_xor(row_max, 8u));
+
+            float2 sums = float2(0.0f);                               // of the weights, and of weight * a
+            #pragma clang loop unroll(full)
+            for (uint jb = 0u; jb < KB_MAX; ++jb) {
+                const uint keys = (mask_bits >> (jb * 8u)) & 0xFFu;
+                if (keys == 0u) continue;
+                const bool2 has_key = bool2(((keys >> bc) & 1u) != 0u, ((keys >> (bc + 1u)) & 1u) != 0u);
+                w[jb] = select(float2(0.0f), exp2(w[jb] - row_max), has_key);
+                sums += float2(w[jb].x + w[jb].y, dot(w[jb], a[jb]));
+            }
+            sums += simd_shuffle_xor(sums, 1u);
+            sums += simd_shuffle_xor(sums, 8u);
+            const float inv  = 1.0f / sums.x;
+            const float mean = sums.y * inv;
+
+            simdgroup_float8x8 acc_q[DB];
+            #pragma clang loop unroll(full)
+            for (uint db = 0u; db < DB; ++db) acc_q[db] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+            #pragma clang loop unroll(full)
+            for (uint jb = 0u; jb < KB_MAX; ++jb) {
+                if (((mask_bits >> (jb * 8u)) & 0xFFu) == 0u) continue;
+                const float2 pij = w[jb] * inv;
+                const float2 t   = pij * (a[jb] - mean) * p.inv_sqrt_dh;
+                const simdgroup_float8x8 tm = mp_sa_matrix(t);
+                const simdgroup_float8x8 tt = mp_sa_matrix(mp_sa_turn(t, from0, from1, odd));
+                const simdgroup_float8x8 pt = mp_sa_matrix(mp_sa_turn(pij, from0, from1, odd));
+                #pragma clang loop unroll(full)
+                for (uint db = 0u; db < DB; ++db) {
+                    simdgroup_multiply_accumulate(acc_q[db], tm, mp_sa_operand(k_own[jb][db]), acc_q[db]);
+                    simdgroup_multiply_accumulate(dk[jb][db], tt, q[db], dk[jb][db]);
+                    simdgroup_multiply_accumulate(dv[jb][db], pt, c[db], dv[jb][db]);
+                }
+            }
+            #pragma clang loop unroll(full)
+            for (uint db = 0u; db < DB; ++db) dq[db] = mp_sa_get(acc_q[db]);
+        }
+        if (i < K) {
+            #pragma clang loop unroll(full)
+            for (uint db = 0u; db < DB; ++db)
+                *(device half2*)(out + i * (3u * Dm) + db * 8u) = is_on ? half2(dq[db]) : half2(0.0h);
+        }
+    }
+    #pragma clang loop unroll(full)
+    for (uint kb = 0u; kb < KB_MAX; ++kb) {
+        const uint j = kb * 8u + br;
+        if (j >= K) continue;
+        const bool is_on = ((mask_bits >> j) & 1u) != 0u;
+        #pragma clang loop unroll(full)
+        for (uint db = 0u; db < DB; ++db) {
+            device half* r = out + j * (3u * Dm) + db * 8u;
+            *(device half2*)(r + Dm)      = is_on ? half2(mp_sa_get(dk[kb][db])) : half2(0.0h);
+            *(device half2*)(r + 2u * Dm) = is_on ? half2(mp_sa_get(dv[kb][db])) : half2(0.0h);
+        }
+    }
+}
+
+kernel void entity_self_attn_bwd_f16_mma(
+    device const half*     d_sa_ctx [[buffer(0)]],
+    device const half*     QKV_raw  [[buffer(1)]],
+    device const float*    b_qkv    [[buffer(2)]],
+    device const uint8_t*  ent_mask [[buffer(3)]],
+    device half*           d_QKV    [[buffer(4)]],
+    constant EntityParams& p        [[buffer(5)]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint sgid [[simdgroup_index_in_threadgroup]],
+    uint sgs  [[simdgroups_per_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    const uint nh_idx = tgid * sgs + sgid;
+    const uint blocks = p.max_entities <= 8u ? 1u : p.max_entities <= 16u ? 2u : 4u;
+    switch (p.head_dim * 8u + blocks) {
+#define MP_SA_CASE(DB, KB) \
+        case DB * 64u + KB: mp_sa_bwd_mma<DB, KB>(d_sa_ctx, QKV_raw, b_qkv, ent_mask, d_QKV, p, nh_idx, lane); break;
+        MP_SA_CASE(1u, 1u) MP_SA_CASE(1u, 2u) MP_SA_CASE(1u, 4u)
+        MP_SA_CASE(2u, 1u) MP_SA_CASE(2u, 2u) MP_SA_CASE(2u, 4u)
+        MP_SA_CASE(4u, 1u) MP_SA_CASE(4u, 2u) MP_SA_CASE(4u, 4u)
+#undef MP_SA_CASE
+        default: break;
+    }
+}
+
 kernel void entity_sa_res_add(
     device const float*   e0       [[buffer(0)]], // [N * K, D_m]
     device const float*   sa_raw   [[buffer(1)]], // [N * K, D_m]
@@ -5313,4 +5713,216 @@ kernel void sgm_mlp_fused_rollout_h128_f16(
         sample_from_head_outputs(head_out, weights_f32 + fp.log_std_off, action_masks,
                                  rngs, actions, logprobs, values, val, b, sp);
     }
+}
+
+// The object network on the slots in use only. Rows of used slots are packed together, so the matrix
+// kernels see fewer rows and stay as they are. Their row count is written here into LiveArgs, which the host binds in place
+// of their parameters. t_ent_mask then holds one LiveSlots per sample, which needs K >= 8. Each sample's outputs keep their
+// bits. Weight gradients add the same rows in another order. Not for entity self-attention or input gradients.
+typedef struct { uint bits; uint base; } LiveSlots;   // slots in use, and the packed row of the first one
+
+kernel void entity_live_bits_f16(
+    device const half*     obs    [[buffer(0)]],
+    device half*           ego_in [[buffer(1)]],
+    device LiveSlots*      slots  [[buffer(2)]],
+    constant EntityParams& p      [[buffer(3)]],
+    uint n [[thread_position_in_grid]]
+) {
+    if (n >= p.N) return;
+    device const half* row  = obs + (size_t)n * p.obs_stride;
+    device half*       edst = ego_in + (size_t)n * p.ego_pad;
+    for (uint d = 0u; d < p.ego_pad; ++d) edst[d] = (d < p.ego_dim) ? row[d] : half(0.0h);
+    uint bits = 0u;
+    uint at   = p.ego_dim + p.ent_dim - 1u;
+    for (uint e = 0u; e < p.max_entities; ++e, at += p.ent_dim) bits |= (float(row[at]) > 0.5f) ? (1u << e) : 0u;
+    slots[n].bits = bits;
+}
+
+// Exclusive prefix sum of the slot counts, in one threadgroup of 256.
+kernel void entity_live_scan(
+    device LiveSlots*      slots [[buffer(0)]],
+    device LiveArgs*       args  [[buffer(1)]],
+    constant EntityParams& p     [[buffer(2)]],
+    uint lid  [[thread_index_in_threadgroup]],
+    uint sgid [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    threadgroup uint sums[8];
+    const uint chunk = (p.N + 255u) >> 8;
+    const uint first = lid * chunk;
+    const uint last  = min(first + chunk, p.N);
+    uint count = 0u;
+    for (uint n = first; n < last; ++n) count += popcount(slots[n].bits);
+    uint base = simd_prefix_exclusive_sum(count);
+    const uint total = simd_sum(count);
+    if (lane == 0u) sums[sgid] = total;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint rows = 0u;
+    for (uint g = 0u; g < 8u; ++g) {
+        if (g < sgid) base += sums[g];
+        rows += sums[g];
+    }
+    for (uint n = first; n < last; ++n) {
+        slots[n].base = base;
+        base += popcount(slots[n].bits);
+    }
+    if (lid < 5u) {
+        device LiveArgs& a = args[lid];
+        a.params[a.row_word] = rows;
+        if (a.row_word == 0u) a.groups[1] = (rows + 63u) >> 6;
+    }
+}
+
+kernel void entity_live_unpack_f16(
+    device const half*      obs    [[buffer(0)]],
+    device half*            ent_in [[buffer(1)]],
+    device const LiveSlots* slots  [[buffer(2)]],
+    constant EntityParams&  p      [[buffer(3)]],
+    uint n [[thread_position_in_grid]]
+) {
+    if (n >= p.N) return;
+    device const half* row = obs + (size_t)n * p.obs_stride + p.ego_dim;
+    device half*       dst = ent_in + (size_t)slots[n].base * p.ent_pad;
+    for (uint m = slots[n].bits; m != 0u; m &= (m - 1u), dst += p.ent_pad) {
+        device const half* src = row + ctz(m) * p.ent_dim;
+        for (uint d = 0u; d < p.ent_pad; ++d) dst[d] = (d < p.ent_dim) ? src[d] : half(0.0h);
+    }
+}
+
+// entity_mha_fwd_f16 with packed rows. Every output number is the same.
+kernel void entity_mha_fwd_live_f16(
+    device const half*      ego_in [[buffer(0)]],
+    device const half*      ent_h  [[buffer(1)]],
+    device const half*      Q_raw  [[buffer(2)]],
+    device const float*     b_q    [[buffer(3)]],
+    device const half*      KV_raw [[buffer(4)]],
+    device const float*     b_kv   [[buffer(5)]],
+    device const LiveSlots* slots  [[buffer(6)]],
+    device half*            enc_in [[buffer(7)]],
+    constant EntityParams&  p      [[buffer(8)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    const uint Dm  = p.embed_dim;
+    const uint Dm4 = Dm >> 2u;
+    if (tid >= p.N * Dm4) return;
+    const uint n    = tid / Dm4;
+    const uint col4 = tid - n * Dm4;
+    const uint col  = col4 << 2u;
+    const uint dh4  = p.head_dim >> 2u;
+    const uint kv4  = Dm4 << 1u;
+
+    device half* out_n = enc_in + (size_t)n * p.enc_in_pad;
+    if (col4 == 0u) {
+        device const half* erow = ego_in + (size_t)n * p.ego_pad;
+        for (uint d = 0u; d < p.ego_dim; ++d) out_n[d] = erow[d];
+        for (uint d = p.ego_dim + 2u * Dm; d < p.enc_in_pad; ++d) out_n[d] = half(0.0h);
+    }
+
+    const float4 q4    = float4(*((device const half4*)Q_raw + (size_t)n * Dm4 + col4)) + *((device const float4*)b_q + col4);
+    const float4 bkv_k = *((device const float4*)b_kv + col4);
+    const float4 bkv_v = *((device const float4*)b_kv + Dm4 + col4);
+    const uint   active = popcount(slots[n].bits);
+    device const half4* kv = (device const half4*)KV_raw + (size_t)slots[n].base * kv4 + col4;
+    device const half4* eh = (device const half4*)ent_h + (size_t)slots[n].base * Dm4 + col4;
+
+    float4 ctx4  = float4(0.0f);
+    float4 pool4 = float4(0.0f);
+    if (active != 0u) {
+        float max_s = -1e30f;
+        float sum_e = 0.0f;
+        for (uint i = 0u; i < active; ++i, kv += kv4, eh += Dm4) {
+            const float4 k4    = float4(kv[0]) + bkv_k;
+            const float  s     = mp_sub_simd_sum(dot(q4, k4), dh4) * p.inv_sqrt_dh;
+            const float  new_m = max(max_s, s);
+            const float  alpha = (sum_e > 0.0f) ? exp(max_s - new_m) : 0.0f;
+            const float  w     = exp(s - new_m);
+            const float4 v4    = float4(kv[Dm4]) + bkv_v;
+            ctx4   = fma(float4(w), v4, ctx4 * alpha);   // spelled out: the compiler otherwise fuses the other product
+            sum_e  = sum_e * alpha + w;
+            max_s  = new_m;
+            pool4 += float4(eh[0]);
+        }
+        ctx4  *= (1.0f / max(sum_e, 1e-20f));
+        pool4 *= (1.0f / float(active));
+    }
+    const half4 hctx  = half4(ctx4);
+    const half4 hpool = half4(pool4);
+    device half* dst_ctx  = out_n + p.ego_dim + col;
+    device half* dst_pool = out_n + p.ego_dim + Dm + col;
+    for (uint d = 0u; d < 4u; ++d) { dst_ctx[d] = hctx[d]; dst_pool[d] = hpool[d]; }
+}
+
+// entity_mha_bwd_f16 with packed rows. Unused slots have no row, so nothing writes zeros for them.
+kernel void entity_mha_bwd_live_f16(
+    device const half*      d_enc_in [[buffer(0)]],
+    device const half*      Q_raw    [[buffer(1)]],
+    device const float*     b_q      [[buffer(2)]],
+    device const half*      KV_raw   [[buffer(3)]],
+    device const float*     b_kv     [[buffer(4)]],
+    device const LiveSlots* slots    [[buffer(5)]],
+    device half*            d_Q      [[buffer(6)]],
+    device half*            d_KV     [[buffer(7)]],
+    device half*            d_ent_h  [[buffer(8)]],
+    constant EntityParams&  p        [[buffer(9)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    const uint Dm  = p.embed_dim;
+    const uint Dm4 = Dm >> 2u;
+    if (tid >= p.N * Dm4) return;
+    const uint n    = tid / Dm4;
+    const uint col4 = tid - n * Dm4;
+    const uint col  = col4 << 2u;
+    const uint dh4  = p.head_dim >> 2u;
+    const uint kv4  = Dm4 << 1u;
+
+    device const half* d_ctx  = d_enc_in + (size_t)n * p.enc_in_pad + p.ego_dim + col;
+    device const half* d_pool = d_ctx + Dm;
+    const float4 q4    = float4(*((device const half4*)Q_raw + (size_t)n * Dm4 + col4)) + *((device const float4*)b_q + col4);
+    const float4 dc4   = float4(float(d_ctx[0]), float(d_ctx[1]), float(d_ctx[2]), float(d_ctx[3]));
+    const float4 dp4   = float4(float(d_pool[0]), float(d_pool[1]), float(d_pool[2]), float(d_pool[3]));
+    const float4 bkv_k = *((device const float4*)b_kv + col4);
+    const float4 bkv_v = *((device const float4*)b_kv + Dm4 + col4);
+    const uint   active = popcount(slots[n].bits);
+    device const half4* kv  = (device const half4*)KV_raw + (size_t)slots[n].base * kv4 + col4;
+    device half4*       dkv = (device half4*)d_KV + (size_t)slots[n].base * kv4 + col4;
+    device half4*       deh = (device half4*)d_ent_h + (size_t)slots[n].base * Dm4 + col4;
+
+    float attn[MAX_ENTITIES];
+    float d_attn[MAX_ENTITIES];
+    float max_s = -1e30f;
+    for (uint i = 0u; i < active; ++i) {
+        const float4 k4 = float4(kv[i * kv4]) + bkv_k;
+        const float  s  = mp_sub_simd_sum(dot(q4, k4), dh4) * p.inv_sqrt_dh;
+        attn[i] = s;
+        if (s > max_s) max_s = s;
+    }
+    float sum_e = 0.0f;
+    for (uint i = 0u; i < active; ++i) {
+        const float w = exp(attn[i] - max_s);
+        attn[i] = w;
+        sum_e += w;
+    }
+    const float inv_s = 1.0f / max(sum_e, 1e-20f);
+    float s_dot = 0.0f;
+    for (uint i = 0u; i < active; ++i) {
+        const float  pij = attn[i] * inv_s;
+        const float4 v4  = float4(kv[i * kv4 + Dm4]) + bkv_v;
+        const float  da  = mp_sub_simd_sum(dot(dc4, v4), dh4);
+        attn[i]   = pij;
+        d_attn[i] = da;
+        s_dot += pij * da;
+    }
+
+    const float inv_cnt   = (active > 0u) ? (1.0f / float(active)) : 0.0f;
+    const half4 dp_scaled = half4(dp4 * inv_cnt);
+    float4 dq4 = float4(0.0f);
+    for (uint i = 0u; i < active; ++i) {
+        const float  ds = attn[i] * (d_attn[i] - s_dot) * p.inv_sqrt_dh;
+        const float4 k4 = float4(kv[i * kv4]) + bkv_k;
+        dq4 += ds * k4;
+        dkv[i * kv4]       = half4(ds * q4);
+        dkv[i * kv4 + Dm4] = half4(attn[i] * dc4);
+        deh[i * Dm4]       = dp_scaled;
+    }
+    *((device half4*)d_Q + (size_t)n * Dm4 + col4) = half4(dq4);
 }

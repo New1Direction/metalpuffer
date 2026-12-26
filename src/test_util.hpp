@@ -59,6 +59,8 @@ bool test_cosine_lr();
 bool test_muon_step(const MetalCtx& ctx, MuonScope scope);
 bool test_muon_h64_h128(const MetalCtx& ctx);
 bool test_muon_input_gains(const MetalCtx& ctx);
+bool test_muon_split(const MetalCtx& ctx);
+bool test_matmul_fixed(const MetalCtx& ctx);
 bool test_muon_nonfinite(const MetalCtx& ctx);
 
 // tests_fused.mm
@@ -80,6 +82,7 @@ bool test_hl_gauss_critic(const MetalCtx& ctx);
 bool test_flash_reduce_norm(const MetalCtx& ctx);
 bool test_flash_mingru_fwd_gae(const MetalCtx& ctx);
 bool test_tensor_core_cnn_and_flash_entity(const MetalCtx& ctx);
+bool test_entity_live_slots(const MetalCtx& ctx);
 bool test_vtrace_and_rmsnorm(const MetalCtx& ctx);
 bool test_round4_flash_zero_gather(const MetalCtx& ctx);
 

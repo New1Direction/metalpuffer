@@ -695,9 +695,11 @@ struct MetalCtx {
             common_src = read_text_file(shader_dir + "/common.h");
             if (!common_src.empty()) {
                 nn_combined    = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/puffernet.metal")) +
+                                 "\n" + strip_common_include(read_text_file(shader_dir + "/matmul.metal")) +
                                  "\n" + strip_common_include(read_text_file(shader_dir + "/ppo.metal"));
                 env_combined   = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/envs.metal"));
-                opt_combined   = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/opt.metal"));
+                opt_combined   = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/opt.metal")) +
+                                 "\n" + strip_common_include(read_text_file(shader_dir + "/muon_split.metal"));
                 fused_combined = common_src + "\n" + strip_common_include(read_text_file(shader_dir + "/fused.metal"));
                 const std::string bf16_raw = read_text_file(shader_dir + "/bf16.metal");
                 if (!bf16_raw.empty()) bf16_combined = common_src + "\n" + strip_common_include(bf16_raw);
@@ -855,7 +857,8 @@ struct MetalCtx {
             }
         }
 
-        const char* opt_kernels[] = {"muon_step", "adamw_masked_clip_step", "muon_and_adamw_step"};
+        const char* opt_kernels[] = {"muon_step", "adamw_masked_clip_step", "muon_and_adamw_step", "muon_split_begin",
+                                     "muon_split_gram", "muon_split_poly", "muon_split_apply", "muon_split_end"};
         const char* fused_kernels[] = {"mingru_fused_rollout_h32_f16", "mingru_fused_rollout_sample_h32_f16",
                                        "mingru_fused_train_fwd_h32_f16", "mingru_fused_train_bwd_h32_f16",
                                        "mingru_fast_train_fwd_h32_f16", "mingru_flash_fwd_heads_h32_f16",
@@ -911,15 +914,18 @@ struct MetalCtx {
             "loop_res_silu_fwd_f16", "loop_res_silu_bwd_f16",
             "sgm_64x64_bias_silu_f16",
             "sgm_64x64_linear_f16", "sgm_64x64_linear_res_mask_f16", "sgm_64x64_linear_f32out_f16",
+            "sgm_64x64_bias_silu_fixed_f16", "sgm_64x64_linear_fixed_f16", "sgm_64x64_dx_fixed_f16", "sgm_64x64_dw_db_fixed_f16",
             "sgm_64x64_dx_f16", "sgm_splitk_dw_db_f16", "sgm_64x64_dw_db_f16", "sgm_splitk_dw_reduce",
             "heads_train_fwd_f16", "heads_train_dx_f16",
             "entity_unpack_obs", "entity_unpack_obs_f16",
-            "entity_self_attn_fwd", "entity_self_attn_fwd_f16",
+            "entity_self_attn_fwd", "entity_self_attn_fwd_f16", "entity_self_attn_fwd_f16_mma",
             "entity_sa_res_add", "entity_sa_res_add_f16",
-            "entity_self_attn_bwd", "entity_self_attn_bwd_f16",
+            "entity_self_attn_bwd", "entity_self_attn_bwd_f16", "entity_self_attn_bwd_f16_mma",
             "entity_mha_fwd", "entity_mha_fwd_f16",
             "entity_mha_bwd", "entity_mha_bwd_f16",
             "entity_repack_dobs", "entity_repack_dobs_f16",
+            "entity_live_bits_f16", "entity_live_scan", "entity_live_unpack_f16",
+            "entity_mha_fwd_live_f16", "entity_mha_bwd_live_f16",
             "bias_add_inplace", "add_scalar_bias_out",
             "reduce_bias_p1", "reduce_bias_p1_f16", "reduce_bias_p2",
             "mingru_highway_step_fwd", "mingru_highway_step_fwd_f16",
@@ -1820,6 +1826,12 @@ struct PufferNet {
     id<MTLComputePipelineState> pso_ent_mha_fwd        = nil;
     id<MTLComputePipelineState> pso_ent_mha_bwd        = nil;
     id<MTLComputePipelineState> pso_ent_repack_dobs    = nil;
+    id<MTLComputePipelineState> pso_ent_live_bits      = nil;
+    id<MTLComputePipelineState> pso_ent_live_scan      = nil;
+    id<MTLComputePipelineState> pso_ent_live_unpack    = nil;
+    id<MTLComputePipelineState> pso_ent_mha_fwd_live   = nil;
+    id<MTLComputePipelineState> pso_ent_mha_bwd_live   = nil;
+    id<MTLBuffer>               ent_live_args          = nil;   // LiveArgs of training, then of the rollout; nil when every slot is used
     id<MTLComputePipelineState> pso_bias_add           = nil;
     id<MTLComputePipelineState> pso_reduce_bias_p1     = nil;
     id<MTLComputePipelineState> pso_reduce_bias_p1_f32 = nil;

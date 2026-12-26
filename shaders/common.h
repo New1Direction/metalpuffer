@@ -556,6 +556,7 @@ typedef struct {
     uint32_t has_f16;
     float    muon_lr;
     float    momentum;
+    uint32_t adam_groups;   // threadgroups that share the parameters Muon leaves to AdamW
 } MuonFusedParams;
 
 typedef struct {
@@ -740,6 +741,9 @@ typedef struct {
     float    max_grad_norm;
 } MuonParams;
 
+// Weights that one threadgroup of muon_split_end updates.
+#define MUON_SPLIT_PIECE 8192u
+
 typedef struct {
     uint32_t N;
     uint32_t ego_dim;
@@ -754,6 +758,14 @@ typedef struct {
     uint32_t enc_in_pad;
     float    inv_sqrt_dh;
 } EntityParams;
+
+// Parameters of one matrix kernel whose row count the GPU fills in (entity_live_scan).
+typedef struct {
+    uint32_t params[8];   // SgmGemmParams, SgmLinearParams, SgmDxParams or SgmDwParams, filled by the host
+    uint32_t groups[3];   // threadgroups for an indirect dispatch, x and z filled by the host
+    uint32_t row_word;    // which word of params is the row count: 2 for SgmDwParams (K), 0 for the others (M)
+    uint32_t pad[4];
+} LiveArgs;
 
 typedef struct {
     uint32_t N;

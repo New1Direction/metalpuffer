@@ -667,7 +667,7 @@ kernel void muon_and_adamw_step(
     if (gid == mp.num_mats && lid == 0u) metrics->grad_norm = grad_norm;
 
     const uint adam_tg  = gid - mp.num_mats;
-    const uint num_atgs = 2u;  // 2 TGs cover all ~16K params in <= 33 loop steps on idle GPU cores 6..7!
+    const uint num_atgs = mp.adam_groups;
     for (uint idx = adam_tg * 256u + lid; idx < ap.total_params; idx += num_atgs * 256u) {
         const uchar mk = mask[idx];
         if (mk == 1u) continue;

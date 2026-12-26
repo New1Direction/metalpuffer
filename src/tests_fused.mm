@@ -3612,20 +3612,25 @@ bool test_tensor_core_cnn_and_flash_entity(const MetalCtx& ctx) {
     // ------------------------------------------------------------------------
     double max_ent_sa_fwd = 0.0, max_ent_sa_bwd = 0.0, max_ent_mha_fwd = 0.0, max_ent_mha_bwd = 0.0;
     size_t lin_res_diff = 0;
+    const auto half_error = [](float ref, half_t got) {
+        const double error = static_cast<double>(static_cast<half_t>(ref)) - static_cast<double>(got);
+        return std::isfinite(error) ? std::fabs(error) : HUGE_VAL;
+    };
 
-    for (int mode = 0; mode < 2; ++mode) {
+    for (int mode = 0; mode < 3; ++mode) {
         // mode 0: K=16, Dm=64, heads=4 (dh=16 -> j_tile=16, single-tile SRAM path)
-        // mode 1: K=28, Dm=64, heads=2 (dh=32 -> j_tile=8,  4-tile SRAM path!)
+        // mode 1: K=28, Dm=64, heads=2 (dh=32, four tiles)
+        // mode 2: K=11, Dm=64, heads=8 (dh=8, partial tile)
         const uint32_t N     = 19u;
-        const uint32_t K     = (mode == 0) ? 16u : 28u;
+        const uint32_t K     = (mode == 0) ? 16u : (mode == 1) ? 28u : 11u;
         const uint32_t Dm    = 64u;
-        const uint32_t heads = (mode == 0) ? 4u : 2u;
+        const uint32_t heads = (mode == 0) ? 4u : (mode == 1) ? 2u : 8u;
         const uint32_t dh    = Dm / heads;
         const uint32_t ego   = 7u, ego_pad = 8u, enc_in_pad = 144u;
         const uint32_t NK    = N * K;
 
         Arena  ar;
-        Tensor qkv16, qkv32, b_qkv, mask_t, ctx16, ctx32, dctx16, dctx32, dqkv16, dqkv32;
+        Tensor qkv16, qkv32, b_qkv, mask_t, ctx16, ctx16m, ctx32, dctx16, dctx32, dqkv16, dqkv16m, dqkv32;
         Tensor w_out16, b_out, e0_16, tmp_out16, e1_ref16, e1_fuz16;
         Tensor ego16, ego32, eh16, eh32, q16, q32, bq, kv16, kv32, bkv, enc16, enc32;
         Tensor denc16, denc32, dq16, dq32, dkv16, dkv32, deh16, deh32;
@@ -3634,10 +3639,12 @@ bool test_tensor_core_cnn_and_flash_entity(const MetalCtx& ctx) {
         ar.reg(b_qkv,     {3u * Dm});
         ar.reg(mask_t,    {NK},           sizeof(uint8_t));
         ar.reg(ctx16,     {NK * Dm},      sizeof(half_t));
+        ar.reg(ctx16m,    {NK * Dm},      sizeof(half_t));
         ar.reg(ctx32,     {NK * Dm});
         ar.reg(dctx16,    {NK * Dm},      sizeof(half_t));
         ar.reg(dctx32,    {NK * Dm});
         ar.reg(dqkv16,    {NK * 3u * Dm}, sizeof(half_t));
+        ar.reg(dqkv16m,   {NK * 3u * Dm}, sizeof(half_t));
         ar.reg(dqkv32,    {NK * 3u * Dm});
         ar.reg(w_out16,   {Dm * Dm},      sizeof(half_t));
         ar.reg(b_out,     {Dm});
@@ -3700,6 +3707,21 @@ bool test_tensor_core_cnn_and_flash_entity(const MetalCtx& ctx) {
             }
         }
 
+        // Sample 7 has a full mask. Make one projected value exactly -1
+        // and cancel it with the residual. The low bit of this half bias
+        // is lost if the compiler adds it to +1 in FP32 first.
+        constexpr float tiny_bias = 0x1.004p-14f;
+        const uint32_t row = 7u * K;
+        b_qkv.host_ptr[2u * Dm] = 0.0f;
+        for (uint32_t e = row; e < row + K; ++e) {
+            const uint32_t v = (3u * e + 2u) * Dm;
+            qkv16.ptr<half_t>()[v] = -1.0f;
+            qkv32.host_ptr[v] = -1.0f;
+        }
+        for (uint32_t d = 0; d < Dm; ++d) w_out16.ptr<half_t>()[d] = d == 0u ? 1.0f : 0.0f;
+        e0_16.ptr<half_t>()[row * Dm] = 1.0f;
+        b_out.host_ptr[0] = tiny_bias;
+
         const EntityParams ep{N, ego, ego_pad, K, 8u, 8u, Dm, heads, dh, 256u, enc_in_pad,
                               1.0f / std::sqrt(static_cast<float>(dh))};
         const uint32_t sa_sgs = (K <= 16u) ? 4u : 1u;
@@ -3721,6 +3743,9 @@ bool test_tensor_core_cnn_and_flash_entity(const MetalCtx& ctx) {
             [enc setBuffer:ctx16.buf  offset:ctx16.offset_bytes  atIndex:3];
             [enc setBytes:&ep length:sizeof(ep) atIndex:4];
             dispatch_groups(enc, ctx.pso("entity_self_attn_fwd_f16"), (N * heads + 7u) / 8u, 256u);
+
+            [enc setBuffer:ctx16m.buf offset:ctx16m.offset_bytes atIndex:3];
+            dispatch_groups(enc, ctx.pso("entity_self_attn_fwd_f16_mma"), (N * heads + 7u) / 8u, 256u);
 
             // Fused sgm_64x64_linear_res_mask_f16 vs sgm_64x64_linear_f16 + entity_sa_res_add_f16
             [enc setBuffer:ctx16.buf     offset:ctx16.offset_bytes     atIndex:0];
@@ -3763,6 +3788,9 @@ bool test_tensor_core_cnn_and_flash_entity(const MetalCtx& ctx) {
             [enc setBuffer:dqkv16.buf offset:dqkv16.offset_bytes atIndex:4];
             [enc setBytes:&ep length:sizeof(ep) atIndex:5];
             dispatch_groups(enc, ctx.pso("entity_self_attn_bwd_f16"), (N * heads + sa_sgs - 1u) / sa_sgs, sa_sgs * 32u);
+
+            [enc setBuffer:dqkv16m.buf offset:dqkv16m.offset_bytes atIndex:4];
+            dispatch_groups(enc, ctx.pso("entity_self_attn_bwd_f16_mma"), (N * heads + sa_sgs - 1u) / sa_sgs, sa_sgs * 32u);
 
             // Cross-Attn MHA Fwd & Bwd (FP32 ref vs FlashEntity FP16)
             [enc setBuffer:ego32.buf  offset:ego32.offset_bytes  atIndex:0];
@@ -3812,6 +3840,7 @@ bool test_tensor_core_cnn_and_flash_entity(const MetalCtx& ctx) {
             dispatch_1d(enc, ctx.pso("entity_mha_bwd_f16"), N * (Dm >> 2u));
         });
 
+        if (e1_ref16.ptr<half_t>()[row * Dm] != tiny_bias) ++lin_res_diff;
         const auto* r16 = reinterpret_cast<const uint16_t*>(e1_ref16.raw_ptr);
         const auto* f16 = reinterpret_cast<const uint16_t*>(e1_fuz16.raw_ptr);
         for (uint32_t i = 0; i < NK * Dm; ++i) {
@@ -3819,13 +3848,15 @@ bool test_tensor_core_cnn_and_flash_entity(const MetalCtx& ctx) {
         }
         for (uint32_t i = 0; i < NK * Dm; ++i) {
             max_ent_sa_fwd = std::max(max_ent_sa_fwd,
-                                      std::fabs(static_cast<double>(static_cast<half_t>(ctx32.host_ptr[i])) -
-                                                static_cast<double>(ctx16.ptr<half_t>()[i])));
+                                      half_error(ctx32.host_ptr[i], ctx16.ptr<half_t>()[i]));
+            max_ent_sa_fwd = std::max(max_ent_sa_fwd,
+                                      half_error(ctx32.host_ptr[i], ctx16m.ptr<half_t>()[i]));
         }
         for (uint32_t i = 0; i < NK * 3u * Dm; ++i) {
             max_ent_sa_bwd = std::max(max_ent_sa_bwd,
-                                      std::fabs(static_cast<double>(static_cast<half_t>(dqkv32.host_ptr[i])) -
-                                                static_cast<double>(dqkv16.ptr<half_t>()[i])));
+                                      half_error(dqkv32.host_ptr[i], dqkv16.ptr<half_t>()[i]));
+            max_ent_sa_bwd = std::max(max_ent_sa_bwd,
+                                      half_error(dqkv32.host_ptr[i], dqkv16m.ptr<half_t>()[i]));
         }
         for (uint32_t i = 0; i < N * enc_in_pad; ++i) {
             max_ent_mha_fwd = std::max(max_ent_mha_fwd,
