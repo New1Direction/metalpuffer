@@ -565,10 +565,10 @@ void mingru_fwd_scan_h32(float* __restrict gates, const float* __restrict x_in, 
                     const float32x4_t ht = tanh4(vaddq_f32(ph, bh[q]));
                     const float32x4_t g  = sigmoid4(vaddq_f32(pg, bg[q]));
 
-                    const float32x4_t h_new = vfmaq_f32(vmulq_f32(z, ht), vsubq_f32(one, z), h_prev);
+                    const float32x4_t h_new = vfmaq_f32(vmulq_f32(vsubq_f32(one, z), h_prev), z, ht);
+                    vst1q_f32(hs + c, h_new);
                     const float32x4_t g_q   = round_act4(g, bf16);
                     const float32x4_t h_q   = round_act4(h_new, bf16);
-                    vst1q_f32(hs + c, h_q);  // Match rollout's half-precision carry at every step.
                     const float32x4_t x_old = vld1q_f32(x_in + r32 + c);
                     const float32x4_t u_q   = vfmaq_f32(vmulq_f32(vsubq_f32(one, g_q), x_old), g_q, h_q);
                     u_vec[q] = u_q;

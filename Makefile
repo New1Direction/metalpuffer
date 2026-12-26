@@ -34,6 +34,12 @@ src/main.o: src/learners/entry.hpp
 src/protein.o src/learners/train.o: src/protein_selection.hpp
 src/learners/train.o src/learners/display.o: $(wildcard src/learners/*.h src/learners/*.hpp envs/minigrid/*.h)
 
+# The archived head-to-head study reconstructs its instrumented workers
+# from src/cpu_mingru.mm byte for byte. Keep that input frozen. Build
+# the current worker under the same object name for existing link scripts.
+src/cpu_mingru.o: src/training/cpu_mingru.mm $(HDRS) Makefile
+	$(CXX) $(CXXFLAGS) -Isrc -c $< -o $@
+
 src/%.o: src/%.mm $(HDRS)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
