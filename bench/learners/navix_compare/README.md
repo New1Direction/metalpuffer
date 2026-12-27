@@ -69,6 +69,12 @@ stock NAVIX task without changing the problem.
 
 ## Reproduction
 
+The [current package list](requirements-macos.txt) updates five dependencies in the
+comparison environment. The [original pins](https://github.com/New1Direction/metalpuffer/blob/f1acc479925a5ecb22567bdd108da1570930d9bd/bench/learners/navix_compare/requirements-macos.txt)
+document the environment behind the historical results. Record the package list with
+each new run. Both observation modes passed the six-task replay and gradient checks
+on Apple silicon after the update. Those checks do not establish matching training times.
+
 Use a clean CPython 3.13 environment, Apple command line tools, a Metal
 device and the pinned upstream checkout including its assets directory.
 The research environment is isolated from production training. The CPU
