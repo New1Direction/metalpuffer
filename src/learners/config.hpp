@@ -25,6 +25,10 @@ namespace learners {
 
 inline int round16(int x) { return (x+15)&~15; }
 
+// The largest population covered by the index, stream and checkpoint
+// audit in bench/learners/TEN_THOUSAND.md. Memory is a separate limit.
+inline constexpr int MaxLearners = 16384;
+
 enum Strategy { Independent, Halving, Evolution, PBT };
 
 struct Search {
@@ -296,9 +300,11 @@ inline void validateLaneBudget(const Config& c, const std::vector<int>& targets,
 }
 
 inline void validate(Config& c) {
-    if (c.learners < 1 || c.learners > 4096 || c.envs < 1 || c.envs > 256 ||
+    if (c.learners < 1 || c.learners > MaxLearners)
+        fail("Train 1.."+std::to_string(MaxLearners)+" learners in one process, not "+std::to_string(c.learners));
+    if (c.envs < 1 || c.envs > 256 ||
         c.episodes > 256 || c.steps < 1 || (int64_t(c.steps)+c.envs-1)/c.envs >= (1 << 23))
-        fail("Require 1..4096 learners, 1..256 environments, 0..256 evaluation episodes and 1..8388607 decisions per lane");
+        fail("Require 1..256 environments, 0..256 evaluation episodes and 1..8388607 decisions per lane");
     validateShape(c);
     int lastChange = 0;
     for (auto counts : c.epochSchedule) {
