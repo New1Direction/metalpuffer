@@ -18,7 +18,7 @@ a fan**. Nothing has been measured on an Air.
 |---|---|---|---|
 | Breakout time to 700 under 0.500 s | 0.664 s median: 388 ms training, 280 ms scoring | 164 ms | The scorer's measured floor is 207 ms, so it can give up at most about 73 ms. Training must then lose about 91 ms. No loss of score is allowed, so the way there is bit-identical changes. The 12 open ones save about 115 ms if every one works at its middle estimate, and their savings overlap. Reaching 0.500 s needs new ideas |
 | Over 20 M decisions/s sustained | 18.84 M at 2,048 environments, 7.9 M at the 512 the record recipe uses | 6% at the wide shape | Wide shapes learn less per decision. Throughput without a learning test does not count |
-| 10,000 MiniGrid agents trained and checked in 60 s | 12.64 s for 2,048 on Empty 8x8, which scales to 61.7 s | 3% on that task | The other five tasks scale to 290 to 650 s. They need faster kernels, because fewer decisions per agent would have to show no loss of success at all. The trainer takes at most 4,096 agents per process |
+| 10,000 MiniGrid agents trained and checked in 60 s | 12.64 s for 2,048 on Empty 8x8, which scales to 61.7 s | 3% on that task | The other five tasks scale to 290 to 650 s. They need faster kernels, because fewer decisions per agent would have to show no loss of success at all. The trainer takes at most 16,384 agents per process |
 
 Sources: [VERIFY_UNDER_100MS](../../VERIFY_UNDER_100MS.md),
 [looped_m4](../../looped_m4/README.md),

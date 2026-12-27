@@ -144,12 +144,12 @@
   },
   {
    "name": "learners per trainer process",
-   "value": "at most 4,096",
+   "value": "at most 16,384",
    "status": "code",
    "source": {
     "kind": "repository",
     "path": "src/learners/config.hpp",
-    "quote": "c.learners > 4096"
+    "quote": "constexpr int MaxLearners = 16384"
    }
   },
   {

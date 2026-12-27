@@ -22,11 +22,11 @@
   {
    "kind": "code",
    "path": "src/learners/config.hpp",
-   "line": 265,
-   "quote": "c.learners > 4096"
+   "line": 303,
+   "quote": "c.learners > MaxLearners"
   }
  ],
- "mechanism": "Each process pays for startup, seven evaluations and teardown, 0.86 s of 12.64 s at 2,048 learners. The trainer accepts at most 4,096 learners, so 10,000 need three processes. Records at smaller sizes show that a policy does not depend on how many train beside it.",
+ "mechanism": "Each process pays for startup, seven evaluations and teardown, 0.86 s of 12.64 s at 2,048 learners. The trainer accepts up to 16,384 learners, so one process would hold them all. This claim is only about three against five. Records at smaller sizes show that a policy does not depend on how many train beside it.",
  "prediction": "At least 1.02 times as fast, launch to last exit. Scaling the archived run gives 61.7 s for 10,000, so this alone could reach 60 s.",
  "falsified_if": "The upper bound of the speedup is below 1.02, or one weight or evaluation digest differs.",
  "variables": {
