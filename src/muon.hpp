@@ -80,14 +80,14 @@ struct MuonOpt {
         return mats;
     }
 
-    // False when the network has no matrix table for `scope`.
+    // An entity encoder consumes pooled features. Gains refer to raw input columns only.
     bool init(const MetalCtx& ctx, const PufferNet& net, MuonScope scope,
               const std::vector<float>& gains = {}) {
         std::vector<MuonMat> geometry;
         if (!net.muon_matrices(scope, &geometry) || geometry.empty()) return false;
         uint32_t scratch_floats = 0u;
         const std::vector<MuonMat> mats = with_scratch(geometry, &scratch_floats);
-        if (!gains.empty() && gains.size() != mats.front().cols) return false;
+        if (!gains.empty() && (net.entity.enabled() || gains.size() != mats.front().cols)) return false;
         const size_t padded = net.padded_param_count();
         num_mats = static_cast<uint32_t>(mats.size());
         plan_split(mats, gains.empty());

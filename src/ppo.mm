@@ -2189,6 +2189,11 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
     MuonOpt muon;
     float   cur_muon_lr = cfg.muon_lr;
     std::vector<float> input_gains;
+    if (!cfg.muon_input_gains.empty() && net.entity.enabled()) {
+        std::fprintf(stderr, "[metalpuffer] --muon-input-gains requires a plain encoder. "
+                             "Entity encoders consume pooled features.\n");
+        return result;
+    }
     if (!parse_muon_gains(cfg.muon_input_gains, net.enc_in_dim, &input_gains)) {
         std::fprintf(stderr, "[metalpuffer] --muon-input-gains needs COUNTxGAIN groups totaling %u inputs, "
                              "each gain in (0,4096]\n", net.enc_in_dim);
@@ -2198,8 +2203,8 @@ TrainResult run_ppo_training(const MetalCtx& ctx, const EngineConfig& cfg_in) {
         std::fprintf(stderr, "[metalpuffer] Muon encoder gains %s\n", cfg.muon_input_gains.c_str());
     }
     if (cfg.opt == OptKind::Muon && !muon.init(ctx, net, cfg.muon_scope, input_gains)) {
-        std::fprintf(stderr, "[metalpuffer] --opt muon is written for the plain encoder only, not for conv, entity "
-                             "or critic-observation networks\n");
+        std::fprintf(stderr, "[metalpuffer] --opt muon requires a plain or entity encoder without separate "
+                             "critic observations.\n");
         return result;
     }
     // Command buffers when the CPU share splits a minibatch (cpu_share.hpp). cmd_after_v names the CPU job whose row

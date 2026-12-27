@@ -14,7 +14,8 @@ for the independent MiniGrid trainer. `--env breakout` is Mini Breakout
 - **Automatic difficulty:** `--curriculum <metric|return>`, `--curr-target <float>`, `--curr-step <float>`, `--difficulty <float>`
 - **Self-play and several policies:** `--self-play`, `--sp-pool <N>`, `--sp-every <I>`, `--num-policies <K>`, `--eval-opp <ckpt>`
 - **PPO and optimizer:** `--lr`, `--target-kl <float>`, `--gamma`, `--gae-lambda`, `--clip-coef`, `--vf-coef`, `--ent-coef`, `--max-grad-norm`, `--wd`, `--no-anneal`
-- With `--opt muon`, `--muon-input-gains COUNTxGAIN,...` optionally scales encoder updates by input group. The counts must cover all inputs in order, with gains greater than zero and at most 4096. The default is one for every input. See the [Breakout recipe and transfer results](../bench/learning/README.md#training).
+- With `--opt muon`, plain and `--entity-obs` encoders support matrix updates. Both Muon scopes include entity projection and attention weights. Biases use AdamW. Convolutional encoders and separate critic observations remain unsupported.
+- For plain encoders on the GPU backend, `--muon-input-gains COUNTxGAIN,...` optionally scales Muon updates by input group. Entity encoders consume pooled features and reject these gains. The counts must cover all inputs in order, with gains greater than zero and at most 4096. The default is one for every input. See the [Breakout recipe and transfer results](../bench/learning/README.md#training).
 - **Checkpoints, logs, scoring and export:** `--save <ckpt>`, `--save-best <ckpt>`, `--log <metrics.jsonl>`, `--load <ckpt>`, `--eval [ckpt]`, `--episodes <N>`, `--deterministic` / `--stochastic`, `--record-eval <out.html|out.json>`, `--export-infer <out.json|out.mpw>`, `--convert <ckpt> <out.json|out.mpw>`
 - **Monitoring and tuning:** `--sweep <trials>`, `--web <port>` (live Canvas + SSE plugin RGBA streaming), `--no-tui`, `--profile`
 

@@ -2343,6 +2343,10 @@ int run_grad_tests(const MetalCtx& ctx) {
     ok &= run_single_gradcheck(ctx, "entity_attn(4,4x4,d8,h2)",  ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, tiny_ent);
     ok &= run_single_gradcheck(ctx, "entity_self_attn(4,4x4,h2)",ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP, tiny_sa);
     ok &= run_single_gradcheck(ctx, "entity_self_attn(4,4x4,h2)",ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, tiny_sa);
+    ok &= run_single_gradcheck(ctx, "entity_attn+mingru",        ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MINGRU, tiny_ent);
+    ok &= run_single_gradcheck(ctx, "entity_attn+mingru",        ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, tiny_ent);
+    ok &= run_single_gradcheck(ctx, "entity_self_attn+mingru",   ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MINGRU, tiny_sa);
+    ok &= run_single_gradcheck(ctx, "entity_self_attn+mingru",   ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, tiny_sa);
     ok &= run_single_gradcheck(ctx, "matched(L=3,H=32)",         ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, EntitySpec{}, GradNet::Matched);
     ok &= run_single_gradcheck(ctx, "matched(L=3,H=32)+fused",   ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, EntitySpec{}, GradNet::MatchedFused);
     ok &= run_single_gradcheck(ctx, "matched(L=3,H=32)+fastscan",ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, EntitySpec{}, GradNet::MatchedFastScan);

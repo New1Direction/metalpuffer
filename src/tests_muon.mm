@@ -415,35 +415,191 @@ bool test_muon_h64_h128(const MetalCtx& ctx) {
                   all_ok && worst_muon < 2e-6 && worst_adamw < 1e-6 && worst_mirror < 1e-3, detail);
 }
 
+namespace {
+
+// The matrices Muon must hold in an entity network, read from the parameter arena and not from muon_matrices: every
+// 2-D weight whole, with the actor's and the critic's rows joined as the decoder (All) or left to AdamW (Trunk).
+std::vector<MuonMat> reference_matrices(const PufferNet& net, MuonScope scope) {
+    const auto first = [](const Tensor& t) { return static_cast<uint32_t>(t.offset_bytes / sizeof(float)); };
+    std::vector<MuonMat> mats;
+    for (const Tensor* t : net.weights_arena.registered) {
+        const bool head = t == &net.W_actor || t == &net.W_critic;
+        if (t->ndim != 2u || t == &net.W_critic || (head && scope == MuonScope::Trunk)) continue;
+        const uint32_t cols = (t == &net.W_ent) ? net.entity.ent_dim
+                            : (t == &net.W_q)   ? net.entity.ego_dim
+                            : (t == &net.W_enc) ? net.entity.ego_dim + 2u * net.entity.embed_dim
+                                                : t->shape[1];
+        MuonMat m{{first(*t), 0u}, {t->shape[0], 0u}, t->shape[0], cols, t->shape[1], 0u, 0u, 0u};
+        if (head) {
+            m.seg_off[1]  = first(net.W_critic);
+            m.seg_rows[1] = net.W_critic.shape[0];
+            m.rows += m.seg_rows[1];
+        }
+        mats.push_back(m);
+    }
+    return mats;
+}
+
+// Which parameters the matrices cover. Reject overlaps and out-of-bounds indices.
+std::vector<uint8_t> matrix_coverage(const std::vector<MuonMat>& mats, size_t padded) {
+    std::vector<uint8_t> held(padded, 0u);
+    for (const MuonMat& m : mats) {
+        for (uint32_t e = 0; e < m.rows * m.cols; ++e) {
+            const size_t i = arena_index(m, e);
+            if (i >= padded || held[i] != 0u) return {};
+            held[i] = 1u;
+        }
+    }
+    return held;
+}
+
+// 1 on every float of the matrices' rows, padding included, and 0 on every parameter AdamW must update.
+std::vector<uint8_t> reference_mask(const std::vector<MuonMat>& mats, size_t padded) {
+    std::vector<uint8_t> mask(padded, 0u);
+    for (const MuonMat& m : mats) {
+        for (uint32_t s = 0; s < 2u; ++s) {
+            std::fill_n(mask.begin() + m.seg_off[s], static_cast<size_t>(m.seg_rows[s]) * m.stride, uint8_t{1});
+        }
+    }
+    return mask;
+}
+
+struct NetworkCase {
+    const char* label;
+    uint32_t    ego, K, ent, embed, heads, H, L, arch;
+    bool        self_attn;
+    MuonScope   scope;
+    uint32_t    matrices;
+};
+
+void init_entity_net(const MetalCtx& ctx, const NetworkCase& c, uint32_t critic_obs, PufferNet* net) {
+    const uint32_t obs = c.ego + c.K * c.ent;
+    net->init(ctx, obs, c.H, c.L, ActionSpec::discrete(4u), 0u, 8u, 16u, 2026ULL + c.H, true, false, ConvSpec{}, false,
+              critic_obs, c.arch, false,
+              EntitySpec::make(obs, c.ego, c.K, c.ent, c.embed, c.heads, c.self_attn), 1u, false);
+}
+
+// Two steps, the first clipped and the second not, against the fp64 reference on the reference's own matrices.
+bool entity_steps_match(const MetalCtx& ctx, const NetworkCase& c, MuonErrors* e, std::string* why) {
+    PufferNet net;
+    init_entity_net(ctx, c, 0u, &net);
+    MuonOpt opt;
+    if (!opt.init(ctx, net, c.scope)) {
+        *why = "no matrix table";
+        return false;
+    }
+    const size_t padded = net.padded_param_count();
+    const std::vector<MuonMat> mats(opt.mats_t.ptr<MuonMat>(), opt.mats_t.ptr<MuonMat>() + opt.num_mats);
+    const std::vector<MuonMat> want = reference_matrices(net, c.scope);
+    const std::vector<uint8_t> mask = reference_mask(want, padded);
+    const auto held = matrix_coverage(mats, padded);
+    if (mats.size() != c.matrices || want.size() != c.matrices ||
+        held.empty() || held != matrix_coverage(want, padded) ||
+        std::memcmp(mask.data(), opt.mask_t.u8_ptr(), padded) != 0) {
+        *why = "a parameter is not updated once by one rule";
+        return false;
+    }
+    if (mats.front().seg_off[0] != net.W_enc.offset_bytes / sizeof(float)) {
+        *why = "the encoder is not the first matrix";
+        return false;
+    }
+    HostOpt host(floats(net.weights_arena), padded);
+    StepBuffers sb(ctx);
+    Pcg32 rng;
+    pcg32_seed(&rng, 20261225ULL + c.H, 53ULL);
+    const double norms[2] = {3.6, 0.36};
+    for (uint64_t step = 1; step <= 2u; ++step) {
+        float* grads = floats(net.grads_arena);
+        const float scale = static_cast<float>(norms[step - 1u] / std::sqrt(static_cast<double>(padded) / 3.0));
+        for (size_t i = 0; i < padded; ++i) grads[i] = (pcg32_uniform(&rng) * 2.0f - 1.0f) * scale;
+        host.step(grads, want, mask.data());
+        muon_step(ctx, net, opt, sb, step);
+    }
+    const float* w = floats(net.weights_arena);
+    const float* v = floats(net.opt_v_arena);
+    const float* left = floats(net.grads_arena);
+    const auto* mirror = static_cast<const _Float16*>(net.weights_f16_arena.buf.contents);
+    for (size_t i = 0; i < padded; ++i) {
+        const double error = std::fabs(static_cast<double>(w[i]) - host.w[i]);
+        if (!std::isfinite(error) || !std::isfinite(static_cast<double>(mirror[i])) ||
+            left[i] != 0.0f || (mask[i] != 0u && v[i] != 0.0f)) {
+            *why = "a weight or fp16 copy is not finite, a gradient is left over or AdamW touched a matrix";
+            return false;
+        }
+        double& worst = (mask[i] != 0u) ? e->muon : e->adamw;
+        worst = std::max(worst, error);
+        const double wi = w[i];
+        e->mirror = std::max(e->mirror, std::fabs(static_cast<double>(mirror[i]) - wi) / std::max(1e-3, std::fabs(wi)));
+    }
+    return true;
+}
+
+}  // namespace
+
+// Muon on entity networks, with and without self-attention, on each of the kernel's size paths: the parameters' rules
+// and two steps against the fp64 reference. Convolution and critic-observation networks are still refused.
+bool test_muon_entity(const MetalCtx& ctx) {
+    constexpr const char* name = "algo_muon_entity";
+    const NetworkCase cases[] = {
+        {"26 objects",          4u, 26u, 6u,  64u, 4u, 128u, 4u, ARCH_MINGRU, false, MuonScope::All,    9u},
+        {"26 objects+SA trunk", 4u, 26u, 6u,  64u, 4u, 128u, 4u, ARCH_MINGRU, true,  MuonScope::Trunk, 10u},
+        {"small+SA",            5u,  3u, 3u,   8u, 2u,  32u, 2u, ARCH_MLP,    true,  MuonScope::All,    9u},
+        {"wide+SA",             1u,  2u, 2u, 160u, 5u,  64u, 1u, ARCH_MLP,    true,  MuonScope::All,    8u},
+    };
+    MuonErrors e;
+    std::string why;
+    for (const NetworkCase& c : cases) {
+        if (!entity_steps_match(ctx, c, &e, &why)) {
+            return report(name, false, (std::string(c.label) + ": " + why).c_str());
+        }
+    }
+    PufferNet conv, critic, entity;
+    conv.init(ctx, 36u, 32u, 1u, ActionSpec::discrete(4u), 0u, 8u, 16u, 2026ULL, true, false,
+              ConvSpec::make(36u, 2u, 4u, 4u, 4u, 4u), false, 0u, ARCH_MINGRU, false);
+    init_entity_net(ctx, cases[2], 12u, &critic);
+    init_entity_net(ctx, cases[2], 0u, &entity);
+    MuonOpt opt;
+    const bool refused = !opt.init(ctx, conv, MuonScope::All) && !opt.init(ctx, critic, MuonScope::All);
+    const bool gains_refused = !opt.init(ctx, entity, MuonScope::All, std::vector<float>(entity.enc_in_dim, 1.0f));
+    char detail[220];
+    std::snprintf(detail, sizeof(detail), "one rule per weight, Muon %.2e, AdamW %.2e, fp16 mirror %.1e rel, "
+                  "conv and critic-obs %s, input gains %s", e.muon, e.adamw, e.mirror, refused ? "refused" : "ACCEPTED",
+                  gains_refused ? "refused" : "ACCEPTED");
+    return report(name, refused && gains_refused && e.muon < 1e-6 && e.adamw < 1e-6 && e.mirror < 1e-3, detail);
+}
+
 // Large matrices cut into blocks (muon_split.metal) against one threadgroup per matrix: every byte the same after two steps.
 bool test_muon_split(const MetalCtx& ctx) {
-    struct Case {
-        const char* label;
-        uint32_t inputs, H, L, arch;
-        MuonScope scope;
-    };
-    const Case cases[] = {
-        {"small encoder", 8u, 128u, 4u, ARCH_MINGRU, MuonScope::All},
-        {"partial tile", 68u, 128u, 4u, ARCH_MINGRU, MuonScope::All},
-        {"trunk only", 96u, 96u, 2u, ARCH_MINGRU, MuonScope::Trunk},
-        {"square MLP", 128u, 128u, 3u, ARCH_MLP, MuonScope::All},
-        {"wide encoder", 144u, 96u, 2u, ARCH_MLP, MuonScope::Trunk},
+    const NetworkCase cases[] = {
+        // K == 0 selects a plain network. The first column then gives its input width.
+        {"small encoder",    8u,  0u, 0u,  0u, 0u, 128u, 4u, ARCH_MINGRU, false, MuonScope::All,   6u},
+        {"partial tile",    68u,  0u, 0u,  0u, 0u, 128u, 4u, ARCH_MINGRU, false, MuonScope::All,   6u},
+        {"trunk only",      96u,  0u, 0u,  0u, 0u,  96u, 2u, ARCH_MINGRU, false, MuonScope::Trunk, 3u},
+        {"square MLP",     128u,  0u, 0u,  0u, 0u, 128u, 3u, ARCH_MLP,    false, MuonScope::All,   5u},
+        {"wide encoder",   144u,  0u, 0u,  0u, 0u,  96u, 2u, ARCH_MLP,    false, MuonScope::Trunk, 3u},
+        {"26 objects",       4u, 26u, 6u, 64u, 4u, 128u, 4u, ARCH_MINGRU, false, MuonScope::All,   9u},
+        {"width 96",         4u, 26u, 6u, 64u, 4u,  96u, 2u, ARCH_MINGRU, false, MuonScope::Trunk, 6u},
+        {"self-attention",   5u,  9u, 7u, 64u, 4u, 128u, 2u, ARCH_MLP,    true,  MuonScope::All,   9u},
     };
     const char* before = std::getenv("MP_MUON_SPLIT");
     const bool was_set = before != nullptr;
     const std::string saved = was_set ? before : "";
     bool same = true, used = true;
-    for (const Case& c : cases) {
+    for (const NetworkCase& c : cases) {
         std::vector<char> bytes[2];
         for (const int split : {0, 1}) {
             setenv("MP_MUON_SPLIT", split ? "1" : "0", 1);
             PufferNet net;
-            net.init(ctx, c.inputs, c.H, c.L, ActionSpec::discrete(4u), 0u, 8u, 16u, 2026u,
-                     true, false, ConvSpec{}, false, 0u, c.arch, false);
+            if (c.K) {
+                init_entity_net(ctx, c, 0u, &net);
+            } else {
+                net.init(ctx, c.ego, c.H, c.L, ActionSpec::discrete(4u), 0u, 8u, 16u, 2026u,
+                         true, false, ConvSpec{}, false, 0u, c.arch, false);
+            }
             MuonOpt opt;
             const bool initialized = opt.init(ctx, net, c.scope);
             if (was_set) setenv("MP_MUON_SPLIT", saved.c_str(), 1); else unsetenv("MP_MUON_SPLIT");
-            if (!initialized) return report("algo_muon_split", false, c.label);
+            if (!initialized || opt.num_mats != c.matrices) return report("algo_muon_split", false, c.label);
             used = used && opt.split.empty() == (split == 0);
             StepBuffers sb(ctx);
             Pcg32 rng;
@@ -467,8 +623,56 @@ bool test_muon_split(const MetalCtx& ctx) {
         if (bytes[0] != bytes[1]) std::printf("  algo_muon_split: %s differs\n", c.label);
         same = same && bytes[0] == bytes[1];
     }
-    return report("algo_muon_split", same && used, same ? (used ? "5 networks, two steps: weights, both moments and gradients identical"
+    return report("algo_muon_split", same && used, same ? (used ? "8 networks, two steps: weights, both moments and gradients identical"
                                                                 : "the split was not used") : "bytes DIFFER");
+}
+
+// The trainer itself starts Muon on an entity network and finishes with finite weights, and still refuses Muon on a
+// convolution network and input gains on an entity network.
+bool test_muon_entity_run(const MetalCtx& ctx) {
+    EngineConfig cfg;  // the built-in Squared game: 16 inputs, read as 4 + 3 x 4
+    cfg.quiet               = true;
+    cfg.num_envs            = 64u;
+    cfg.bptt_horizon        = 8u;
+    cfg.hidden_size         = 32u;
+    cfg.num_layers          = 1u;
+    cfg.num_minibatches     = 2u;
+    cfg.total_steps         = 4096u;
+    cfg.opt                 = OptKind::Muon;
+    cfg.entity_obs_explicit = true;
+    cfg.entity_ego          = 4u;
+    cfg.entity_max          = 3u;
+    cfg.entity_dim          = 4u;
+    for (const bool half : {false, true}) {
+        for (const bool self_attn : {false, true}) {
+            for (const auto scope : {MuonScope::Trunk, MuonScope::All}) {
+                EngineConfig run = cfg;
+                run.use_fp16 = half;
+                run.entity_self_attn = self_attn;
+                run.muon_scope = scope;
+                const TrainResult r = run_ppo_training(ctx, run);
+                if (!r.success || r.final_metrics.had_nan || r.final_metrics.total_steps < run.total_steps) {
+                    char reason[100];
+                    std::snprintf(reason, sizeof(reason), "failed with %s, self-attention %s, scope %s",
+                                  half ? "fp16" : "fp32", self_attn ? "on" : "off",
+                                  scope == MuonScope::All ? "all" : "trunk");
+                    return report("algo_muon_entity_run", false, reason);
+                }
+            }
+        }
+    }
+    EngineConfig gains = cfg;
+    gains.muon_input_gains = std::to_string(cfg.entity_ego + 2u * cfg.entity_embed) + "x1";
+    EngineConfig conv = cfg;
+    conv.obs_c = 1u;
+    conv.obs_h = 4u;
+    conv.obs_w = 4u;
+    const bool gains_refused = !run_ppo_training(ctx, gains).success;
+    const bool conv_refused  = !run_ppo_training(ctx, conv).success;
+    char detail[160];
+    std::snprintf(detail, sizeof(detail), "both scopes and attention modes in fp16 and fp32, conv %s, input gains %s",
+                  conv_refused ? "refused" : "ACCEPTED", gains_refused ? "refused" : "ACCEPTED");
+    return report("algo_muon_entity_run", conv_refused && gains_refused, detail);
 }
 
 // A NaN in the gradient reaches the metrics' gradient norm, which is what the trainer stops on.

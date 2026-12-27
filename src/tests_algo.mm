@@ -704,6 +704,8 @@ int run_algo_tests(const MetalCtx& ctx) {
         test_muon_step(ctx, MuonScope::Trunk),
         test_muon_h64_h128(ctx),
         test_muon_input_gains(ctx),
+        test_muon_entity(ctx),
+        test_muon_entity_run(ctx),
         test_muon_split(ctx),
         test_matmul_fixed(ctx),
         test_muon_nonfinite(ctx),
