@@ -1,7 +1,7 @@
 # FourRooms with fewer decisions
 
 This page records the earlier recipe search and its single locked comparison.
-See the [replication plan](REPLICATION.md) for a fresh test of the integrated trainer.
+The [integration result](INTEGRATION.md) covers a separate test on fresh seeds. One policy won no games.
 
 The selected recipe uses 400,000 decisions per policy. In the December 26, 2026 test on a base M4 with
 16 GB of memory it passed the quality rules with a higher average return and more low-scoring policies.
