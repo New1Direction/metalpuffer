@@ -155,11 +155,11 @@ def replay(job):
     return dict(seed=seed, wins=sum(g["result"] > 0 for g in games), decisions=sum(g["steps"] for g in games))
 
 
-def recorded_games(options, weights, policies):
+def recorded_games(options, weights, policies, recipe_fn=None):
     """Load the saved policies in a new process and record every action of their final games."""
     for start in range(0, len(policies), REPLAY_BATCH):
         batch = policies[start:start+REPLAY_BATCH]
-        command = [*recipe(options, batch[0]["seed"], len(batch)), "--mode", "eval", "--trace-eval",
+        command = [*(recipe_fn or recipe)(options, batch[0]["seed"], len(batch)), "--mode", "eval", "--trace-eval",
                    "--resume-dir", weights, "--jsonl", "-"]
         with subprocess.Popen(["./metalpuffer", *map(str, command)], cwd=ROOT, text=True,
                               stdout=subprocess.PIPE) as player:
@@ -182,13 +182,13 @@ def recorded_games(options, weights, policies):
             raise RuntimeError("incomplete recorded games for the saved policies")
 
 
-def separate_check(options, weights, policies):
+def separate_check(options, weights, policies, recipe_fn=None):
     """Every policy counts as unverified until Farama agrees with all of its games."""
     begin = time.monotonic()
     wins = {p["seed"]: p["wins"] for p in policies}
     confirmed, decisions, problems = 0, 0, []
     with multiprocessing.get_context("spawn").Pool(options.jobs) as pool:
-        for got in pool.imap_unordered(replay, recorded_games(options, weights, policies), chunksize=4):
+        for got in pool.imap_unordered(replay, recorded_games(options, weights, policies, recipe_fn), chunksize=4):
             if got.get("wins") == wins[got["seed"]]:
                 confirmed += 1
                 decisions += got["decisions"]
