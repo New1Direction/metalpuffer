@@ -6,6 +6,7 @@
 #include "drive/entry.hpp"
 
 #include <sys/sysctl.h>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -65,9 +66,15 @@ static int scaffold_env_plugin(const std::string& raw_target, bool is_c11) {
     }
     if (ename.empty()) ename = "custom_env";
 
-    FILE* f = std::fopen(out_path.c_str(), "wb");
+    // Create exclusively so concurrent invocations cannot overwrite each other.
+    FILE* f = std::fopen(out_path.c_str(), "wbx");
     if (!f) {
-        std::fprintf(stderr, "[metalpuffer] ERROR: cannot create '%s'\n", out_path.c_str());
+        if (errno == EEXIST) {
+            std::fprintf(stderr, "[metalpuffer] ERROR: '%s' already exists. Choose another name for --init-env or move that file first\n",
+                         out_path.c_str());
+        } else {
+            std::fprintf(stderr, "[metalpuffer] ERROR: cannot create '%s': %s\n", out_path.c_str(), std::strerror(errno));
+        }
         return 1;
     }
 
@@ -261,7 +268,12 @@ static int scaffold_env_plugin(const std::string& raw_target, bool is_c11) {
             "}\n",
             out_path.c_str(), dylib_path.c_str(), dylib_path.c_str(), ename.c_str());
     }
-    std::fclose(f);
+    const bool write_failed = std::ferror(f) != 0;
+    if (std::fclose(f) != 0 || write_failed) {
+        std::fprintf(stderr, "[metalpuffer] ERROR: could not finish writing '%s'. Check the partial file.\n",
+                     out_path.c_str());
+        return 1;
+    }
     std::printf("[metalpuffer] Scaffolded %s environment plugin: %s\n", is_c11 ? "C11 (ABI v3)" : "pure-GPU Metal", out_path.c_str());
     if (!is_c11) {
         std::printf("  Train immediately:\n    ./metalpuffer --env-metal %s --arch mlp --layers 1 --num-envs 4096 --bptt 32 --target-kl 0.015 --total-steps 4000000\n",
@@ -284,7 +296,7 @@ static void print_usage() {
         "  --test-env              Run CPU/GPU env & physics2d.h parity + raw SPS microbench\n"
         "  --test-bricks           Check Breakout's brick test against the full 32-brick loop on the GPU\n"
         "  --compile-shaders       Validate Metal shader & compute pipeline compilation\n"
-        "  --init-env <name>       Scaffold a drop-in pure-GPU .metal (default) or C11 .c (--c11) env plugin\n"
+        "  --init-env <name>       Create a new .metal or C11 .c (--c11) env plugin without replacing files\n"
         "  --sweep <trials>        Run Protein-lite Pareto hyperparameter sweeper\n"
         "  --bc <demos.bin>        Behavior Cloning pretraining from recorded MPDM demos\n"
         "  --eval [ckpt]           Evaluate a trained checkpoint (use with --load or inline path)\n"
