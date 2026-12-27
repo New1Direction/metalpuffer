@@ -1,0 +1,130 @@
+[
+ {
+  "name": "published recipe, 1,000,000",
+  "mean_return": 0.8178687205390451,
+  "won_percent": 99.9365234375,
+  "at_95": 1024,
+  "policies": 1024,
+  "lowest": 95,
+  "train_s": 12.272606541024288,
+  "million_decisions_per_s": 83.43785784845471,
+  "launch": 86,
+  "swap_peak": 352646594
+ },
+ {
+  "name": "16x64-40",
+  "mean_return": 0.8170964744642697,
+  "won_percent": 99.5283203125,
+  "at_95": 1016,
+  "policies": 1024,
+  "lowest": 0,
+  "train_s": 6.201372083014576,
+  "million_decisions_per_s": 82.56237380149418,
+  "launch": 88,
+  "swap_peak": 352646594,
+  "return_ratio": [
+   0.9949325136670097,
+   1.0024276356755566
+  ],
+  "search_return": 0.8197690624301321,
+  "recipe": {
+   "lr": 0.029791,
+   "entropy": 0.0108738,
+   "clip": 0.207482,
+   "gamma": 0.972301,
+   "lam": 0.979526,
+   "vf": 0.252883,
+   "norm": 0.32361,
+   "beta1": 0.8,
+   "beta2": 0.99
+  },
+  "qualifies": false
+ },
+ {
+  "name": "16x64-52",
+  "mean_return": 0.8177588473990182,
+  "won_percent": 99.77734375,
+  "at_95": 1021,
+  "policies": 1024,
+  "lowest": 0,
+  "train_s": 6.167867790994933,
+  "million_decisions_per_s": 83.01085842785383,
+  "launch": 90,
+  "swap_peak": 352646594,
+  "return_ratio": [
+   0.9972628373600825,
+   1.0017316271866714
+  ],
+  "search_return": 0.8189137496438343,
+  "recipe": {
+   "lr": 0.0284962,
+   "entropy": 0.012849,
+   "clip": 0.190701,
+   "gamma": 0.985141,
+   "lam": 0.937968,
+   "vf": 0.620731,
+   "norm": 1.18996,
+   "beta1": 0.8,
+   "beta2": 0.99
+  },
+  "qualifies": true
+ },
+ {
+  "name": "32x32-52",
+  "mean_return": 0.8166430173310073,
+  "won_percent": 99.7802734375,
+  "at_95": 1022,
+  "policies": 1024,
+  "lowest": 48,
+  "train_s": 6.437557208992075,
+  "million_decisions_per_s": 79.53327378354491,
+  "launch": 92,
+  "swap_peak": 352646594,
+  "return_ratio": [
+   0.9967442434545731,
+   0.9999482682203837
+  ],
+  "search_return": 0.8187509373784997,
+  "recipe": {
+   "lr": 0.0284962,
+   "entropy": 0.012849,
+   "clip": 0.190701,
+   "gamma": 0.985141,
+   "lam": 0.937968,
+   "vf": 0.620731,
+   "norm": 1.18996,
+   "beta1": 0.8,
+   "beta2": 0.99
+  },
+  "qualifies": true
+ },
+ {
+  "name": "32x32-40",
+  "mean_return": 0.8174402439294499,
+  "won_percent": 99.724609375,
+  "at_95": 1018,
+  "policies": 1024,
+  "lowest": 0,
+  "train_s": 6.423598291003145,
+  "million_decisions_per_s": 79.70610502171412,
+  "launch": 94,
+  "swap_peak": 352646594,
+  "return_ratio": [
+   0.9965739003111697,
+   1.0016813366270103
+  ],
+  "search_return": 0.8182318746158853,
+  "recipe": {
+   "lr": 0.029791,
+   "entropy": 0.0108738,
+   "clip": 0.207482,
+   "gamma": 0.972301,
+   "lam": 0.979526,
+   "vf": 0.252883,
+   "norm": 0.32361,
+   "beta1": 0.8,
+   "beta2": 0.99
+  },
+  "qualifies": true
+ }
+]

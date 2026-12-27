@@ -1,0 +1,90 @@
+{
+ "study": "400k-new-recipe-against-1m",
+ "passed": true,
+ "problems": [],
+ "ranges": {
+  "return_ratio": [
+   1.0026102601321671,
+   1.0033047806648558
+  ],
+  "win_points": [
+   -0.002899999999996794,
+   0.034300000000001774
+  ]
+ },
+ "control": {
+  "launch": 131,
+  "won_percent": 99.9352,
+  "policies_at_95": 9999,
+  "lowest_wins": 94,
+  "under_50": 0,
+  "mean_return": 0.8175673086921796,
+  "train_s": 122.65285045802011,
+  "launch_to_last_score_s": 123.772732,
+  "million_decisions_per_s": 81.5309221323206,
+  "peak_footprint": 3279258920,
+  "memory": {
+   "samples": 1071,
+   "footprint_peak": 3279258920,
+   "pressure_before": "normal",
+   "pressure_worst": "normal",
+   "pressure_after": "normal",
+   "swap_before": 352646594,
+   "swap_peak": 352646594,
+   "swap_after": 352646594
+  }
+ },
+ "shorter": {
+  "launch": 129,
+  "won_percent": 99.9522,
+  "policies_at_95": 9990,
+  "lowest_wins": 55,
+  "under_50": 0,
+  "mean_return": 0.8199894147539735,
+  "train_s": 46.43063333298778,
+  "launch_to_last_score_s": 47.795451,
+  "million_decisions_per_s": 86.15002021000006,
+  "peak_footprint": 3279897872,
+  "memory": {
+   "samples": 483,
+   "footprint_peak": 3279881488,
+   "pressure_before": "normal",
+   "pressure_worst": "normal",
+   "pressure_after": "normal",
+   "swap_before": 352646594,
+   "swap_peak": 352646594,
+   "swap_after": 352646594
+  }
+ },
+ "distinct": {
+  "weights": 10000,
+  "optimizer_states": 10000,
+  "level_streams": 160000
+ },
+ "farama": {
+  "policies": 10000,
+  "confirmed": 10000,
+  "games": 1000000,
+  "decisions": 19995865,
+  "problems": [],
+  "seconds": 125
+ },
+ "before": {
+  "cpu_idle": 91.64,
+  "gpu_busy": 0,
+  "swap": 352646594,
+  "pressure": "normal",
+  "thermal_limits": [],
+  "quiet": false
+ },
+ "after": {
+  "cpu_idle": 63.52,
+  "gpu_busy": 0,
+  "swap": 352646594,
+  "pressure": "normal",
+  "thermal_limits": [],
+  "quiet": false
+ },
+ "quiet": false,
+ "policies_sha256": "7dceba10b0477a5c0405b8d4e732605e3a80907a45abc004fab72b1f48c3432a"
+}

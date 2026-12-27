@@ -1,0 +1,254 @@
+[
+ {
+  "name": "published recipe, 1,000,000",
+  "mean_return": 0.8176904147252207,
+  "won_percent": 99.9345703125,
+  "at_95": 2048,
+  "policies": 2048,
+  "lowest": 95,
+  "train_s": 24.38005562502076,
+  "million_decisions_per_s": 84.0030897180636,
+  "launch": 102,
+  "swap_peak": 352646594
+ },
+ {
+  "name": "16x64-32-400000",
+  "mean_return": 0.8213097408705653,
+  "won_percent": 99.90283203125,
+  "at_95": 2043,
+  "policies": 2048,
+  "lowest": 54,
+  "train_s": 9.59419170799083,
+  "million_decisions_per_s": 85.38499385182213,
+  "launch": 104,
+  "swap_peak": 352646594,
+  "return_ratio": [
+   1.0033269502788238,
+   1.0053831564497508
+  ],
+  "search_return": 0.8227683327440172,
+  "recipe": {
+   "lr": 0.0298763,
+   "entropy": 0.0283185,
+   "clip": 0.26912,
+   "gamma": 0.958923,
+   "lam": 0.945509,
+   "vf": 0.517906,
+   "norm": 1.81361,
+   "beta1": 0.8,
+   "beta2": 0.997
+  },
+  "under_50": 0,
+  "qualifies": true
+ },
+ {
+  "name": "16x64-1-400000",
+  "mean_return": 0.814288056375226,
+  "won_percent": 99.32568359375,
+  "at_95": 2019,
+  "policies": 2048,
+  "lowest": 0,
+  "train_s": 9.60213320798357,
+  "million_decisions_per_s": 85.314375697151,
+  "launch": 106,
+  "swap_peak": 352646594,
+  "return_ratio": [
+   0.9925974902833895,
+   0.9987743680731463
+  ],
+  "search_return": 0.8216355205172051,
+  "recipe": {
+   "lr": 0.043869,
+   "entropy": 0.026611,
+   "clip": 0.263067,
+   "gamma": 0.971115,
+   "lam": 0.969609,
+   "vf": 0.670359,
+   "norm": 0.376376,
+   "beta1": 0.7,
+   "beta2": 0.997
+  },
+  "under_50": 10,
+  "qualifies": false
+ },
+ {
+  "name": "16x64-34-400000",
+  "mean_return": 0.8204851608817626,
+  "won_percent": 99.98291015625,
+  "at_95": 2047,
+  "policies": 2048,
+  "lowest": 93,
+  "train_s": 9.699109791981755,
+  "million_decisions_per_s": 84.46135960613951,
+  "launch": 108,
+  "swap_peak": 352646594,
+  "return_ratio": [
+   1.0028001049330455,
+   1.004043253651487
+  ],
+  "search_return": 0.821493229138044,
+  "recipe": {
+   "lr": 0.0282003,
+   "entropy": 0.0230978,
+   "clip": 0.190455,
+   "gamma": 0.965014,
+   "lam": 0.966504,
+   "vf": 0.339144,
+   "norm": 1.41538,
+   "beta1": 0.8,
+   "beta2": 0.995
+  },
+  "under_50": 0,
+  "qualifies": true
+ },
+ {
+  "name": "16x64-54-400000",
+  "mean_return": 0.8202446725431218,
+  "won_percent": 99.923828125,
+  "at_95": 2047,
+  "policies": 2048,
+  "lowest": 49,
+  "train_s": 9.6000210409984,
+  "million_decisions_per_s": 85.33314630264638,
+  "launch": 110,
+  "swap_peak": 352646594,
+  "return_ratio": [
+   1.002223149400182,
+   1.003917092788502
+  ],
+  "search_return": 0.8208188540255651,
+  "recipe": {
+   "lr": 0.0381895,
+   "entropy": 0.0286637,
+   "clip": 0.139346,
+   "gamma": 0.958307,
+   "lam": 0.929358,
+   "vf": 0.67742,
+   "norm": 1.65625,
+   "beta1": 0.8,
+   "beta2": 0.997
+  },
+  "under_50": 1,
+  "qualifies": false
+ },
+ {
+  "name": "16x64-32-450000",
+  "mean_return": 0.8238659713243033,
+  "won_percent": 99.935546875,
+  "at_95": 2045,
+  "policies": 2048,
+  "lowest": 66,
+  "train_s": 10.835994499997469,
+  "million_decisions_per_s": 85.04987705560531,
+  "launch": 112,
+  "swap_peak": 352646594,
+  "return_ratio": [
+   1.0066729972254789,
+   1.0083524384278566
+  ],
+  "search_return": 0.8253455203135188,
+  "recipe": {
+   "lr": 0.0298763,
+   "entropy": 0.0283185,
+   "clip": 0.26912,
+   "gamma": 0.958923,
+   "lam": 0.945509,
+   "vf": 0.517906,
+   "norm": 1.81361,
+   "beta1": 0.8,
+   "beta2": 0.997
+  },
+  "under_50": 0,
+  "qualifies": true
+ },
+ {
+  "name": "16x64-39-450000",
+  "mean_return": 0.8245537057799811,
+  "won_percent": 99.96533203125,
+  "at_95": 2047,
+  "policies": 2048,
+  "lowest": 55,
+  "train_s": 10.838660875015194,
+  "million_decisions_per_s": 85.02895428017605,
+  "launch": 114,
+  "swap_peak": 352646594,
+  "return_ratio": [
+   1.007579801176981,
+   1.0091358794312664
+  ],
+  "search_return": 0.8252209371111046,
+  "recipe": {
+   "lr": 0.0313738,
+   "entropy": 0.0258917,
+   "clip": 0.298643,
+   "gamma": 0.963757,
+   "lam": 0.970282,
+   "vf": 0.838612,
+   "norm": 0.614969,
+   "beta1": 0.7,
+   "beta2": 0.995
+  },
+  "under_50": 0,
+  "qualifies": true
+ },
+ {
+  "name": "16x64-34-450000",
+  "mean_return": 0.823179999676795,
+  "won_percent": 99.9765625,
+  "at_95": 2047,
+  "policies": 2048,
+  "lowest": 86,
+  "train_s": 10.842916959023569,
+  "million_decisions_per_s": 84.99557854061001,
+  "launch": 116,
+  "swap_peak": 352646594,
+  "return_ratio": [
+   1.0060657055048612,
+   1.0073471030552847
+  ],
+  "search_return": 0.8248918748088182,
+  "recipe": {
+   "lr": 0.0282003,
+   "entropy": 0.0230978,
+   "clip": 0.190455,
+   "gamma": 0.965014,
+   "lam": 0.966504,
+   "vf": 0.339144,
+   "norm": 1.41538,
+   "beta1": 0.8,
+   "beta2": 0.995
+  },
+  "under_50": 0,
+  "qualifies": true
+ },
+ {
+  "name": "16x64-19-450000",
+  "mean_return": 0.822620292654974,
+  "won_percent": 99.9482421875,
+  "at_95": 2045,
+  "policies": 2048,
+  "lowest": 65,
+  "train_s": 10.846006457984913,
+  "million_decisions_per_s": 84.97136744017989,
+  "launch": 118,
+  "swap_peak": 352646594,
+  "return_ratio": [
+   1.0051856618918333,
+   1.0068050102879045
+  ],
+  "search_return": 0.8242412496606509,
+  "recipe": {
+   "lr": 0.0410879,
+   "entropy": 0.0288334,
+   "clip": 0.274703,
+   "gamma": 0.972639,
+   "lam": 0.969559,
+   "vf": 0.345742,
+   "norm": 0.616809,
+   "beta1": 0.8,
+   "beta2": 0.999
+  },
+  "under_50": 0,
+  "qualifies": true
+ }
+]
