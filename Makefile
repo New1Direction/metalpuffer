@@ -14,7 +14,7 @@ OBJS     := $(addsuffix .o,$(patsubst %.mm,%,$(SRCS)))
 XC_METAL    := $(shell xcrun -sdk macosx -f metal 2>/dev/null)
 XC_METALLIB := $(shell xcrun -sdk macosx -f metallib 2>/dev/null)
 
-.PHONY: all clean shaders examples demo demo-walk people reproduce reproduce-cpu reproduce-fourrooms drive-test drive-demo drive-bench reproduce-10k
+.PHONY: all clean shaders examples demo demo-walk people reproduce reproduce-cpu reproduce-fourrooms reproduce-fourrooms-400k drive-test drive-demo drive-bench reproduce-10k
 
 all: metalpuffer shaders
 
@@ -39,6 +39,10 @@ reproduce-cpu:
 
 reproduce-fourrooms:
 	@python3 bench/reproduce/run.py fourrooms
+
+# Optional FourRooms-specific recipe. See bench/fewer_decisions/TAIL_RESULTS.md.
+reproduce-fourrooms-400k:
+	@python3 bench/reproduce/run.py fourrooms-400k
 
 # Train 10,000 independent policies at once and check each one. See bench/learners/TEN_THOUSAND.md.
 PYTHON   ?= python3
