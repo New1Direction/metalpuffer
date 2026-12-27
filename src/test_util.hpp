@@ -59,6 +59,8 @@ bool test_cosine_lr();
 bool test_muon_step(const MetalCtx& ctx, MuonScope scope);
 bool test_muon_h64_h128(const MetalCtx& ctx);
 bool test_muon_input_gains(const MetalCtx& ctx);
+bool test_muon_entity(const MetalCtx& ctx);
+bool test_muon_entity_run(const MetalCtx& ctx);
 bool test_muon_split(const MetalCtx& ctx);
 bool test_matmul_fixed(const MetalCtx& ctx);
 bool test_muon_nonfinite(const MetalCtx& ctx);

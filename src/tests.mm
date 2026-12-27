@@ -2307,47 +2307,59 @@ int run_grad_tests(const MetalCtx& ctx) {
     const EntitySpec tiny_ent = EntitySpec::make(20u, 4u, 4u, 4u, 8u, 2u, false);
     const EntitySpec tiny_sa  = EntitySpec::make(20u, 4u, 4u, 4u, 8u, 2u, true);
 
-    bool ok = true;
-    ok &= verify_sgm_multitile(ctx);
-    ok &= verify_sgm_bwd_multitile(ctx);
-    ok &= verify_fused_mlp_rollout(ctx);
-    ok &= verify_flash_ppo_gradcheck(ctx);
-    ok &= verify_rnd_curiosity(ctx);
-    ok &= verify_td3_gradcheck(ctx);
-    ok &= verify_entity_invariance(ctx);
-    ok &= run_single_gradcheck(ctx, "discrete(4)",               ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "discrete(4)",               ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3);
-    ok &= run_single_gradcheck(ctx, "multidiscrete(5,2,3)",      ActionSpec::multi_discrete(md_b3,3),no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "multidiscrete(5,2,3)",      ActionSpec::multi_discrete(md_b3,3),no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3);
-    ok &= run_single_gradcheck(ctx, "continuous(3)+log_std",     ActionSpec::continuous(3u),         no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "continuous(3)+log_std",     ActionSpec::continuous(3u),         no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3);
-    ok &= run_single_gradcheck(ctx, "continuous_tanh(3)+jac",    ActionSpec::continuous_tanh(3u),    no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "continuous_tanh(3)+jac",    ActionSpec::continuous_tanh(3u),    no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3);
-    ok &= run_single_gradcheck(ctx, "mask+symlog+MD(5,2)",       ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  true,   0u, 0.0f,  false, false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "mask+symlog+MD(5,2)",       ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  true,   0u, 0.0f,  false, true,  5e-3);
-    ok &= run_single_gradcheck(ctx, "conv2d(2x4x4+4)+symlog",    ActionSpec::discrete(4u),           tiny_conv, false, true,   0u, 0.0f,  false, false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "conv2d(2x4x4+4)+symlog",    ActionSpec::discrete(4u),           tiny_conv, false, true,   0u, 0.0f,  false, true,  5e-3);
-    ok &= run_single_gradcheck(ctx, "ctde_critic(8/12)+symlog",  ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  true,  12u, 0.0f,  false, false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "ctde_critic(8/12)+symlog",  ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  true,  12u, 0.0f,  false, true,  5e-3);
-    ok &= run_single_gradcheck(ctx, "kl_ppo+mask+MD(5,2)",       ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  false,  0u, 0.15f, false, false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "kl_ppo+mask+MD(5,2)",       ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  false,  0u, 0.15f, false, true,  5e-3);
-    ok &= run_single_gradcheck(ctx, "kl_ppo+cont_tanh(3)",       ActionSpec::continuous_tanh(3u),    no_conv,   false, true,   0u, 0.15f, false, false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "kl_ppo+cont_tanh(3)",       ActionSpec::continuous_tanh(3u),    no_conv,   false, true,   0u, 0.15f, false, true,  5e-3);
-    ok &= run_single_gradcheck(ctx, "bc_loss+mask+MD(5,2)",      ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  false,  0u, 0.0f,  true,  false, 1e-3);
-    ok &= run_single_gradcheck(ctx, "bc_loss+cont_tanh(3)",      ActionSpec::continuous_tanh(3u),    no_conv,   false, false,  0u, 0.0f,  true,  true,  5e-3);
-    ok &= run_single_gradcheck(ctx, "mlp(L=2,H=16)+symlog",      ActionSpec::discrete(4u),           no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP);
-    ok &= run_single_gradcheck(ctx, "mlp(L=2,H=16)+symlog+sgm",  ActionSpec::discrete(4u),           no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP);
-    ok &= run_single_gradcheck(ctx, "mlp_loop(L=1,R=3)+symlog",  ActionSpec::discrete(4u),           no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP, EntitySpec{}, GradNet::Small, 3u);
-    ok &= run_single_gradcheck(ctx, "mlp_loop(L=1,R=3,H=64)+sgm",ActionSpec::discrete(4u),           no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, EntitySpec{}, GradNet::Small, 3u);
-    ok &= run_single_gradcheck(ctx, "entity_attn(4,4x4,d8,h2)",  ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP, tiny_ent);
-    ok &= run_single_gradcheck(ctx, "entity_attn(4,4x4,d8,h2)",  ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, tiny_ent);
-    ok &= run_single_gradcheck(ctx, "entity_self_attn(4,4x4,h2)",ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP, tiny_sa);
-    ok &= run_single_gradcheck(ctx, "entity_self_attn(4,4x4,h2)",ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, tiny_sa);
-    ok &= run_single_gradcheck(ctx, "matched(L=3,H=32)",         ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, EntitySpec{}, GradNet::Matched);
-    ok &= run_single_gradcheck(ctx, "matched(L=3,H=32)+fused",   ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, EntitySpec{}, GradNet::MatchedFused);
-    ok &= run_single_gradcheck(ctx, "matched(L=3,H=32)+fastscan",ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, EntitySpec{}, GradNet::MatchedFastScan);
-
-    std::printf("\n=== ALL GRADCHECKS (28/28 + SGM + SRAM ROLLOUT + FLASHPPO + LOOPED-DEPTH R=3 + ENTITY+SA INVARIANCE): %s ===\n\n", ok ? "PASS" : "FAIL");
+    const bool additional[] = {
+        verify_sgm_multitile(ctx),
+        verify_sgm_bwd_multitile(ctx),
+        verify_fused_mlp_rollout(ctx),
+        verify_flash_ppo_gradcheck(ctx),
+        verify_rnd_curiosity(ctx),
+        verify_td3_gradcheck(ctx),
+        verify_entity_invariance(ctx),
+    };
+    const bool gradients[] = {
+        run_single_gradcheck(ctx, "discrete(4)",               ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3),
+        run_single_gradcheck(ctx, "discrete(4)",               ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3),
+        run_single_gradcheck(ctx, "multidiscrete(5,2,3)",      ActionSpec::multi_discrete(md_b3,3),no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3),
+        run_single_gradcheck(ctx, "multidiscrete(5,2,3)",      ActionSpec::multi_discrete(md_b3,3),no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3),
+        run_single_gradcheck(ctx, "continuous(3)+log_std",     ActionSpec::continuous(3u),         no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3),
+        run_single_gradcheck(ctx, "continuous(3)+log_std",     ActionSpec::continuous(3u),         no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3),
+        run_single_gradcheck(ctx, "continuous_tanh(3)+jac",    ActionSpec::continuous_tanh(3u),    no_conv,   false, false,  0u, 0.0f,  false, false, 1e-3),
+        run_single_gradcheck(ctx, "continuous_tanh(3)+jac",    ActionSpec::continuous_tanh(3u),    no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3),
+        run_single_gradcheck(ctx, "mask+symlog+MD(5,2)",       ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  true,   0u, 0.0f,  false, false, 1e-3),
+        run_single_gradcheck(ctx, "mask+symlog+MD(5,2)",       ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  true,   0u, 0.0f,  false, true,  5e-3),
+        run_single_gradcheck(ctx, "conv2d(2x4x4+4)+symlog",    ActionSpec::discrete(4u),           tiny_conv, false, true,   0u, 0.0f,  false, false, 1e-3),
+        run_single_gradcheck(ctx, "conv2d(2x4x4+4)+symlog",    ActionSpec::discrete(4u),           tiny_conv, false, true,   0u, 0.0f,  false, true,  5e-3),
+        run_single_gradcheck(ctx, "ctde_critic(8/12)+symlog",  ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  true,  12u, 0.0f,  false, false, 1e-3),
+        run_single_gradcheck(ctx, "ctde_critic(8/12)+symlog",  ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  true,  12u, 0.0f,  false, true,  5e-3),
+        run_single_gradcheck(ctx, "kl_ppo+mask+MD(5,2)",       ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  false,  0u, 0.15f, false, false, 1e-3),
+        run_single_gradcheck(ctx, "kl_ppo+mask+MD(5,2)",       ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  false,  0u, 0.15f, false, true,  5e-3),
+        run_single_gradcheck(ctx, "kl_ppo+cont_tanh(3)",       ActionSpec::continuous_tanh(3u),    no_conv,   false, true,   0u, 0.15f, false, false, 1e-3),
+        run_single_gradcheck(ctx, "kl_ppo+cont_tanh(3)",       ActionSpec::continuous_tanh(3u),    no_conv,   false, true,   0u, 0.15f, false, true,  5e-3),
+        run_single_gradcheck(ctx, "bc_loss+mask+MD(5,2)",      ActionSpec::multi_discrete(md_b2,2),no_conv,   true,  false,  0u, 0.0f,  true,  false, 1e-3),
+        run_single_gradcheck(ctx, "bc_loss+cont_tanh(3)",      ActionSpec::continuous_tanh(3u),    no_conv,   false, false,  0u, 0.0f,  true,  true,  5e-3),
+        run_single_gradcheck(ctx, "mlp(L=2,H=16)+symlog",      ActionSpec::discrete(4u),           no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP),
+        run_single_gradcheck(ctx, "mlp(L=2,H=16)+symlog+sgm",  ActionSpec::discrete(4u),           no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP),
+        run_single_gradcheck(ctx, "mlp_loop(L=1,R=3)+symlog",  ActionSpec::discrete(4u),           no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP, EntitySpec{}, GradNet::Small, 3u),
+        run_single_gradcheck(ctx, "mlp_loop(L=1,R=3,H=64)+sgm",ActionSpec::discrete(4u),           no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, EntitySpec{}, GradNet::Small, 3u),
+        run_single_gradcheck(ctx, "entity_attn(4,4x4,d8,h2)",  ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP, tiny_ent),
+        run_single_gradcheck(ctx, "entity_attn(4,4x4,d8,h2)",  ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, tiny_ent),
+        run_single_gradcheck(ctx, "entity_self_attn(4,4x4,h2)",ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MLP, tiny_sa),
+        run_single_gradcheck(ctx, "entity_self_attn(4,4x4,h2)",ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MLP, tiny_sa),
+        run_single_gradcheck(ctx, "entity_attn+mingru",        ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MINGRU, tiny_ent),
+        run_single_gradcheck(ctx, "entity_attn+mingru",        ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, tiny_ent),
+        run_single_gradcheck(ctx, "entity_self_attn+mingru",   ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, false, 1e-3, ARCH_MINGRU, tiny_sa),
+        run_single_gradcheck(ctx, "entity_self_attn+mingru",   ActionSpec::multi_discrete(md_b2,2),no_conv,   false, true,   0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, tiny_sa),
+        run_single_gradcheck(ctx, "matched(L=3,H=32)",         ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, EntitySpec{}, GradNet::Matched),
+        run_single_gradcheck(ctx, "matched(L=3,H=32)+fused",   ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, EntitySpec{}, GradNet::MatchedFused),
+        run_single_gradcheck(ctx, "matched(L=3,H=32)+fastscan",ActionSpec::discrete(4u),           no_conv,   false, false,  0u, 0.0f,  false, true,  5e-3, ARCH_MINGRU, EntitySpec{}, GradNet::MatchedFastScan),
+    };
+    const size_t cases = sizeof(gradients) / sizeof(gradients[0]);
+    const size_t checks = sizeof(additional) / sizeof(additional[0]);
+    const size_t passed = static_cast<size_t>(std::count(gradients, gradients + cases, true));
+    const size_t verified = static_cast<size_t>(std::count(additional, additional + checks, true));
+    const bool ok = passed == cases && verified == checks;
+    std::printf("\n=== ALL GRADCHECKS (%zu/%zu gradient cases, %zu/%zu additional checks): %s ===\n\n",
+                passed, cases, verified, checks, ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }
 

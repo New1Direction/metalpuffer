@@ -1353,11 +1353,11 @@ bool PufferNet::init_weights_uniform(uint64_t seed) {
     return true;
 }
 
-// The weight matrices Muon orthogonalises, each as PufferLib treats one of its 2-D weights: the encoder, each
-// layer's block and, in scope All, the decoder, which here is the actor's rows followed by the critic's row. False,
-// leaving `out` alone, for networks the table is not written for (conv, entity or critic-observation encoders).
+// Both scopes include the encoder, layer blocks and any entity projection and attention weights.
+// All also includes the decoder. The distributional critic stays on scaled AdamW.
+// Keep the encoder first for plain networks with input gains. Leave out untouched on failure.
 bool PufferNet::muon_matrices(MuonScope scope, std::vector<MuonMat>* out) const {
-    if (conv.enabled() || entity.enabled() || has_critic_obs()) return false;
+    if (conv.enabled() || has_critic_obs()) return false;
     const auto first = [](const Tensor& t) { return static_cast<uint32_t>(t.offset_bytes / sizeof(float)); };
     const auto one = [&first](const Tensor& w, uint32_t rows, uint32_t cols) {
         return MuonMat{{first(w), 0u}, {rows, 0u}, rows, cols, w.shape[1], 0u, 0u, 0u};
@@ -1373,6 +1373,16 @@ bool PufferNet::muon_matrices(MuonScope scope, std::vector<MuonMat>* out) const 
             mats.push_back(MuonMat{{first(W_actor), first(W_critic)}, {actor_out_dim, 1u}, actor_out_dim + 1u, H,
                                    W_actor.shape[1], 0u, 0u, 0u});
         }
+    }
+    if (entity.enabled()) {
+        const uint32_t Dm = entity.embed_dim;
+        mats.push_back(one(W_ent, Dm, entity.ent_dim));
+        if (entity.self_attn) {
+            mats.push_back(one(W_sa_qkv, 3u * Dm, Dm));
+            mats.push_back(one(W_sa_out, Dm, Dm));
+        }
+        mats.push_back(one(W_q, Dm, entity.ego_dim));
+        mats.push_back(one(W_kv, 2u * Dm, Dm));
     }
     *out = mats;
     return true;
