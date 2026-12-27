@@ -26,7 +26,7 @@ class FourRoomsRecipe(unittest.TestCase):
         flags, marks = fourrooms.recipe("fourrooms", 7, 2)
         self.assertNotIn("--action-bias", flags)
         self.assertEqual(flags[flags.index("--steps-per-learner") + 1], 1_000_000)
-        self.assertEqual(marks, ["--eval-at", "24576,249504,500000,749856,1000000"])
+        self.assertEqual(marks, ["--eval-at", "24576,49152,100000,249504,500000,749856,1000000"])
         with self.assertRaises(ValueError):
             fourrooms.recipe("unknown", 7, 2)
 
