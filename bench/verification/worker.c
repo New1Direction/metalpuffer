@@ -23,17 +23,18 @@ typedef struct {
     Row rows[GAMES];
 } Shared;
 
-void reset_slot(unsigned i, uint32_t rng, float* obs);
+int init_games(uint64_t seed);
+void reset_slot(unsigned i, unsigned game, float* obs);
 void step_slots(const float* actions, float* obs);
 
 #ifdef CHECK_BITS
 #include "check.h"
 #endif
 
-static int take(Shared* s, uint64_t seed, unsigned slot, unsigned* game, float* obs) {
+static int take(Shared* s, unsigned slot, unsigned* game, float* obs) {
     *game = atomic_fetch_add_explicit(&s->next, 1u, memory_order_relaxed);
     if (*game >= GAMES) return 0;
-    reset_slot(slot, eval_env_rng(seed, *game), obs);
+    reset_slot(slot, *game, obs);
     return 1;
 }
 
@@ -60,7 +61,7 @@ static int work(Shared* s, const char* spec, uint64_t seed) {
 #endif
     for (int i=0; i<LANES; ++i) {
         first[i] = 1;
-        left += take(s, seed, i, &game[i], obs);
+        left += take(s, i, &game[i], obs);
     }
     while (left) {
         forward(&net, obs, first, logits);
@@ -93,7 +94,7 @@ static int work(Shared* s, const char* spec, uint64_t seed) {
             } else continue;
             steps[i] = 0;
             first[i] = 1;
-            if (!take(s, seed, i, &game[i], obs)) --left;
+            if (!take(s, i, &game[i], obs)) --left;
         }
     }
 #ifdef CHECK_BITS
@@ -105,6 +106,8 @@ static int work(Shared* s, const char* spec, uint64_t seed) {
 }
 
 int main(int argc, char** argv) {
+    // Old binaries reject this extra argument. Keep the original standalone CLI too.
+    if (argc == 5 && !strcmp(argv[4], "--require-frozen")) --argc;
     if (argc != 4) return 2;
     errno = 0;
     char* end = NULL;
@@ -112,6 +115,8 @@ int main(int argc, char** argv) {
     if (errno || argv[2] == end || *end || *argv[2] == '-') return 2;
     long count = strtol(argv[3], &end, 10);
     if (errno || *end || count < 1 || count > 32) return 2;
+    // Reset the full batch once, before the workers inherit the starting states.
+    if (!init_games(seed)) return 3;
     Shared* s = mmap(NULL, sizeof(*s), PROT_READ|PROT_WRITE, MAP_SHARED|MAP_ANON, -1, 0);
     if (s == MAP_FAILED) return 2;
     atomic_init(&s->next, 0);

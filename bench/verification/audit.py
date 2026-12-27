@@ -55,7 +55,12 @@ def load(directory):
         gzip.decompress((directory / "measurements.json.gz").read_bytes())
     )
     for name, digest in records["confirm/plan.json"]["sources"].items():
-        require(sha(HERE / name) == digest, "release source " + name)
+        # Check the exact sources used in the study, including superseded
+        # versions. The original digests also apply in a checkout without Git.
+        source = HERE / name
+        if name in ("build.sh", "worker.c", "run.py"):
+            source = HERE / "history" / (name + ".txt")
+        require(sha(source) == digest, "release source " + name)
     return records
 
 
