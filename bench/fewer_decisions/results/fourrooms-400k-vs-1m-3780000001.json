@@ -1,0 +1,91 @@
+{
+ "study": "fourrooms-400k-vs-1m-3780000001",
+ "first_seed": 3780000001,
+ "passed": true,
+ "problems": [],
+ "ranges": {
+  "return_ratio": [
+   1.002641876666662,
+   1.003357898325368
+  ],
+  "win_points": [
+   -0.00549999999999784,
+   0.04019999999999868
+  ]
+ },
+ "control": {
+  "launch": 143,
+  "won_percent": 99.9365,
+  "policies_at_95": 9997,
+  "lowest_wins": 93,
+  "under_50": 0,
+  "mean_return": 0.8175216286883951,
+  "train_s": 116.35362149999128,
+  "launch_to_last_score_s": 117.36676100000001,
+  "million_decisions_per_s": 85.9448968676987,
+  "peak_footprint": 3279308072,
+  "memory": {
+   "samples": 1009,
+   "footprint_peak": 3279308072,
+   "pressure_before": "normal",
+   "pressure_worst": "normal",
+   "pressure_after": "normal",
+   "swap_before": 352646594,
+   "swap_peak": 352646594,
+   "swap_after": 352646594
+  }
+ },
+ "shorter": {
+  "launch": 141,
+  "won_percent": 99.9574,
+  "policies_at_95": 9992,
+  "lowest_wins": 0,
+  "under_50": 1,
+  "mean_return": 0.8199842197516187,
+  "train_s": 46.00568933298928,
+  "launch_to_last_score_s": 47.212789,
+  "million_decisions_per_s": 86.94576818636477,
+  "peak_footprint": 3280258320,
+  "memory": {
+   "samples": 434,
+   "footprint_peak": 3280225552,
+   "pressure_before": "normal",
+   "pressure_worst": "normal",
+   "pressure_after": "normal",
+   "swap_before": 352646594,
+   "swap_peak": 352646594,
+   "swap_after": 352646594
+  }
+ },
+ "distinct": {
+  "weights": 10000,
+  "optimizer_states": 10000,
+  "level_streams": 160000
+ },
+ "farama": {
+  "policies": 10000,
+  "confirmed": 10000,
+  "games": 1000000,
+  "decisions": 19997020,
+  "problems": [],
+  "seconds": 74
+ },
+ "before": {
+  "cpu_idle": 94.4,
+  "gpu_busy": 3,
+  "swap": 352646594,
+  "pressure": "normal",
+  "thermal_limits": [],
+  "quiet": false
+ },
+ "after": {
+  "cpu_idle": 93.92,
+  "gpu_busy": 0,
+  "swap": 352646594,
+  "pressure": "normal",
+  "thermal_limits": [],
+  "quiet": false
+ },
+ "quiet": false,
+ "policies_sha256": "0830ed8327f5e02a37741e69717145eda23e4dbe0267979e98d43428f0767acc"
+}
