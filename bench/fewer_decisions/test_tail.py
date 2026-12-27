@@ -68,6 +68,30 @@ class Decision(TestCase):
         self.assertFalse(self.passes())
 
 
+class Eligibility(TestCase):
+    def setUp(self):
+        stock = dict(minimum=0, under90=5, under95=8, policies=10000, verified_games=1000000)
+        fixed = dict(stock, minimum=90, under90=0, under95=1)
+        self.record = dict(passed=False, problems=["stock had a policy below 90"],
+                           stats=dict(stock=stock, fixed=fixed),
+                           ranges=dict(return_ratio=[.98, 1], win_points=[-2, 0]))
+
+    def test_development_only_and_only_when_declared(self):
+        self.assertFalse(study.development_eligible(self.record, None))
+        self.assertTrue(study.development_eligible(self.record, "candidate"))
+        self.assertFalse(self.record["passed"])
+        self.record["problems"].append("other failure")
+        self.assertFalse(study.development_eligible(self.record, "candidate"))
+
+    def test_candidate_weakness_or_incomplete_evidence_vetoes(self):
+        for arm, changes in (("fixed", dict(minimum=89)), ("fixed", dict(under95=9)),
+                             ("stock", dict(under95=101)), ("stock", dict(verified_games=999999))):
+            with patch.dict(self.record["stats"][arm], changes):
+                self.assertFalse(study.development_eligible(self.record, "candidate"))
+        with patch.dict(self.record["ranges"], dict(return_ratio=[.979, 1])):
+            self.assertFalse(study.development_eligible(self.record, "candidate"))
+
+
 class Registration(TestCase):
     def setUp(self):
         self.spec = dict(study="fixture", phase="development", first=101, pairs=100, files={"worker": "one"})

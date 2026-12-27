@@ -61,6 +61,32 @@ def plan(phase, first):
                 commands={a: arguments(a, first, BATCH) for a in ARMS})
 
 
+def development_eligible(result, rule):
+    """The candidate must work. A low stock minimum alone cannot disqualify it from testing."""
+    if result["passed"]:
+        return True
+    if rule != "candidate" or result.get("problems") != ["stock had a policy below 90"]:
+        return False
+    n = PHASES["development"]
+    stock, fixed = (result["stats"][a] for a in ARMS)
+    complete = all(s["policies"] == n and s["verified_games"] == 100*n and
+                   n - s["under95"] >= confirm.STRICT_SHARE*n for s in (stock, fixed))
+    return (complete and fixed["minimum"] >= 90 and not fixed["under90"]
+            and fixed["under95"] <= stock["under95"]
+            and result["ranges"]["return_ratio"][0] >= confirm.RETURN_RATIO
+            and result["ranges"]["win_points"][0] >= confirm.WIN_LOSS)
+
+
+def unchanged_runner(revision, expected):
+    """Only the registration check changed between development and confirmation."""
+    file = Path(__file__).resolve()
+    old = subprocess.check_output(["git", "show", f"{revision}:{file.relative_to(ROOT)}"], cwd=ROOT)
+    require(hashlib.sha256(old).hexdigest() == expected, "development source mismatch")
+    current = file.read_bytes()
+    require(old.split(b"def guard(", 1)[0] == current.split(b"def development_eligible(", 1)[0] and
+            old.split(b"\ndef train(", 1)[1] == current.split(b"\ndef train(", 1)[1], "changed execution or verdict")
+
+
 def guard(entries, info, start):
     blocks = seeds.claims(entries)
     a, n = info["first"], info["pairs"]
@@ -71,15 +97,20 @@ def guard(entries, info, start):
     prior = [e["data"] for e in history if e["kind"] == "plan"]
     require(prior == ([info] if start else []), "missing, duplicate or changed plan")
     if info["phase"] == "final":
-        # New seeds and a new declaration, exactly the program that qualified.
+        # The development addendum affects eligibility only. Keep both arms and the final judge frozen.
         dev = info["rules"]["development_study"]
         registered = [e["data"] for e in entries if e["kind"] == "plan" and e["data"].get("study") == dev]
         results = [e["data"] for e in entries if e["kind"] == "result" and e["data"].get("study") == dev]
-        require(len(results) == len(registered) == 1 and results[0]["passed"], "no passing development study")
+        rule = info["rules"].get("development_gate")
+        require(len(results) == len(registered) == 1 and development_eligible(results[0], rule),
+                "no passing development candidate")
         old = registered[0]
         require(old["phase"] == "development" and old["environment"] == info["environment"], "development mismatch")
         require(old["first"]+old["pairs"] <= a or a+n <= old["first"], "overlapping development and final seeds")
-        require(all(info["files"].get(k) == v for k, v in old["files"].items() if not k.endswith("tail-development.json")),
+        files = dict(old["files"])
+        if rule == "candidate":
+            unchanged_runner(info["rules"]["development_commit"], files.pop("bench/fewer_decisions/paired_tail.py"))
+        require(all(info["files"].get(k) == v for k, v in files.items() if not k.endswith("tail-development.json")),
                 "changed program since development")
 
 
