@@ -78,7 +78,7 @@ def preflight(allow_battery: bool = False) -> tuple[list[str], list[str]]:
     if f["system"] != "Darwin" or f["machine"] != "arm64":
         return [f"needs an Apple Silicon Mac, this is {f['system']} {f['machine']}"], note
     if f["chip"] != "Apple M4" or f["gpu_cores"] != 10:
-        note.append(f"the target is a base M4 with 10 GPU cores, this is {f['chip']} with {f['gpu_cores']}. "
+        note.append(f"the archived numbers come from a base M4 with 10 GPU cores, this is {f['chip']} with {f['gpu_cores']}. "
                     "Results will be labelled with this machine")
     power = out("pmset", "-g") or ""
     if envinfo.low_power_mode_off(power) is not True:

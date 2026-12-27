@@ -239,8 +239,13 @@ class Lab:
         return next(iter(self.rows(sql, *args)), None)
 
     def standing(self, hypothesis: str, site: str) -> str:
-        """Where a hypothesis stands on one kind of machine. A verdict elsewhere says nothing about this one."""
+        """Where a hypothesis stands on one kind of machine. A verdict elsewhere says nothing about this one.
+        A withdrawal does: the owner takes back the claim, not the machine, so it holds wherever nothing was decided."""
         row = self.one("select status from standing where hypothesis=? and site=?", hypothesis, site)
+        if row and row["status"] not in ("registered", "blocked"):
+            return row["status"]
+        if self.one("select 1 from standing where hypothesis=? and status='withdrawn'", hypothesis):
+            return "withdrawn"
         return row["status"] if row else "registered"
 
     def check(self) -> list[str]:

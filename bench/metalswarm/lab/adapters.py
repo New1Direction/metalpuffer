@@ -219,7 +219,7 @@ def breakout(lab: Lab, spec: dict, budget, facts: dict, set_status, say) -> dict
         command += ["start", str(folder), "--hours", f"{budget.left_s() / 3600:.3f}", "--only", *slugs]
     began = time.time()
     code = subprocess.run(command, cwd=ROOT).returncode
-    lab.add("spend", agent=spec["agent"], resource="machine_minutes", amount=(time.time() - began) / 60, why=f"breakout campaign {folder.name}")
+    lab.add("spend", agent=spec["agent"], resource="machine_minutes", amount=(time.time() - began) / 60, why=f"breakout campaign {folder.name}", site=site)
     if not (folder / "events.jsonl").exists():
         raise ev.Refuse(f"the Breakout campaign did not start, status {code}")
     done = import_campaign(lab, folder, slugs, facts, set_status, say)

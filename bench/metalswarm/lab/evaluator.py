@@ -37,8 +37,13 @@ PROGRAMS, BASELINES = HERE / "programs", HERE / "baselines"
 LOCK = HERE / "EVALUATOR.lock"
 MAC = platform.system() == "Darwin"
 ARMS = ("baseline", "candidate")
-# MacBook Air 13 and 15 inch with M4. The Mac mini with the same chip is Mac16,10 and has a fan.
-TARGET_MODELS = ("Mac16,12", "Mac16,13")
+# The Macs this laboratory aims at. Each is a kind of machine of its own: two of them share no verdict, no
+# baseline, no control and no error budget, not even with the same chip. The M4 Pro mini is Mac16,11 and is not here.
+TARGETS = {
+    "mac-mini-m4": {"name": "Mac mini with M4", "chip": "Apple M4", "models": ("Mac16,10",)},
+    "macbook-air-m4": {"name": "MacBook Air with M4", "chip": "Apple M4", "models": ("Mac16,12", "Mac16,13")},
+    "macbook-air-m3": {"name": "MacBook Air with M3", "chip": "Apple M3", "models": ("Mac15,12", "Mac15,13")},
+}
 
 # Other programs' CPU use, as a share of the whole machine, that marks a launch as disturbed.
 FOREIGN_CPU = 0.15
@@ -107,14 +112,22 @@ def facts() -> dict:
     return {**f, "cpus": os.cpu_count(), "platform": f"{'macos' if MAC else platform.system().lower()}-{f['machine']}"}
 
 
+def target(f: dict) -> str | None:
+    """Which target Mac this is. Chip and model must both match, so a name can never cover two kinds of machine."""
+    return next((k for k, t in TARGETS.items() if f.get("chip") == t["chip"] and f.get("model") in t["models"]), None)
+
+
 def is_target(f: dict) -> bool:
-    return f.get("chip") == "Apple M4" and f.get("model") in TARGET_MODELS
+    return target(f) is not None
 
 
 def site(f: dict) -> str:
     """The kind of machine a verdict holds for. Each has its own verdicts and its own error budget."""
-    if is_target(f):
-        return "macbook-air-m4"
+    return target(f) or untargeted(f)
+
+
+def untargeted(f: dict) -> str:
+    """What a machine is called when it is not a target. A Mac had this name before it became one."""
     return "-".join(re.sub(r"[^a-z0-9]+", "-", str(x).lower()).strip("-") for x in (f["platform"], f.get("model"), re.sub(r"\(R\)|CPU|Processor|@.*", "", f["chip"])) if x)
 
 

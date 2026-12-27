@@ -30,6 +30,10 @@ def day(t: float) -> str:
 def machine(facts: dict) -> str:
     return f"{facts['chip']}, {facts['model'] or facts['platform']}"
 
+def waiting(lab: Lab, hid: str) -> list[str]:
+    """Names of the target Macs on which a hypothesis is still undecided."""
+    return [t["name"] for site, t in ev.TARGETS.items() if lab.standing(hid, site) in ("registered", "blocked", "running")]
+
 def record(lab: Lab) -> list[dict]:
     """Every experiment with its registration, verdict and verification."""
     names = {e["version"]: e for e in lab.journal.of("registered")}
@@ -64,12 +68,17 @@ def discoveries(lab: Lab, rows: list[dict]) -> str:
     good = [r for r in rows if r["status"] == "verified" and r["verdict"] and r["latest"]]
     lines = ["# Verified discoveries", "", HEADER.strip(), "", "A result is listed here only after a frozen plan, a passed test at its own level, and a separate confirmation on new seeds. "
              "Each one holds for the machine it names and for nothing else.", "", SHARED_COST, ""]
-    for target, title, empty in ((True, "On the target, a MacBook Air with M4", "None. No experiment has run on the target yet."), (False, "On other machines", "None.")):
+    # By site, not by the plan's `target`: an old plan keeps the flag it was frozen with.
+    ran, mac = {r["plan"]["site"] for r in rows}, lambda r: r["plan"]["host"]["platform"] == "macos-arm64"
+    rest = [r for r in good if r["plan"]["site"] not in ev.TARGETS]
+    groups = [(f"On a {t['name']}", [r for r in good if r["plan"]["site"] == site], "None yet." if site in ran else "None. No experiment has run on it yet.") for site, t in ev.TARGETS.items()]
+    groups += [("On other Macs", macs, "")] if (macs := [r for r in rest if mac(r)]) else []
+    groups += [("On other machines", [r for r in rest if not mac(r)], "None.")]
+    for title, some, empty in groups:
         lines += [f"## {title}", ""]
-        some = [r for r in good if r["plan"]["target"] == target]
         if not some:
             lines += [empty, ""]
-        elif not target:
+        elif title == "On other machines":
             lines += ["These prove that the laboratory works. **They are not evidence about Apple silicon.**", ""]
         for r in some:
             p, n, c = r["plan"], r["verdict"]["numbers"], r["check"]
@@ -91,7 +100,7 @@ def negatives(lab: Lab, rows: list[dict]) -> str:
         lines += [f"## {title}", ""]
         if status in ("invalid", "withdrawn"):
             bad = lab.rows("select * from standing where status=? order by n", status)
-            lines += [f"- `{b['hypothesis']}` on {b['site']}: {b['why']}" for b in bad] or ["None."]
+            lines += [f"- `{b['hypothesis']}`{'' if status == 'withdrawn' else ' on ' + b['site']}: {b['why']}" for b in bad] or ["None."]
         else:
             for r in some:
                 n = r["verdict"]["numbers"]
@@ -103,19 +112,21 @@ def negatives(lab: Lab, rows: list[dict]) -> str:
     rulings = json.loads((SWARM / "ledger/rulings.json").read_text())
     lines += ["## Inherited from MetalSwarm", "", "Ideas that MetalSwarm's ledger ruled out or marked down before this laboratory existed. The learning twin counts decisions and measures no time.", ""]
     lines += [f"- `{k}`: {v['note']}" for k, v in sorted(rulings.items())]
-    waiting = [h for h in lab.rows("select id, title from hypotheses order by id") if lab.standing(h["id"], "macbook-air-m4") in ("registered", "blocked", "running")]
-    lines += ["", "## Not yet tested on the target Mac", ""] + ([f"- `{h['id']}`: {h['title']}." for h in waiting] or ["None."])
+    todo = [(h, waiting(lab, h["id"])) for h in lab.rows("select id, title from hypotheses order by id")]
+    lines += ["", "## Not yet tested on every target Mac", ""] + ([f"- `{h['id']}`: {h['title'].rstrip('.')}. Undecided on: {', '.join(on)}." for h, on in todo if on] or ["None."])
     return "\n".join(lines) + "\n"
 
 def reproducibility(lab: Lab, rows: list[dict]) -> str:
     decided = [r for r in rows if r["verdict"] and r["verdict"]["verdict"] in DECIDED]
     repeats = [r for r in decided if r["check"] and r["check"]["numbers"]]
     controls, runs = lab.journal.of("control"), lab.rows("select contaminated, ok from runs")
-    hosts = {json.dumps(e["host"], sort_keys=True): e["host"] for e in lab.journal.of("session") + controls}
+    hosts = {json.dumps(e["host"], sort_keys=True): e["host"] for e in lab.journal.of("session") + controls + [r["plan"] for r in rows]}
     lines = ["# Reproducibility report", "", HEADER.strip(), "", "## What was measured, and where", ""]
-    lines += [f"- {machine(h)}, {h['cpus']} CPUs, {h['memory_gb']} GB, {(h['compiler'] or ['unknown compiler'])[0]}. {'**Target machine.**' if ev.is_target(h) else 'Not the target.'}" for h in hosts.values()] or ["- Nothing yet."]
-    if not any(ev.is_target(h) for h in hosts.values()):
-        lines += ["", "**No M4 has run this laboratory.** Every number below describes the machines above. The Metal, Neural Engine and SME programs have never executed."]
+    lines += [f"- {machine(h)}, {h['cpus']} CPUs, {h['memory_gb']} GB, {(h['compiler'] or ['unknown compiler'])[0]}. {f'**Target, `{ev.site(h)}`.**' if ev.is_target(h) else 'Not a target.'}" for h in hosts.values()] or ["- Nothing yet."]
+    if unseen := [t["name"] for site, t in ev.TARGETS.items() if site not in {ev.site(h) for h in hosts.values()}]:
+        lines += ["", f"**Not run yet on:** {', '.join(unseen)}. Every number below describes the machines above and no other."]
+    if not any(h["platform"] == "macos-arm64" for h in hosts.values()):
+        lines += ["", "The Metal, Neural Engine and SME programs have never executed."]
     lines += ["", "## The instrument", "", f"- Evaluator `{json.loads(ev.LOCK.read_text())['hash'][:16]}`, {len(ev.protected())} locked files.",
               f"- {len(runs)} launches, {sum(r['contaminated'] for r in runs)} disturbed by other programs and left out of the timing, {sum(not r['ok'] for r in runs)} failed."]
     lines += [f"- {sum(r['plan']['evaluator'] == h for r in rows)} experiments ran under the earlier evaluator `{h[:16]}`, at commit `{next(r['plan']['commit'] for r in rows if r['plan']['evaluator'] == h)[:8]}`."
@@ -132,8 +143,8 @@ def reproducibility(lab: Lab, rows: list[dict]) -> str:
               "| Experiment | Stage | Verdict | Level | Seed commitment | Raw record |", "|---|---|---|---:|---|---|"]
     lines += [f"| `{r['plan']['id']}` | {r['plan']['stage']} | {r['verdict']['verdict'] if r['verdict'] else 'open'} | {'–' if r['plan']['alpha'] is None else format(r['plan']['alpha'], '.2g')} | `{r['plan']['commitment'][:12]}` | {len(lab.journal.of('run', experiment=r['plan']['id']))} files |" for r in rows]
     lines += ["", "## Benchmark suites", ""]
-    for name, e in latest_suites(lab).items():
-        lines += [f"### {e['title']}", ""]
+    for e in latest_suites(lab):
+        lines += [f"### {suite_title(e)}", ""]
         if e["skipped"]:
             lines += [f"Not measured: {e['skipped']}.", ""]
             continue
@@ -142,13 +153,15 @@ def reproducibility(lab: Lab, rows: list[dict]) -> str:
     lines += ["## Check it yourself", "", "```bash", "python3 bench/metalswarm/lab/lab.py verify", "```", "", "This rehashes every artifact, checks the journal's chain and that it extends the committed one, and recomputes every verdict from raw launches. Add an experiment's name to measure it again.", ""]
     return "\n".join(lines)
 
-def latest_suites(lab: Lab) -> dict[str, dict]:
-    """The newest run of each suite, preferring the target machine."""
-    out: dict[str, dict] = {}
+def latest_suites(lab: Lab) -> list[dict]:
+    """The newest run of each suite on every target Mac, or the newest anywhere if no target has run it."""
+    out: dict[str, dict[str, dict]] = {}
     for e in lab.journal.of("suite"):
-        if e["name"] not in out or not ev.is_target(out[e["name"]]["host"]) or ev.is_target(e["host"]):
-            out[e["name"]] = e
-    return out
+        out.setdefault(e["name"], {})[ev.target(e["host"]) or ""] = e
+    return [runs[site] for runs in out.values() for site in ([s for s in ev.TARGETS if s in runs] or [""])]
+
+def suite_title(e: dict) -> str:
+    return e["title"] + (f", {ev.TARGETS[site]['name']}" if (site := ev.target(e["host"])) else "")
 
 # Dashboard
 
@@ -174,40 +187,45 @@ def intervals(rows: list[tuple[str, float, float, float, float | None, str]], un
 
 def dashboard(lab: Lab, rows: list[dict]) -> str:
     h = lab.rows("select * from hypotheses order by registered")
-    stand = lab.rows("select * from standing order by site='macbook-air-m4' desc, n")
+    order = list(ev.TARGETS)
+    stand = sorted(lab.rows("select * from standing order by n"), key=lambda z: order.index(z["site"]) if z["site"] in order else len(order))
     count = lambda *s: sum(x["status"] in s for x in stand)  # noqa: E731
-    waiting = sum(lab.standing(x["id"], "macbook-air-m4") in ("registered", "blocked", "running") for x in h)
+    open_on = {x["id"]: on for x in h if (on := waiting(lab, x["id"]))}
     events = lab.journal.events
-    on_target = any(e["target"] for e in lab.journal.of("session"))
-    here = sum(z["status"] == "verified" and z["site"] == "macbook-air-m4" for z in stand)
-    tiles = [(here, "verified on the target Mac"), (count("verified") - here, "verified on other machines"), (count("refuted"), "refuted"), (count("inconclusive", "supported", "disputed"), "unsettled"),
-             (waiting, f"of {len(h)} waiting for the target Mac")]
+    on_target = any(ev.is_target(e["host"]) for e in lab.journal.of("session") + [r["plan"] for r in rows])
+    here = {site: sum(z["status"] == "verified" and z["site"] == site for z in stand) for site in order}
+    tiles = [*((n, f"verified, {ev.TARGETS[site]['name']}") for site, n in here.items()), (count("verified") - sum(here.values()), "verified, other machines"),
+             (count("refuted"), "refuted"), (count("inconclusive", "supported", "disputed"), "unsettled"), (len(open_on), f"of {len(h)} undecided on a target Mac")]
     body = ["<h1>MetalSwarm laboratory</h1>", f"<p class=dim>{len(events)} journal events, last {day(events[-1]['t'])}. Evaluator {json.loads(ev.LOCK.read_text())['hash'][:12]}.</p>" if events else ""]
     if not on_target:
-        body.append("<div class=box><b>No experiment has run on a MacBook Air.</b> Everything measured below comes from the machine it names. It shows that the laboratory works and says nothing about Apple silicon.</div>")
+        body.append("<div class=box><b>No experiment has run on a target Mac.</b> Everything measured below comes from the machine it names. It shows that the laboratory works and says nothing about Apple silicon.</div>")
     body.append("<div class=tiles>" + "".join(f"<div><b>{n}</b><span>{t}</span></div>" for n, t in tiles) + "</div>")
-    timed = [(r["plan"]["hypothesis"], s["estimate"], s["low"], s["high"], r["plan"]["accept"]["min_speedup"], f"{r['status']}: {r['verdict']['reason']}")
-             for r in rows if r["verdict"] and r["latest"] and (s := r["verdict"]["numbers"].get("speedup"))]
+    timed: dict[str, list] = {}  # one chart per kind of machine, because their numbers do not compare
+    for r in sorted(rows, key=lambda r: order.index(r["plan"]["site"]) if r["plan"]["site"] in order else len(order)):
+        if r["verdict"] and r["latest"] and (s := r["verdict"]["numbers"].get("speedup")):
+            where = ev.TARGETS[r["plan"]["site"]]["name"] if r["plan"]["site"] in order else machine(r["plan"]["host"])
+            timed.setdefault(where, []).append((r["plan"]["hypothesis"], s["estimate"], s["low"], s["high"], r["plan"]["accept"]["min_speedup"], f"{r['status']}: {r['verdict']['reason']}"))
     body += ["<h2>Speed against each baseline</h2>", "<p class=dim>Baseline time over candidate time, with 95% one-sided bounds. The dashed line is no change. A solid tick is the least that was predicted. A fast candidate can still be refuted for its accuracy.</p>",
-             intervals(sorted(timed, key=lambda t: -t[1]), "times as fast", log=True) if timed else "<p>No experiment has been timed yet.</p>"]
+             *(f"<p><b>{escape(where)}</b></p>" + intervals(sorted(some, key=lambda t: -t[1]), "times as fast", log=True) for where, some in timed.items())]
+    body += [] if timed else ["<p>No experiment has been timed yet.</p>"]
     table = []
     for z in stand:
         x = next(x for x in h if x["id"] == z["hypothesis"])
         r = next((r for r in reversed(rows) if r["plan"]["hypothesis"] == x["id"] and r["plan"]["site"] == z["site"] and r["verdict"]), None)
         if z["status"] not in ("blocked", "registered"):
             table.append([(f"<span style='white-space:nowrap'>{STATUS_MARK.get(z['status'], '')} {z['status']}</span>",), (f"<b>{escape(x['title'])}</b><br><span class=dim>{escape(x['id'])}, {escape(x['agent'])}</span>",),
-                          f"{x['confidence']:.2f}", r["verdict"]["reason"] if r else z["why"], r["check"]["verdict"] if r and r["check"] else "–", machine(r["plan"]["host"]) if r else z["site"]])
+                          f"{x['confidence']:.2f}", r["verdict"]["reason"] if r else z["why"], r["check"]["verdict"] if r and r["check"] else "–", machine(r["plan"]["host"]) if r else "every target" if z["status"] == "withdrawn" else z["site"]])
     body += ["<h2>Results</h2>", page.table(["Status", "Claim and owner", "Stated confidence", "Outcome", "Second opinion", "Machine"], table, {2}) if table else "<p>None yet.</p>"]
-    todo = [[x["title"], x["agent"], f"{x['confidence']:.2f}", f"{json.loads(x['spec'])['budget']['minutes']:g}"] for x in h if lab.standing(x["id"], "macbook-air-m4") in ("registered", "blocked", "running")]
-    body += ["<h2>Waiting for the target Mac</h2>", page.table(["Claim", "Owner", "Stated confidence", "Minutes budgeted"], todo, {2, 3}) if todo else "<p>Nothing.</p>"]
-    for name, e in latest_suites(lab).items():
-        body += [f"<h2>{escape(e['title'])}</h2>"]
+    todo = [[x["title"], x["agent"], f"{x['confidence']:.2f}", f"{json.loads(x['spec'])['budget']['minutes']:g}", ", ".join(open_on[x["id"]])] for x in h if x["id"] in open_on]
+    body += ["<h2>Undecided on a target Mac</h2>", page.table(["Claim", "Owner", "Stated confidence", "Minutes budgeted", "Undecided on"], todo, {2, 3}) if todo else "<p>Nothing.</p>"]
+    for e in latest_suites(lab):
+        body += [f"<h2>{escape(suite_title(e))}</h2>"]
         points = [p for p in e["points"] if "skipped" not in p]
         if not points:
             body.append(f"<p class=dim>Not measured. {escape(str(e['skipped']))}.</p>")
             continue
         missing = [p for p in e["points"] if "skipped" in p]
-        body += [f"<p class=dim>{escape(e['unit'][0].upper() + e['unit'][1:])}, {escape(machine(e['host']))}. The line spans the {'95% bounds' if name == 'matmul' else 'range of nine calls'}."
+        body += [f"<p class=dim>{escape(e['unit'][0].upper() + e['unit'][1:])}, {escape(machine(e['host']))}. The line spans the {'95% bounds' if e['name'] == 'matmul' else 'range of nine calls'}."
                  + "".join(f" {escape(p['label'])}: {escape(p['skipped'])}." for p in missing) + "</p>",
                  intervals([(p["label"], p["value"], p["low"], p["high"], None, "disturbed by another program" if p["contaminated"] else "") for p in points], e["unit"])]
     people = []
@@ -231,7 +249,8 @@ def build(lab: Lab) -> int:
         print(f"wrote {name}")
     path = OUT / "HARDWARE_CAPABILITIES.json"
     data = json.loads(path.read_text())
-    data["measured_on_target"] = {n: {"date": day(e["t"]), "unit": e["unit"], "points": {p["label"]: p["value"] for p in e["points"] if "value" in p}} for n, e in latest_suites(lab).items() if ev.is_target(e["host"]) and not e["skipped"]}
+    data["measured_on_targets"] = {site: {e["name"]: {"date": day(e["t"]), "unit": e["unit"], "points": {p["label"]: p["value"] for p in e["points"] if "value" in p}}
+                                          for e in latest_suites(lab) if ev.target(e["host"]) == site and not e["skipped"]} for site in ev.TARGETS}
     path.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
     return 0
 

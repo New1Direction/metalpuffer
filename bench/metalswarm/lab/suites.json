@@ -8,9 +8,9 @@
    "indirect grid": "mode=indirect dispatches=256 threads=1024", "indirect commands": "mode=commands dispatches=256 threads=1024"}},
  "concurrent": {"title": "GPU, Neural Engine and CPU matrix unit at once", "program": "concurrent", "unit": "ms per run", "per": 1, "scale": 1e-6,
   "points": {
-   "GPU alone": "mode=serial gpu=20", "ANE alone": "mode=serial ane=200", "SME alone": "mode=serial sme=200",
+   "GPU alone": "mode=serial gpu=20", "ANE alone": "mode=serial ane=200", "matrix unit alone": "mode=serial sme=200",
    "GPU then ANE": "mode=serial gpu=20 ane=200", "GPU with ANE": "mode=together gpu=20 ane=200",
-   "GPU then SME": "mode=serial gpu=20 sme=200", "GPU with SME": "mode=together gpu=20 sme=200",
+   "GPU then matrix unit": "mode=serial gpu=20 sme=200", "GPU with matrix unit": "mode=together gpu=20 sme=200",
    "all, one by one": "mode=serial gpu=20 ane=200 sme=200", "all at once": "mode=together gpu=20 ane=200 sme=200"}},
  "matmul": {"title": "Shape-specialized matrix products", "kernels": true, "unit": "times the BLAS speed",
   "workload": {"op": "gemm", "m": 16, "k": 118, "n": 32, "pool": 64}, "baseline": "baselines/gemm_blas.c",

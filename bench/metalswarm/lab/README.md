@@ -46,6 +46,30 @@ python3 bench/metalswarm/lab/lab.py --state "$state" verify
 
 `lab.py --help` lists the rest. [program.md](program.md) says what to aim at.
 
+## The target Macs
+
+| Name in the record | Mac | Model identifiers |
+|---|---|---|
+| `mac-mini-m4` | Mac mini, base M4 | Mac16,10 |
+| `macbook-air-m4` | MacBook Air, M4 | Mac16,12 and Mac16,13 |
+| `macbook-air-m3` | MacBook Air, M3 | Mac15,12 and Mac15,13 |
+
+`TARGETS` in `evaluator.py` is the only list. Chip and model must both match, so an
+M4 Pro mini is not `mac-mini-m4`. Each target has its own verdicts, verified
+baselines, A/A control, test levels and machine time. A result on one says nothing
+about another, the same chip included. Any other machine still works and gets a name
+made from its platform, model and chip.
+
+A withdrawal is about the claim, so it holds on every target. `lab.py init` carries
+the withdrawals in the committed record into a new one.
+
+Two Macs cannot add to one journal at the same time, because each line carries the
+hash of the line before it and two copies cannot be merged. Give each Mac its own
+`--state`, or commit the journal on one before the other starts.
+
+`evaluator.py` is locked. After changing the list, the owner runs
+`lab.py lock "why"` and commits the lock with the journal.
+
 ## How a claim becomes a fact
 
 ```

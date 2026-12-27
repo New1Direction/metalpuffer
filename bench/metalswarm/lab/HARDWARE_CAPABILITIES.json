@@ -1,18 +1,57 @@
 {
- "_": "What is known about the target, and how. `published` is a vendor statement. `measured elsewhere` is this repository's measurement on another M4. `code comment` is an unverified note in the source. `unmeasured` is a gap to fill. lab.py report writes measured_on_target from the journal and nothing else.",
- "target": {
-  "name": "MacBook Air, base M4",
-  "site": "macbook-air-m4",
-  "model_identifiers": [
-   "Mac16,12",
-   "Mac16,13"
-  ],
-  "cooling": "no fan",
-  "note": "Sold with an 8-core or a 10-core GPU. The journal records which one ran."
+ "_": "What is known about each target Mac, and how. `targets` in a fact names the Macs it holds for. `published` is a vendor statement. `measured elsewhere` is this repository's measurement on the machine the fact names, made outside this laboratory. `code comment` is an unverified note in the source. `unmeasured` is a gap to fill. lab.py report writes measured_on_targets from the journal and nothing else.",
+ "targets": {
+  "mac-mini-m4": {
+   "name": "Mac mini with M4",
+   "chip": "Apple M4",
+   "model_identifiers": [
+    "Mac16,10"
+   ],
+   "cooling": "fan",
+   "note": "The M4 Pro model is Mac16,11 and is not this target. The archived numbers in this repository come from this kind of Mac."
+  },
+  "macbook-air-m4": {
+   "name": "MacBook Air with M4",
+   "chip": "Apple M4",
+   "model_identifiers": [
+    "Mac16,12",
+    "Mac16,13"
+   ],
+   "cooling": "no fan",
+   "note": "Sold with an 8-core or a 10-core GPU. The journal records which one ran."
+  },
+  "macbook-air-m3": {
+   "name": "MacBook Air with M3",
+   "chip": "Apple M3",
+   "model_identifiers": [
+    "Mac15,12",
+    "Mac15,13"
+   ],
+   "cooling": "no fan",
+   "note": "Sold with an 8-core or a 10-core GPU. The journal records which one ran. It has no SME, so SME kernels are blocked on it."
+  }
  },
  "facts": [
   {
    "name": "model identifiers",
+   "targets": [
+    "mac-mini-m4"
+   ],
+   "value": [
+    "Mac16,10"
+   ],
+   "status": "published",
+   "source": {
+    "kind": "web",
+    "url": "https://support.apple.com/en-us/102852",
+    "quote": "Mac16,10, Mac16,11"
+   }
+  },
+  {
+   "name": "model identifiers",
+   "targets": [
+    "macbook-air-m4"
+   ],
    "value": [
     "Mac16,12",
     "Mac16,13"
@@ -25,7 +64,39 @@
    }
   },
   {
+   "name": "model identifiers",
+   "targets": [
+    "macbook-air-m3"
+   ],
+   "value": [
+    "Mac15,12",
+    "Mac15,13"
+   ],
+   "status": "published",
+   "source": {
+    "kind": "web",
+    "url": "https://support.apple.com/en-us/102869",
+    "quote": "Mac15,13"
+   }
+  },
+  {
    "name": "CPU",
+   "targets": [
+    "mac-mini-m4"
+   ],
+   "value": "4 performance and 6 efficiency cores",
+   "status": "published",
+   "source": {
+    "kind": "web",
+    "url": "https://support.apple.com/en-us/121555",
+    "quote": "10-core CPU with 4 performance cores and 6 efficiency cores"
+   }
+  },
+  {
+   "name": "CPU",
+   "targets": [
+    "macbook-air-m4"
+   ],
    "value": "4 performance and 6 efficiency cores",
    "status": "published",
    "source": {
@@ -35,7 +106,36 @@
    }
   },
   {
+   "name": "CPU",
+   "targets": [
+    "macbook-air-m3"
+   ],
+   "value": "4 performance and 4 efficiency cores",
+   "status": "published",
+   "source": {
+    "kind": "web",
+    "url": "https://support.apple.com/en-us/118551",
+    "quote": "8-core CPU with 4 performance cores and 4 efficiency cores"
+   }
+  },
+  {
    "name": "GPU cores",
+   "targets": [
+    "mac-mini-m4"
+   ],
+   "value": "10",
+   "status": "published",
+   "source": {
+    "kind": "web",
+    "url": "https://support.apple.com/en-us/121555",
+    "quote": "10-core GPU"
+   }
+  },
+  {
+   "name": "GPU cores",
+   "targets": [
+    "macbook-air-m4"
+   ],
    "value": "8 or 10",
    "status": "published",
    "source": {
@@ -45,7 +145,36 @@
    }
   },
   {
+   "name": "GPU cores",
+   "targets": [
+    "macbook-air-m3"
+   ],
+   "value": "8 or 10",
+   "status": "published",
+   "source": {
+    "kind": "web",
+    "url": "https://support.apple.com/en-us/118551",
+    "quote": "8-core GPU"
+   }
+  },
+  {
    "name": "memory bandwidth",
+   "targets": [
+    "mac-mini-m4"
+   ],
+   "value": "120 GB/s",
+   "status": "published",
+   "source": {
+    "kind": "web",
+    "url": "https://support.apple.com/en-us/121555",
+    "quote": "120GB/s memory bandwidth"
+   }
+  },
+  {
+   "name": "memory bandwidth",
+   "targets": [
+    "macbook-air-m4"
+   ],
    "value": "120 GB/s",
    "status": "published",
    "source": {
@@ -55,7 +184,24 @@
    }
   },
   {
+   "name": "memory bandwidth",
+   "targets": [
+    "macbook-air-m3"
+   ],
+   "value": "100 GB/s",
+   "status": "published",
+   "source": {
+    "kind": "web",
+    "url": "https://support.apple.com/en-us/118551",
+    "quote": "100GB/s memory bandwidth"
+   }
+  },
+  {
    "name": "matrix unit",
+   "targets": [
+    "mac-mini-m4",
+    "macbook-air-m4"
+   ],
    "value": "SME and SME2, 512-bit streaming vectors, no SVE outside streaming mode",
    "status": "code comment",
    "source": {
@@ -65,7 +211,23 @@
    }
   },
   {
+   "name": "matrix unit",
+   "targets": [
+    "macbook-air-m3"
+   ],
+   "value": "no SME. Products go through Accelerate",
+   "status": "code comment",
+   "source": {
+    "kind": "repository",
+    "path": "src/sme2_gemm.hpp",
+    "quote": "100% binary portability to M1/M2/M3 (which fall back cleanly to Accelerate cblas_sgemm)"
+   }
+  },
+  {
    "name": "matrix unit, small products through Accelerate, one thread",
+   "targets": [
+    "mac-mini-m4"
+   ],
    "value": "1.07 TFLOPS, about half its float32 peak",
    "status": "measured elsewhere",
    "source": {
@@ -77,6 +239,9 @@
   },
   {
    "name": "matrix unit sharing",
+   "targets": [
+    "mac-mini-m4"
+   ],
    "value": "saturates at about 3 performance-core threads",
    "status": "measured elsewhere",
    "source": {
@@ -88,6 +253,9 @@
   },
   {
    "name": "GPU clock under training load",
+   "targets": [
+    "mac-mini-m4"
+   ],
    "value": "1,578 MHz for whole runs, no throttling",
    "status": "measured elsewhere",
    "source": {
@@ -100,6 +268,9 @@
   },
   {
    "name": "CPU load slows the GPU's rollout",
+   "targets": [
+    "mac-mini-m4"
+   ],
    "value": "5% with 9 register-only threads",
    "status": "measured elsewhere",
    "source": {
@@ -111,6 +282,9 @@
   },
   {
    "name": "Breakout decisions per second, best archived shape",
+   "targets": [
+    "mac-mini-m4"
+   ],
    "value": "18.84 million at 2,048 environments",
    "status": "measured elsewhere",
    "source": {
@@ -122,6 +296,9 @@
   },
   {
    "name": "Breakout time to a verified 700",
+   "targets": [
+    "mac-mini-m4"
+   ],
    "value": "664 ms median of 30",
    "status": "measured elsewhere",
    "source": {
@@ -133,6 +310,7 @@
   },
   {
    "name": "MiniGrid, 2,048 policies on Empty 8x8",
+   "targets": [],
    "value": "12.64 s from launch to exit",
    "status": "measured elsewhere",
    "source": {
@@ -144,6 +322,11 @@
   },
   {
    "name": "learners per trainer process",
+   "targets": [
+    "mac-mini-m4",
+    "macbook-air-m4",
+    "macbook-air-m3"
+   ],
    "value": "at most 16,384",
    "status": "code",
    "source": {
@@ -154,6 +337,11 @@
   },
   {
    "name": "commit and wait cost",
+   "targets": [
+    "mac-mini-m4",
+    "macbook-air-m4",
+    "macbook-air-m3"
+   ],
    "value": null,
    "status": "unmeasured",
    "source": null,
@@ -161,6 +349,11 @@
   },
   {
    "name": "live registers before throughput falls",
+   "targets": [
+    "mac-mini-m4",
+    "macbook-air-m4",
+    "macbook-air-m3"
+   ],
    "value": null,
    "status": "unmeasured",
    "source": null,
@@ -168,6 +361,11 @@
   },
   {
    "name": "GPU bandwidth by working set",
+   "targets": [
+    "mac-mini-m4",
+    "macbook-air-m4",
+    "macbook-air-m3"
+   ],
    "value": null,
    "status": "unmeasured",
    "source": null,
@@ -175,6 +373,11 @@
   },
   {
    "name": "CPU bandwidth by working set",
+   "targets": [
+    "mac-mini-m4",
+    "macbook-air-m4",
+    "macbook-air-m3"
+   ],
    "value": null,
    "status": "unmeasured",
    "source": null,
@@ -182,6 +385,11 @@
   },
   {
    "name": "GPU, Neural Engine and matrix unit overlap",
+   "targets": [
+    "mac-mini-m4",
+    "macbook-air-m4",
+    "macbook-air-m3"
+   ],
    "value": null,
    "status": "unmeasured",
    "source": null,
@@ -189,6 +397,11 @@
   },
   {
    "name": "Neural Engine placement of a small convolution network",
+   "targets": [
+    "mac-mini-m4",
+    "macbook-air-m4",
+    "macbook-air-m3"
+   ],
    "value": null,
    "status": "unmeasured",
    "source": null,
@@ -196,6 +409,11 @@
   },
   {
    "name": "time until heat slows sustained training",
+   "targets": [
+    "mac-mini-m4",
+    "macbook-air-m4",
+    "macbook-air-m3"
+   ],
    "value": null,
    "status": "unmeasured",
    "source": null,
@@ -216,5 +434,9 @@
    "powermetrics, which needs an administrator"
   ]
  },
- "measured_on_target": {}
+ "measured_on_targets": {
+  "mac-mini-m4": {},
+  "macbook-air-m4": {},
+  "macbook-air-m3": {}
+ }
 }

@@ -5,8 +5,9 @@ program can enforce a rule, it does, and the rule says which one.
 
 ## Purpose
 
-Learn what a base M4 MacBook Air can do, and keep what was learned. A refuted
-idea with a clean record is worth more than a fast number without one.
+Learn what each target Mac can do, and keep what was learned. A refuted idea
+with a clean record is worth more than a fast number without one. The targets
+are a base M4 Mac mini, a base M4 MacBook Air and an M3 MacBook Air.
 
 ## What nobody may do
 
@@ -42,7 +43,8 @@ idea with a clean record is worth more than a fast number without one.
   difference, and a quality difference that is not significant is not evidence
   of equal quality. Equality needs an equivalence or non-inferiority test
   against a margin fixed in advance. For learning quality that margin is zero.
-- A verdict holds for one kind of machine. `macbook-air-m4` starts empty.
+- A verdict holds for one kind of machine. `mac-mini-m4`, `macbook-air-m4` and
+  `macbook-air-m3` each start empty and share nothing, the same chip included.
 
 ## Agents
 

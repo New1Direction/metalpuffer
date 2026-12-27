@@ -17,7 +17,7 @@
   lab.py check-bundle FILE       check such a copy without this laboratory's record
   lab.py init                    create the agents and register hypotheses/*.json
   lab.py again ID WHY            reopen a decided claim here, only if the evaluator has changed since
-  lab.py withdraw ID WHY         take a claim out of the queue for the target Mac, on the record
+  lab.py withdraw ID WHY         take a claim out of the queue wherever it is undecided, on the record
   lab.py lock [WHY]              for the owner: accept the current evaluator files
 
 The record is bench/metalswarm/lab/state unless --state names another folder.
@@ -57,7 +57,8 @@ def register(lab: Lab, files: list[Path], pack: Path | None) -> int:
 
 
 def init(lab: Lab) -> int:
-    """Agents, the ideas MetalSwarm's ledger already holds for them, then hypotheses."""
+    """Agents, the ideas MetalSwarm's ledger already holds for them, then hypotheses. A claim the owner
+    withdrew in the committed record stays withdrawn in a new one."""
     import ledger
 
     print(f"{director.seed_agents(lab)} opening questions")
@@ -69,14 +70,21 @@ def init(lab: Lab) -> int:
             if slug not in known:
                 state = h["note"] or ("needs an engine patch" if h["experiment"]["kind"] == "patch" else "can be launched")
                 lab.add("note", agent=agent, kind="idea", text=f"{slug}: {h['title']}. Estimated saving {h['saving_ms'][1]:g} ms at confidence {h['confidence']:g}. {state}")
-    return register(lab, sorted((HERE / "hypotheses").glob("*.json")), None)
+    failed = register(lab, sorted((HERE / "hypotheses").glob("*.json")), None)
+    shipped = HERE / "state/journal.jsonl"
+    for e in map(json.loads, shipped.read_text().splitlines() if shipped.exists() else []):
+        if e["event"] == "status" and e["status"] == "withdrawn" and lab.one("select id from hypotheses where id=?", e["hypothesis"]) and lab.standing(e["hypothesis"], e["site"]) in director.OPEN:
+            director.set_status(lab, e["hypothesis"], e["site"], "withdrawn", e["why"])
+            print(f"{e['hypothesis']} stays withdrawn")
+    return failed
 
 
 def status(lab: Lab) -> None:
-    for site in dict.fromkeys(["macbook-air-m4", *(r["site"] for r in lab.rows("select distinct site from standing"))]):
+    for site in dict.fromkeys([*ev.TARGETS, *(r["site"] for r in lab.rows("select distinct site from standing"))]):
         print(site)
-        for h in lab.rows("select h.id, h.agent, coalesce(s.status,'registered') as status, coalesce(s.why,'') as why from hypotheses h left join standing s on s.hypothesis=h.id and s.site=? order by 3, 1", site):
-            print(f"  {h['status']:12} {h['id']:34} {h['agent']:18} {h['why']}")
+        rows = lab.rows("select h.id, h.agent, coalesce(s.why,'') as why from hypotheses h left join standing s on s.hypothesis=h.id and s.site=?", site)
+        for where, h in sorted(((lab.standing(h["id"], site), h) for h in rows), key=lambda x: (x[0], x[1]["id"])):
+            print(f"  {where:12} {h['id']:34} {h['agent']:18} {h['why']}")
     n = lab.one("select (select count(*) from experiments) as e, (select count(*) from runs) as r, (select count(*) from events) as v")
     print(f"{n['e']} experiments, {n['r']} launches, {n['v']} journal events")
 
@@ -84,7 +92,7 @@ def status(lab: Lab) -> None:
 def plan(lab: Lab) -> None:
     facts = ev.facts()
     ready, blocked = director.queue(lab, facts)
-    print(f"{facts['chip']}, {facts['model'] or facts['platform']}. {'This is the target machine.' if ev.is_target(facts) else 'Not the target, so nothing here counts as an M4 result.'}")
+    print(f"{facts['chip']}, {facts['model'] or facts['platform']}. " + (f"A target, {ev.site(facts)}." if ev.is_target(facts) else f"Not a target Mac. Results count for {ev.site(facts)} only."))
     total = 0.0
     for r in ready:
         minutes = json.loads(r["spec"])["budget"]["minutes"]
@@ -164,9 +172,10 @@ def main(argv: list[str] | None = None) -> int:
             lab.add("evaluator", hash=now, files=files, why=a.why)
             print(f"locked {now[:12]}, {len(files)} files")
         elif a.cmd == "withdraw":
-            if not lab.one("select id from hypotheses where id=?", a.id) or lab.standing(a.id, "macbook-air-m4") not in director.OPEN:
-                raise ev.Refuse(f"{a.id} is not waiting for the target Mac")
-            director.set_status(lab, a.id, "macbook-air-m4", "withdrawn", a.why)
+            open_on = [s for s in ev.TARGETS if lab.standing(a.id, s) in director.OPEN]
+            if not lab.one("select id from hypotheses where id=?", a.id) or not open_on:
+                raise ev.Refuse(f"{a.id} is not waiting for a target Mac")
+            director.set_status(lab, a.id, open_on[0], "withdrawn", a.why)  # holds on the others too
         elif a.cmd == "again":
             director.again(lab, a.id, a.why)
         elif a.cmd == "init":

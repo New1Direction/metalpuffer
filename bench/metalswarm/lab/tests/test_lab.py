@@ -23,6 +23,7 @@ import adapters  # noqa: E402
 import director  # noqa: E402
 import evaluator as ev  # noqa: E402
 import hypothesis as hy  # noqa: E402
+import lab as cli  # noqa: E402
 import report  # noqa: E402
 import researcher  # noqa: E402
 import rules  # noqa: E402
@@ -327,6 +328,118 @@ class Cheats(Case):
         self.assertTrue(all(len(r["empty"]) == 5 and 0 < min(r["empty"]) < 0.5e6 for r in rows), [r["empty"] for r in rows])
 
 
+def mac(model, chip, cores=10):
+    return {"system": "Darwin", "machine": "arm64", "model": model, "chip": chip, "gpu_cores": 10, "memory_gb": 16, "macos": "26.5", "compiler": ["clang"], "cpus": cores, "platform": "macos-arm64"}
+
+
+MINI, AIR4, AIR3 = mac("Mac16,10", "Apple M4"), mac("Mac16,12", "Apple M4"), mac("Mac15,12", "Apple M3", 8)
+
+
+class Targets(Case):
+    """Three Macs, three separate records."""
+
+    def shipped(self, name="state"):
+        lab = self.lab(name)
+        with open(os.devnull, "w") as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
+            cli.init(lab)
+        return lab
+
+    def test_every_mac_has_one_name(self):
+        for model, chip, want in (("Mac16,10", "Apple M4", "mac-mini-m4"), ("Mac16,12", "Apple M4", "macbook-air-m4"), ("Mac16,13", "Apple M4", "macbook-air-m4"),
+                                  ("Mac15,12", "Apple M3", "macbook-air-m3"), ("Mac15,13", "Apple M3", "macbook-air-m3"),
+                                  ("Mac16,11", "Apple M4 Pro", None), ("Mac16,11", "Apple M4", None), ("Mac16,10", "Apple M3", None), ("Mac16,1", "Apple M4", None), (None, "Apple M4", None)):
+            f = mac(model, chip)
+            with self.subTest(model=model, chip=chip):
+                self.assertEqual((ev.target(f), ev.is_target(f)), (want, want is not None))
+                self.assertEqual(ev.site(f), want or ev.untargeted(f))
+                self.assertNotIn(ev.untargeted(f), ev.TARGETS)
+        models = [m for t in ev.TARGETS.values() for m in t["models"]]
+        self.assertEqual(len(models), len(set(models)))
+
+    def test_the_committed_record_keeps_its_names(self):
+        plans = [e["plan"] for e in map(json.loads, (LAB / "state/journal.jsonl").read_text().splitlines()) if e["event"] == "frozen"]
+        self.assertTrue(plans)
+        for p in plans:
+            self.assertEqual((ev.site(p["host"]), ev.is_target(p["host"])), (p["site"], p["target"]), p["id"])
+
+    def test_a_verdict_holds_on_one_target_only(self):
+        lab = self.shipped()
+        lab.add("status", hypothesis="event-spin-beats-wait", site="mac-mini-m4", status="refuted")
+        ids = {site: {r["id"] for part in director.queue(lab, f) for r in ([x[0] for x in part] if part and isinstance(part[0], tuple) else part)}
+               for site, f in (("mac-mini-m4", MINI), ("macbook-air-m4", AIR4), ("macbook-air-m3", AIR3))}
+        self.assertNotIn("event-spin-beats-wait", ids["mac-mini-m4"])
+        for other in ("macbook-air-m4", "macbook-air-m3"):
+            self.assertEqual(ids[other] - ids["mac-mini-m4"], {"event-spin-beats-wait"})
+        self.assertEqual(report.waiting(lab, "event-spin-beats-wait"), ["MacBook Air with M4", "MacBook Air with M3"])
+
+    def test_an_sme_kernel_waits_only_on_the_mac_without_sme(self):
+        from unittest.mock import patch
+
+        lab = self.shipped()
+        for f, sme in ((MINI, "1"), (AIR4, "1"), (AIR3, "")):
+            with patch.object(ev, "MAC", True), patch.object(ev, "out", return_value=sme):
+                ready, blocked = director.queue(lab, f)
+            why = {r["id"]: w for r, w in blocked}
+            self.assertEqual(why.get("gemm-sme-outer"), None if sme else "this Mac has no SME", f["model"])
+            self.assertIn("gemm-fixed-shape", {r["id"] for r in ready})
+
+    def test_a_withdrawal_holds_on_every_target_and_in_a_new_record(self):
+        lab, gone = self.shipped(), {"breakout-adaptive-cpu-share", "breakout-fixed-cpu-share"}
+        for f in (MINI, AIR4, AIR3):
+            self.assertTrue(gone.isdisjoint({r["id"] for r in director.queue(lab, f)[0]} | {r["id"] for r, _ in director.queue(lab, f)[1]}))
+        for hid in gone:
+            self.assertEqual([lab.standing(hid, s) for s in ev.TARGETS], ["withdrawn"] * 3)
+        lab.add("status", hypothesis="dot-compensated", site="mac-mini-m4", status="verified")
+        lab.add("status", hypothesis="dot-compensated", site="macbook-air-m3", status="blocked")
+        self.assertEqual(cli.main(["--state", str(lab.state), "withdraw", "dot-compensated", "not worth it"]), 0)
+        self.assertEqual([self.lab().standing("dot-compensated", s) for s in ev.TARGETS], ["verified", "withdrawn", "withdrawn"])
+        with open(os.devnull, "w") as f, contextlib.redirect_stderr(f):
+            self.assertEqual(cli.main(["--state", str(lab.state), "withdraw", "dot-compensated", "again"]), 3)
+
+    def test_a_control_on_one_mac_vouches_for_no_other(self):
+        from unittest.mock import patch
+
+        lab = self.lab()
+        with patch.object(ev, "require_lock", return_value="lock"):
+            lab.add("control", evaluator="lock", host=MINI, passed=True, numbers={}, margin=0.03)
+            self.assertEqual([director.trusted_here(lab, f) for f in (MINI, AIR4, AIR3)], [True, False, False])
+
+    def test_machine_time_counts_where_it_was_used(self):
+        lab = self.shipped()
+        row = lab.one("select * from hypotheses where id='event-spin-beats-wait'")
+        fresh = director.priority(lab, row, "macbook-air-m3")["score"]
+        lab.add("spend", agent=row["agent"], resource="machine_minutes", amount=60, why="x", site="mac-mini-m4")
+        self.assertAlmostEqual(director.priority(lab, row, "mac-mini-m4")["score"], fresh / 2)
+        self.assertAlmostEqual(director.priority(lab, row, "macbook-air-m3")["score"], fresh)
+
+    def test_a_mac_does_not_get_a_second_error_budget_under_a_new_name(self):
+        lab = self.lab()
+        old = ev.untargeted(MINI)
+        self.assertEqual(old, "macos-arm64-mac16-10-apple-m4")
+        lab.add("frozen", plan={"id": "E0001-x", "hypothesis": "x", "stage": "confirm", "site": old, "target": False, "evaluator": "e", "alpha": 0.01, "commitment": "c", "sources": {}})
+        with self.assertRaisesRegex(ev.Refuse, "under its earlier name, " + old):
+            director.run(lab, "x", director.Budget(lab, {}), MINI, say=quiet)
+        director.one_name(lab, AIR4)  # another Mac may use this record
+
+    def test_every_target_keeps_its_own_benchmarks(self):
+        lab = self.shipped()
+        point = {"label": "p", "low": 1, "high": 9, "contaminated": False}
+        for f, value in ((ev.facts() if not ev.MAC else mac("Mac14,2", "Apple M2"), 1.0), (AIR3, 3.0), (MINI, 4.0), (MINI, 5.0)):
+            lab.add("suite", name="cpu-memory", title="CPU read", unit="GB/s", host=f, evaluator="e", points=[{**point, "value": value}], skipped=None)
+        self.assertEqual([(report.suite_title(e), e["points"][0]["value"]) for e in report.latest_suites(lab)], [("CPU read, Mac mini with M4", 5.0), ("CPU read, MacBook Air with M3", 3.0)])
+
+    def test_the_hardware_file_names_the_same_macs(self):
+        import ledger
+
+        data = json.loads((LAB / "HARDWARE_CAPABILITIES.json").read_text())
+        self.assertEqual({k: (t["name"], t["chip"], tuple(t["model_identifiers"])) for k, t in data["targets"].items()}, {k: (t["name"], t["chip"], t["models"]) for k, t in ev.TARGETS.items()})
+        self.assertEqual(list(data["measured_on_targets"]), list(ev.TARGETS))
+        for f in data["facts"]:
+            self.assertLessEqual(set(f["targets"]), set(ev.TARGETS), f["name"])
+            if (f["source"] or {}).get("kind") == "repository":
+                self.assertEqual(ledger.check_evidence({**f["source"], "kind": "artifact"}, campaign.ROOT), [], f["name"])
+
+
 @unittest.skipUnless(shutil.which("clang") and (shutil.which("bwrap") or ev.MAC), "needs clang and a sandbox")
 class Director(Case):
     def setUp(self):
@@ -376,7 +489,8 @@ class Director(Case):
         self.assertEqual(result["status"], "verified", result)
         site = ev.site(ev.facts())
         self.assertEqual(lab.standing(hid, site), "verified")
-        self.assertEqual(lab.standing(hid, "macbook-air-m4"), "verified" if ev.is_target(ev.facts()) else "registered")
+        for other in ev.TARGETS:
+            self.assertEqual(lab.standing(hid, other), "verified" if other == site else "registered")
         plan, verdict = lab.journal.of("frozen")[0]["plan"], lab.journal.of("verdict")[0]
         self.assertEqual(digest(bytes.fromhex(verdict["secret"])), plan["commitment"])
         self.assertLess(lab.journal.of("frozen")[0]["n"], lab.journal.of("run")[0]["n"])
@@ -406,6 +520,37 @@ class Director(Case):
             rows.write_text(rows.read_text().replace("1", "2", 1))
             shutil.make_archive(str(self.folder / "bad"), "gztar", t, plan["id"])
             self.assertEqual(report.check_bundle(self.folder / "bad.tar.gz"), 1)
+
+    def test_two_targets_with_one_chip_test_and_report_apart(self):
+        """Real experiments on this machine, filed as if a mini and then an Air had run them."""
+        lab = self.lab()
+        hid = self.small(lab, min_speedup=1.2, trusted=False)
+        for n, f in enumerate((MINI, AIR4), 1):
+            site = ev.site(f)
+            self.assertIn("not verified on this kind of machine", director.run(lab, hid, director.Budget(lab, {}), f, say=quiet)["reason"])
+            lab.add("status", hypothesis="slow", site=site, status="verified")
+            self.assertEqual(director.run(lab, hid, director.Budget(lab, {}), f, say=quiet)["status"], "verified")
+            self.assertEqual([lab.standing(hid, s) == "verified" for s in ev.TARGETS], [True, n == 2, False])
+        plans = [e["plan"] for e in lab.journal.of("frozen")]
+        self.assertEqual([(p["site"], p["target"], p["test_index"], p["alpha"]) for p in plans], [("mac-mini-m4", True, 1, rules.test_level(1, 0)), ("macbook-air-m4", True, 1, rules.test_level(1, 0))])
+        self.assertEqual({e["site"] for e in lab.journal.of("spend")}, {"mac-mini-m4", "macbook-air-m4"})
+        self.assertEqual(lab.check(), [])
+
+        rows = report.record(lab)
+        parts = dict(x.split("\n", 1) for x in report.discoveries(lab, rows).split("\n## ")[1:])
+        for title, inside in (("On a Mac mini with M4", plans[0]["id"]), ("On a MacBook Air with M4", plans[1]["id"]), ("On a MacBook Air with M3", "No experiment has run on it yet"), ("On other machines", "None.")):
+            self.assertIn(inside, parts[title])
+            self.assertEqual(sum(p["id"] in parts[title] for p in plans), int(inside.startswith("E0")))
+            self.assertNotIn("not evidence about Apple silicon", parts[title])
+        self.assertIn(f"`{hid}`: ", report.negatives(lab, rows))
+        self.assertIn("Undecided on: MacBook Air with M3.", report.negatives(lab, rows))
+        html = report.dashboard(lab, rows)
+        for tile in ("<b>2</b><span>verified, Mac mini with M4", "<b>2</b><span>verified, MacBook Air with M4", "<b>0</b><span>verified, MacBook Air with M3"):
+            self.assertIn(tile, html)  # two each, with the slow baseline
+        for shown in ("<p><b>Mac mini with M4</b></p>", "<p><b>MacBook Air with M4</b></p>"):
+            self.assertIn(shown, html)
+        self.assertNotIn("No experiment has run on a target Mac", html)
+        self.assertIn("**Not run yet on:** MacBook Air with M3.", report.reproducibility(lab, rows))
 
     def test_an_interrupted_experiment_continues_with_the_same_seed(self):
         lab, count = self.lab(), 0

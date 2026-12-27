@@ -104,13 +104,15 @@ def calibration(lab: Lab, agent: str) -> dict:
             "shift": (sum(hits) - sum(said)) / (len(rows) + 4)}
 
 
-def priority(lab: Lab, row: dict) -> dict:
+def priority(lab: Lab, row: dict, site: str | None = None) -> dict:
     """Worth of the next experiment per minute. An outcome that is already certain teaches nothing, so
-    the value of information is highest at even odds. Impact is what a true claim would be worth."""
+    the value of information is highest at even odds. Impact is what a true claim would be worth.
+    With a site, only machine time used on that kind of machine counts against a division."""
     spec = json.loads(row["spec"])
     p = min(0.98, max(0.02, spec["confidence"] + calibration(lab, spec["agent"])["shift"]))
     impact = spec.get("impact", 0.3)
-    used = lab.one("select coalesce(sum(s.amount),0) as m from spend s join hypotheses h on h.agent=s.agent where s.resource='machine_minutes' and h.division=?", row["division"])["m"]
+    team = {a for a, d in hy.agents().items() if d["division"] == row["division"]}
+    used = sum(e["amount"] for e in lab.journal.of("spend", resource="machine_minutes") if e["agent"] in team and (site is None or e.get("site") == site))
     fair = 1 / (1 + used / 60)  # a division that has used an hour of machine time counts half
     return {"p": p, "score": impact * (p + 4 * p * (1 - p)) / 2 * fair / (spec["budget"]["minutes"] + 1)}
 
@@ -144,7 +146,7 @@ def queue(lab: Lab, facts: dict) -> tuple[list[dict], list[tuple[dict, str]]]:
         if why:
             blocked.append((row, why))
         else:
-            ready.append({**row, **priority(lab, row)})
+            ready.append({**row, **priority(lab, row, site)})
     return sorted(ready, key=lambda r: (r["status"] != "running", -r["score"], r["id"])), blocked
 
 
@@ -200,6 +202,14 @@ def set_status(lab: Lab, hid: str, site: str, status: str, why: str = "") -> Non
         lab.add("status", hypothesis=hid, site=site, status=status, why=why)
 
 
+def one_name(lab: Lab, facts: dict) -> None:
+    """Refuse a record that already tested claims on this Mac under the name it had before it was a target.
+    Going on would start a second error budget for the same machine."""
+    old = ev.untargeted(facts)
+    if ev.is_target(facts) and (n := sum(e["plan"]["site"] == old for e in lab.journal.of("frozen"))):
+        raise ev.Refuse(f"this record holds {n} experiments from this Mac under its earlier name, {old}. Keep it as it is, and start a new one with --state")
+
+
 def again(lab: Lab, hid: str, why: str, facts: dict | None = None) -> None:
     """Reopen a decided hypothesis on this kind of machine, because the evaluator has changed since. Only then:
     measuring again with the same instrument until the answer is welcome is not a test. The earlier
@@ -216,6 +226,7 @@ def again(lab: Lab, hid: str, why: str, facts: dict | None = None) -> None:
 def run(lab: Lab, hid: str, budget: Budget, facts: dict | None = None, say=print) -> dict:
     """Take one hypothesis as far as it goes: launches, verdict, verification, lasting record."""
     facts = facts or ev.facts()
+    one_name(lab, facts)
     row = lab.one("select * from hypotheses where id=?", hid)
     if not row:
         raise ev.Refuse(f"no hypothesis {hid}")
@@ -233,7 +244,7 @@ def run(lab: Lab, hid: str, budget: Budget, facts: dict | None = None, say=print
         try:
             result = _experiment(lab, hid, spec, budget, facts, Path(temp), say)
         finally:
-            lab.add("spend", agent=spec["agent"], resource="machine_minutes", amount=(time.time() - begun) / 60, why=hid)
+            lab.add("spend", agent=spec["agent"], resource="machine_minutes", amount=(time.time() - begun) / 60, why=hid, site=site)
     return result
 
 
@@ -392,6 +403,7 @@ def run_campaign(lab: Lab, limits: dict, only: list[str] | None = None, say=prin
     done, reason = [], "the queue is empty"
     awake = subprocess.Popen(["caffeinate", "-ims", "-w", str(os.getpid())]) if ev.MAC else None
     try:
+        one_name(lab, facts)
         if ev.MAC:
             adapters.preflight(lab)
         if not trusted_here(lab, facts) and not control(lab, say)["passed"]:

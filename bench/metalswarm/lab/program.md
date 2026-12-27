@@ -1,7 +1,8 @@
 # Program
 
-You are running the MetalSwarm laboratory on a base M4 MacBook Air. This file is
-the human's half of the loop: what to aim at and in what order. It borrows its
+You are running the MetalSwarm laboratory on one of its target Macs: a base M4 Mac
+mini, a base M4 MacBook Air or an M3 MacBook Air. `lab.py plan` says which. This
+file is the human's half of the loop: what to aim at and in what order. It borrows its
 shape from [autoresearch](https://github.com/karpathy/autoresearch): one locked
 evaluator, one place to edit, and a loop that keeps or discards. It differs in
 one way that matters. A better number is not kept until a second, separate
@@ -9,12 +10,13 @@ measurement agrees.
 
 Read [RESEARCH_CONSTITUTION.md](RESEARCH_CONSTITUTION.md) first.
 
-## Targets
+## Goals
 
-They are targets, not promises. The archived figures come from a **Mac mini with
-a fan**. Nothing has been measured on an Air.
+They are goals, not promises. The archived figures come from a **base M4 Mac mini
+with a fan**, measured outside this laboratory. Nothing has been measured on an
+Air. On an M3 the distances below do not apply: take its own baseline first.
 
-| Target | Archived | Distance | Read this before trying |
+| Goal | Archived | Distance | Read this before trying |
 |---|---|---|---|
 | Breakout time to 700 under 0.500 s | 0.664 s median: 388 ms training, 280 ms scoring | 164 ms | The scorer's measured floor is 207 ms, so it can give up at most about 73 ms. Training must then lose about 91 ms. No loss of score is allowed, so the way there is bit-identical changes. The 12 open ones save about 115 ms if every one works at its middle estimate, and their savings overlap. Reaching 0.500 s needs new ideas |
 | Over 20 M decisions/s sustained | 18.84 M at 2,048 environments, 7.9 M at the 512 the record recipe uses | 6% at the wide shape | Wide shapes learn less per decision. Throughput without a learning test does not count |
@@ -23,9 +25,9 @@ a fan**. Nothing has been measured on an Air.
 Sources: [VERIFY_UNDER_100MS](../../VERIFY_UNDER_100MS.md),
 [looped_m4](../../looped_m4/README.md),
 [CAPACITY](../../learners/experiments/CAPACITY.md). The engine has changed since
-those runs, so the first job on the Air is a new baseline.
+those runs, so the first job on any target is a new baseline.
 
-## First day on the Air
+## First day on a target Mac
 
 Plug in, turn off Low Power Mode, close everything, use a full clone, and stay
 off the machine while it times.
