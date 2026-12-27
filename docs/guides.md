@@ -76,6 +76,10 @@ policy changes too quickly and raises it again when training settles.
 ./metalpuffer --init-env my_sim --c11    # Writes my_sim.c for the C plugin interface
 ```
 
+Both commands leave existing files and symlinks untouched. If the name is
+taken, choose another one. If a write fails, inspect the partial file before
+running the command again.
+
 ## 3. A game written in C
 
 Include `envs/plugin_abi.h` and export `mp_plugin_spec`, `mp_plugin_init` and
