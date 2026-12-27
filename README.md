@@ -85,6 +85,9 @@ make
   --total-steps 40000000 --no-tui
 ```
 
+For a short installation check, [train, save and reload a policy](RELEASE.md#save-and-reload-a-policy).
+The example writes the checkpoint and a replay to a fresh temporary directory.
+
 ## Learn more
 
 - [Features](docs/features.md), [training guides](docs/guides.md) and [command-line options](docs/cli.md)

@@ -1,10 +1,56 @@
-# MetalPuffer v0.1.0-rc.1
+# MetalPuffer v0.1.0
 
-This candidate combines the MiniGrid trainer, archived research and
-the separate Breakout CPU verification tools. It targets Apple silicon
-Macs with Metal and Xcode Command Line Tools. Run `make demo` in a
-native arm64 terminal. If the compiler is missing, run
-`xcode-select --install` and finish the macOS installer first.
+MetalPuffer trains and evaluates reinforcement learning policies on Apple
+silicon. This is a source release. To build the native trainer, use an
+Apple silicon Mac with Metal and the Xcode Command Line Tools. Run
+`xcode-select --install` if the tools are missing.
+
+For the trainer and demo, download the [native source kit](docs/native-source.md)
+and `SHA256SUMS` from the release. In the download directory run
+`shasum -a 256 -c SHA256SUMS` before unpacking the kit. The full checkout
+also includes benchmark data and MetalHuman examples.
+
+## Save and reload a policy
+
+From the repository root in a native arm64 terminal, run these commands.
+The first process trains a small policy in the built-in Squared game.
+A second process loads the saved weights and records the best and worst
+episodes. This short run checks the installation and checkpoint format.
+
+```bash
+(
+set -e
+make -j2
+d=$(mktemp -d)
+./metalpuffer --env squared --seed 137 --num-envs 64 --bptt 8 \
+  --total-steps 4096 --layers 1 --hidden 32 --minibatches 2 --no-tui \
+  --save "$d/squared.ckpt"
+./metalpuffer --env squared --seed 137 --num-envs 16 --episodes 16 \
+  --load "$d/squared.ckpt" --eval --deterministic --record-eval "$d/replay.json"
+printf 'Policy and replay saved in %s\n' "$d"
+)
+```
+
+Look for `NaNs=NO` and an evaluation summary. The checkpoint and replay
+stay in the printed temporary directory. Copy them elsewhere to keep them.
+The [round-trip test](bench/test_checkpoint_roundtrip.py) also checks
+the shorter `--eval <checkpoint>` form and verifies that evaluation leaves
+the checkpoint unchanged.
+
+## Changes since the release candidate
+
+- `--init-env` creates new Metal and C11 plugins exclusively. Choose a new
+  name if the destination exists. If a write fails, inspect the partial
+  file before trying again.
+- The [Muon optimizer](docs/cli.md) supports object networks with and
+  without self-attention. Raw input gains still require a plain encoder.
+  [Packed slots and matrix attention](bench/kernels/README.md) are opt-in
+  because they can change floating-point results.
+- The optional [NAVIX comparison](bench/learners/navix_compare/README.md)
+  has updated Python dependencies. Keep it in an isolated environment.
+  Its Pillow pin is still covered by [a GitHub advisory](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+  with no listed patch at release time. The native trainer builds without
+  these packages.
 
 ## What to try
 
@@ -37,6 +83,10 @@ native arm64 terminal. If the compiler is missing, run
   [study copy](bench/verification/evidence/README.b97b089.txt).
 
 ## Checks
+
+To rebuild the native kit from a full Git checkout, choose an unused
+output directory and run `bash scripts/package-native.sh v0.1.0 ./release-kit`.
+The following checks use the full repository.
 
 The demo and the offline audits work in the shallow clone from the README.
 The repository suite also builds historical snapshots and compares parity
