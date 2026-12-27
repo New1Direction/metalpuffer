@@ -109,7 +109,8 @@ Cost cost;
         [
             *flags,
             directory / "worker.c",
-            production.parent / "direct.o",
+            production.parent / "frozen.o",
+            XP / "build/breakout_ref_fma.o",
             *policy,
             "-lm",
             "-o",
@@ -126,10 +127,8 @@ Cost cost;
     source = (XP / "reference/breakout_ref.c").read_text()
     for f in MATH[1:]:
         source = replace(source, f"return {f}(x);", f"return tap_{f}(x);")
-    (directory / "breakout_ref.c").write_text(source)
-    (directory / "direct.c").write_text(
-        '#define _DARWIN_C_SOURCE\n#define MATH_ENV\n#include "cost.h"\n'
-        + (SRC / "direct.c").read_text()
+    (directory / "breakout_ref.c").write_text(
+        '#define _DARWIN_C_SOURCE\n#define MATH_ENV\n#include "cost.h"\n' + source
     )
     flags.append("-DMATH_TRACE")
     subprocess.run(
@@ -142,7 +141,7 @@ Cost cost;
             "-I" + str(XP / "build"),
             "-ffp-contract=fast",
             "-c",
-            directory / "direct.c",
+            directory / "breakout_ref.c",
             "-o",
             directory / "trig.o",
         ],
@@ -152,6 +151,7 @@ Cost cost;
         [
             *flags,
             directory / "worker.c",
+            production.parent / "frozen.o",
             directory / "trig.o",
             *policy,
             "-lm",
@@ -167,7 +167,7 @@ def sample(exe, base, seed):
     require(not dest.exists(), "output already present")
     spec = "mpw:" + str((base / str(seed) / "net.mpw").resolve())
     with subprocess.Popen(
-        [exe, spec, str(7_000_000 + seed), str(N)],
+        [exe, spec, str(7_000_000 + seed), str(N), "--require-frozen"],
         cwd=ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

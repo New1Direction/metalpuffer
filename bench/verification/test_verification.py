@@ -20,6 +20,18 @@ class ArchiveTests(unittest.TestCase):
         cls.files = ZipFile(audit.DATA / "games.zip")
         cls.addClassCleanup(cls.files.close)
 
+    def test_superseded_study_source_is_still_checked(self):
+        original = audit.sha
+        for name in ("build.sh", "worker.c", "run.py"):
+            snapshot = audit.HERE / "history" / (name + ".txt")
+
+            def changed(file):
+                return "0" * 64 if file == snapshot else original(file)
+
+            with self.subTest(name=name), patch.object(audit, "sha", side_effect=changed):
+                with self.assertRaisesRegex(ValueError, "release source " + name):
+                    audit.load(audit.DATA)
+
     def test_gzip_header_only_change(self):
         name = "confirm/266001/episodes.csv.gz"
         blob = self.files.read(name)
@@ -100,6 +112,15 @@ class LauncherTests(unittest.TestCase):
                 self.assertIsNot(q.scheduled, before[1])
                 raise RuntimeError("early failure")
         self.assertEqual(before, (q.HERE, q.scheduled, e.sharded, e.WORKERS))
+
+    def test_refuse_pre_fix_scorer(self):
+        with patch.object(run.subprocess, "Popen") as spawn:
+            child = spawn.return_value.__enter__.return_value
+            child.communicate.return_value = (b"", None)
+            child.returncode = 2  # The old worker accepts only three arguments.
+            with self.assertRaisesRegex(ValueError, "Rebuild"):
+                run.records(Path("verify"), "uniform", 1, 1024, 32, 1, None)
+            self.assertEqual(spawn.call_args.args[0][-1], "--require-frozen")
 
     def test_refuse_protocol_override_before_spawn(self):
         for args in [(512, 32, 1), (1024, 64, 1), (1024, 32, 2)]:

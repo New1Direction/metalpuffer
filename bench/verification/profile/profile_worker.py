@@ -92,7 +92,8 @@ def compile_probe(out, exe):
             "-I" + str(xp / "reference"),
             "-I" + str(xp / "eval"),
             out / "worker.c",
-            exe.parent / "direct.o",
+            exe.parent / "frozen.o",
+            xp / "build/breakout_ref_fma.o",
             out / "policy.o",
             xp / "build/eval_policy.o",
             xp / "build/eval_policy_puffer.o",
@@ -109,7 +110,7 @@ def inspect_score(exe, base, seed, path, trace):
     tick = time.monotonic_ns
     start = tick()
     with tempfile.TemporaryDirectory(prefix="h2h-eval-"):
-        cmd = [exe, "mpw:" + str(trial / "net.mpw"), str(7000000 + seed), "10"]
+        cmd = [exe, "mpw:" + str(trial / "net.mpw"), str(7000000 + seed), "10", "--require-frozen"]
         t = tick()
         with subprocess.Popen(
             cmd,

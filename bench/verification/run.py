@@ -21,7 +21,8 @@ RECORD = struct.Struct("<5i")
 
 def records(exe, spec, seed, n, hidden, layers, tmp):
     require((n, hidden, layers) == (1024, 32, 1), "use the fixed Breakout protocol")
-    args = [exe, spec, str(seed), str(evaluate.WORKERS)]
+    # A resumed campaign can still point at a pre-fix worker. Fail closed.
+    args = [exe, spec, str(seed), str(evaluate.WORKERS), "--require-frozen"]
     with subprocess.Popen(
         args, cwd=run_one.ROOT, start_new_session=True, stdout=subprocess.PIPE
     ) as child:
@@ -31,6 +32,7 @@ def records(exe, spec, seed, n, hidden, layers, tmp):
             if child.poll() is None:
                 os.killpg(child.pid, signal.SIGTERM)
             raise
+        require(child.returncode != 2, "scorer rejected the protocol. Rebuild with bench/verification/build.sh")
         require(child.returncode == 0 and len(buf) == n * RECORD.size, "incomplete CPU score")
     return [
         (i, 0, score, frames, steps, capped)
