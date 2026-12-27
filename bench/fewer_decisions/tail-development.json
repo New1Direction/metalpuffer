@@ -1,0 +1,7 @@
+{
+  "phase": "development",
+  "first": 3820000001,
+  "pairs": 10000,
+  "protocol": "TAIL.md",
+  "purpose": "Independent veto of the one training-selected setting. No tuning on evaluation games."
+}

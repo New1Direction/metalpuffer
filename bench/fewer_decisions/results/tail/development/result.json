@@ -1,0 +1,72 @@
+{
+  "study": "fourrooms-tail-development-3820000001",
+  "passed": false,
+  "problems": [
+    "stock had a policy below 90"
+  ],
+  "ranges": {
+    "return_ratio": [
+      1.0042605102694393,
+      1.00509737942846
+    ],
+    "win_points": [
+      0.05309750000000051,
+      0.11700250000000394
+    ]
+  },
+  "stats": {
+    "stock": {
+      "policies": 10000,
+      "minimum": 0,
+      "under95": 8,
+      "under90": 5,
+      "under50": 3,
+      "mean_wins": 99.8995,
+      "mean_return": 0.8171050267175809,
+      "verified_games": 1000000,
+      "replay_decisions": 20310497
+    },
+    "fixed": {
+      "policies": 10000,
+      "minimum": 90,
+      "under95": 1,
+      "under90": 0,
+      "under50": 0,
+      "mean_wins": 99.9804,
+      "mean_return": 0.8209072917968929,
+      "verified_games": 1000000,
+      "replay_decisions": 19897012
+    }
+  },
+  "distinct": {
+    "stock": {
+      "weights": 10000,
+      "optimizers": 10000,
+      "level_streams": 160000
+    },
+    "fixed": {
+      "weights": 10000,
+      "optimizers": 10000,
+      "level_streams": 160000
+    }
+  },
+  "before": {
+    "cpu_idle": 93.2,
+    "gpu_busy": 0,
+    "swap": 720696770,
+    "pressure": "normal",
+    "thermal_limits": [],
+    "quiet": false
+  },
+  "after": {
+    "cpu_idle": 91.26,
+    "gpu_busy": 0,
+    "swap": 720696770,
+    "pressure": "normal",
+    "thermal_limits": [],
+    "quiet": false
+  },
+  "policies_sha256": "58eda2c908b73acbcb53c63075b846ec653ac739f902f58129f79dda47d2d976",
+  "events_sha256": "792ee68b2db31985c7f8de13a21f27b4c024f18abefb6da05ebbd81c404f9dd0",
+  "wall_s": 379.6
+}

@@ -1,0 +1,12 @@
+{
+  "phase": "final",
+  "first": 3830000001,
+  "pairs": 20000,
+  "protocol": "TAIL.md",
+  "development_study": "fourrooms-tail-development-3820000001",
+  "purpose": "One complete paired comparison. No replacements or retries.",
+  "development_commit": "b42c91ebcb26c744855e08b6e6152b85d6426d1c",
+  "development_gate": "candidate",
+  "development_result": "FAIL under TAIL.md solely because of stock. See DEVELOPMENT.md for the candidate eligibility amendment.",
+  "final_gate": "All TAIL.md outcome rules unchanged. The 90-win floor applies to both arms."
+}

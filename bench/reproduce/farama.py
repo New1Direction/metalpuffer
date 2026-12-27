@@ -3,7 +3,7 @@
 
     python bench/reproduce/farama.py RUN_FOLDER
 
-RUN_FOLDER comes from `make reproduce-fourrooms`. The saved policies play their
+RUN_FOLDER comes from either FourRooms reproduction target. The saved policies play their
 final games again in a new process, which records every action. Farama then
 replays the actions and must agree on every step, reward and ending. Install
 Farama first by following bench/learners/ENVIRONMENTS.md.
@@ -20,12 +20,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 for folder in ("bench/learners/tests", "bench/learners/reference", "bench/learners"):
     sys.path.insert(0, str(ROOT / folder))
-import quality
+from fourrooms import GAMES, TASK, recipe
 from differential import setup
 from trace_eval import digest, verify_game
-
-TASK = 4
-GAMES = 100
 
 
 def replay(job):
@@ -44,9 +41,10 @@ def main():
     p.add_argument("run", type=Path)
     p.add_argument("--jobs", type=int, default=max(1, multiprocessing.cpu_count() - 2))
     options = p.parse_args()
-    launch = json.loads((options.run / "result.json").read_text())["launches"][-1]
+    record = json.loads((options.run / "result.json").read_text())
+    launch = record["launches"][-1]
     policies = len(launch["wins"])
-    flags = quality.flags(json.loads(quality.FILE.read_text()), TASK, launch["seed"], policies)
+    flags, _ = recipe(record.get("benchmark", "fourrooms"), launch["seed"], policies)
     command = ["./metalpuffer", *map(str, flags), "--mode", "eval", "--trace-eval",
                "--resume-dir", str((options.run / "weights").resolve()), "--jsonl", "-"]
     done = subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, check=True)

@@ -1,0 +1,88 @@
+{"utc": "2026-12-27T14:03:22.702761+00:00", "kind": "trained", "arm": "stock", "first": 3820000001, "count": 2500, "launch": 222}
+{"utc": "2026-12-27T14:03:22.833413+00:00", "kind": "replay-start", "arm": "stock", "first": 3820000001, "count": 500}
+{"utc": "2026-12-27T14:03:29.958870+00:00", "kind": "replay-complete", "decisions": 1014514, "games": 50000, "file": "stock-3820000001.games.jsonl.gz", "sha256": "0dc812b93ed383394640db39a71093d3a232068fc91bde858a21d4d43188611b", "arm": "stock", "first": 3820000001, "count": 500}
+{"utc": "2026-12-27T14:03:29.959145+00:00", "kind": "replay-start", "arm": "stock", "first": 3820000501, "count": 500}
+{"utc": "2026-12-27T14:03:36.723385+00:00", "kind": "replay-complete", "decisions": 1025039, "games": 50000, "file": "stock-3820000501.games.jsonl.gz", "sha256": "c34eec7af609d657e12756c94bfa0846ddb332488f8c6a714825c2bf26aa5024", "arm": "stock", "first": 3820000501, "count": 500}
+{"utc": "2026-12-27T14:03:36.723524+00:00", "kind": "replay-start", "arm": "stock", "first": 3820001001, "count": 500}
+{"utc": "2026-12-27T14:03:41.475122+00:00", "kind": "replay-complete", "decisions": 1011625, "games": 50000, "file": "stock-3820001001.games.jsonl.gz", "sha256": "4800aff36f52c1cbad3da807679e0d65a9ea56dd81d1933b7736d5cd017afbc1", "arm": "stock", "first": 3820001001, "count": 500}
+{"utc": "2026-12-27T14:03:41.475280+00:00", "kind": "replay-start", "arm": "stock", "first": 3820001501, "count": 500}
+{"utc": "2026-12-27T14:03:45.537573+00:00", "kind": "replay-complete", "decisions": 1022541, "games": 50000, "file": "stock-3820001501.games.jsonl.gz", "sha256": "3cae78f524c07a8d7494afca5f5062c65cbde8193af5486a8b927f673f26c37a", "arm": "stock", "first": 3820001501, "count": 500}
+{"utc": "2026-12-27T14:03:45.537732+00:00", "kind": "replay-start", "arm": "stock", "first": 3820002001, "count": 500}
+{"utc": "2026-12-27T14:03:49.852965+00:00", "kind": "replay-complete", "decisions": 1012513, "games": 50000, "file": "stock-3820002001.games.jsonl.gz", "sha256": "436bcfbadc4e5dce1a0dc7853eef6e7a5a905f2f66ebcc56d72dd46d6bc6b5e9", "arm": "stock", "first": 3820002001, "count": 500}
+{"utc": "2026-12-27T14:04:06.927988+00:00", "kind": "trained", "arm": "fixed", "first": 3820000001, "count": 2500, "launch": 224}
+{"utc": "2026-12-27T14:04:07.048579+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820000001, "count": 500}
+{"utc": "2026-12-27T14:04:11.726228+00:00", "kind": "replay-complete", "decisions": 993807, "games": 50000, "file": "fixed-3820000001.games.jsonl.gz", "sha256": "764a6e86d0338ad44ffec3c0e493b882b9b74987268b5519a01656903d8972ad", "arm": "fixed", "first": 3820000001, "count": 500}
+{"utc": "2026-12-27T14:04:11.726389+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820000501, "count": 500}
+{"utc": "2026-12-27T14:04:18.540666+00:00", "kind": "replay-complete", "decisions": 994428, "games": 50000, "file": "fixed-3820000501.games.jsonl.gz", "sha256": "b5ecfafc38599e2ad71529104ec467164c33631ac2c7ff8a201ff8f89113377e", "arm": "fixed", "first": 3820000501, "count": 500}
+{"utc": "2026-12-27T14:04:18.540924+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820001001, "count": 500}
+{"utc": "2026-12-27T14:04:24.540667+00:00", "kind": "replay-complete", "decisions": 1001306, "games": 50000, "file": "fixed-3820001001.games.jsonl.gz", "sha256": "1d6055e2494e776d383b9f16e4d30744d9705aed9c907cd8ceaabced24ee0083", "arm": "fixed", "first": 3820001001, "count": 500}
+{"utc": "2026-12-27T14:04:24.540932+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820001501, "count": 500}
+{"utc": "2026-12-27T14:04:29.821256+00:00", "kind": "replay-complete", "decisions": 995006, "games": 50000, "file": "fixed-3820001501.games.jsonl.gz", "sha256": "e9c432699c07bce60c8fdab2965cee0f01917b441d47f66424c311e3c9c58919", "arm": "fixed", "first": 3820001501, "count": 500}
+{"utc": "2026-12-27T14:04:29.821514+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820002001, "count": 500}
+{"utc": "2026-12-27T14:04:39.050475+00:00", "kind": "replay-complete", "decisions": 995579, "games": 50000, "file": "fixed-3820002001.games.jsonl.gz", "sha256": "b1555c9bd316cb903a4169adbded9dee07bf7ec6366727bfe7a1bcc03242bf30", "arm": "fixed", "first": 3820002001, "count": 500}
+{"utc": "2026-12-27T14:04:55.092590+00:00", "kind": "trained", "arm": "fixed", "first": 3820002501, "count": 2500, "launch": 226}
+{"utc": "2026-12-27T14:04:55.206743+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820002501, "count": 500}
+{"utc": "2026-12-27T14:04:59.784428+00:00", "kind": "replay-complete", "decisions": 990932, "games": 50000, "file": "fixed-3820002501.games.jsonl.gz", "sha256": "d2d1404ef3107db16394d19d16c5b538d08bbb5b2a8fb548c4f824c731a7cf4a", "arm": "fixed", "first": 3820002501, "count": 500}
+{"utc": "2026-12-27T14:04:59.784558+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820003001, "count": 500}
+{"utc": "2026-12-27T14:05:03.671864+00:00", "kind": "replay-complete", "decisions": 995823, "games": 50000, "file": "fixed-3820003001.games.jsonl.gz", "sha256": "7310ea5321506e5c9286dcf040ec6d52afe38eee241940f305ba07e0f483f441", "arm": "fixed", "first": 3820003001, "count": 500}
+{"utc": "2026-12-27T14:05:03.671997+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820003501, "count": 500}
+{"utc": "2026-12-27T14:05:07.413297+00:00", "kind": "replay-complete", "decisions": 994379, "games": 50000, "file": "fixed-3820003501.games.jsonl.gz", "sha256": "b1ed74777432ed6fc069ce3ba4314cc4d6e4e861a7b8306c8febd2295741d521", "arm": "fixed", "first": 3820003501, "count": 500}
+{"utc": "2026-12-27T14:05:07.413437+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820004001, "count": 500}
+{"utc": "2026-12-27T14:05:11.076803+00:00", "kind": "replay-complete", "decisions": 994256, "games": 50000, "file": "fixed-3820004001.games.jsonl.gz", "sha256": "fca542e24ed0b7511d1fc47881a88f1e238f4b7a46b336277945ba954d3c4677", "arm": "fixed", "first": 3820004001, "count": 500}
+{"utc": "2026-12-27T14:05:11.076970+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820004501, "count": 500}
+{"utc": "2026-12-27T14:05:14.768833+00:00", "kind": "replay-complete", "decisions": 992688, "games": 50000, "file": "fixed-3820004501.games.jsonl.gz", "sha256": "47a28f526a59f5f32b4fd60d31a69f8d39d7e6584f6bed65ab15bef154fd0b58", "arm": "fixed", "first": 3820004501, "count": 500}
+{"utc": "2026-12-27T14:05:47.848507+00:00", "kind": "trained", "arm": "stock", "first": 3820002501, "count": 2500, "launch": 228}
+{"utc": "2026-12-27T14:05:47.947853+00:00", "kind": "replay-start", "arm": "stock", "first": 3820002501, "count": 500}
+{"utc": "2026-12-27T14:05:51.815654+00:00", "kind": "replay-complete", "decisions": 1011284, "games": 50000, "file": "stock-3820002501.games.jsonl.gz", "sha256": "ed44443a458df9db45ef6731a6d8e3eb5177f617eabdaba58cadada59f496eee", "arm": "stock", "first": 3820002501, "count": 500}
+{"utc": "2026-12-27T14:05:51.815819+00:00", "kind": "replay-start", "arm": "stock", "first": 3820003001, "count": 500}
+{"utc": "2026-12-27T14:05:55.477175+00:00", "kind": "replay-complete", "decisions": 1017647, "games": 50000, "file": "stock-3820003001.games.jsonl.gz", "sha256": "1385ad70e14e0dce55ae67367517d59a2ae78ddd8f2fadb527ef4fc03a9582ab", "arm": "stock", "first": 3820003001, "count": 500}
+{"utc": "2026-12-27T14:05:55.477345+00:00", "kind": "replay-start", "arm": "stock", "first": 3820003501, "count": 500}
+{"utc": "2026-12-27T14:05:59.189352+00:00", "kind": "replay-complete", "decisions": 1019870, "games": 50000, "file": "stock-3820003501.games.jsonl.gz", "sha256": "13a5c007d91ab1fb504e41a728e30908e675f85066064811876af4fb2e3b6dda", "arm": "stock", "first": 3820003501, "count": 500}
+{"utc": "2026-12-27T14:05:59.189500+00:00", "kind": "replay-start", "arm": "stock", "first": 3820004001, "count": 500}
+{"utc": "2026-12-27T14:06:02.883030+00:00", "kind": "replay-complete", "decisions": 1017945, "games": 50000, "file": "stock-3820004001.games.jsonl.gz", "sha256": "76184e4aad388064d3b633eaee51cae43f17c7a6ef4ae4d033a469e6fad56a88", "arm": "stock", "first": 3820004001, "count": 500}
+{"utc": "2026-12-27T14:06:02.883390+00:00", "kind": "replay-start", "arm": "stock", "first": 3820004501, "count": 500}
+{"utc": "2026-12-27T14:06:06.558236+00:00", "kind": "replay-complete", "decisions": 1015614, "games": 50000, "file": "stock-3820004501.games.jsonl.gz", "sha256": "f73296f361c2557077f81c014909a27b7984091b2aa777f85833080980a0c974", "arm": "stock", "first": 3820004501, "count": 500}
+{"utc": "2026-12-27T14:06:39.334202+00:00", "kind": "trained", "arm": "stock", "first": 3820005001, "count": 2500, "launch": 230}
+{"utc": "2026-12-27T14:06:39.441869+00:00", "kind": "replay-start", "arm": "stock", "first": 3820005001, "count": 500}
+{"utc": "2026-12-27T14:06:43.390561+00:00", "kind": "replay-complete", "decisions": 1013531, "games": 50000, "file": "stock-3820005001.games.jsonl.gz", "sha256": "84edd7c9e6603db69e5839f607fcc0e613bbd1ba855ae1dbe25e753bd33d06bc", "arm": "stock", "first": 3820005001, "count": 500}
+{"utc": "2026-12-27T14:06:43.390919+00:00", "kind": "replay-start", "arm": "stock", "first": 3820005501, "count": 500}
+{"utc": "2026-12-27T14:06:47.067976+00:00", "kind": "replay-complete", "decisions": 1015972, "games": 50000, "file": "stock-3820005501.games.jsonl.gz", "sha256": "8bf952d9cc88340d5f66f694842ad656eb63b9245fede05999d15f1ed6c318d7", "arm": "stock", "first": 3820005501, "count": 500}
+{"utc": "2026-12-27T14:06:47.068355+00:00", "kind": "replay-start", "arm": "stock", "first": 3820006001, "count": 500}
+{"utc": "2026-12-27T14:06:50.732599+00:00", "kind": "replay-complete", "decisions": 1012406, "games": 50000, "file": "stock-3820006001.games.jsonl.gz", "sha256": "550487afbdc68db2432fbe523feea3898b43945f15378e2f787860e0523837f3", "arm": "stock", "first": 3820006001, "count": 500}
+{"utc": "2026-12-27T14:06:50.732972+00:00", "kind": "replay-start", "arm": "stock", "first": 3820006501, "count": 500}
+{"utc": "2026-12-27T14:06:54.383463+00:00", "kind": "replay-complete", "decisions": 1014015, "games": 50000, "file": "stock-3820006501.games.jsonl.gz", "sha256": "3a694d6e22326a8e7fd6f6a82521480eef4c3c63f3cfa3ab07c11c48cd14f73d", "arm": "stock", "first": 3820006501, "count": 500}
+{"utc": "2026-12-27T14:06:54.383789+00:00", "kind": "replay-start", "arm": "stock", "first": 3820007001, "count": 500}
+{"utc": "2026-12-27T14:06:58.043542+00:00", "kind": "replay-complete", "decisions": 1015235, "games": 50000, "file": "stock-3820007001.games.jsonl.gz", "sha256": "b6c565e0228eef707fc241aeb077670c5e5c0a05ff7e67351fa9c3da55dc48fc", "arm": "stock", "first": 3820007001, "count": 500}
+{"utc": "2026-12-27T14:07:13.584433+00:00", "kind": "trained", "arm": "fixed", "first": 3820005001, "count": 2500, "launch": 232}
+{"utc": "2026-12-27T14:07:13.685130+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820005001, "count": 500}
+{"utc": "2026-12-27T14:07:17.468396+00:00", "kind": "replay-complete", "decisions": 997014, "games": 50000, "file": "fixed-3820005001.games.jsonl.gz", "sha256": "a725b05a388db466d1fe566d08a9881b044eae8f24bbdc679a19497e472e3a6f", "arm": "fixed", "first": 3820005001, "count": 500}
+{"utc": "2026-12-27T14:07:17.468781+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820005501, "count": 500}
+{"utc": "2026-12-27T14:07:21.075772+00:00", "kind": "replay-complete", "decisions": 994252, "games": 50000, "file": "fixed-3820005501.games.jsonl.gz", "sha256": "452409633e481d0161270be38778a7d55803485c90f3846f88bff6e801518c6b", "arm": "fixed", "first": 3820005501, "count": 500}
+{"utc": "2026-12-27T14:07:21.076151+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820006001, "count": 500}
+{"utc": "2026-12-27T14:07:24.673817+00:00", "kind": "replay-complete", "decisions": 993728, "games": 50000, "file": "fixed-3820006001.games.jsonl.gz", "sha256": "b6afe0d7ff2714dd89ba4d0e5f716ae89b28602d66db0aad10cf4ec22414c5d5", "arm": "fixed", "first": 3820006001, "count": 500}
+{"utc": "2026-12-27T14:07:24.673967+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820006501, "count": 500}
+{"utc": "2026-12-27T14:07:28.285050+00:00", "kind": "replay-complete", "decisions": 991215, "games": 50000, "file": "fixed-3820006501.games.jsonl.gz", "sha256": "160502f425a3117d8b89377180a445970ee690ba765d5f3166cfbf17af47dff5", "arm": "fixed", "first": 3820006501, "count": 500}
+{"utc": "2026-12-27T14:07:28.285247+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820007001, "count": 500}
+{"utc": "2026-12-27T14:07:31.902831+00:00", "kind": "replay-complete", "decisions": 999074, "games": 50000, "file": "fixed-3820007001.games.jsonl.gz", "sha256": "a0b43105976af3f110a710b734b2a9725cd64f05338824c8d7f045ce975fe03c", "arm": "fixed", "first": 3820007001, "count": 500}
+{"utc": "2026-12-27T14:07:47.413435+00:00", "kind": "trained", "arm": "fixed", "first": 3820007501, "count": 2500, "launch": 234}
+{"utc": "2026-12-27T14:07:47.518285+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820007501, "count": 500}
+{"utc": "2026-12-27T14:07:51.289831+00:00", "kind": "replay-complete", "decisions": 992941, "games": 50000, "file": "fixed-3820007501.games.jsonl.gz", "sha256": "c7ed9ce56ea730296a9f1ff6fab60dbda58bed70ad5a355d94b27bb73405aa2f", "arm": "fixed", "first": 3820007501, "count": 500}
+{"utc": "2026-12-27T14:07:51.290196+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820008001, "count": 500}
+{"utc": "2026-12-27T14:07:54.900262+00:00", "kind": "replay-complete", "decisions": 997766, "games": 50000, "file": "fixed-3820008001.games.jsonl.gz", "sha256": "9f71f7724624b8bd3a013aebe35e1d0db592cbf44625d13bdfc33e53ea65900b", "arm": "fixed", "first": 3820008001, "count": 500}
+{"utc": "2026-12-27T14:07:54.900628+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820008501, "count": 500}
+{"utc": "2026-12-27T14:07:58.489883+00:00", "kind": "replay-complete", "decisions": 993947, "games": 50000, "file": "fixed-3820008501.games.jsonl.gz", "sha256": "c64c99c02568bd38df4684708ef30c76165d975ac891fac4d881baad7e44ef9a", "arm": "fixed", "first": 3820008501, "count": 500}
+{"utc": "2026-12-27T14:07:58.490222+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820009001, "count": 500}
+{"utc": "2026-12-27T14:08:02.107956+00:00", "kind": "replay-complete", "decisions": 997520, "games": 50000, "file": "fixed-3820009001.games.jsonl.gz", "sha256": "2cd1f33a4d0afd81beaa897bb5b904eb604a8d8f4a10b60e246eda95950d83c5", "arm": "fixed", "first": 3820009001, "count": 500}
+{"utc": "2026-12-27T14:08:02.108327+00:00", "kind": "replay-start", "arm": "fixed", "first": 3820009501, "count": 500}
+{"utc": "2026-12-27T14:08:05.697559+00:00", "kind": "replay-complete", "decisions": 991351, "games": 50000, "file": "fixed-3820009501.games.jsonl.gz", "sha256": "06c4251284c1993f32f3b8b3d52b3729189bb11658af7d745fdac8b58fc3b114", "arm": "fixed", "first": 3820009501, "count": 500}
+{"utc": "2026-12-27T14:08:38.641687+00:00", "kind": "trained", "arm": "stock", "first": 3820007501, "count": 2500, "launch": 236}
+{"utc": "2026-12-27T14:08:38.741189+00:00", "kind": "replay-start", "arm": "stock", "first": 3820007501, "count": 500}
+{"utc": "2026-12-27T14:08:42.592661+00:00", "kind": "replay-complete", "decisions": 1011581, "games": 50000, "file": "stock-3820007501.games.jsonl.gz", "sha256": "a9b1c1a9e3c79c81dce7e81077e7996c2d9f380e5a50b82b101ab0045db99dd1", "arm": "stock", "first": 3820007501, "count": 500}
+{"utc": "2026-12-27T14:08:42.592802+00:00", "kind": "replay-start", "arm": "stock", "first": 3820008001, "count": 500}
+{"utc": "2026-12-27T14:08:46.256902+00:00", "kind": "replay-complete", "decisions": 1015380, "games": 50000, "file": "stock-3820008001.games.jsonl.gz", "sha256": "202d7c7b82adcfe31a75a0b5800f96b57bc56758859ab56cc89444b3c3b4e562", "arm": "stock", "first": 3820008001, "count": 500}
+{"utc": "2026-12-27T14:08:46.257270+00:00", "kind": "replay-start", "arm": "stock", "first": 3820008501, "count": 500}
+{"utc": "2026-12-27T14:08:49.908349+00:00", "kind": "replay-complete", "decisions": 1016534, "games": 50000, "file": "stock-3820008501.games.jsonl.gz", "sha256": "447765ebb3672073308f59d93b256cae0fe4067644e7c6526db8cb11bfffaf8d", "arm": "stock", "first": 3820008501, "count": 500}
+{"utc": "2026-12-27T14:08:49.908716+00:00", "kind": "replay-start", "arm": "stock", "first": 3820009001, "count": 500}
+{"utc": "2026-12-27T14:08:53.569398+00:00", "kind": "replay-complete", "decisions": 1014144, "games": 50000, "file": "stock-3820009001.games.jsonl.gz", "sha256": "355ba2d05a1739a6928813c26676dfa1afab8730428d004c5c23df4ad23c4e3d", "arm": "stock", "first": 3820009001, "count": 500}
+{"utc": "2026-12-27T14:08:53.569556+00:00", "kind": "replay-start", "arm": "stock", "first": 3820009501, "count": 500}
+{"utc": "2026-12-27T14:08:57.217401+00:00", "kind": "replay-complete", "decisions": 1013107, "games": 50000, "file": "stock-3820009501.games.jsonl.gz", "sha256": "d0484c81835a517b275aff5aed132defec106060bda0adf997f6f50e7208cd8b", "arm": "stock", "first": 3820009501, "count": 500}

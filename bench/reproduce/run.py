@@ -4,6 +4,7 @@
     make reproduce              PufferLib Breakout, 30 seeds, about two minutes
     make reproduce-cpu          The same game trained on the CPU alone, 30 seeds, about a minute
     make reproduce-fourrooms    2,048 FourRooms policies, 10 launches, about 12 minutes
+    make reproduce-fourrooms-400k    Optional Forward +1.5 recipe, tuned on FourRooms
 
 Needs an Apple silicon Mac with the Xcode Command Line Tools. Nothing is
 downloaded. Results go to a new folder under bench/reproduce/runs/.
@@ -47,7 +48,6 @@ CPU_RECIPE = dict(
     notes=["The policy reads 8 of the 118 observations. It never sees the bricks."],
     build=[("the CPU-only trainer and the scorers", ["bash", "bench/cpu_breakout/build.sh"])],
 )
-FOURROOMS_TASK = 4
 FOURROOMS_POLICIES = 2048
 FOURROOMS_TARGET = 0.99
 POLICY_TARGET = 0.95
@@ -177,22 +177,20 @@ def run_cpu_breakout(folder, options):
     return run_breakout(folder, options, CPU_RECIPE)
 
 
-def fourrooms_launch(seed, save):
+def fourrooms_launch(seed, save, benchmark="fourrooms"):
     # Keep a bad launch in the block and continue with the next group of seeds.
     try:
-        return _fourrooms_launch(seed, save)
+        return _fourrooms_launch(seed, save, benchmark)
     except subprocess.TimeoutExpired:
         return dict(seed=seed, ok=False, error="timeout")
     except (OSError, KeyError, IndexError, TypeError, ValueError) as exc:
         return dict(seed=seed, ok=False, error=f"invalid result ({type(exc).__name__})")
 
 
-def _fourrooms_launch(seed, save):
-    learners = str(ROOT / "bench/learners")
-    if learners not in sys.path:
-        sys.path.insert(0, learners)
-    import quality
-    flags = quality.flags(json.loads(quality.FILE.read_text()), FOURROOMS_TASK, seed, FOURROOMS_POLICIES)
+def _fourrooms_launch(seed, save, benchmark):
+    from fourrooms import GAMES, recipe
+    flags, marks = recipe(benchmark, seed, FOURROOMS_POLICIES)
+    budget = flags[flags.index("--steps-per-learner") + 1]
     # The same policies before any training, played over the same games.
     before = subprocess.run(["./metalpuffer", *map(str, flags), "--mode", "eval", "--jsonl", "-"],
                             cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1800)
@@ -202,7 +200,7 @@ def _fourrooms_launch(seed, save):
     untrained = baseline["success"]
     if baseline["type"] != "summary" or baseline["faults"] or not 0 <= untrained <= 1:
         return dict(seed=seed, ok=False, error="invalid untrained score")
-    command = ["./metalpuffer", *map(str, flags + quality.MARKS), "--jsonl", "-"]
+    command = ["./metalpuffer", *map(str, flags + marks), "--jsonl", "-"]
     if save:
         command += ["--save-dir", str(save)]
     begin = time.monotonic()
@@ -213,14 +211,14 @@ def _fourrooms_launch(seed, save):
         return dict(seed=seed, ok=False, error=(done.stderr.strip().splitlines() or ["no message"])[-1])
     records = [json.loads(line) for line in done.stdout.splitlines()]
     last = records[-1]
-    final = [r for r in records if r["type"] == "policy" and r["steps"] == 1_000_000]
+    final = [r for r in records if r["type"] == "policy" and r["steps"] == budget]
     if (last["type"] != "summary" or last["faults"] or len(final) != FOURROOMS_POLICIES
-            or last["training_decisions"] != FOURROOMS_POLICIES * 1_000_000):
+            or last["training_decisions"] != FOURROOMS_POLICIES * budget):
         return dict(seed=seed, ok=False, error="incomplete or faulty run")
     final.sort(key=lambda r: r["learner"])
     for i, row in enumerate(final):
         if (row["learner"] != i or row["seed"] != seed + i or row["faults"]
-                or row["eval_episodes"] != quality.GAMES or not 0 <= row["eval_success"] <= 1):
+                or row["eval_episodes"] != GAMES or not 0 <= row["eval_success"] <= 1):
             return dict(seed=seed, ok=False, error=f"invalid final policy {i}")
     wins = [r["eval_success"] for r in final]
     if not math.isclose(last["success"], sum(wins) / len(wins), abs_tol=1e-9):
@@ -236,10 +234,14 @@ def run_fourrooms(folder, options):
     build([("the trainer", ["make", "-j4", "metalpuffer"])])
     before = machine()
     print(f"FourRooms on {before['chip']}. {options.runs} launches of {FOURROOMS_POLICIES:,} policies.")
+    if options.benchmark == "fourrooms-400k":
+        print("Optional 400k recipe tuned on FourRooms. New policies walk forward more often. "
+              "It failed the paired study's minimum-win rule. See bench/fewer_decisions/TAIL_RESULTS.md.")
     rows = []
     for i in range(options.runs):
         last = i == options.runs - 1
-        row = fourrooms_launch(options.seed + i * FOURROOMS_POLICIES, folder / "weights" if last else None)
+        row = fourrooms_launch(options.seed + i * FOURROOMS_POLICIES, folder / "weights" if last else None,
+                               options.benchmark)
         rows.append(row)
         if row["ok"]:
             print(f"  seeds from {row['seed']}  {row['sps'] / 1e6:.2f}M decisions/s  "
@@ -272,6 +274,7 @@ BENCHMARKS = {
     "breakout": (run_breakout, 280000, 30),
     "cpu-breakout": (run_cpu_breakout, 290000, 30),
     "fourrooms": (run_fourrooms, 30000001, 10),
+    "fourrooms-400k": (run_fourrooms, 30000001, 10),
 }
 
 
