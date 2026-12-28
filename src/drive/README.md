@@ -4,13 +4,17 @@ Pause a simulated car one second before it hits a stopped vehicle, then run 10,0
 different futures from that exact instant on the GPU. The paused timeline is not touched.
 
 ```sh
-make drive-test     # every check, including the external oracle (a minute or two)
-make drive-demo     # three decisions, each with a replay page, and opens one
-make drive-bench    # a short warm benchmark with raw samples
+make drive-test
+make drive-demo
+make drive-bench
 
 ./metalpuffer drive inspect --scene stopped-lead-traffic --seed 31 --controller scripted --out runs/drive/mine
 ./metalpuffer drive inspect --root runs/drive/mine/root.bin --out runs/drive/again
 ```
+
+- `make drive-test` runs every check, including the external oracle. It takes a minute or two.
+- `make drive-demo` runs three decisions, each with a replay page, and opens one.
+- `make drive-bench` is a short warm benchmark with raw samples.
 
 `inspect` writes `root.bin`, `branches.csv` (one row per future), `summary.json` and
 `replay.html`. Scenes are `open`, `stopped-lead` and `stopped-lead-traffic`.

@@ -72,13 +72,14 @@ policy changes too quickly and raises it again when training settles.
   --difficulty 1.0 --episodes 500 --record-eval quad_replay.html
 
 # Create a starting point for your own game
-./metalpuffer --init-env my_sim          # Writes my_sim.metal, with a render function
-./metalpuffer --init-env my_sim --c11    # Writes my_sim.c for the C plugin interface
+./metalpuffer --init-env my_sim
+./metalpuffer --init-env my_sim --c11
 ```
 
-Both commands leave existing files and symlinks untouched. If the name is
-taken, choose another one. If a write fails, inspect the partial file before
-running the command again.
+The last two commands write `my_sim.metal`, which has a render function, and
+`my_sim.c`, for the C plugin interface. Both leave existing files and symlinks
+untouched. If the name is taken, choose another one. If a write fails, inspect
+the partial file before running the command again.
 
 ## 3. A game written in C
 
