@@ -14,7 +14,8 @@ MetalPuffer trains reinforcement learning policies on the GPU in an Apple silico
 ## Try it
 
 ```bash
-git clone --depth 1 https://github.com/New1Direction/metalpuffer.git && make -C metalpuffer demo
+git clone --depth 1 https://github.com/New1Direction/metalpuffer.git
+make -C metalpuffer demo
 ```
 
 This builds the trainer and opens a window where 512 policies learn a small game. Click one to watch it play. If the compiler is missing, run `xcode-select --install` first.
@@ -40,9 +41,11 @@ To use a policy in your own program, [export it](docs/guides.md#8-using-a-traine
 ## Add your own game
 
 ```bash
-./metalpuffer --init-env my_game                     # writes my_game.metal, a small working game
-./metalpuffer --env-metal my_game.metal --web 8080   # trains on it, live at localhost:8080
+./metalpuffer --init-env my_game
+./metalpuffer --env-metal my_game.metal --web 8080
 ```
+
+The first command writes `my_game.metal`, a small working game for you to change. The second trains on it while you watch at `localhost:8080`.
 
 A game is one file. Write it in Metal and it runs on the GPU. Add `--c11` to start from C instead, and it shares memory with the trainer.
 
