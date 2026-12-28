@@ -85,7 +85,7 @@ void main() {
 
 // Bubbles of quicksilver, let go when the fish breathes out. Each is a flat square that looks round.
 export class Bubbles {
-  constructor(gl, most = 48) {
+  constructor(gl, most = 96) {
     Object.assign(this, {gl, most, list: [], data: new Float32Array(most*4), buffer: gl.createBuffer(), vao: gl.createVertexArray()});
     this.program = program(gl, `
 layout(location = 0) in vec4 ball;

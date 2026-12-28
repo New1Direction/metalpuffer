@@ -107,6 +107,8 @@ nav a:hover { text-decoration: underline; }
 .hero .spot:active { cursor: grabbing; }
 .lead { font-size: clamp(1.6rem, 1rem + 1.9vw, 2.7rem); font-weight: 600; line-height: 1.08; letter-spacing: -0.022em; margin-bottom: 0.45em; text-wrap: balance; }
 .hero .command { margin-top: 20px; }
+.hero .motion { margin-top: 12px; }
+.motion button { padding: 5px 0; border: 0; background: none; color: var(--text); font: inherit; text-decoration: underline; text-underline-offset: 0.2em; cursor: pointer; }
 
 /* Both words are set to one width, --wide. Capitals in this face are 0.77em tall, and METAL is 5.018 of
    those wide. js/tank.js hangs the steel letters exactly over these ones. */

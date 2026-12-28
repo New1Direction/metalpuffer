@@ -3,7 +3,16 @@ import {clamp, screen} from './metal.js';
 import {Tank} from './tank.js';
 
 const $ = (query, from = document) => from.querySelector(query);
-const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// ---- Motion ----
+// If the computer asks for less motion the page keeps still, and says how to start the fish. Everybody else
+// can stop it at the foot of the page.
+let still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const motion = [...document.querySelectorAll('.motion')], turn = to => {
+  still = to;
+  for (const s of drawn) { s.still = still; if (s.board) s.board.still = still; }
+  for (const m of motion) $('button', m).textContent = still ? 'Let the fish swim' : 'Keep the fish still';
+};
 
 // ---- Copy buttons ----
 for (const b of document.querySelectorAll('[data-copy]')) b.addEventListener('click', async () => {
@@ -38,6 +47,11 @@ try {
 }
 if (tank) {
   drawn.add(tank);
+  for (const m of motion) {
+    m.hidden = !still && !m.closest('footer');
+    $('button', m).addEventListener('click', () => turn(!still));
+  }
+  turn(still);
   const place = () => tank.layout();
   new ResizeObserver(place).observe(document.body);
   addEventListener('resize', place);
@@ -60,11 +74,11 @@ if (tank) {
 
   let last = performance.now();
   const frame = now => {
+    requestAnimationFrame(frame);         // first, so that one bad frame cannot stop the rest
     const dt = clamp((now-last)/1000, 0, 0.1);
     last = now;
     keepUp(dt);
     tank.frame(dt);
-    requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
   // Tests and the picture tools drive the scene themselves.
@@ -78,9 +92,10 @@ const scene = (query, file, name, begin) => {
   let it, shown = false, last = 0;
   const frame = now => {
     if (!shown) return;
-    it.frame(clamp((now-last)/1000, 0, 0.1));
-    last = now;
     requestAnimationFrame(frame);
+    const dt = clamp((now-last)/1000, 0, 0.1);
+    last = now;
+    it.frame(dt);
   };
   const go = () => { if (it && shown) { last = performance.now(); requestAnimationFrame(frame); begin?.(it); } };
   const near = new IntersectionObserver(async ([e]) => {
@@ -116,5 +131,5 @@ fetch('https://api.github.com/repos/New1Direction/metalpuffer').then(r => r.ok ?
   const n = repo.stargazers_count;
   for (const e of document.querySelectorAll('[data-stars]')) e.textContent = n.toLocaleString('en');
   // Flat at none, a full ball at a thousand.
-  if (tank) tank.stars = clamp(0.25+Math.log10(1+n)/3*0.95, 0.2, 1.2);
+  if (tank) { tank.stars = clamp(0.25+Math.log10(1+n)/3*0.95, 0.2, 1.2); tank.layout(); }
 }).catch(() => {});

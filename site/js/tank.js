@@ -1,5 +1,5 @@
 // The big fish and the steel letters. They live on one clear canvas that lies over the whole page, so
-// the fish can swim from section to section and its shadow falls on the text.
+// the fish can swim down it as you scroll, and its shadow falls on the text.
 //
 // Lengths are CSS pixels. x runs right and y runs up from the top left corner of the page, so everything
 // on the page has a negative y. z comes out of the screen.
@@ -10,10 +10,22 @@ import {Bubbles, Hoop, Shadow, Soft, lay} from './parts.js';
 
 const OVER = 0.07;      // extra canvas above and below the window, for fast scrolling
 const MOST = 3.6e6;     // pixels. Steel hides a little softness, and laptops keep cool
+const WITH = 0.93;      // how much of the scrolling carries the fish along. It swims the rest
 const linear = rgb => rgb.map(v => (v/255)**2.2);
 const spring = (thing, key, speed, want, stiff, damp, dt) => {
   thing[speed] += (stiff*(want-thing[key])-damp*thing[speed])*dt;
   thing[key] += thing[speed]*dt;
+};
+// A smooth line through some points that never swings past one of them.
+const through = (at, values) => {
+  const last = at.length-1, rise = i => (values[i+1]-values[i])/(at[i+1]-at[i]);
+  const slope = values.map((_, i) => { const a = i && rise(i-1), b = i < last && rise(i); return a*b > 0 ? 2*a*b/(a+b) : 0; });
+  return x => {
+    const i = at.findIndex(v => v > x);
+    if (i < 1) return values[i ? last : 0];
+    const h = at[i]-at[i-1], t = (x-at[i-1])/h, u = 1-t;
+    return values[i-1]*(1+2*t)*u*u+values[i]*(3-2*t)*t*t+h*t*u*(slope[i-1]*u-slope[i]*t);
+  };
 };
 
 export class Tank {
@@ -33,6 +45,9 @@ export class Tank {
     this.steer = null;            // where the game section wants the fish, and its target
     this.ring = null;
     this.time = 0;
+    this.flow = 0;                // how fast the scrolling carries the fish down the page
+    this.rush = 0;                // how hard it swims
+    this.wake = 0;                // how far it has come since its last bubble
     this.words = [];
     this.hoops = [];
     canvas.addEventListener('webglcontextlost', () => { this.lost = true; document.documentElement.classList.remove('metal'); });
@@ -84,24 +99,108 @@ export class Tank {
       const rows = [...list.children].map(at), all = at(list), narrow = this.wide < 700;
       const size = Math.min(all.w*(narrow ? 0.19 : 0.08), rows[0].h*0.235, 112);
       this.hoops = rows.map((r, i) => ({x: all.x+all.w*(narrow ? 0.81 : 0.76), y: r.y+r.h*0.40, size, heat: this.hoops[i]?.heat ?? 0}));
-      const head = at(list.previousElementSibling);
-      this.course = {top: rows[0].y, size, wait: narrow ? {x: all.x+all.w*0.72, y: (head.y+head.h+rows[0].y)/2} : {x: this.wide*0.51, y: head.y+head.h*0.42}};
     }
+    const pool = document.querySelector('#pool');
+    this.pool = pool && at(pool);
+    this.route = this.plan(at);
   }
 
-  // The part of the page the fish should be in, and what it does there.
-  goal() {
-    const read = scrollY+this.tall*0.52, area = this.areas.find(a => read < a.y+a.h) ?? this.areas.at(-1);
-    if (area.id === 'rules') {
-      const {size, top, wait} = this.course, first = this.hoops[0], last = this.hoops.at(-1);
-      if (read < top-this.tall*0.10) return {...wait, size: size*1.15, puff: 0.95, area};
-      // Down through the hoops, nose first, in step with the scrolling. Only a flat fish fits.
-      const y = clamp(read, first.y-size*2.1, last.y+size*2.4), near = Math.min(...this.hoops.map(h => Math.abs(h.y-y)))/size;
-      return {x: first.x, y, size, puff: mix(0.03, 0.95, smooth(1.25, 1.95, near)), dive: smooth(2.3, 1.2, near), area};
+  // The way down the page. The fish is at each of these stops when the middle of the window gets there, so
+  // it is always in sight. The stops are in open water: beside the text, or in front of a picture.
+  plan(at) {
+    const {wide, tall, hoops} = this, foot = this.areas.at(-1), end = foot.y+foot.h-tall/2, lens = tall*2.18, stops = [];
+    const stop = (read, x, y, size, puff = 0.9) => {
+      read = Math.max(read, (stops.at(-1)?.read ?? 0)+1);
+      stops.push({read, x, off: y-read, size, puff});
+    };
+    // It floats above the page, so it looks further from the middle than it is. Here x is where it should look.
+    const lie = (x, size) => wide/2+(x-wide/2)*(1-1.45*size/lens);
+    const swim = (x, size, from, to = from) => { for (const y of new Set([from, to])) stop(y, lie(x, size), y, size); };
+    // With no column to spare it keeps to the right edge, half out of sight while you read.
+    const narrow = wide <= 900, margin = at(document.querySelector('.head')).x;
+    const edge = narrow ? clamp(wide*0.13, 46, 74) : clamp(margin*0.8, 36, 60), shore = narrow ? wide+edge*0.42 : wide-margin*0.62;
+    for (const a of this.areas) {
+      const find = q => at(a.element.querySelector(q)), low = q => q.y+q.h, spot = this.spots.find(s => s.area === a);
+      if (!stops.length) {
+        stop(tall/2, spot.x, spot.y, spot.size, spot.puff);
+        if (narrow) swim(shore, edge, tall*0.72);
+        continue;
+      }
+      if (a.id === 'start') {                                 // the last stop, by the star button
+        if (narrow) {
+          swim(shore, edge, a.y);
+          stop(end-tall*0.17, lie(shore, edge), spot.y, edge);
+          stop(end, spot.x, spot.y, spot.size, this.stars);
+        } else {
+          const sky = find('.more').y-end+tall/2, size = Math.min(spot.size, sky*0.56);
+          stop(Math.min(spot.y, end-tall*0.1), spot.x, spot.y, spot.size, this.stars);
+          stop(end, spot.x, end+(Math.max(sky/2, spot.y-end+tall/2)-tall/2)*(1-1.45*size/lens), size, this.stars);
+        }
+        break;
+      }
+      const ink = document.createRange(), title = find('h2'), text = find('.head > div');
+      ink.selectNodeContents(a.element.querySelector('h2'));
+      const right = Math.max(...[...ink.getClientRects()].map(r => r.right))+scrollX, gap = (narrow ? wide : text.x)-right;
+      // The way out of a section is beside the small print and the commands at its end.
+      const print = [...a.element.querySelectorAll(':scope > .small, :scope > .command')].map(at), rest = wide-Math.max(...print.map(q => q.x+q.w));
+      const [away, big] = narrow ? [shore, edge] : [wide-rest/2, clamp(rest*0.4, 40, 88)];
+      if (a.id === 'rules') {
+        // It waits by the title, or under the text on a phone. Then down through the hoops.
+        const first = hoops[0], last = hoops.at(-1), {size} = first, by = gap > 150;
+        const wait = this.wait = by ? {x: right+gap/2, y: title.y+title.h*0.45, size: Math.min(size*1.2, gap*0.36), puff: 0.95} :
+          {x: wide*0.74, y: (low(text)+find('.gates').y)/2, size: size*1.15, puff: 0.95};
+        if (by) stop(wait.y-tall*0.05, wait.x, wait.y, wait.size);
+        if (narrow) swim(shore, edge, by ? text.y : a.y, low(text)-edge);
+        else stop(low(text)+8, wait.x, low(text)+8, wait.size*0.85);
+        if (!by) stop(wait.y, wait.x, wait.y, wait.size);
+        stop(first.y-size*1.4, first.x, first.y-size*1.4, size);
+        stop(last.y+size*2, last.x, last.y+size*2, size);
+      } else if (narrow) swim(shore, edge, a.y, low(text));
+      else {                                                  // over the text, then down between the two columns
+        const lane = clamp(gap*0.36, 30, 76);
+        swim(text.x+text.w*0.52, clamp((text.y-a.y)*0.36, 56, 112), (a.y+text.y)/2);
+        swim(right+gap/2, lane, text.y-lane*0.7, low(text));
+      }
+      if (a.id === 'learn') {                                 // in front of the school
+        swim(wide/2, clamp(wide*0.05, 52, 84), spot.y);
+        swim(shore, edge, find('.console').y, low(find('.console')));
+      } else if (a.id === 'walk') {
+        const track = find('.track');
+        if (spot) {                                           // over their heads, a while beside them, then past their feet
+          stop(track.y+track.h*0.17, wide*0.27, track.y+track.h*0.08, spot.size*0.85);
+          stop(spot.y+tall*0.05, spot.x, spot.y, spot.size);
+          stop(spot.y+tall*0.24, spot.x, spot.y+tall*0.05, spot.size);
+          swim(away, big, track.y+track.h*0.95);
+        } else for (const k of [0, 0.6]) stop(track.y+track.h*k, wide*0.76, track.y+track.h*0.04, edge*0.9);   // in the sky above them
+      } else if (a.id === 'people') {
+        const crowd = find('picture');
+        if (narrow) swim(wide*0.8, edge, crowd.y, crowd.y+crowd.h*0.4);
+        else { swim(wide*0.17, 88, crowd.y+crowd.h*0.42); swim(away, big, crowd.y+crowd.h*0.94); }
+      }
+      if (narrow) swim(away, big, print.at(-1).y-edge, low(a)-tall*0.1);
+      else swim(away, big, low(a)-tall*0.13);
     }
-    const spot = this.spots.find(s => s.area === area);
-    if (area.id === 'game') return this.steer ?? {x: this.wide*0.7, y: area.y+area.h*0.5, size: 40, puff: 0.3, area};
-    return spot ?? {x: this.wide*0.86, y: area.y+area.h*0.3, size: 60, puff: 0.5, area, hide: true};
+    const read = stops.map(s => s.read);
+    return Object.fromEntries(['x', 'off', 'size', 'puff'].map(k => [k, through(read, stops.map(s => s[k]))]));
+  }
+
+  // Where the fish should be now, and what it does there.
+  goal() {
+    const {pool, route, hoops, tall} = this, read = scrollY+tall/2, area = this.areas.find(a => read < a.y+a.h) ?? this.areas.at(-1);
+    const seen = pool && Math.min(scrollY+tall, pool.y+pool.h)-Math.max(scrollY, pool.y);
+    if (this.steer && seen > pool.h*0.45 && this.steer.y > scrollY && this.steer.y < scrollY+tall) return this.steer;
+    if (this.still) {        // no swimming: it is simply there, in the sections that have a place for it
+      const place = area.id === 'rules' ? this.wait : this.spots.find(s => s.area === area);
+      return {...(place ?? {x: this.wide*0.86, y: area.y+area.h*0.3, size: 60, puff: 0.5, hide: true}), area};
+    }
+    const g = {area, x: route.x(read), y: read+route.off(read), size: route.size(read), puff: route.puff(read)};
+    if (g.y > hoops[0].y-hoops[0].size*2 && g.y < hoops.at(-1).y+hoops[0].size*2) {
+      // Nose first through the hoops. Only a flat fish fits.
+      const near = Math.min(...hoops.map(h => Math.abs(h.y-g.y)))/hoops[0].size;
+      g.puff = mix(0.03, g.puff, smooth(1.25, 1.95, near));
+      g.dive = smooth(2.3, 1.2, near);
+    }
+    return g;
   }
 
   press(down) {
@@ -117,35 +216,50 @@ export class Tank {
     f.vp -= 3.5;
   }
 
-  step(dt) {
+  // `moved` is how far the page was scrolled in this time.
+  step(dt, moved) {
     this.time += dt;
     const f = this.fish, g = this.goal(), t = this.time;
-    const dive = g.dive != null, wantX = g.x, wantY = -g.y+(this.still || dive ? 0 : Math.sin(t*1.25)*g.size*0.055);
+    // On a phone it hides at the edge while you read, and comes out when you scroll.
+    const shy = g.x > this.wide-g.size*0.2 ? g.size*1.25*smooth(0.8, 5, this.rush) : 0;
+    const dive = g.dive != null, wantX = g.x-shy, wantY = -g.y+(this.still || dive ? 0 : Math.sin(t*1.25)*g.size*0.055);
     if (!this.settled || this.still) {
       Object.assign(f, {x: wantX, y: wantY, size: g.size, vx: 0, vy: 0, vs: 0, show: g.hide ? 0 : 1, puff: this.still ? this.fill(g) : 0});
       if (!this.still && this.areas[0] === g.area && this.letters) f.x = -g.size*3;   // the entrance
       this.settled = true;
     }
+    // The scrolling carries it along, or a quick flick would leave it behind.
+    const along = g.steer || this.still ? 0 : moved*WITH;
+    f.y -= along;
+    this.flow += (along/Math.max(dt, 1e-4)-this.flow)*Math.min(1, dt*12);
     // After a long jump, come in from just off the screen.
-    const far = wantY-f.y, limit = this.tall*1.5;
-    if (Math.abs(far) > limit) f.y = wantY-Math.sign(far)*limit*0.8;
-    const pull = dive ? 60 : g.steer ? 70 : 9.5, drag = dive ? 15 : g.steer ? 14 : 5.4;
+    const far = wantY-f.y, limit = this.tall*0.8;
+    if (Math.abs(far) > limit) f.y = wantY-Math.sign(far)*limit;
+    const pull = dive ? 60 : g.steer ? 70 : 19, drag = dive ? 15 : g.steer ? 14 : 7.2;
     spring(f, 'x', 'vx', wantX, pull, drag, dt);
     spring(f, 'y', 'vy', wantY, pull, drag, dt);
     spring(f, 'size', 'vs', g.size, 26, 9.5, dt);
-    const speed = Math.hypot(f.vx, f.vy), rush = speed/Math.max(f.size, 40);
+    const down = this.flow-f.vy, speed = Math.hypot(f.vx, down), rush = this.rush = speed/Math.max(f.size, 60);
     // A pufferfish cannot swim fast while it is puffed up.
-    const slim = dive || g.steer ? 1 : 1-0.88*smooth(1.2, 5.0, rush);
+    const slim = dive || g.steer ? 1 : 1-0.70*smooth(1.5, 9, rush);
     spring(f, 'puff', 'vp', this.fill(g)*slim+(this.held ? 0.30 : 0), dive ? 170 : 95, dive ? 21 : 10.5, dt);
     f.puff = Math.max(f.puff, -0.02);
     f.show += ((g.hide ? 0 : 1)-f.show)*Math.min(1, dt*(g.hide ? 3.5 : 7));
     f.gulp += ((this.held ? 1 : 0)-f.gulp)*Math.min(1, dt*9);
     f.swim += dt*(5+Math.min(rush, 9)*4.2);
+    // Swimming hard leaves a trail of bubbles.
+    this.wake += speed*dt;
+    if (this.wake > 64 && rush > 2 && !g.steer && !this.still) {
+      this.wake = 0;
+      this.bubbles.add(f.x-f.vx/speed*f.size*1.2, f.y+down/speed*f.size*1.2, f.size*1.4, 2+f.size*Math.random()**2*0.13, (Math.random()-0.5)*150, 0);
+    }
     // Which way it looks. 1 is right, -1 is left, and 0 is straight at you.
     let face = g.face ?? 0.9, pitch = 0;
-    if (Math.abs(f.vy) > 40) this.way = Math.sign(f.vy);
-    if (g.dive != null) { face = 0.8; pitch = (this.way ?? -1)*mix(0.75, 1.45, g.dive); }
-    else if (rush > 1.1) { face = clamp(f.vx/(f.size*1.6), -1, 1); pitch = Math.atan2(f.vy, Math.abs(f.vx)+f.size)*0.8; }
+    if (Math.abs(down) > 40) this.way = -Math.sign(down);
+    if (Math.abs(f.vx) > 40) this.side = Math.sign(f.vx);
+    if (dive) { face = 0.8; pitch = (this.way ?? -1)*mix(0.75, 1.45, g.dive); }
+    else if (rush > 1.1 && !g.steer) { face = (this.side ?? 1)*0.85; pitch = -Math.atan2(down, Math.abs(f.vx)+f.size)*0.8; }
+    else if (g.x > this.wide-f.size*0.2) face = -0.9;        // from the edge of a phone it looks in
     else if (this.pointer && !g.steer) {
       const dx = this.pointer.x-f.x, dy = this.pointer.y-f.y;
       face = clamp(dx/(f.size*2.2), -1, 1)*0.96;
@@ -260,9 +374,11 @@ export class Tank {
   }
   frame(dt) {
     if (this.lost) return;
+    const moved = scrollY-(this.from ?? scrollY);
+    this.from = scrollY;
     // Short steps keep the springs steady when a frame takes long.
     const n = Math.max(1, Math.ceil(dt/0.012));
-    for (let i = 0; i < n; ++i) this.step(dt/n);
+    for (let i = 0; i < n; ++i) this.step(dt/n, moved/n);
     this.draw();
   }
 }
