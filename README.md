@@ -1,100 +1,74 @@
 <p align="center">
-  <img src="assets/logo.png" width="160" alt="MetalPuffer logo" />
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/banner-dark-still.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/banner-light-still.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.webp">
+    <img src="assets/banner-light.webp" width="880" alt="A chrome pufferfish swims past the word MetalPuffer, and the flat steel letters inflate">
+  </picture>
 </p>
 
-<h1 align="center">MetalPuffer</h1>
+MetalPuffer trains reinforcement learning policies on the GPU in an Apple silicon Mac. Train a policy, score it, and add your own game in one file. It is written in C11, Objective-C++ and Metal, and it needs only macOS and the Xcode Command Line Tools.
 
-MetalPuffer trains reinforcement learning policies on the GPU in an Apple
-silicon Mac. It is written in C11, Objective-C++ and Metal, and it needs only
-macOS and the Xcode Command Line Tools. You can train a policy, score it and
-add your own game in C11 or Metal.
-
-It is inspired by Joseph Suarez's [PufferLib](https://github.com/PufferAI/PufferLib),
-and its C plugin format is modelled on PufferLib's Ocean games. The two projects have separate codebases.
-
-## 1,000 people who don't exist
-
-![A crowd of synthetic people in plain sweaters, and one of them up close](examples/metalhuman/people/people.jpg)
-
-```bash
-git clone --depth 1 https://github.com/New1Direction/metalpuffer.git && make -C metalpuffer people
-```
-
-Google's [GNM Head](https://github.com/google/GNM) model running live on Metal.
-Every face is a random sample from it. Move the cursor and they look at it,
-click a face to bring that person forward, press **Space** and they smile.
-
-The first run downloads 57 MB from Google. It needs an Apple silicon Mac whose
-GPU supports ray tracing in Metal, and has been tested on one, an M3 MacBook Air.
-[How it works, its limits and credits](examples/metalhuman/people/README.md)
-
-## Train and score Breakout
-
-Use [PufferLib’s Breakout](https://github.com/PufferAI/PufferLib/tree/64e45702080a4fd60873ba0fbd0de6f08a16520b)
-to check whether a policy learned the game. From a checkout, choose one of
-these commands. Each builds a trainer, trains one initial policy and then
-trains 30 more from scratch. A separate CPU program scores each policy over
-1,024 games.
-
-| Command | What the policy sees |
-| --- | --- |
-| `make reproduce` | The GPU trainer uses the full observation, including the bricks. |
-| `make reproduce-cpu` | The CPU trainer reads eight inputs, including paddle and ball positions. It cannot see the bricks. |
-
-Both recipes were tuned for this game. Every game starts in the same
-position. The direction of each new ball varies. The two trainers also use
-different scorers, so their times alone cannot tell you which device is faster.
-
-[Check the recipes](bench/reproduce/README.md) ·
-[CPU trainer and scorer](bench/cpu_breakout/README.md) ·
-[Earlier results and limits](bench/reproduce/BASELINES.md)
-
-## Train independent policies
-
-`make reproduce-fourrooms` runs the [FourRooms recipe](bench/learners/README.md)
-with 2,048 MiniGrid policies in one process. Each has its own weights,
-optimizer state and random seed. The policy sees a 5×5 patch, its position
-and the direction and distance to the goal. That gives it information missing
-from MiniGrid’s usual 7×7 view.
-
-The [M4 study](bench/learners/M4_RESULTS.md) covers training several policies
-together. Duel Arena missed its final return target. The [evidence guide](bench/learners/EVIDENCE.md)
-lists which checks you can run from this checkout and which need fresh data.
+**[Watch 512 policies learn in your browser](https://new1direction.github.io/metalpuffer/)** · [Features](docs/features.md) · [Guides](docs/guides.md) · [Options](docs/cli.md) · [Release notes](RELEASE.md)
 
 ## Try it
 
 ```bash
-git clone --depth 1 https://github.com/New1Direction/metalpuffer.git && make -C metalpuffer demo
+git clone --depth 1 https://github.com/New1Direction/metalpuffer.git
+make -C metalpuffer demo
 ```
 
-This builds the trainer and opens a window where you can watch 512 policies
-learn MiniGrid Empty 8×8. The task uses one starting board and a lookup table of
-positions to skip repeated work. For a terminal run, use `make demo DEMO_VIEW=terminal`.
+This builds the trainer and opens a window where 512 policies learn a small game. Click one to watch it play. If the compiler is missing, run `xcode-select --install` first.
 
-![The demo window after training, with 512 policies, a replay of one game and the learning curve](assets/minigrid-demo.png)
+![Most of the demo window after training, with 512 policies, a replay of one game and the learning curve](assets/demo-window.png)
 
-## Build
+The game is MiniGrid Empty 8×8. It has one starting board, and the trainer uses a lookup table of positions to skip repeated work. Over SSH, use `make demo DEMO_VIEW=terminal`.
+
+## Train your own policy
+
+From the `metalpuffer` folder, build the trainer and train on the built-in Squared game. Then score the policy and save a replay you can open in a browser.
 
 ```bash
-xcode-select --install   # once, if you don't have the command line tools
-git clone https://github.com/New1Direction/metalpuffer.git
-cd metalpuffer
 make
 ./metalpuffer --env squared --arch mlp --layers 1 --hidden 64 \
   --num-envs 16384 --bptt 16 --epochs 1 --minibatches 1 \
-  --total-steps 40000000 --no-tui
+  --total-steps 40000000 --save squared.ckpt
+./metalpuffer --env squared --eval squared.ckpt --episodes 500 --record-eval squared.html
 ```
 
-For a short installation check, [train, save and reload a policy](RELEASE.md#save-and-reload-a-policy).
-The example writes the checkpoint and a replay to a fresh temporary directory.
+To use a policy in your own program, [export it](docs/guides.md#8-using-a-trained-policy) to [JavaScript](runtime/puffernet.js) or [C11](runtime/puffernet.h).
 
-## Learn more
+## Add your own game
 
-- [Features](docs/features.md), [training guides](docs/guides.md) and [command-line options](docs/cli.md)
-- [MetalHuman](examples/metalhuman/README.md), a simulated body that learns to walk
-- [How the engine works](docs/architecture.md) and [how to check it](bench/ENGINE_CHECKS.md)
-- [Benchmark rules](BENCHMARK_RULES.md), [what we plan to test next](bench/NEXT.md) and [release notes](RELEASE.md)
-- PufferLib on an NVIDIA RTX 5090 trained faster and scored higher in [our last comparison](bench/cross-platform/RESULTS.md)
-- Other studies include [throughput](bench/THROUGHPUT.md), [demo games](bench/DEMOS.md) and [CPU-only Breakout](bench/breakout_final/README.md)
+```bash
+./metalpuffer --init-env my_game
+./metalpuffer --env-metal my_game.metal --web 8080
+```
 
-[License](LICENSE)
+The first command writes `my_game.metal`, a small working game for you to change. The second trains on it while you watch at `localhost:8080`.
+
+A game is one file. Write it in Metal and it runs on the GPU. Add `--c11` to start from C instead, and it shares memory with the trainer.
+
+## More to run
+
+| ![Five steel mannequins walking on a running track](assets/walkers.jpg) | ![A crowd of synthetic people in plain sweaters, and one of them up close](examples/metalhuman/people/people.jpg) |
+| --- | --- |
+| **`make demo-walk`** A simulated body [learns to walk](examples/metalhuman/README.md) while you watch. | **`make people`** [1,000 people who don't exist](examples/metalhuman/people/README.md) look at your cursor. It downloads 57 MB and needs a GPU with ray tracing. |
+
+These three train from scratch and score what they trained. Their settings are tuned for the one game.
+
+- `make reproduce` trains [PufferLib's Breakout](bench/reproduce/README.md) on the GPU, 31 times over. A separate CPU program scores every policy.
+- `make reproduce-cpu` does the same [on the CPU alone](bench/cpu_breakout/README.md), with a policy that can't see the bricks.
+- `make reproduce-fourrooms` trains 2,048 [independent policies](bench/learners/README.md) on MiniGrid FourRooms in one process. They are told which way the goal is.
+
+## How fast is it?
+
+We don't put a speed here yet. A number has to pass [five checks](BENCHMARK_RULES.md) first, and none of ours has passed them all. In [our last comparison](bench/cross-platform/RESULTS.md), PufferLib on an NVIDIA RTX 5090 trained faster and scored higher.
+
+Everything we have measured is in `bench/`, including what failed. Start with [throughput](bench/THROUGHPUT.md), [how we check the engine](bench/ENGINE_CHECKS.md) and [what we plan to test next](bench/NEXT.md).
+
+## Thanks
+
+MetalPuffer is inspired by Joseph Suarez's [PufferLib](https://github.com/PufferAI/PufferLib), and its C plugin format is modelled on PufferLib's Ocean games. The two projects have separate codebases. [MIT license](LICENSE).
+
+Star the repository to puff up the fish. The one at the [bottom of the page](https://new1direction.github.io/metalpuffer/#start) grows with the star count.

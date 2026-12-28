@@ -1,0 +1,53 @@
+# Checks site/ against the repository and publishes it to GitHub Pages.
+# Before the first run, set Settings > Pages > Source to "GitHub Actions".
+name: Site
+
+on:
+  push:
+    branches: [main]
+    paths: [site/**, .github/workflows/site.yml, src/main.mm, examples/metalhuman/results/walk.mpw, examples/metalhuman/mannequin.bin]
+  pull_request:
+    paths: [site/**, .github/workflows/site.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      # The full repository is large. The check needs these folders and the files at the top.
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            site
+            src
+            docs
+            examples/metalhuman
+            bench/cross-platform
+            bench/learners/raw/replication
+      - run: node site/check.mjs
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name != 'pull_request'
+        with:
+          path: site
+
+  publish:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v6
+      - id: deploy
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,17 @@
+# MetalPuffer
+
+> MetalPuffer trains reinforcement learning policies on the GPU in an Apple silicon Mac. It is written in C11, Objective-C++ and Metal, and needs only macOS and the Xcode Command Line Tools. It is inspired by PufferLib and has a separate codebase. MIT license.
+
+Try it: `git clone --depth 1 https://github.com/New1Direction/metalpuffer.git && make -C metalpuffer demo`
+
+There is no headline speed or score. A number has to pass the five checks in BENCHMARK_RULES.md first, and none has yet. In the last comparison, PufferLib on an NVIDIA RTX 5090 trained faster and scored higher.
+
+## Docs
+
+- [README](https://raw.githubusercontent.com/New1Direction/metalpuffer/main/README.md): what it is and the main commands
+- [Features](https://raw.githubusercontent.com/New1Direction/metalpuffer/main/docs/features.md): algorithms, networks, plugins and exports
+- [Training guides](https://raw.githubusercontent.com/New1Direction/metalpuffer/main/docs/guides.md): commands for each kind of training
+- [Command-line options](https://raw.githubusercontent.com/New1Direction/metalpuffer/main/docs/cli.md)
+- [How the engine works](https://raw.githubusercontent.com/New1Direction/metalpuffer/main/docs/architecture.md)
+- [Benchmark rules](https://raw.githubusercontent.com/New1Direction/metalpuffer/main/BENCHMARK_RULES.md)
+- [Comparison with PufferLib on an RTX 5090](https://raw.githubusercontent.com/New1Direction/metalpuffer/main/bench/cross-platform/RESULTS.md)
