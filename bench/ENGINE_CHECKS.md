@@ -7,12 +7,15 @@ Darwin 25.5.0 and Apple Clang 21.0.0.
 ## Build and run
 
 ```bash
-make clean && make          # Build the trainer and check the shaders
-make examples               # Build the two C plugins in examples/
+make clean && make
+make examples
 ./metalpuffer --test-grad
 ./metalpuffer --test-env
 python3 -m unittest discover -s bench -p 'test_*.py' -v
 ```
+
+`make clean && make` builds the trainer and checks the shaders. `make examples`
+builds the two C plugins in `examples/`.
 
 With Xcode's offline Metal compiler, `make` builds `default.metallib`. With only
 the Command Line Tools, it runs `./metalpuffer --compile-shaders`, which compiles

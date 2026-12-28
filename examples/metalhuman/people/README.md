@@ -6,10 +6,10 @@ Google's [GNM Head](https://github.com/google/GNM) running natively on Metal.
 Every face is a random sample from the model, animated and lit live.
 
 ```
-make people        # from the checkout root
+make people
 ```
 
-The first run downloads 57 MB from Google and checks it.
+Run it from the checkout root. The first run downloads 57 MB from Google and checks it.
 
 | | |
 |---|---|

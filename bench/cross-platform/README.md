@@ -158,12 +158,19 @@ energy to each target, process memory and clock diagnostics.
 
 ### Parity
 
+On a Mac:
+
 ```sh
-python3 bench/cross-platform/parity/run_breakout_parity.py --backend metal   # on a Mac
-python3 bench/cross-platform/parity/run_breakout_parity.py --backend cuda    # on the GPU machine; run_cuda.sh runs it
-python3 bench/cross-platform/parity/run_squared_parity.py                    # on a Mac
-python3 bench/cross-platform/parity/run_admiral_parity.py --backend metal   # on a Mac
-python3 bench/cross-platform/parity/run_admiral_parity.py --backend cuda    # on the GPU machine; run_cuda.sh runs it
+python3 bench/cross-platform/parity/run_breakout_parity.py --backend metal
+python3 bench/cross-platform/parity/run_squared_parity.py
+python3 bench/cross-platform/parity/run_admiral_parity.py --backend metal
+```
+
+On the GPU machine (`run_cuda.sh` runs both of these):
+
+```sh
+python3 bench/cross-platform/parity/run_breakout_parity.py --backend cuda
+python3 bench/cross-platform/parity/run_admiral_parity.py --backend cuda
 ```
 
 The Admiral battery also runs on the CPU (`--backend metal-cpu` runs the port compiled as C++, `--backend cuda-emu`
