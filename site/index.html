@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MetalPuffer: reinforcement learning on your Mac's GPU</title>
+<meta name="description" content="MetalPuffer trains reinforcement learning policies on the GPU in an Apple silicon Mac. Watch 512 policies learn in your browser, then run it with one command.">
+<link rel="canonical" href="https://new1direction.github.io/metalpuffer/">
+<meta name="theme-color" content="#dfe2e5">
+<meta property="og:type" content="website">
+<meta property="og:title" content="MetalPuffer">
+<meta property="og:description" content="Reinforcement learning on your Mac's GPU. Watch 512 policies learn in your browser.">
+<meta property="og:url" content="https://new1direction.github.io/metalpuffer/">
+<meta property="og:image" content="https://new1direction.github.io/metalpuffer/images/card.jpg">
+<meta property="og:image:alt" content="A chrome pufferfish in front of the word MetalPuffer in inflated steel letters">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="images/icon.png" type="image/png">
+<link rel="apple-touch-icon" href="images/touch.png">
+<link rel="preload" href="fonts/gasoek-one.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<link rel="modulepreload" href="js/metal.js">
+<script type="module" src="js/main.js"></script>
+<noscript><style>.school, .track { background-image: var(--still); } .console, .switch, .keys, .pool, #times { display: none !important; } .play { grid-template-columns: minmax(0, 1fr); }</style></noscript>
+</head>
+<body>
+<a class="skip" href="#top">Skip to the page</a>
+
+<header>
+  <nav aria-label="Page">
+    <a href="#learn">Watch it learn</a>
+    <a href="#game">Make a game</a>
+    <a href="#walk">Learn to walk</a>
+    <a href="#start">Get started</a>
+  </nav>
+  <a class="plate star" href="https://github.com/New1Direction/metalpuffer">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.34c-2.23.49-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.8.06 1.23.83 1.23.83.71 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.77-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.35-1.01.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.43 1.11.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg>
+    GitHub <span data-stars></span>
+  </a>
+</header>
+
+<main>
+
+<section id="top" class="steel hero">
+  <h1 aria-label="MetalPuffer"><span aria-hidden="true">METAL</span><span aria-hidden="true">PUFFER</span></h1>
+  <div class="intro">
+    <p class="lead">Reinforcement learning on your Mac’s GPU.</p>
+    <p>Train a policy, score it, and add your own game in Metal or C11. It needs an Apple silicon Mac and the Xcode Command Line Tools. Nothing else.</p>
+    <div class="command"><code>git clone --depth 1 https://github.com/New1Direction/metalpuffer.git &amp;&amp; <br>make -C metalpuffer demo</code><button type="button" data-copy>Copy</button></div>
+  </div>
+  <button type="button" class="spot" data-fish='{"puff":1,"grow":1.06}' aria-label="Puff up the fish"></button>
+</section>
+
+<section id="learn" class="night">
+  <div class="head">
+    <h2>512 policies are learning in this tab.</h2>
+    <div>
+      <p>Each fish is its own policy, with its own weights, playing its own games. It starts as a flat sheet of steel. As its score goes up it inflates, and the steel changes colour the way real steel does in a fire.</p>
+      <p class="keys">Pick a fish to see the last game it finished.</p>
+    </div>
+  </div>
+  <div class="stage school">
+    <canvas id="school" tabindex="0" role="application" aria-label="512 steel fish, one for each policy, inflating as they learn. Use the arrow keys to pick one."></canvas>
+    <i class="spot" data-fish='{"puff":0.1,"hide":true}'></i>
+  </div>
+  <div class="console">
+    <canvas id="board" role="img" aria-label="The last game this policy finished"></canvas>
+    <div class="policy">
+      <h3>Policy <output id="which">0</output></h3>
+      <p id="said">Waiting for its first game.</p>
+      <svg id="curve" role="img" aria-label="Average score of all policies as they learn"></svg>
+    </div>
+    <div class="dials">
+      <dl>
+        <div><dt>Decisions each</dt><dd id="decisions">0</dd></div>
+        <div><dt>Average score</dt><dd id="score">0.00</dd></div>
+        <div><dt>Games won</dt><dd id="won">0%</dd></div>
+      </dl>
+      <div class="scale"><span>Score 0</span><i></i><span>1</span></div>
+      <button type="button" class="plate" id="again">Start over</button>
+    </div>
+  </div>
+  <p class="small">This is <code>make demo</code> rebuilt for the browser: the same game code and the same recipe, on your CPU instead of a Mac’s GPU. The game is <a href="https://github.com/Farama-Foundation/Minigrid">MiniGrid</a> Empty 8×8. It has one starting board, and both versions look up its 144 positions to skip repeated work. <a href="https://github.com/New1Direction/metalpuffer/tree/main/site#live-training">How the two compare</a></p>
+</section>
+
+<section id="game" class="straw">
+  <div class="head">
+    <h2>Bring your own game.</h2>
+    <div>
+      <p>A game is one file. Write it in Metal and it runs on the GPU, or in C11 and it shares memory with the trainer. <code>--init-env</code> writes this one for you to change.</p>
+      <p class="keys">You are the policy now. Click where you want to swim, or use the arrow keys.</p>
+    </div>
+  </div>
+  <div class="play">
+    <div class="sheet"><pre id="source" tabindex="0" aria-label="The step function of the starter game"><span>EnvState s = states[tid];
+</span><span>int32_t a = actions[tid];
+</span><span>float prev_d = sqrt((s.tx - s.x) * (s.tx - s.x) + (s.ty - s.y) * (s.ty - s.y));
+</span><span>float spd = 0.08f;
+</span><span>if (a == 1) s.y = clamp(s.y - spd, -1.0f, 1.0f);
+</span><span>else if (a == 2) s.y = clamp(s.y + spd, -1.0f, 1.0f);
+</span><span>else if (a == 3) s.x = clamp(s.x - spd, -1.0f, 1.0f);
+</span><span>else if (a == 4) s.x = clamp(s.x + spd, -1.0f, 1.0f);
+</span><span>float d = sqrt((s.tx - s.x) * (s.tx - s.x) + (s.ty - s.y) * (s.ty - s.y));
+</span><span>float rew = (prev_d - d) - 0.01f;
+</span><span>s.step += 1u;
+</span><span>uint8_t reached = (d &lt; 0.14f) ? 1u : 0u;
+</span><span>if (reached) { rew += 1.0f; s.hits = 1u; }
+</span><span>s.ep_return += rew;
+</span><span>uint8_t done = (reached || s.step &gt;= 64u) ? 1u : 0u;
+</span><span>rew_out[tid]  = rew;
+</span><span>done_out[tid] = done ? 1.0f : 0.0f;
+</span><span>if (done) {
+</span><span>    gpu_record_episode_m(stats, s.ep_return, (float)s.step, (float)s.hits, 0.0f, 0.0f, 0.0f);
+</span><span>    env_reset(&amp;s, p.difficulty);
+</span><span>}
+</span><span>env_write_obs(&amp;s, obs_out, tid, p);
+</span><span>states[tid] = s;
+</span></pre></div>
+    <div class="pool" id="pool" tabindex="0" role="application" aria-label="Starter game. Use the arrow keys to swim to the ring.">
+      <canvas id="ring" aria-hidden="true"></canvas>
+      <p class="tally"><span>Reward <output id="reward">0.00</output></span><span>This game <output id="total">0.00</output></span><span>Rings <output id="rings">0</output></span></p>
+    </div>
+  </div>
+  <div class="command"><code>./metalpuffer --init-env my_game</code><button type="button" data-copy>Copy</button></div>
+  <div class="command"><code>./metalpuffer --env-metal my_game.metal --web 8080</code><button type="button" data-copy>Copy</button></div>
+  <p class="small">The second command trains on your game and streams it to a browser. More in the <a href="https://github.com/New1Direction/metalpuffer/blob/main/docs/guides.md">training guides</a>.</p>
+</section>
+
+<section id="walk" class="bronze">
+  <div class="head">
+    <h2>Switch the policy off and they fall over.</h2>
+    <div>
+      <p>The stepping rhythm is built in. The policy supplies the corrections that keep them on their feet. This is the repository’s own physics solver, runtime and trained policy, compiled to WebAssembly.</p>
+      <p class="keys">Click a walker to shove it.</p>
+      <button type="button" class="switch" id="policy" role="switch" aria-checked="true"><i></i><span>Policy</span></button>
+    </div>
+  </div>
+  <div class="stage track">
+    <canvas id="track" tabindex="0" role="application" aria-label="Five steel mannequins walking. Press Space to shove the next one."></canvas>
+    <div id="times" aria-hidden="true"></div>
+    <i class="spot" data-fish='{"puff":0.75}'></i>
+  </div>
+  <div class="command"><code>make demo-walk</code><button type="button" data-copy>Copy</button></div>
+  <p class="small">On a Mac, this trains a walker from scratch on the GPU while you watch. The policy above came from a separate PyTorch recipe on the same physics. <a href="https://github.com/New1Direction/metalpuffer/blob/main/examples/metalhuman/README.md">Both recipes and the test results</a></p>
+</section>
+
+<section id="people" class="plum">
+  <div class="head">
+    <h2>1,000 people who don’t exist.</h2>
+    <div>
+      <p>Google’s <a href="https://github.com/google/GNM">GNM Head</a> model, running live on Metal. Every face is a random sample from it. Move the cursor and they look at it. Click a face to bring that person forward, press Space and they smile.</p>
+      <div class="command"><code>make people</code><button type="button" data-copy>Copy</button></div>
+    </div>
+  </div>
+  <picture>
+    <source media="(max-width: 700px)" srcset="images/people-crowd.jpg" width="1200" height="750">
+    <img src="images/people.jpg" width="1867" height="750" loading="lazy" alt="A crowd of synthetic people in plain sweaters, and one of them up close">
+  </picture>
+  <p class="small">The first run downloads 57 MB from Google. It needs a Mac whose GPU supports ray tracing in Metal, and has been tested on one, an M3 MacBook Air. <a href="https://github.com/New1Direction/metalpuffer/blob/main/examples/metalhuman/people/README.md">How it works, its limits and credits</a></p>
+</section>
+
+<section id="rules" class="steel">
+  <div class="head">
+    <h2>The only thing we inflate is the fish.</h2>
+    <div>
+      <p>A speed or a score has to fit through five gates before it goes on this page. None of ours has made it through all five yet, so you won’t find one here.</p>
+      <p><a href="https://github.com/New1Direction/metalpuffer/blob/main/bench/cross-platform/RESULTS.md">In our last comparison</a>, PufferLib on an NVIDIA RTX 5090 trained faster and scored higher.</p>
+    </div>
+  </div>
+  <ol class="gates">
+    <li><h3>Someone else’s test</h3><p>The game, the score and the target come from outside this repository.</p></li>
+    <li><h3>It learned</h3><p>We report the time to a fixed score. Steps per second alone don’t count.</p></li>
+    <li><h3>It repeats</h3><p>At least ten fresh seeds, and thirty for a headline. Failed runs stay in the count.</p></li>
+    <li><h3>Fair opponent</h3><p>Both sides get the same game, scorer, clock and number of seeds.</p></li>
+    <li><h3>One command</h3><p>A stranger can rerun it from a clean clone.</p></li>
+  </ol>
+  <p class="small">Read the <a href="https://github.com/New1Direction/metalpuffer/blob/main/BENCHMARK_RULES.md">full rules</a>. Everything we have measured, including what failed, is in <a href="https://github.com/New1Direction/metalpuffer/tree/main/bench"><code>bench/</code></a>.</p>
+</section>
+
+<section id="start" class="blue">
+  <div class="head">
+    <h2>Try it on your Mac.</h2>
+  </div>
+  <div class="begin">
+    <ol class="steps">
+      <li><p>Install Apple’s command line tools, if you don’t have them.</p>
+        <div class="command"><code>xcode-select --install</code><button type="button" data-copy>Copy</button></div></li>
+      <li><p>Build the trainer and watch 512 policies learn.</p>
+        <div class="command"><code>git clone --depth 1 https://github.com/New1Direction/metalpuffer.git &amp;&amp; <br>make -C metalpuffer demo</code><button type="button" data-copy>Copy</button></div></li>
+      <li><p>Train PufferLib’s Breakout, 31 times from scratch, and have a separate program score every policy.</p>
+        <div class="command"><code>make -C metalpuffer reproduce</code><button type="button" data-copy>Copy</button></div></li>
+    </ol>
+    <i class="spot" data-fish='{"puff":"stars"}'></i>
+  </div>
+  <div class="more">
+    <div>
+      <h3>In the box</h3>
+      <ul>
+        <li>PPO and TD3 on the GPU</li>
+        <li>Thousands of separate policies in one process</li>
+        <li>Self-play against earlier versions</li>
+        <li>Imitation from recorded games</li>
+        <li>MLP, MinGRU, convolution and entity attention</li>
+        <li>Exports that run in JavaScript or C11</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Read next</h3>
+      <ul>
+        <li><a href="https://github.com/New1Direction/metalpuffer/blob/main/docs/features.md">Features</a></li>
+        <li><a href="https://github.com/New1Direction/metalpuffer/blob/main/docs/guides.md">Training guides</a></li>
+        <li><a href="https://github.com/New1Direction/metalpuffer/blob/main/docs/cli.md">Command-line options</a></li>
+        <li><a href="https://github.com/New1Direction/metalpuffer/blob/main/docs/architecture.md">How the engine works</a></li>
+        <li><a href="https://github.com/New1Direction/metalpuffer/blob/main/RELEASE.md">Release notes</a></li>
+      </ul>
+    </div>
+    <div class="finale">
+      <h3>Puff it up</h3>
+      <p>The more stars the repository has, the bigger this fish gets.</p>
+      <a class="plate star" href="https://github.com/New1Direction/metalpuffer">Star it on GitHub <span data-stars></span></a>
+      <i class="spot" data-fish='{"puff":"stars"}'></i>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="blue">
+  <p>MetalPuffer is inspired by Joseph Suarez’s <a href="https://github.com/PufferAI/PufferLib">PufferLib</a>, and its C plugin format is modelled on PufferLib’s Ocean games. The two projects have separate codebases.</p>
+  <p>The walkers wear a mannequin by <a href="https://quaternius.itch.io/universal-animation-library">Quaternius</a> (CC0). MiniGrid is by the <a href="https://github.com/Farama-Foundation/Minigrid">Farama Foundation</a>. <a href="https://github.com/New1Direction/metalpuffer/blob/main/LICENSE">MIT licence</a>.</p>
+  <p>This page has no trackers and no dependencies. <a href="https://github.com/New1Direction/metalpuffer/tree/main/site">See how it’s made</a>.</p>
+</footer>
+
+<div class="tank" aria-hidden="true"><canvas id="tank"></canvas></div>
+</body>
+</html>

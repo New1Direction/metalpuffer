@@ -1,0 +1,254 @@
+/* Colours follow a piece of steel as it is heated: bare, straw, bronze, plum, blue. */
+
+@font-face { font-family: Gasoek; src: url(fonts/gasoek-one.woff2) format("woff2"); font-display: swap; }
+@font-face { font-family: Archivo; src: url(fonts/archivo.woff2) format("woff2"); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: Martian; src: url(fonts/martian-mono.woff2) format("woff2"); font-weight: 400 600; font-display: swap; }
+
+:root {
+  color-scheme: light;
+  --side: clamp(18px, 4.2vw, 76px);
+  --gap: clamp(20px, 3vw, 48px);
+  --round: 14px;
+}
+.steel  { --page: #dfe2e5; --text: #0e1114; --soft: #454d55; --line: #0e111433; }
+.night  { --page: #0d0f12; --text: #f0f2f4; --soft: #a8b0b8; --line: #f0f2f42e; }
+.straw  { --page: #e8c66c; --text: #161106; --soft: #54431a; --line: #16110640; }
+.bronze { --page: #b9663a; --text: #140a05; --soft: #341808; --line: #140a0547; }
+.plum   { --page: #2b1a33; --text: #f4eef6; --soft: #c3b3ca; --line: #f4eef633; }
+.blue   { --page: #1f4c9a; --text: #f3f7ff; --soft: #c4d5f3; --line: #f3f7ff40; }
+
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; position: relative; overflow-x: clip;
+  background: #dfe2e5; color: #0e1114;
+  font: 400 clamp(1rem, 0.95rem + 0.25vw, 1.16rem)/1.55 Archivo, system-ui, sans-serif;
+}
+section, footer { position: relative; background: var(--page); color: var(--text); padding: clamp(72px, 11vw, 168px) var(--side); }
+h1, h2, h3, p, ul, ol, dl, dd, pre { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+h1, h2 { font-family: Gasoek, Impact, sans-serif; font-weight: 400; text-wrap: balance; }
+h2 { font-size: clamp(2.5rem, 7.1vw, 7rem); line-height: 0.94; letter-spacing: -0.012em; }
+h3 { font-size: 1.06em; font-weight: 700; line-height: 1.3; }
+a { color: inherit; text-decoration-thickness: 0.07em; text-underline-offset: 0.2em; }
+a:hover { text-decoration-thickness: 0.14em; }
+code, pre { font-family: Martian, ui-monospace, Menlo, monospace; }
+p code { font-size: 0.82em; white-space: nowrap; }
+::selection { background: #2f6fd0; color: #fff; }
+:focus-visible { outline: 3px solid #2f6fd0; outline-offset: 3px; border-radius: 6px; }
+.night :focus-visible, .plum :focus-visible, .blue :focus-visible { outline-color: #ffd37a; }
+.skip { position: absolute; left: -99em; z-index: 9; background: #0e1114; color: #fff; padding: 12px 18px; }
+.skip:focus { left: 12px; top: 12px; }
+
+/* The fish swims in here, over the whole page. Clicks go through it. */
+.tank { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 3; }
+.tank canvas { position: absolute; left: 0; top: 0; will-change: transform; }
+.spot { display: block; pointer-events: none; }
+
+/* Buttons are small steel plates. They swell when you reach for them and flatten under your finger. */
+.plate {
+  display: inline-flex; align-items: center; gap: 0.5em; min-height: 46px; padding: 0 20px;
+  border: 0; border-radius: var(--round); cursor: pointer; text-decoration: none; white-space: nowrap;
+  font: 600 1rem/1 Archivo, system-ui, sans-serif; color: #0e1114;
+  background: linear-gradient(#fdfdfe, #cfd4d9 46%, #a7aeb6 50%, #d9dde1 78%, #f4f5f7);
+  box-shadow: 0 0 0 1px #0e11143d, inset 0 1px 0 #fff, 0 2px 5px #0003;
+  transition: border-radius 0.35s cubic-bezier(0.3, 1.9, 0.5, 1), transform 0.35s cubic-bezier(0.3, 1.9, 0.5, 1), box-shadow 0.25s;
+}
+.plate:hover { border-radius: 24px; transform: scale(1.05); box-shadow: 0 0 0 1px #0e11143d, inset 0 2px 1px #fff, 0 8px 18px #0004; }
+.plate:active { border-radius: 8px; transform: scale(0.97); transition-duration: 0.08s; box-shadow: 0 0 0 1px #0e111466, inset 0 1px 3px #0005; }
+.plate svg { width: 18px; height: 18px; fill: currentColor; }
+.plate span:not(:empty) { font-variant-numeric: tabular-nums; padding-left: 0.6em; border-left: 1px solid #0e111440; }
+
+.command {
+  display: flex; align-items: stretch; max-width: 780px; margin-top: 14px;
+  background: #0b0d10; color: #eef1f4; border-radius: var(--round); overflow: hidden;
+}
+.command code { flex: 1; white-space: normal; padding: 15px 18px; font-size: clamp(0.72rem, 0.68rem + 0.1vw, 0.82rem); line-height: 1.6; overflow-wrap: anywhere; }
+.command button {
+  flex: none; min-width: 74px; border: 0; cursor: pointer; font: 600 0.92rem/1 Archivo, system-ui, sans-serif;
+  color: #0e1114; background: linear-gradient(90deg, #c2c8ce, #f3f5f6 40%, #d3d8dc);
+}
+.command button:hover { background: #fff; }
+.command button:active { background: #b4bbc2; }
+.night .command, .plum .command { background: #000; }
+
+.head { display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 5fr); gap: var(--gap) clamp(28px, 6vw, 110px); align-items: end; }
+.head > div { max-width: 35rem; }
+.head p + p { margin-top: 0.8em; }
+.head .keys { font-weight: 600; }
+.small { max-width: 47rem; margin-top: 26px; font-size: 0.9em; color: var(--soft); }
+.small a { color: var(--text); }
+
+/* ---- Header and hero ---- */
+
+header {
+  position: absolute; z-index: 4; top: 0; left: 0; right: 0; padding: 18px var(--side);
+  display: flex; align-items: center; justify-content: space-between; gap: 20px;
+}
+nav { display: flex; gap: clamp(14px, 2.2vw, 34px); }
+nav a { font-weight: 600; font-size: 1rem; text-decoration: none; padding: 11px 0; }
+nav a:hover { text-decoration: underline; }
+
+.hero {
+  min-height: max(100svh, 560px); padding-top: 96px; padding-bottom: clamp(18px, 3vh, 40px);
+  display: grid; grid-template: "intro" 1fr "word" auto / minmax(0, 1fr); gap: 34px;
+  --wide: min(100vw - 2*var(--side), max(600px, 2.42*(100svh - 424px)));   /* of both words */
+  --fish: 31vw;
+}
+.hero .intro { grid-area: intro; max-width: min(46rem, 54vw); position: relative; z-index: 1; }
+.hero .intro > p { max-width: 41rem; }
+.hero .spot {
+  /* The fish floats well above the page, so it looks bigger and further out than this box. Here it keeps
+     clear of the text on its left and the edge on its right, and hangs over the L. */
+  position: absolute; left: 61vw; width: var(--fish); height: calc(var(--fish)*0.80); bottom: calc(1.5vh + 0.30*var(--wide));
+  pointer-events: auto;
+  border: 0; background: none; cursor: grab; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+}
+.hero .spot:active { cursor: grabbing; }
+.lead { font-size: clamp(1.6rem, 1rem + 1.9vw, 2.7rem); font-weight: 600; line-height: 1.08; letter-spacing: -0.022em; margin-bottom: 0.45em; text-wrap: balance; }
+.hero .command { margin-top: 20px; }
+
+/* Both words are set to one width, --wide. Capitals in this face are 0.77em tall, and METAL is 5.018 of
+   those wide. js/tank.js hangs the steel letters exactly over these ones. */
+.hero h1 { grid-area: word; pointer-events: none; }   /* its line boxes reach up over the copy button */
+.hero h1 span { display: block; position: relative; top: -0.051em; line-height: 0.77; white-space: nowrap; font-kerning: none; letter-spacing: 0.00924em; }
+.hero h1 span:first-child { font-size: calc(var(--wide)/3.8640); }
+.hero h1 span:last-child { font-size: calc(var(--wide)/4.2462); margin-top: calc(var(--wide)*0.031); }
+.metal .hero h1 span { color: transparent; }
+
+/* ---- Live training ---- */
+
+.night { overflow: clip; }
+.stage { position: relative; margin: 0 calc(-1*var(--side)); overflow: clip; }
+.stage > canvas { display: block; width: 100%; touch-action: pan-y; }
+.school { margin-top: clamp(26px, 4vw, 64px); }
+.school > canvas { aspect-ratio: 2.06; }
+.school > .spot { position: absolute; left: 48%; top: 46%; width: 60px; height: 60px; }
+.console { display: grid; grid-template-columns: clamp(150px, 15vw, 216px) minmax(0, 1.25fr) minmax(0, 1fr); gap: clamp(20px, 3vw, 48px); margin-top: 26px; align-items: stretch; }
+.console > canvas { display: block; width: 100%; aspect-ratio: 1; align-self: start; }
+.policy { display: flex; flex-direction: column; }
+.policy h3 { font-size: 1.5em; font-variant-numeric: tabular-nums; }
+.policy p { color: var(--soft); min-height: 1.6em; }
+.policy svg { flex: 1; display: block; width: 100%; min-height: 112px; margin-top: 8px; overflow: visible; font-size: 13px; fill: var(--soft); touch-action: pan-y; font-variant-numeric: tabular-nums; }
+.policy svg path { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.policy svg .grid { stroke: #ffffff24; stroke-width: 1; }
+.policy svg .key { fill: var(--text); }
+.dials { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-start; gap: 18px; }
+.dials dl { display: grid; grid-template-columns: repeat(3, auto); gap: 6px clamp(18px, 2.6vw, 44px); }
+.dials dt { font-size: 0.86em; color: var(--soft); }
+.dials dd { font-weight: 600; font-size: clamp(1.3rem, 2.2vw, 2.1rem); line-height: 1.15; font-variant-numeric: tabular-nums; min-width: 3.6ch; }
+.scale { display: flex; align-items: center; gap: 12px; font-size: 0.9em; width: 100%; }
+.scale i { flex: 1; max-width: 300px; height: 12px; border-radius: 6px; background: linear-gradient(90deg, #dfe2e5 0 4%, #ffd36b 26%, #cc6a2c 46%, #6b2f7c 64%, #2454c8 83%, #5cb0f2); }
+
+/* A still picture, for when there is no WebGL or no JavaScript. */
+.school { --still: url(images/school.jpg); }
+.track { --still: url(images/walkers.jpg); }
+.school, .track { background-position: center; background-size: cover; }
+.plain .stage { background-image: var(--still); }
+.plain .stage > canvas { visibility: hidden; }
+
+/* ---- Your own game ---- */
+
+.play { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: clamp(16px, 2vw, 32px); margin: clamp(32px, 5vw, 72px) 0 26px; }
+.sheet { background: #0b0d10; color: #aeb7c0; border-radius: var(--round); overflow: hidden; display: grid; }
+.sheet pre { padding: clamp(16px, 2vw, 30px) 0; overflow: auto; font-size: clamp(0.66rem, 0.44rem + 0.33vw, 0.86rem); line-height: 1.8; }
+.sheet span { display: block; padding: 0 clamp(16px, 2vw, 30px); min-width: max-content; border-radius: 0; transition: background 0.5s, color 0.5s; }
+.sheet span.on { background: #e8c66c; color: #0b0d10; transition: none; }
+.pool { position: relative; aspect-ratio: 1; border-radius: var(--round); cursor: crosshair; touch-action: manipulation; background: #f3dc9b; box-shadow: inset 0 0 0 2px #16110626, inset 0 14px 34px #7a5a1240; }
+.pool canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.tally { position: absolute; left: 18px; right: 18px; bottom: 14px; display: flex; justify-content: space-between; gap: 12px; font-size: 0.9em; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* ---- Walkers ---- */
+
+.track > canvas { height: clamp(420px, 52vw, 760px); cursor: pointer; }
+.track > .spot { position: absolute; left: calc(var(--side) + 2vw); top: 20%; width: clamp(110px, 15vw, 240px); aspect-ratio: 1.15; }
+#times span {
+  position: absolute; left: 0; top: 0; z-index: 4; min-width: 3.4em; padding: 3px 9px; border-radius: 9px; text-align: center;
+  background: #140a05; color: #ffe9dc; font-size: 0.84rem; font-weight: 600; font-variant-numeric: tabular-nums; pointer-events: none;
+}
+#times span.far { background: #ffe0a3; color: #140a05; }
+.switch { display: inline-flex; align-items: center; gap: 14px; margin-top: 20px; padding: 6px 4px; border: 0; background: none; color: inherit; cursor: pointer; font: 700 1.1rem/1 Archivo, system-ui, sans-serif; }
+.switch i { position: relative; width: 74px; height: 40px; border-radius: 20px; background: #140a05; box-shadow: inset 0 2px 6px #000a; transition: background 0.3s; }
+.switch i::after {
+  content: ""; position: absolute; top: 4px; left: 4px; width: 32px; height: 32px; border-radius: 16px;
+  background: radial-gradient(circle at 34% 26%, #fff 0 12%, #dfe3e7 30%, #8d959d 68%, #c9ced3); box-shadow: 0 2px 5px #0008;
+  transition: transform 0.4s cubic-bezier(0.3, 1.7, 0.5, 1);
+}
+.switch[aria-checked="true"] i { background: #2f6fd0; }
+.switch[aria-checked="true"] i::after { transform: translateX(34px); }
+.switch span::after { content: " off"; }
+.switch[aria-checked="true"] span::after { content: " on"; }
+
+/* ---- People ---- */
+
+#people picture { display: block; margin: clamp(32px, 5vw, 72px) calc(-1*var(--side)) 0; }
+#people img { display: block; width: 100%; height: auto; }
+
+/* ---- Gates ---- */
+
+.gates { margin-top: clamp(40px, 8vw, 130px); display: grid; }
+.gates li { min-height: clamp(270px, 46vh, 460px); width: min(46%, 30rem); padding-top: 14px; border-top: 2px solid var(--text); }
+.gates h3 { font: 400 clamp(1.5rem, 2.7vw, 2.5rem)/1.05 Gasoek, Impact, sans-serif; margin-bottom: 0.3em; }
+
+/* ---- Get started ---- */
+
+.begin { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: var(--gap); margin-top: clamp(28px, 4vw, 60px); }
+.steps { display: grid; gap: 30px; }
+.steps p { font-weight: 600; font-size: 1.08em; }
+.begin .spot { min-height: 340px; position: relative; top: clamp(40px, 5vw, 84px); }   /* low enough to be seen from the star button */
+.more { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); margin-top: clamp(56px, 8vw, 120px); padding-top: 26px; border-top: 2px solid var(--line); }
+.more h3 { margin-bottom: 0.7em; font-size: 1.2em; }
+.more li { padding: 5px 0; }
+.more li a { display: inline-block; padding: 4px 0; }
+.more .plate { margin-top: 18px; }
+.more .spot { display: none; }
+#start { padding-bottom: 40px; }
+footer { padding-top: 34px; padding-bottom: 44px; font-size: 0.92em; color: var(--soft); display: grid; gap: 10px; }
+footer p { max-width: 58rem; }
+
+/* ---- Smaller screens ---- */
+
+@media (max-height: 720px) and (min-width: 701px) {
+  .hero { padding-top: 84px; gap: 24px; --wide: min(100vw - 2*var(--side), max(500px, 2.42*(100svh - 380px))); --fish: 28vw; }
+  .lead { font-size: 2rem; }
+}
+
+@media (max-width: 900px) {
+  .head, .play, .begin { grid-template-columns: minmax(0, 1fr); }
+  .head { align-items: start; }
+  .more { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  /* With everything in one column, the last fish waits beside the button that puffs it up. */
+  .begin .spot { display: none; }
+  .finale { grid-column: 1 / -1; position: relative; min-height: 300px; }
+  .finale p { max-width: 46%; }
+  .finale .spot { display: block; position: absolute; left: 50%; right: 0; top: 0; bottom: 0; }
+  .play .pool { order: -1; }
+}
+@media (max-width: 700px) {
+  nav a:nth-child(-n+3) { display: none; }
+  .hero { --wide: calc(100vw - 2*var(--side)); grid-template: "fish" minmax(210px, 1fr) "word" auto "intro" auto / minmax(0, 1fr); padding-top: 70px; gap: 22px; padding-bottom: 44px; }
+  .hero .intro { max-width: none; }
+  .hero .spot { grid-area: fish; position: static; width: auto; height: auto; margin: 14px 8px -18px; }
+  .school > canvas { aspect-ratio: 0.56; }
+  .console { grid-template-columns: 112px minmax(0, 1fr); gap: 18px; }
+  .dials { grid-column: 1 / -1; }
+  .track > canvas { height: 108vw; }
+  .track > .spot { display: none; }
+  .gates { margin-top: 210px; }
+  .gates li { width: 58%; min-height: 270px; }
+}
+@media (max-width: 520px) {
+  .more { grid-template-columns: minmax(0, 1fr); }
+  .finale { min-height: 0; }
+  .finale p { max-width: none; }
+  .finale .spot { position: static; height: 262px; margin: 12px 0 -14px 12px; }
+  .command { flex-direction: column; }
+  .command br { display: none; }
+  .command code { font-size: 0.68rem; padding: 14px 15px; }
+  .command button { min-height: 44px; background: linear-gradient(#c2c8ce, #f3f5f6 40%, #d3d8dc); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition: none !important; }
+}

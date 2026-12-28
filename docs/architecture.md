@@ -69,6 +69,7 @@ metalpuffer/
 ├── BENCHMARK_RULES.md          # What a public number has to pass
 ├── docs/                       # Features, guides, options and this page
 ├── bench/                      # Benchmarks, tests, run logs and results
+├── site/                       # The web page, with the walkers and the live training compiled from this repository
 ├── shaders/
 │   ├── common.h                # Shared structs, ActionSpec/Conv/Entity/FlashPPO/RND/TD3 params, PCG32 RNG
 │   ├── physics2d.h             # Dual Metal + C11 2D rigid-body & fluid physics (circles, AABBs, springs, currents, raycasts)
