@@ -42,9 +42,11 @@ static std::vector<int> axis(int neutral) {
     return indices;
 }
 
-static DriveWorld pause_scene(unsigned seed) {
+static DriveWorld pause_scene(unsigned seed, int shift) {
     DriveWorld w{};
     drive_spawn(w, DRIVE_STOPPED_LEAD_TRAFFIC, seed, 0, DRIVE_COAST);
+    for (unsigned i = 1; i < w.actors; ++i)
+        if (w.a[i].lane != w.a[0].lane) w.a[i].x += shift;
     for (int t = 0; t < 40; ++t) {
         DriveScan q;
         drive_scan(w, q);
@@ -94,9 +96,9 @@ struct Scene {
     const DriveWorld root;
     const unsigned other;
 
-    explicit Scene(unsigned seed) : root(pause_scene(seed)), other(neighbor(root)) {}
+    Scene(unsigned seed, int shift) : root(pause_scene(seed, shift)), other(neighbor(root)) {}
 
-    Rank run(const char* arm, int id, const std::vector<Response>& cases, bool test = false) const {
+    Rank run(const char* arm, int id, const std::vector<Response>& cases, bool check = false) const {
         const DriveAction action = command(id);
         Rank rank{0, 0, id};
         for (unsigned s = 0; s < cases.size(); ++s) {
@@ -104,10 +106,10 @@ struct Scene {
             DriveWorld w = root;
             w.a[other].headway = r.headway;
             w.a[other].v_des += r.offset;
-            if (!s && !test)
+            if (!s && !check)
                 require(!std::memcmp(&root, &w, sizeof w), "Nominal world changed");
             RefResult ref{};
-            if (test) drive_ref_f64(&w, action, cfg, horizon, &ref, nullptr);
+            if (check) drive_ref_f64(&w, action, cfg, horizon, &ref, nullptr);
 
             // As in drive::cpu_branch, start clearance at the fork. Paused
             // scenes are live and drive_tick already checked them for contact.
@@ -131,29 +133,39 @@ struct Scene {
             const int score = drive_score(w.status, progress, w.min_clear, effort);
             rank.failures += w.status == DRIVE_CRASH || w.status == DRIVE_OFFROAD;
             rank.neg_score -= score;
-            std::printf("%u,%s,%d,%u,%u,%.2f,%d,%.9g,%.9g,%s,%u,%.9g,%.9g,%.9g,%.9g,%d\n",
+            if (arm) std::printf("%u,%s,%d,%u,%u,%.2f,%d,%.9g,%.9g,%s,%u,%.9g,%.9g,%.9g,%.9g,%d\n",
                         root.seed, arm, id, s, root.a[other].id, r.headway, r.offset,
                         action.accel, action.steer, events[w.status], hit, time,
                         progress, w.a[0].v, w.min_clear, score);
-            if (test && (w.status != ref.event || hit != ref.hit || steps != ref.steps ||
+            if (check && (w.status != ref.event || hit != ref.hit || steps != ref.steps ||
                          std::fabs(w.min_clear - ref.min_clear) > 0.001 ||
                          std::fabs(q.cx[0] - ref.x) > 0.01)) {
-                std::fprintf(stderr, "Reference disagreement on seed %u %s #%d scenario %u\n",
-                             root.seed, arm, id, s);
-                std::exit(1);
+                std::fprintf(stderr, "Reference disagreement on seed %u %s #%d scenario %u (%s vs %s)\n",
+                             root.seed, arm ? arm : "mixed", id, s, events[w.status], events[ref.event]);
+                if (arm) std::exit(1);
             }
         }
         return rank;
     }
 };
 
-int main() {
+int main(int argc, char** argv) {
+    unsigned first = 101;
+    int shift = 0;
+    if (argc == 2 && (!std::strcmp(argv[1], "control") || !std::strcmp(argv[1], "back6") ||
+                      !std::strcmp(argv[1], "back10"))) {
+        first = 201;
+        shift = !std::strcmp(argv[1], "control") ? 0 : !std::strcmp(argv[1], "back6") ? -6 : -10;
+    } else if (argc != 1 && (argc != 2 || std::strcmp(argv[1], "original"))) {
+        std::fprintf(stderr, "usage: experiment [original|control|back6|back10]\n");
+        return 2;
+    }
     const auto plan = scenarios(false), test = scenarios(true);
     const std::vector<Response> nominal{plan.front()};
     const auto throttle = axis(72), steering = axis(50);
     std::puts("seed,arm,id,scenario,actor,headway,offset,accel,steer,event,hit,time,progress,speed,clearance,score");
-    for (unsigned seed = 101; seed <= 112; ++seed) {
-        const Scene scene(seed);
+    for (unsigned seed = first; seed < first + 12; ++seed) {
+        const Scene scene(seed, shift);
         std::vector<Rank> dense;
         for (int id = 0; id < 10000; ++id) dense.push_back(scene.run("dense", id, nominal));
         Rank full = *std::min_element(dense.begin(), dense.end());
@@ -161,7 +173,10 @@ int main() {
         for (int i : throttle) for (int j : steering) {
             const int id = 100 * i + j;
             sparse = std::min(sparse, dense[id]);
-            grouped = std::min(grouped, scene.run("grouped", id, plan));
+            const Rank candidate = scene.run("grouped", id, plan);
+            if (candidate.failures > 0 && candidate.failures < int(plan.size()))
+                scene.run(nullptr, id, plan, true);
+            grouped = std::min(grouped, candidate);
         }
         scene.run("test_dense", full.id, test, true);
         scene.run("test_sparse", sparse.id, test, true);

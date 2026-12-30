@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MetalPuffer Drive · Traffic responses</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#192f31;--dim:#49605e;--rule:#c8d2cb;--teal:#146559;--paper:#faf9f5;--rust:#a23f2c}
+body{margin:0;color:var(--ink);background:var(--paper);font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1080px;margin:auto;padding:22px 4% 40px;box-sizing:content-box}
+header,.row,.axis,.legend{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--ink);padding-bottom:13px;font:12px/1.4 ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase}
+header b{display:flex;align-items:center;gap:10px;font-size:14px}
+h1{margin:20px 0 8px;font:normal clamp(32px,4.4vw,52px)/1.04 Georgia,serif;letter-spacing:-.035em}
+h2{margin:0;font-size:20px;letter-spacing:-.025em}
+p{color:var(--dim);margin:6px 0 12px}
+strong{color:var(--ink)}
+button,select{cursor:pointer;color:var(--ink);border:1px solid var(--rule);background:transparent;font:inherit;padding:5px 9px;border-radius:5px}
+button:hover:not(:disabled),select:hover{border-color:var(--ink)}
+button:focus-visible,select:focus-visible{outline:3px solid #1051cc;outline-offset:3px;z-index:3}
+select{font-weight:650;background:white}
+button:disabled{cursor:default;border-style:dashed}
+.tools{margin:10px 0 15px;padding:10px 0;border-block:1px solid var(--rule);font-size:14px}
+#batches{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:15px 0 8px}
+#batches button{text-align:left;font-size:14px;font-weight:650;padding:9px 10px}
+#batches small{display:block;font-weight:400;font-size:12px;margin-top:3px}
+#batches button[aria-pressed=true]{background:var(--ink);color:white}
+#batches+p{font-size:13px;margin:4px 0}
+a{color:var(--teal)}
+.tools .row{justify-content:flex-start}
+#example{color:var(--teal);border-color:var(--teal);font-weight:600}
+.plots{display:grid;grid-template-columns:1.05fr 1fr;gap:5%}
+.plots section{min-width:0}
+.plots p,.note,.axis,.legend{font-size:14px}
+.axis,.legend{color:var(--dim);font-size:12px}
+.mapbox{display:grid;grid-template-columns:22px 1fr;gap:8px}
+.y{writing-mode:vertical-rl;transform:rotate(180deg);margin-bottom:21px}
+.axis{flex-wrap:nowrap}
+#map{display:grid;grid-template-columns:repeat(20,1fr);gap:1px;aspect-ratio:1.13}
+#map button,#grid button{border:0;border-radius:1px;padding:0;position:relative;min-width:0}
+#map button{font:600 clamp(9px,1vw,12px)/1 system-ui,sans-serif}
+#map button:hover,#grid button:hover{outline:1px solid var(--ink);z-index:1}
+.plots button[aria-pressed=true]{box-shadow:inset 0 0 0 2px white,0 0 0 2px var(--ink);z-index:2}
+#map+.axis{padding-top:5px}
+.legend{margin:10px 0;justify-content:center;gap:14px}
+.legend i{display:inline-block;width:12px;height:12px;vertical-align:-1px;margin-right:5px}
+#grid{display:grid;grid-template-columns:32px repeat(5,1fr);gap:4px;text-align:center;align-items:stretch;font-size:13px}
+#grid span{align-self:center;color:var(--dim)}
+#grid button{min-height:39px;font-size:13px;font-weight:600;border-radius:3px}
+.crash{color:white;background:var(--rust)}.offroad{background:#675c85;color:white}
+.goal{background:var(--teal);color:white}.live{background:#dfebe8;color:#16473f}
+#grid .nominal:after{content:"";position:absolute;right:5px;top:5px;background:currentColor;border-radius:50%;width:5px;height:5px}
+.x{text-align:center;margin:15px 0 3px 36px;font-size:13px;color:var(--dim)}
+#details{border-block:1px solid var(--rule);padding:10px 0;margin:10px 0}
+dl{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:11px 0 0}
+dt{font-size:12px;color:var(--dim)}dd{margin:2px 0;font-weight:600}
+#picks{display:grid;grid-template-columns:auto repeat(3,1fr);font-size:13px;text-align:right;gap:4px 8px;align-items:center}
+#picks button{text-align:left}
+#picks span{font-size:12px;color:var(--dim)}
+.results{border-top:1px solid var(--ink);padding-top:17px;margin-top:21px}
+table{border-collapse:collapse;width:100%;font-size:14px;text-align:right}
+th,td{padding:8px;border-bottom:1px solid var(--rule)}
+th:first-child{text-align:left}
+thead{font-size:12px;color:var(--dim)}
+tbody tr:last-child{background:#e1ede8}
+td:nth-child(3){font-weight:700}
+@media(max-width:830px){
+#batches{grid-template-columns:repeat(2,1fr)}
+.plots{grid-template-columns:1fr;gap:18px}main{max-width:540px}
+#map button{font-size:clamp(9px,2.5vw,12px)}
+thead{display:none}tbody tr{display:grid;grid-template-columns:repeat(3,1fr);padding:9px 5px;border-top:1px solid var(--rule)}
+th,td{border:0;padding:3px;text-align:left}
+td:before{content:attr(data-label);display:block;font-size:11px;font-weight:400;color:var(--dim)}
+tbody th{align-self:center}
+}
+@media(max-width:460px){
+header{font-size:10px}
+.mapbox{grid-template-columns:15px 1fr;gap:6px}
+#map{aspect-ratio:1}
+#grid{gap:3px;font-size:12px;grid-template-columns:25px repeat(5,1fr)}
+#grid button{font-size:11px}
+dl{font-size:13px;grid-template-columns:repeat(2,1fr)}
+.legend{gap:10px}.axis{font-size:11px}
+}
+</style>
+<main>
+<header><b><svg width="32" height="18" viewBox="0 0 32 18" aria-hidden="true"><path d="M0 2L8 6Q15 -6 31 9Q15 24 8 12L0 16Z" fill="#146559"/><circle cx="22" cy="8" r="2" fill="white"/></svg>MetalPuffer Drive</b>Exploratory CPU simulation · Scripted driver</header>
+<h1>What if the next driver reacts differently?</h1>
+<p>One second from hitting a parked car, we try different commands for 0.2 seconds. A scripted driver takes over for the rest of the three-second simulation. We vary the nearest driver’s preferred speed and following distance in the next lane.</p>
+<div id="batches" role="group" aria-label="Traffic layout"></div>
+<p>The last three layouts use the same 12 seeds. We shift traffic in the next lane before the approach. A flip means a command failed under some responses and avoided failure under others. A seed counts here if any of the 400 commands reached the goal in at least one response.</p>
+<div class="row tools">
+  <div class="row"><label for="seed">Scene seed</label><select id="seed"></select><span id="actor"></span></div>
+  <div class="row"><span id="exampleText"></span><button id="example">Show example</button></div>
+</div>
+<div class="plots">
+  <section>
+    <h2>Failures by command</h2>
+    <p>Pick a cell to see how often that command led to a crash or road departure across 25 planning cases.</p>
+    <div class="mapbox">
+      <div class="axis y"><span>Full brake</span><b>Acceleration</b><span>Full throttle</span></div>
+      <div><div id="map" role="group" aria-label="Command map. Use the arrow keys to move."></div>
+      <div class="axis"><span>Full right</span><b>Steering</b><span>Full left</span></div></div>
+    </div>
+    <div class="legend" id="legend"></div>
+    <p id="fragility"></p>
+  </section>
+  <section>
+    <div class="row"><h2 id="command"></h2><strong id="count"></strong></div>
+    <p id="inputs"></p>
+    <div class="x">Preferred speed change (m/s)</div>
+    <div id="grid" role="group" aria-label="Traffic responses. Use the arrow keys to move."></div>
+    <p>Rows give the desired following time in seconds. The dot marks unchanged traffic. Live means the run ended before a crash, road departure or goal.</p>
+    <div id="details" aria-live="polite"></div>
+    <strong>Selected commands on 16 unseen responses</strong>
+    <div id="picks"></div>
+    <p id="outside"></p>
+  </section>
+</div>
+<section class="results">
+  <h2>Did testing more responses help?</h2>
+  <p id="verdict"></p>
+  <table aria-label="Held-out results by planning method">
+  <thead><tr><th>Method</th><th>Commands × responses</th><th>Failures</th><th>Goals</th><th>Stops</th><th>Mean progress</th><th>Min. clearance</th></tr></thead>
+  <tbody id="results"></tbody>
+  </table>
+  <p>Each method chose one command per seed. We tested it on 16 new responses between the planning values for each of 12 seeds, giving 192 cases per method. A stop means the car was still in play below 0.05 m/s at the end.</p>
+  <p class="note">Dense and Grouped each use 10,000 simulations per decision. Equal counts need not take equal time. Sparse tests the same 400 commands as Grouped with unchanged traffic. These cases carry equal weight and do not estimate real driving risk. This internal task with no trained policy fails public benchmark gates 1 and 2.</p>
+  <p class="note">Based on the <a href="https://github.com/New1Direction/metalpuffer/tree/8fc27ecdd2a44918245412e35cbaa39dcbace961/src/drive">MetalPuffer Drive simulator</a>. The <a href="https://github.com/Qixiang-Zhang/AI4Driving/blob/69a083764f1b096f6538cdb950fd458ff9e70261/001.md#L27-L35">AI4Driving scenario exercise</a> and the <a href="https://github.com/Qixiang-Zhang/Awesome-DMDD-DP4AD/blob/b5259a36675d339c835da0cec91786789719be0c/README.md#L193">DMDD planning survey</a> inspired the experiment.</p>
+</section>
+</main>
+<script>
+const studies = __DATA__;
+const $ = id => document.getElementById(id);
+const layouts={original:"Original",control:"Fresh control",back6:"6 m back",back10:"10 m back"};
+for(const [key,label] of Object.entries(layouts)){
+  const b=document.createElement("button"), d=studies[key];
+  b.innerHTML=label+'<small>'+d.changed.toLocaleString("en")+' flips · goals in '+d.goalSeeds+'/12 seeds</small>';
+  b.onclick=()=>render(key); b.value=key; $("batches").append(b);
+}
+function render(key){
+const data=studies[key];
+for(const b of $("batches").children)b.setAttribute("aria-pressed",b.value===key);
+$("seed").replaceChildren(); $("results").replaceChildren();
+$("exampleText").textContent=""; $("example").hidden=false;
+const methods = {dense:"Dense", sparse:"Sparse", grouped:"Grouped"};
+const budgets = {dense:"10,000 × 1", sparse:"400 × 1", grouped:"400 × 25"};
+const names = {live:"Live", crash:"Crash", goal:"Goal", offroad:"Off road"};
+const offsets = ["−4","−2","0","+2","+4"], headways = ["0.4","0.7","1.0","1.3","1.6"];
+const failed = ([event]) => event==="crash" || event==="offroad";
+const color = n => n===0 ? "#b8d7d1" : n===25 ? "#a23f2c" : n<9 ? "#ffdfa6" : n<17 ? "#f6b475" : "#e7895a";
+const nominal = 12;
+let scene, command, example;
+for(const s of data.seeds){
+  $("seed").add(new Option(s.seed,s.seed));
+  for(const c of s.commands){
+    if(typeof c.rows[0]==="number") c.rows=c.rows.map(i=>data.outcomes[i]);
+    c.failures = c.rows.filter(failed).length;
+    if(c.failures>0 && c.failures<25 && (!example || Math.abs(c.failures-12.5)<Math.abs(example.c.failures-12.5))) example={s,c};
+  }
+}
+$("legend").innerHTML = ["0","1–8","9–16","17–24","25"].map(n=>'<span><i style="background:'+color(parseInt(n))+'"></i>'+n+'</span>').join("")+" failures";
+$("fragility").innerHTML = `Changing traffic flipped the failure outcome for <strong>${data.changed.toLocaleString("en")} of ${(400*data.seeds.length).toLocaleString("en")}</strong> command and seed pairs. Of the ${data.eligible.toLocaleString("en")} pairs that avoided failure with unchanged traffic, <strong>${data.fragile}</strong> failed in another planning case.`;
+function cell(parent,label,text,action){
+  const b=document.createElement("button");
+  b.title=label; b.setAttribute("aria-label",label); b.textContent=text; b.onclick=action; b.tabIndex=-1;
+  parent.append(b);
+  return b;
+}
+function mark(id,index){
+  $(id).querySelectorAll("button").forEach((b,i)=>{
+    b.setAttribute("aria-pressed",i===index);
+    b.tabIndex=i===index ? 0 : -1;
+  });
+}
+for(const [id,width] of [["map",20],["grid",5]]){
+  $(id).onkeydown=e=>{
+    const delta={ArrowUp:-width,ArrowDown:width,ArrowRight:1,ArrowLeft:-1}[e.key];
+    if(!delta)return;
+    e.preventDefault();
+    const buttons=[...$(id).querySelectorAll("button")], i=buttons.indexOf(e.target);
+    if((delta===1 && i%width===width-1)||(delta===-1 && i%width===0))return;
+    const b=buttons[i+delta];
+    if(b){b.click();b.focus()}
+  };
+}
+function describe(c){
+  return [c.accel===0?"Coast":Math.round(Math.abs(c.accel)*100)+"% "+(c.accel<0?"brake":"throttle"),
+          c.steer===0?"straight":Math.round(Math.abs(c.steer)*100)+"% "+(c.steer<0?"right":"left")].join(" · ");
+}
+function response(i){
+  return headways[Math.floor(i/5)]+" s headway · "+offsets[i]+" m/s change";
+}
+function details(i){
+  mark("grid",i);
+  const [event,progress,clearance,speed,hit,time]=command.rows[i];
+  const values={"Progress":progress.toFixed(2)+" m","Min. gap":clearance.toFixed(3)+" m","End speed":speed.toFixed(2)+" m/s","Elapsed":time.toFixed(2)+" s"};
+  const title=names[event]+(event==="crash"?" with car #"+hit:"");
+  $("details").innerHTML=`<strong>${title}</strong> · ${response(i)}<dl>`+Object.entries(values).map(([k,v])=>`<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")+"</dl>";
+}
+function choose(c){
+  command=c;
+  const i=scene.commands.indexOf(c);
+  mark("map",380-20*Math.floor(i/20)+i%20);
+  $("command").textContent="Command #"+c.id;
+  $("count").textContent=c.failures+" / 25 failures";
+  $("inputs").textContent=describe(c)+" · "+names[c.rows[nominal][0]]+" with unchanged traffic";
+  $("grid").innerHTML=["",...offsets].map(t=>`<span>${t}</span>`).join("");
+  c.rows.forEach(([event],j)=>{
+    if(j%5===0)$("grid").insertAdjacentHTML("beforeend",`<span>${headways[j/5]}</span>`);
+    const b=cell($("grid"),response(j)+" · "+names[event],names[event],()=>details(j));
+    b.className=event+(j===nominal?" nominal":"");
+  });
+  const flip = c.rows.findIndex(row=>failed(row)!==failed(c.rows[nominal]));
+  details(flip<0 ? nominal : flip);
+}
+function show(s,selected){
+  scene=s; $("seed").value=s.seed; $("actor").textContent="Varying car #"+s.actor;
+  $("map").replaceChildren();
+  $("picks").innerHTML="<span></span><span>Failures</span><span>Goals</span><span>Stops</span>";
+  for(let row=19;row>=0;--row)for(const c of s.commands.slice(20*row,20*row+20)){
+    const b=cell($("map"),`#${c.id} · ${describe(c)} · ${c.failures} of 25 failures`,c.failures && c.failures<25?c.failures:"",()=>choose(c));
+    b.style.background=color(c.failures);
+  }
+  let outside=false;
+  for(const [key,name] of Object.entries(methods)){
+    const id=s.winners[key], c=s.commands.find(c=>c.id===id), label=name+" #"+id;
+    const b=cell($("picks"),label,label,()=>choose(c));
+    b.disabled=!c; b.tabIndex=0; outside ||= !c;
+    for(const k of ["failures","goals","stops"]){
+      const n=document.createElement("div"); n.textContent=s.held[key][k]; $("picks").append(n);
+    }
+  }
+  $("outside").textContent=outside?"The dashed command falls outside the 400-command map. Select another command to see its planning cases.":"Select a command to see its planning cases.";
+  choose(selected || s.commands.find(c=>c.id===s.winners.grouped));
+}
+$("seed").onchange=e=>show(data.seeds.find(s=>s.seed===Number(e.target.value)));
+if(example){
+  $("exampleText").textContent=`Mixed example · Seed ${example.s.seed}, #${example.c.id}`;
+  $("example").onclick=()=>show(example.s,example.c); $("example").click();
+}else{
+  $("example").hidden=true; show(data.seeds[0]);
+}
+const {dense,grouped}=data.summary;
+const met=grouped.failures<dense.failures && grouped.goals>=dense.goals;
+$("verdict").innerHTML=`<strong>${met?"Grouped met the target":"Grouped missed the target"}.</strong> It needed fewer failures than Dense and at least as many goals. It had ${grouped.failures} failures versus ${dense.failures} and ${grouped.goals} goals versus ${dense.goals}.`;
+if(Object.values(data.summary).every(s=>s.stops>96)) $("verdict").append(" Every method ended most cases at a stop. Avoiding a crash in this short window says little about getting past the obstacle.");
+for(const [key,name] of Object.entries(methods)){
+  const s=data.summary[key];
+  const cells=[budgets[key],s.failures,s.goals,s.stops,s.progress.toFixed(2)+" m",s.clearance.toFixed(3)+" m"];
+  $("results").insertAdjacentHTML("beforeend",`<tr><th scope="row">${name}</th>`+cells.map((v,i)=>`<td data-label="${document.querySelectorAll("thead th")[i+1].textContent}">${v}</td>`).join("")+"</tr>");
+}
+}
+render("back6");
+</script>
+</html>
