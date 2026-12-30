@@ -72,18 +72,9 @@ echo "PASS  missing option values and unknown benchmark options are refused"
 ./metalpuffer drive plan --policy "$out/synthetic.mpw" --out "$out/metal"
 python3 bench/drive/check_plan.py "$out/metal" "$out/portable" --replay
 ./metalpuffer drive train --iterations 2 --out "$out/ppo"
+python3 bench/drive/check_training.py "$out/ppo" --iterations 2
 ./metalpuffer drive plan --policy "$out/ppo/policy.mpw" --out "$out/learned"
 python3 bench/drive/check_plan.py "$out/learned" --replay
-python3 - "$out/ppo/train.jsonl" <<'PYTEST'
-import json, math, sys
-with open(sys.argv[1]) as f:
-    logs = [json.loads(line) for line in f]
-if not logs or not any(0 < r["replay_rate"] <= .25 for r in logs):
-    sys.exit("FAIL  no hard case replay in PPO training")
-if not all(math.isfinite(v) for r in logs for v in r.values()):
-    sys.exit("FAIL  non-finite PPO metrics")
-print("PASS  native PPO with hard case replay")
-PYTEST
 
 "$cc" -std=c11 -O2 -Wall -Wextra -pedantic bench/drive/drive_futures_oracle.c -o bench/drive/oracle
 for mode in inspect plan; do
