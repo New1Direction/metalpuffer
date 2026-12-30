@@ -22,12 +22,84 @@ make drive-bench
 This is a synthetic research environment. It is not a model of a real vehicle, and a
 future that survives three simulated seconds is not a safety result.
 
-## Status
+## Train a maneuver policy
 
-Milestone one is done: one real batch from one immutable root, checked against a second
-CPU implementation and the external oracle. Everything here uses a **scripted** driver.
-There is no trained policy, no planning over uncertain traffic, no curved road and no
-native viewer yet. `runs/drive/` is ignored by git.
+Run `make drive-ppo` on Apple silicon to train an MLP with MetalPuffer's PPO
+trainer and replay one decision. Open `runs/drive/plan/replay.html` in a
+browser. To run the stages separately from the project root, use
+
+```sh
+make metalpuffer
+./metalpuffer drive train --iterations 64 --seed 42 --out runs/drive/train
+./metalpuffer drive plan --policy runs/drive/train/policy.mpw --proposals 6 --seed 202 --back 6 --out runs/drive/plan
+```
+
+`drive train` writes `policy.ckpt`, `policy.mpw` and `train.jsonl`. A training
+step is one decision at the pause. The policy sees the relative positions,
+speeds and accelerations of the moving cars and estimates of the front and
+rear gaps under constant velocity. Its discrete choices include braking,
+coasting and left turns with several braking strengths. Each command lasts
+four ticks. A scripted driver then takes over for the rest of the horizon.
+The road is straight and the obstacle is always in the right lane.
+
+The [PPO environment](../../examples/gpu_drive_ppo.metal) runs independent
+decisions in parallel on Metal. Each thread tests its sampled action against
+the same 25 possible responses of the closest driver in the next lane.
+One response keeps that driver's behavior unchanged. The other responses vary
+preferred speed and following time. All copies retain the actual queued
+accelerations, positions, speeds and noise stream at the pause.
+
+PPO receives the reward of its own sample. A goal and progress earn credit.
+Stopping and close passes cost points. Any crash or road departure across
+the response set costs more than the maximum progress and goal bonuses.
+The failure fraction adds a further penalty. Check `failure_rate`, `goal_rate`,
+`hardness` and `replay_rate` in the training log. A lower collision rate can
+also mean the policy has learned to stop.
+
+### How the curriculum changes
+
+Each environment keeps a [small queue](../../shaders/drive_curriculum.h)
+of difficult scenes on the GPU. A maneuver that works in some responses
+and fails in others gets highest priority. Changes in goal completion,
+consistent failures and near misses also qualify. Every fourth decision
+revisits the hardest available scene. The rest draw fresh traffic. When
+the queue is empty, every draw is fresh.
+
+The queue stores the scene seed and the starting offset of adjacent traffic.
+It rebuilds the approach and lets the current policy sample a fresh action.
+Priorities decay and a replay must earn its way back into the queue at a
+lower priority. The queue lasts for one training run. Checkpoints save the
+policy weights, and starting a new run starts a new queue.
+
+### How to inspect a decision
+
+`drive plan` runs one PufferNet forward pass on the host and takes the top
+`--proposals` distinct actions by logit (1 to 24). It appends full braking
+and coasting when absent. Metal runs the action × response batch and ranks
+the groups by fewest failures, highest summed Drive score and then proposal
+order. Only after selection does it test the winner on 16 unseen combinations
+between the planning values. These outcomes never enter training or selection.
+
+- Use `--back` from 0 to 12 metres to move traffic in the adjacent lane
+  back before the approach. Try the same seed with 0, 6 and 10. Use a
+  separate `--out` folder for each result. The planner reserves seeds
+  0 through 2147483647 for evaluation. Training scenes use the upper half.
+- In `replay.html`, rows follow PPO rank, followed by any extra fallbacks.
+  Columns show traffic responses. Column zero keeps the original traffic.
+  Click a cell to follow the recorded path. The page shows the other
+  cars from a CPU reconstruction when the event and step count match
+  and the ego position agrees within a centimetre at every tick.
+- `summary.json` gives the action IDs, logits, fallbacks, outcomes and
+  chosen candidate. `branches.csv` separates planning and held-out rows.
+  Pass `root.bin` to `drive inspect --root` for the original lattice search.
+- The [original Drive plugin](../../examples/gpu_drive.metal) still accepts
+  continuous controls. Its checkpoints have a different action space.
+  For custom PPO settings, use `--env-metal examples/gpu_drive_ppo.metal`
+  with `--arch mlp` and `--export-infer` to an `.mpw` file.
+
+This is an experiment in the [traffic response scenarios](../../bench/drive/responses/RESULTS.md).
+The responses are synthetic and equally weighted. They do not estimate
+real-world risk. `runs/drive/` is ignored by Git.
 
 ## How branching works
 
@@ -45,8 +117,9 @@ ID mapping, early exit, result buffers and selection that the driving futures us
   Rows are blanked first, so a missing write cannot pass for an earlier answer.
 - Groups are ranked by fewest failures, then highest integer score, then lowest ID.
 
-A world small enough for one thread's private memory (640 bytes here) fits this form. A neural policy
-needs per-tick batches with states in buffers, which is a second rollout kernel and is not written.
+The policy proposes its initial maneuver once. Subsequent ticks use the
+scripted controller, so each future fits in one GPU thread. Running a
+network at every tick would require a different rollout kernel.
 
 ## The rules
 
@@ -90,6 +163,10 @@ Bodies are 4.5 by 1.8 m with a 2.7 m wheelbase.
 - The branch that keeps coasting leaves every vehicle in the parent's exact state at the crash.
 - Repeats, shuffled IDs, exact and padded grids, ten batch sizes and a reordered vehicle array give identical bytes.
 - The trainer's environment has the right rewards, endings, resets and statistics over 76,800
-  steps, with inputs in scale. No policy has been trained on it.
+  steps, with inputs in scale.
+- The portable tests exercise response mapping, rewards, hard-case replay,
+  inference and selection. On Apple silicon, `make drive-test` also compares
+  the PPO environment with the host, trains a short policy and checks its
+  planning and held-out outputs.
 - The closest approach matches brute force within 0.1 mm on 20,000 random passes.
 - Sixteen deliberate bugs are compiled into the shader one at a time, and each is caught.

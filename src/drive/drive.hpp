@@ -6,19 +6,12 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include "physics.hpp"
 #include "../metal_ctx.hpp"
 #include "../futures/futures.hpp"
 
 namespace drive {
 
-namespace host {  // shaders/drive.h in C++, for a like-for-like CPU timing
-using std::min; using std::max; using std::clamp;
-using std::sin; using std::cos; using std::tan; using std::atan; using std::atan2; using std::sqrt; using std::fabs; using std::floor;
-#include "../../shaders/drive.h"
-}  // namespace host
-using host::DriveWorld; using host::DriveAction; using host::DriveConfig; using host::DriveResult; using host::DriveTrace;
-using host::DriveActor; using host::DriveAdvance;
-#include "reference.h"
 constexpr uint32_t kLanes = 10000, kSide = 100, kHorizon = 60, kHold = 4, kRootTick = 40;
 extern const char* const kScenes[3];
 extern const char* const kEvents[4];
@@ -69,8 +62,10 @@ Memory memory();
 double percentile(std::vector<double> v, double p);
 
 int checks(const std::string& out, const std::string& only);     // checks.mm; only one part if named
+int policy_command(int argc, char** argv, const std::string& out);  // policy.mm
 int inspect(int argc, char** argv, const std::string& out);      // inspect.mm
 int bench(const std::string& out);                               // bench.mm
 bool write_replay(const std::string& path, const std::string& title, const DriveWorld& root, const std::vector<DriveWorld>& parent,
-                  const futures::Engine& batch, DriveConfig cfg, uint32_t chosen, uint32_t horizon);  // replay.mm
+                  const futures::Engine& batch, DriveConfig cfg, uint32_t chosen, uint32_t horizon,
+                  const std::vector<uint32_t>* maneuvers = nullptr, uint32_t policy_count = 0);  // replay.mm
 }  // namespace drive

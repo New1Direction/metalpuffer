@@ -188,6 +188,7 @@ double percentile(std::vector<double> v, double p) {
 
 int run(int argc, char** argv) {
     const std::string verb = argc > 2 ? argv[2] : "";
+    const bool policy = verb == "train" || verb == "plan";
     std::string out = "runs/drive/" + verb, only;
     for (int i = 3; i < argc; i += 2) {
         const std::string key = argv[i];
@@ -197,22 +198,25 @@ int run(int argc, char** argv) {
         }
         if (key == "--out") out = argv[i + 1];
         else if (verb == "check" && key == "--only") only = argv[i + 1];
-        else if (verb != "inspect") {
+        else if (verb != "inspect" && !policy) {
             std::fprintf(stderr, "unknown option %s for drive %s\n", key.c_str(), verb.c_str());
             return 2;
         }
     }
     NSError* e = nil;
-    if ((verb == "check" || verb == "inspect" || verb == "bench") &&
+    if ((verb == "check" || verb == "inspect" || verb == "bench" || policy) &&
         ![[NSFileManager defaultManager] createDirectoryAtPath:@(out.c_str()) withIntermediateDirectories:YES attributes:nil error:&e]) {
         std::fprintf(stderr, "cannot write to %s: %s\n", out.c_str(), e.localizedDescription.UTF8String);
         return 1;
     }
+    if (policy) return policy_command(argc, argv, out);
     if (verb == "check") return checks(out, only);
     if (verb == "inspect") return inspect(argc, argv, out);
     if (verb == "bench") return bench(out);
     std::fprintf(stderr, "usage: metalpuffer drive inspect [--scene open|stopped-lead|stopped-lead-traffic] [--seed N] [--root file]\n"
                          "                                 [--futures N] [--horizon N] [--hold N] [--controller scripted|fixed] [--out dir]\n"
+                         "       metalpuffer drive train [--iterations N] [--seed N] [--out dir]\n"
+                         "       metalpuffer drive plan --policy file.mpw [--proposals N] [--seed N] [--back metres] [--out dir]\n"
                          "       metalpuffer drive bench [--out dir]\n"
                          "       metalpuffer drive check [--only physics|parity|fan-out|trainer|mutants] [--out dir]\n");
     return 2;

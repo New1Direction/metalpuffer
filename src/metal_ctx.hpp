@@ -593,7 +593,8 @@ struct MetalCtx {
     }
 
     static std::string strip_common_include(const std::string& src, const std::string& sdir = "") {
-        static const char* kLibHeaders[] = {"physics2d.h", "xpbd.h", "xpbd3.h", "metalhuman.h", "futures.h", "drive.h"};
+        static const char* kLibHeaders[] = {"physics2d.h", "xpbd.h", "xpbd3.h", "metalhuman.h", "futures.h", "drive.h",
+                                            "drive_plan.h", "drive_rollout.h", "drive_curriculum.h"};
         std::string out;
         out.reserve(src.size() + 1024);
         std::istringstream iss(src);

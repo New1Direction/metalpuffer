@@ -555,6 +555,73 @@ void trainer(Bench& b, Report& ok) {
     ok(first_crash == 60, "a coasting trainer episode crashes at step %u, like the parent timeline", first_crash);
 }
 
+// Use the actual plugin ABI, including its advertised stride. Compare each
+// reward to the action that PPO sampled, through a full replay cycle.
+void curriculum(Bench& b, Report& ok) {
+    using namespace host;
+    struct Env { DriveWorld root; DriveCurriculum curriculum; };
+    static_assert(sizeof(Env) == 768);
+    constexpr uint32_t n = 8;
+    mp::GpuMetalPlugin plugin;
+    const std::string path = b.s.ctx.shader_dir + "/../examples/gpu_drive_ppo.metal";
+    if (!ok(plugin.load(b.s.ctx, path, false) && plugin.env_spec.state_bytes == sizeof(Env) &&
+            plugin.env_spec.obs_dim == DRIVE_PLAN_OBS && plugin.env_spec.act_spec.actor_out_dim == DRIVE_PLAN_ACTIONS &&
+            plugin.env_spec.act_spec.action_type == ACT_DISCRETE, "Drive PPO plugin shape and state stride")) return;
+    const auto buf = [&](size_t size) {
+        return [b.s.ctx.device newBufferWithLength:size options:MTLResourceStorageModeShared];
+    };
+    id<MTLBuffer> state = buf(n * sizeof(Env)), obs = buf(n * DRIVE_PLAN_OBS * 4), actions = buf(n * 4),
+                  rewards = buf(n * 4), dones = buf(n * 4), stats = buf(sizeof(EpisodeStatsBuf));
+    if (!ok(state && obs && actions && rewards && dones && stats, "Drive PPO test buffers")) return;
+    auto* ep = static_cast<EpisodeStatsBuf*>(stats.contents);
+    ep->num_metrics = 4;
+    EnvKernelParams p{};
+    p.num_envs = n; p.seed_lo = 7; p.obs_dim = p.obs_dim_pad = DRIVE_PLAN_OBS;
+    p.actor_out_dim = DRIVE_PLAN_ACTIONS; p.action_stride = 1;
+    const auto run = [&](id<MTLComputePipelineState> kernel, std::initializer_list<id<MTLBuffer>> inputs) {
+        id<MTLCommandBuffer> cb = [b.s.ctx.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        NSUInteger slot = 0;
+        for (id<MTLBuffer> x : inputs) [enc setBuffer:x offset:0 atIndex:slot++];
+        [enc setBytes:&p length:sizeof p atIndex:slot];
+        mp::dispatch_1d(enc, kernel, n);
+        [enc endEncoding]; [cb commit]; [cb waitUntilCompleted];
+        return cb.status == MTLCommandBufferStatusCompleted;
+    };
+    if (!ok(run(plugin.pso_init, {state, obs}), "Drive PPO initial batch")) return;
+    auto* env = static_cast<Env*>(state.contents);
+    const auto* inputs = static_cast<const float*>(obs.contents);
+    auto* ids = static_cast<uint32_t*>(actions.contents);
+    bool good = true;
+    uint32_t replays = 0;
+    for (uint32_t t = 0; t < 4; ++t) {
+        const std::vector<Env> before(env, env + n);
+        for (uint32_t i = 0; i < n; ++i) {
+            const auto& s = before[i];
+            float features[DRIVE_PLAN_OBS];
+            drive_plan_obs(s.root, features);
+            for (uint32_t j = 0; j < DRIVE_PLAN_OBS; ++j)
+                good &= std::fabs(features[j] - inputs[i * DRIVE_PLAN_OBS + j]) < 1e-4f;
+            good &= s.root.seed == s.curriculum.seed && s.root.tick == kRootTick && s.curriculum.completed == t;
+            replays += s.curriculum.replay;
+            ids[i] = (i + t * n) % DRIVE_PLAN_ACTIONS;
+        }
+        if (!ok(run(plugin.pso_step, {state, actions, obs, rewards, dones, stats}), "Drive PPO decision %u", t)) return;
+        for (uint32_t i = 0; i < n; ++i) {
+            const auto expected = drive_curriculum_feedback(before[i].root, ids[i]);
+            good &= std::fabs(static_cast<const float*>(rewards.contents)[i] - expected.reward) < 0.001f &&
+                    static_cast<const float*>(dones.contents)[i] == 1.0f;
+            auto c = before[i].curriculum;
+            drive_curriculum_next(c, expected.difficulty);
+            good &= c.replay == env[i].curriculum.replay && c.seed == env[i].root.seed && c.back == env[i].curriculum.back;
+        }
+    }
+    float recorded = 0;
+    for (uint32_t i = 0; i < n * 4; ++i) recorded += ep->metrics[3][i];
+    ok(good && replays && recorded == replays && ep->write_idx == n * 4,
+       "Drive PPO observations, sampled returns and replay choices agree with the host");
+}
+
 // Break the shader on purpose and confirm that a named check notices.
 void mutants(Bench& b, Report& ok) {
     struct Mutant { const char *what, *from, *to; } list[] = {
@@ -582,9 +649,6 @@ void mutants(Bench& b, Report& ok) {
         const size_t at = src.find(m.from);
         if (!ok(at != std::string::npos, "mutant applies: %s", m.what)) continue;
         src.replace(at, std::strlen(m.from), m.to);
-        const std::string sig = "constant Config&, Action, FuturesBranch) {\n        s.w = root";
-        const size_t fork = src.find(sig);
-        if (fork != std::string::npos) src.replace(fork, sig.size(), "constant Config&, Action, FuturesBranch b) {\n        s.w = root");
         NSError* e = nil;
         id<MTLLibrary> lib = [b.s.ctx.device newLibraryWithSource:@(src.c_str()) options:o error:&e];
         Bench t(b.s);
@@ -625,7 +689,7 @@ int checks(const std::string& out, const std::string& only) {
     part("physics", [&] { layout(b, ok); fixture(b, ok, out); physics(b, ok); doomed(b, ok); });
     part("parity", [&] { parity(b, ok, { 31, 32, 33, 34, 35 }); });
     part("fan-out", [&] { fanout(b, ok); parent(b, ok); refusals(b, ok, out); leaks(b, ok); });
-    part("trainer", [&] { trainer(b, ok); });
+    part("trainer", [&] { trainer(b, ok); curriculum(b, ok); });
     part("mutants", [&] { mutants(b, ok); });
     if (!parts) { std::fprintf(stderr, "--only is physics, parity, fan-out, trainer or mutants\n"); return 2; }
     std::printf("%s: %d failed, %.1f s on %s\n", ok.failed ? "FAIL" : "PASS", ok.failed, (futures::now_ms() - start) / 1e3, s.ctx.device_name.c_str());

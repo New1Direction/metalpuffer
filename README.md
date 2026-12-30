@@ -55,6 +55,8 @@ A game is one file. Write it in Metal and it runs on the GPU. Add `--c11` to sta
 | --- | --- |
 | **`make demo-walk`** A simulated body [learns to walk](examples/metalhuman/README.md) while you watch. | **`make people`** [1,000 people who don't exist](examples/metalhuman/people/README.md) look at your cursor. It downloads 57 MB and needs a GPU with ray tracing. |
 
+Run `make drive-ppo` to train a [driving policy](src/drive/README.md#train-a-maneuver-policy). Metal tests its maneuvers against different traffic responses and brings difficult scenes back into training.
+
 These three train from scratch and score what they trained. Their settings are tuned for the one game.
 
 - `make reproduce` trains [PufferLib's Breakout](bench/reproduce/README.md) on the GPU, 31 times over. A separate CPU program scores every policy.
