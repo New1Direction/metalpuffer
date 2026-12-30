@@ -296,6 +296,7 @@ static void print_usage() {
         "  --test-env              Run CPU/GPU env & physics2d.h parity + raw SPS microbench\n"
         "  --test-bricks           Check Breakout's brick test against the full 32-brick loop on the GPU\n"
         "  --compile-shaders       Validate Metal shader & compute pipeline compilation\n"
+        "  drive train | plan      Learn and check driving maneuvers. Run metalpuffer drive for options\n"
         "  --init-env <name>       Create a new .metal or C11 .c (--c11) env plugin without replacing files\n"
         "  --sweep <trials>        Run Protein-lite Pareto hyperparameter sweeper\n"
         "  --bc <demos.bin>        Behavior Cloning pretraining from recorded MPDM demos\n"

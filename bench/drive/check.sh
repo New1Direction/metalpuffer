@@ -13,8 +13,17 @@ refuses() {  # mode, what was done to the file
 mkdir -p "$out"
 cc=${CC:-cc}
 
-"$cc" -std=c11 -O2 -Wall -Wextra bench/drive/reference_test.c src/drive/reference.c -lm -o bench/drive/reference_test
+"$cc" -std=c11 -O2 -Wall -Wextra -c src/drive/reference.c -o "$out/reference.o"
+"$cc" -std=c11 -O2 -Wall -Wextra bench/drive/reference_test.c "$out/reference.o" -lm -o bench/drive/reference_test
 bench/drive/reference_test
+for test in curriculum proposals decision; do
+    "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra "bench/drive/${test}_test.cpp" "$out/reference.o" -lm -o "$out/${test}_test"
+done
+"$out/curriculum_test"
+"$out/proposals_test" "$out/synthetic.mpw"
+mkdir -p "$out/portable"
+"$out/decision_test" "$out/synthetic.mpw" "$out/portable"
+python3 bench/drive/check_plan.py "$out/portable"
 if [ "$(uname -sm)" != "Darwin arm64" ]; then
     echo "SKIP  GPU checks need Apple silicon"
     exit 0
@@ -46,7 +55,9 @@ for bad in "--out $out/physics/fixture-plan.txt/x" "--root" "--root $out/fan-out
     fi
 done
 echo "PASS  inspect fails when it cannot save, or is given a root it cannot use"
-for bad in "inspect --out" "inspect --out --seed 5" "bench --out" "bench --scene open" "check --only"; do
+for bad in "inspect --out" "inspect --out --seed 5" "bench --out" "bench --scene open" "check --only" \
+    "train --iterations 0" "train --policy bad" "plan --back nan" "plan --proposals 25" \
+    "plan --policy bad --seed 2147483648" "plan --seed 1"; do
     rc=0
     # shellcheck disable=SC2086
     ./metalpuffer drive $bad > /dev/null 2>&1 || rc=$?
@@ -56,6 +67,23 @@ for bad in "inspect --out" "inspect --out --seed 5" "bench --out" "bench --scene
     fi
 done
 echo "PASS  missing option values and unknown benchmark options are refused"
+
+# Compare the exact same proposals on CPU and Metal, then exercise native PPO.
+./metalpuffer drive plan --policy "$out/synthetic.mpw" --out "$out/metal"
+python3 bench/drive/check_plan.py "$out/metal" "$out/portable" --replay
+./metalpuffer drive train --iterations 2 --out "$out/ppo"
+./metalpuffer drive plan --policy "$out/ppo/policy.mpw" --out "$out/learned"
+python3 bench/drive/check_plan.py "$out/learned" --replay
+python3 - "$out/ppo/train.jsonl" <<'PYTEST'
+import json, math, sys
+with open(sys.argv[1]) as f:
+    logs = [json.loads(line) for line in f]
+if not logs or not any(0 < r["replay_rate"] <= .25 for r in logs):
+    sys.exit("FAIL  no hard case replay in PPO training")
+if not all(math.isfinite(v) for r in logs for v in r.values()):
+    sys.exit("FAIL  non-finite PPO metrics")
+print("PASS  native PPO with hard case replay")
+PYTEST
 
 "$cc" -std=c11 -O2 -Wall -Wextra -pedantic bench/drive/drive_futures_oracle.c -o bench/drive/oracle
 for mode in inspect plan; do

@@ -1,6 +1,6 @@
 // Writes one self-contained page that replays the real trajectories. Paths are the GPU's own
-// samples. The highlighted runs also show every vehicle, taken from the CPU build of the same
-// code after checking that it follows the GPU path to within a centimetre.
+// samples. The highlighted runs and the PPO grid also show traffic reconstructed
+// on the CPU, after checking the ego path against Metal to within a centimetre.
 #include "drive.hpp"
 
 namespace drive {
@@ -15,6 +15,7 @@ int16_t mrad(float r) { return int16_t(std::lround(std::remainder(double(r), 2 *
 std::string base64(const void* p, size_t n) { return [[NSData dataWithBytes:p length:n] base64EncodedStringWithOptions:0].UTF8String; }
 
 struct Highlight { std::string label, note; int id; std::vector<DriveWorld> log; };
+constexpr uint8_t kStopped = 4;  // Display only. Drive itself reports a live branch.
 
 std::string cars(const std::vector<DriveWorld>& log) {
     std::vector<int16_t> v;
@@ -30,9 +31,11 @@ std::string cars(const std::vector<DriveWorld>& log) {
 }  // namespace
 
 bool write_replay(const std::string& path, const std::string& title, const DriveWorld& root, const std::vector<DriveWorld>& parent,
-                  const futures::Engine& batch, DriveConfig cfg, uint32_t chosen, uint32_t horizon) {
+                  const futures::Engine& batch, DriveConfig cfg, uint32_t chosen, uint32_t horizon,
+                  const std::vector<uint32_t>* maneuvers, uint32_t policy_count) {
     const DriveResult* r = batch.results<DriveResult>();
-    if (!r) return false;
+    if (!r || parent.empty()) return false;
+    constexpr uint32_t scenarios = DRIVE_PLAN_SCENARIOS;
     std::vector<int16_t> paths(size_t(kLanes) * (horizon + 1) * 3);
     std::vector<uint8_t> meta(kLanes * 2);
     uint32_t lanes = 0;
@@ -46,11 +49,14 @@ bool write_replay(const std::string& path, const std::string& title, const Drive
             o[0] = cm(p.x); o[1] = cm(p.y); o[2] = mrad(p.yaw);
         }
         meta[i * 2] = uint8_t(r[i].event); meta[i * 2 + 1] = uint8_t(r[i].steps);
+        if (maneuvers && r[i].event == host::DRIVE_LIVE && r[i].v < 0.05f) meta[i * 2] = kStopped;
         const bool failed = r[i].event == host::DRIVE_CRASH || r[i].event == host::DRIVE_OFFROAD;
         if (!failed && (closest < 0 || r[i].min_clear < r[closest].min_clear)) closest = int(i);
         if (r[i].event == host::DRIVE_CRASH && (worst < 0 || r[i].impact > r[worst].impact)) worst = int(i);
         if (r[i].event == host::DRIVE_GOAL && (past < 0 || r[i].score > r[past].score)) past = int(i);
     }
+    if (maneuvers && (chosen >= lanes || chosen % scenarios || lanes != maneuvers->size() * scenarios))
+        return false;
     std::vector<Highlight> list;
     char note[160];
     std::snprintf(note, sizeof note, "%s after %.2f s", parent.back().status == host::DRIVE_CRASH ? "crash" : "no crash", double(parent.size() - 1) * DRIVE_DT);
@@ -58,20 +64,62 @@ bool write_replay(const std::string& path, const std::string& title, const Drive
     const auto add = [&](const char* label, int id) {
         if (id < 0 || uint32_t(id) >= lanes) return;
         Highlight h{ label, "", id, {} };
-        (void)cpu_branch(root, { r[id].accel, r[id].steer }, cfg, uint32_t(id), horizon, &h.log);
-        const DriveActor& e = h.log.back().a[0];
-        if (h.log.size() != r[id].steps + 1 || std::hypot(e.x + DRIVE_REAR_TO_CENTER * std::cos(e.yaw) - r[id].x, e.y + DRIVE_REAR_TO_CENTER * std::sin(e.yaw) - r[id].y) > 0.01) return;
-        std::snprintf(note, sizeof note, "#%d, %s, %.2f m closest%s", id, kEvents[r[id].event], r[id].min_clear,
+        DriveWorld start = root;
+        if (maneuvers) host::drive_plan_response(start, uint32_t(id) % scenarios);
+        (void)cpu_branch(start, { r[id].accel, r[id].steer }, cfg, uint32_t(id), horizon, &h.log);
+        if (h.log.size() != r[id].steps + 1 || h.log.back().status != r[id].event) return;
+        const DriveTrace* path = batch.path<DriveTrace>(id);
+        for (size_t j = 0; j < h.log.size(); ++j) {
+            const DriveActor& e = h.log[j].a[0];
+            if (std::hypot(e.x + DRIVE_REAR_TO_CENTER * std::cos(e.yaw) - path[j].x,
+                           e.y + DRIVE_REAR_TO_CENTER * std::sin(e.yaw) - path[j].y) > 0.01) return;
+        }
+        const char* event = meta[id * 2] == kStopped ? "stopped at horizon" : kEvents[r[id].event];
+        std::snprintf(note, sizeof note, "#%d, %s, %.2f m closest%s", id, event, r[id].min_clear,
                       r[id].event == host::DRIVE_CRASH ? (", " + std::to_string(int(std::lround(r[id].impact * 3.6))) + " km/h impact").c_str() : "");
         h.note = note;
         list.push_back(std::move(h));
     };
-    add("Best", int(chosen)); add("Got past", past); add("Closest miss", closest); add("Hardest crash", worst);
+    add(maneuvers ? "Chosen · nominal" : "Best", int(chosen));
+    if (maneuvers) {
+        uint32_t low = chosen;
+        for (uint32_t i = chosen + 1; i < chosen + scenarios; ++i)
+            if (r[i].score < r[low].score) low = i;
+        if (low != chosen) add("Chosen · lowest score", int(low));
+    }
+    add("Got past", past); add("Closest miss", closest); add("Hardest crash", worst);
+    const size_t buttons = list.size();
+    if (maneuvers) {
+        // Store matching traffic for each selectable cell. The much larger
+        // original command lattice continues to store only its highlights.
+        std::vector<bool> included(lanes);
+        for (const auto& h : list) if (h.id >= 0) included[h.id] = true;
+        for (uint32_t id = 0; id < lanes; ++id)
+            if (!included[id]) add("Future", int(id));
+    }
 
     std::string data = "{\"title\":\"" + title + "\",\"lanes\":" + std::to_string(lanes) + ",\"ticks\":" + std::to_string(horizon) + ",\"roadLanes\":" + std::to_string(root.lanes) +
                        ",\"goal\":" + std::to_string(root.goal_x) + ",\"driver\":\"" + (cfg.driver == host::DRIVE_HOLD ? "command held throughout" : "scripted driver takes over after " + std::to_string(cfg.hold) + " ticks") + "\",\"cars\":[";
     for (uint32_t i = 0; i < root.actors; ++i) data += (i ? "," : "") + std::to_string(root.a[i].kind);
-    data += "],\"runs\":[";
+    if (maneuvers) {
+        data += "],\"chosen\":" + std::to_string(chosen) + ",\"proposals\":" + std::to_string(policy_count) + ",\"maneuvers\":[";
+        for (size_t i = 0; i < maneuvers->size(); ++i)
+            data += (i ? "," : "") + std::to_string((*maneuvers)[i]);
+        data += "],\"commands\":[";
+        for (uint32_t i = 0; i < lanes; i += scenarios)
+            data += (i ? ",[" : "[") + std::to_string(r[i].accel) + "," + std::to_string(r[i].steer) + "]";
+        // Read the same response grid the simulator used, in logical ID order.
+        data += "],\"responses\":[";
+        const uint32_t other = host::drive_plan_neighbor(root);
+        if (other == 0) return false;
+        for (uint32_t i = 0; i < scenarios; ++i) {
+            DriveWorld w = root;
+            host::drive_plan_response(w, i);
+            data += (i ? ",[" : "[") + std::to_string(w.a[other].headway) + "," +
+                    std::to_string(w.a[other].v_des - root.a[other].v_des) + "]";
+        }
+    }
+    data += "],\"buttons\":" + std::to_string(buttons) + ",\"runs\":[";
     for (size_t i = 0; i < list.size(); ++i) data += std::string(i ? "," : "") + "{\"label\":\"" + list[i].label + "\",\"note\":\"" + list[i].note + "\",\"id\":" + std::to_string(list[i].id) + ",\"cars\":\"" + cars(list[i].log) + "\"}";
     paths.resize(size_t(lanes) * (horizon + 1) * 3);
     data += "],\"meta\":\"" + base64(meta.data(), size_t(lanes) * 2) + "\",\"paths\":\"" + base64(paths.data(), paths.size() * 2) + "\"}";

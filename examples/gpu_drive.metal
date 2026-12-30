@@ -6,6 +6,8 @@
 // See src/drive/README.md.
 #include "../shaders/futures.h"
 #include "../shaders/drive.h"
+#include "../shaders/drive_plan.h"
+#include "../shaders/drive_rollout.h"
 
 // ---- Futures of a driving world -------------------------------------------------------------
 struct DriveSim {
@@ -14,36 +16,15 @@ struct DriveSim {
     typedef DriveAction Action;
     typedef DriveResult Result;
     typedef DriveTrace Trace;
-    struct State {
-        DriveWorld w;
-        DriveScan scan;
-        float start_x, effort, time, impact, last_accel;
-        uint32_t hit;
-    };
+    typedef DriveBranch State;
 
-    static bool fork(thread State& s, constant Root& root, constant Config&, Action, FuturesBranch) {
+    static bool fork(thread State& s, constant Root& root, constant Config&, Action, FuturesBranch b) {
         s.w = root;
-        s.w.min_clear = DRIVE_CLEAR_MAX;
-        drive_scan(s.w, s.scan);
-        s.start_x = s.scan.cx[0];
-        s.effort = 0.0f; s.time = 0.0f; s.impact = 0.0f;
-        s.last_accel = s.w.a[0].accel;
-        s.hit = 0u;
-        if (s.w.status != DRIVE_LIVE) return false;
-        if (drive_touching(s.w, s.hit)) { s.w.status = DRIVE_CRASH; s.w.min_clear = 0.0f; return false; }
-        return true;
+        return drive_branch_begin(s, b.scenario);
     }
 
     static bool step(thread State& s, constant Config& cfg, Action act, FuturesBranch, uint t) {
-        const DriveAction u = (cfg.driver == DRIVE_HOLD || t < cfg.hold) ? act : drive_scripted(s.w, s.scan);
-        const float steer = s.w.a[0].steer;
-        const DriveTick r = drive_tick(s.w, s.scan, u);
-        s.effort += fabs(s.w.a[0].accel - s.last_accel) + 20.0f * fabs(s.w.a[0].steer - steer);
-        s.last_accel = s.w.a[0].accel;
-        s.time += r.frac * DRIVE_DT;
-        s.hit = r.hit; s.impact = r.impact;
-        drive_scan(s.w, s.scan);
-        return r.event == DRIVE_LIVE;
+        return drive_branch_step(s, act, cfg, t);
     }
 
     static Trace record(thread const State& s) {
@@ -53,12 +34,7 @@ struct DriveSim {
     }
 
     static Result finish(thread const State& s, Action act, FuturesBranch b, uint steps, bool) {
-        const DriveActor e = s.w.a[0];
-        Result r = { b.id, s.w.status, steps, s.hit, s.time, s.scan.cx[0], s.scan.cy[0], e.yaw, e.v,
-                     s.w.min_clear, s.impact, s.effort,
-                     drive_score(s.w.status, s.scan.cx[0] - s.start_x, s.w.min_clear, s.effort),
-                     act.accel, act.steer, drive_fingerprint(s.w) };
-        return r;
+        return drive_branch_finish(s, act, b.id, steps);
     }
 
     static uint failed(thread const Result& r) { return r.event == DRIVE_CRASH || r.event == DRIVE_OFFROAD; }
