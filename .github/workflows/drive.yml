@@ -1,0 +1,87 @@
+name: Drive on Apple silicon
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/drive.yml
+      - Makefile
+      - bench/drive/**
+      - envs/**
+      - examples/gpu_drive*.metal
+      - runtime/**
+      - shaders/**
+      - src/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drive-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  drive:
+    name: PPO, Metal and hard-case replay
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            bench/drive
+            envs
+            examples
+            runtime
+            shaders
+            src
+
+      - name: Build the native trainer on Apple silicon
+        run: |
+          uname -sm
+          test "$(uname -sm)" = "Darwin arm64"
+          xcodebuild -version
+          make -j3 metalpuffer
+
+      - name: Check Metal availability
+        id: metal
+        run: |
+          xcrun swift - <<'SWIFT'
+          import Foundation
+          import Metal
+          guard let gpu = MTLCreateSystemDefaultDevice(), gpu.makeCommandQueue() != nil else {
+              print("::error::The runner has no usable Metal device. Drive requires GPU compute.")
+              exit(1)
+          }
+          print("Metal device: \(gpu.name), Apple GPU family 7 or later: \(gpu.supportsFamily(.apple7))")
+          SWIFT
+
+      - name: Train PPO and plan against traffic responses
+        run: make drive-ppo
+
+      - name: Verify the curriculum, checkpoint, held-out outcomes and replay
+        run: |
+          python3 bench/drive/check_training.py runs/drive/train --iterations 64
+          ./metalpuffer --convert runs/drive/train/policy.ckpt "$RUNNER_TEMP/reloaded.mpw"
+          cmp runs/drive/train/policy.mpw "$RUNNER_TEMP/reloaded.mpw"
+          python3 bench/drive/check_plan.py runs/drive/plan --replay
+
+      # Still collect parity and simulator diagnostics if the long run fails.
+      - name: Run the Drive suite including Metal parity and the external oracle
+        if: ${{ !cancelled() && steps.metal.outcome == 'success' }}
+        run: make drive-test
+
+      - name: Save training metrics, policy, plan, replay and test logs
+        if: ${{ !cancelled() && steps.metal.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drive-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            runs/drive/train/train.jsonl
+            runs/drive/train/policy.mpw
+            runs/drive/plan/
+            runs/drive/check/*.log
+            runs/drive/check/ppo/train.jsonl
