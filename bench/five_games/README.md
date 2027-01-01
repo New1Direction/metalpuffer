@@ -5,6 +5,8 @@ The [registered plan](PLAN.md) and [recipe](recipe.json) fix the settings,
 scorer, seeds and decision rule. The main recipe needs nine successful seeds
 out of ten in at least four games. The Breakout recipe gets a separate result.
 
+[CPU results and raw episode data](RESULTS.md) are available. Training is pending.
+
 ## Start with the CPU checks
 
 From the repository root on Linux or macOS, with Git, Make, Python 3.10+
