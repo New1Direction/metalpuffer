@@ -30,6 +30,11 @@ demo-walk:
 people:
 	@$(MAKE) -C examples/metalhuman/people
 
+# Plan B checks the actual Ocean plugins and scores random play without a trainer.
+.PHONY: five-games
+five-games:
+	$(PYTHON) -B bench/five_games/run.py check
+
 # Run training and scoring checks. See bench/reproduce/README.md.
 reproduce:
 	@python3 bench/reproduce/run.py breakout
