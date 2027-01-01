@@ -27,3 +27,6 @@ bench/looped_m4/probe/
 runs/drive/
 bench/drive/oracle
 bench/drive/reference_test
+
+# Raw five-game runs, including transferred checkpoints
+/runs/five-*/

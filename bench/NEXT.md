@@ -1,8 +1,9 @@
 # What we plan to test next
 
-Nothing on this page has been run. Each plan gets its own folder, and its exact
-commands and seeds are committed before the first run. The
-[benchmark rules](../BENCHMARK_RULES.md) apply. Plan B comes first.
+The [five-game benchmark](five_games/README.md) starts with CPU checks.
+The learning comparison still needs CUDA and Metal runs. Each plan gets its
+own folder, with commands and seeds committed before the first run. The
+[benchmark rules](../BENCHMARK_RULES.md) apply.
 
 ## Plan B: one recipe, five games
 
