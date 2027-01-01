@@ -1,0 +1,36 @@
+{
+  "pufferlib": "64e45702080a4fd60873ba0fbd0de6f08a16520b",
+  "default_ini_sha256": "7f493977f49f2537a59c18c2a283f062e5d6063d9e130c2d15f6be075cda1084",
+  "games": {
+    "pong":           {"steps": 8000000,   "first": 173100001},
+    "space_invaders": {"steps": 50000000,  "first": 173101001},
+    "drone":          {"steps": 89150896,  "first": 173102001},
+    "enduro":         {"steps": 58957801,  "first": 173103001},
+    "asteroids":      {"steps": 100000000, "first": 173104001}
+  },
+  "seed_offsets": {"untrained": 0, "stock": 100, "tuned": 200, "main": 300, "breakout": 400},
+  "policies": 10,
+  "episodes": 1024,
+  "evaluation_seed": 600000,
+  "episode_limit": 250000,
+  "parity_steps": 1000000,
+  "parity_seed": 8701,
+  "metal": {
+    "main": [
+      "--arch", "mingru", "--num-envs", "4096", "--bptt", "64", "--layers", "4", "--hidden", "128",
+      "--epochs", "1", "--minibatches", "32", "--async", "--init", "uniform",
+      "--clamp-rewards", "--gae-recompute", "--no-adv-norm", "--opt", "muon", "--lr-schedule", "cosine",
+      "--min-lr-ratio", "0", "--muon-momentum", "0.95", "--muon-lr", "0.015", "--lr", "0.015", "--fp16",
+      "--gamma", "0.995", "--gae-lambda", "0.90", "--clip-coef", "0.2", "--vf-coef", "2.0",
+      "--ent-coef", "0.001", "--max-grad-norm", "1.5", "--vf-clip-coef", "0.2"
+    ],
+    "breakout": [
+      "--arch", "mingru", "--num-envs", "512", "--bptt", "32", "--layers", "1", "--hidden", "32",
+      "--epochs", "1", "--minibatches", "4",
+      "--clamp-rewards", "--gae-recompute", "--no-adv-norm", "--opt", "muon", "--lr-schedule", "cosine",
+      "--muon-momentum", "0.869982362", "--muon-lr", "0.0627130643", "--lr", "0.1", "--fp16",
+      "--gamma", "0.96761483", "--gae-lambda", "0.982877254", "--clip-coef", "0.81228894", "--vf-coef", "0.5",
+      "--ent-coef", "0.00489364704", "--max-grad-norm", "1.10759413", "--vf-clip-coef", "4.97819614"
+    ]
+  }
+}
